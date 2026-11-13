@@ -1,1 +1,19 @@
-{}
+{
+ "intro": 18.901,
+ "setup": 11.61,
+ "scaffold": 12.307,
+ "code": 18.855,
+ "library": 10.82,
+ "studio": 17.833,
+ "settings": 16.44,
+ "test": 10.217,
+ "push": 10.17,
+ "pr": 13.421,
+ "temporal": 9.567,
+ "ai": 18.53,
+ "complexity": 18.53,
+ "pot": 13.514,
+ "cv4cdd": 27.632,
+ "synergy": 8.684,
+ "outro": 10.449
+}

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import {execFileSync} from "node:child_process";
 
-const VOICE = "Gfpl8Yo74Is0W6cPUWWT";
+const VOICE = "XrExE9yKIg1WjnnlVkGX"; // Matilda (premade; Gfpl8Yo74Is0W6cPUWWT needs a paid plan)
 const MODEL = "eleven_multilingual_v2";
 const SETTINGS = {stability: 0.55, similarity_boost: 0.8, style: 0.1, use_speaker_boost: true, speed: 0.97};
 

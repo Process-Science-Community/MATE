@@ -32,9 +32,9 @@ const CAMS: Record<string, Cam> = {
   pr: {zoom: [[0, 1.2]]},
   temporal: {zoom: [[0, 1.15], [6, 1.15], [8, 1.05]]},
   ai: {zoom: [[0, 1.0], [1.5, 1.25]]},
-  complexity: {zoom: [[3.6, 1.0], [5.2, 1.2]]},
+  complexity: {zoom: [[3.6, 1.0], [5.2, 1.2], [11, 1.2], [19, 1.04]]}, // slow pull-back while the voice-over finishes
   pot: {zoom: [[0, 1.0], [2.5, 1.22]]},
-  cv4cdd: {zoom: [[0, 1.15], [9, 1.15], [10.5, 1.3]]},
+  cv4cdd: {zoom: [[0, 1.15], [9, 1.15], [10.5, 1.3], [18, 1.3], [25, 1.08]]},
 };
 
 const at = (keys: [number, number][], t: number) => {

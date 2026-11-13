@@ -1,0 +1,1 @@
+{"hash":"40cf513dcf0f","text":"A module lives entirely in its own folder. Adding one leaves the platform code untouched. We commit the folder on a branch and open a pull request."}

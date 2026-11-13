@@ -1,0 +1,1 @@
+{"hash":"983f9636698d","text":"The manifest holds the name, the license, and the required columns. It also declares one dataset with its route and a parameter. The handler is a Python class, and its routes query the event log with Duck D B. Long computations run as jobs that report progress."}
