@@ -7,8 +7,7 @@ const c = (id: string, component: React.FC, durationInFrames: number) => (
 );
 export const Root: React.FC = () => (
   <>
-    {c("00-Intro", V.Intro, V.IntroDur)}
-    {c("01-The-platform", V.Platform, V.PlatformDur)}
+    {c("01-Intro-The-platform", V.Intro, V.IntroDur)}
     {c("02-Developing-a-new-module", V.Develop, V.DevDur)}
     {c("03-Using-MATE", V.Using, V.UsingDur)}
     {c("04-Outro", V.Outro, V.OutroDur)}
