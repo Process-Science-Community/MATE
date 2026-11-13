@@ -17,7 +17,76 @@ const pick = async (loc, pred) => {
   return hit; // last match: palette items come after their group header
 };
 
+/** MATE AI's open/closed state persists across sessions; most scenes want it closed. */
+const closeAI = async (r) => {
+  const box = r.page.getByPlaceholder(/Ask MATE AI|Waiting for response/);
+  if (!(await box.count())) return;
+  const b = await box.first().boundingBox({timeout: 1000}).catch(() => null);
+  if (b && b.x + b.width / 2 < 1440) { await r.page.getByRole("button", {name: "Close MATE AI"}).click().catch(() => {}); await r.wait(900); }
+};
+const DASH = "01a1d5cc-5f87-73f2-b22c-cda1e9acd920"; // "Performance & Bottlenecks", created from the template
+
+// Scenes recorded with the analyst ("normal") look: no Dev/Admin entries, no demo initials.
+const NORMAL = new Set(["modules", "ai", "pot", "cv4cdd", "complexity", "dashboard"]);
+
 const SCENES = {
+  // How a developer gets from the platform into the Studio of their module.
+  async devnav(r) {
+    const p = r.page;
+    await go(r, `/processes/${LITE}/modules/activity_summary`, 5000);
+    await closeAI(r);
+    await r.record("devnav", async () => {
+      await r.wait(900);
+      await r.click(p.locator('a[href="/dev"]').first());
+      await p.getByRole("link", {name: "Open Studio"}).first().waitFor({timeout: 60000});
+      await r.wait(1800);
+      await r.click(p.getByRole("link", {name: "Open Studio"}).first());
+      await p.getByText("CARDS & DATA", {exact: false}).first().waitFor({timeout: 60000}).catch(() => {});
+      await r.wait(1500);
+      // Same log as the Studio scene that follows.
+      await r.click(p.getByRole("combobox").first());
+      await r.wait(500);
+      await r.click(p.getByRole("option", {name: /Order process/}));
+      await r.wait(2200);
+    });
+  },
+
+  // The analyst's start: one process and its library of modules, grouped by purpose.
+  async modules(r) {
+    const p = r.page;
+    await go(r, "/processes", 4000);
+    await closeAI(r);
+    await r.record("modules", async () => {
+      await r.wait(800);
+      await r.click(p.getByText("Request for Payment (BPI 2020)", {exact: true}));
+      await r.wait(3000);
+      await r.move({x: 720, y: 480}, 700);
+      await r.scroll(700, 2600);
+      await r.wait(1500);
+      await r.scroll(-700, 1600);
+      await r.wait(800);
+    });
+  },
+
+  async dashboard(r) {
+    const p = r.page;
+    await go(r, "/dashboards", 4000);
+    await closeAI(r);
+    await r.record("dashboard", async () => {
+      await r.wait(800);
+      await r.click(p.getByText("Performance & Bottlenecks", {exact: true}).first());
+      await r.wait(2500);
+      await r.click(p.getByRole("combobox").first());
+      await r.wait(600);
+      await r.click(p.getByRole("option", {name: /Request for Payment/}));
+      await r.wait(4500);
+      await r.move({x: 700, y: 450}, 900);
+      await r.wait(800);
+      await r.click(p.getByRole("button", {name: "Edit"}));
+      await r.wait(3500);
+    });
+  },
+
   // The generated module shows up in the library of a process and opens straight away.
   async library(r) {
     const p = r.page;
@@ -138,44 +207,48 @@ const SCENES = {
       if (!(await open())) await r.click(p.getByRole("button", {name: "Toggle MATE AI"}));
       await r.wait(1500);
       await r.click(box);
-      await r.type(process.env.AI_Q || "How complex is this process, and did it change over time? Which modules should I use?", 38);
+      await r.type(process.env.AI_Q || "Payment requests seem to take longer since early 2018. Did the process change, and which modules show it?", 38);
       await r.wait(500);
       await p.keyboard.press("Enter");
-      // Done when the composer is free again ("Waiting for response..." goes away) and the text is stable.
-      await r.wait(2000);
-      await p.getByPlaceholder(/Waiting for response/).waitFor({state: "detached", timeout: 180000}).catch(() => {});
+      // Done when the composer is free again and the answer has stopped changing for a few seconds.
+      await r.wait(2500);
       let last = "", still = 0;
-      for (let i = 0; i < 60 && still < 3; i++) {
+      for (let i = 0; i < 180 && still < 4; i++) {
         await r.wait(1000);
+        const busy = await p.getByPlaceholder(/Waiting for response/).count();
         const now = await p.locator("body").innerText();
-        still = now === last ? still + 1 : 0;
+        still = !busy && now === last ? still + 1 : 0;
         last = now;
       }
       await r.move({x: 1250, y: 450}, 900);
       await r.wait(1800);
       // Follow the assistant's own suggestion into the module.
-      const jump = p.getByRole("button", {name: /^Complexity$/}).or(p.getByRole("link", {name: /^Complexity$/})).last();
+      const want = new RegExp(process.env.AI_JUMP || "^Performance Over Time$");
+      const jump = p.getByRole("button", {name: want}).or(p.getByRole("link", {name: want})).last();
       if (await jump.isVisible().catch(() => false)) { await r.click(jump); await r.wait(3500); }
     });
   },
 
+  // Every module names its sources: the About popover of Complexity.
   async complexity(r) {
     const p = r.page;
-    await go(r, `/processes/${BPI}`, 4000);
+    await go(r, `/processes/${BPI}/modules/complexity`, 6000);
+    await closeAI(r);
     await r.record("complexity", async () => {
       await r.wait(900);
-      await r.click(p.getByText("Complexity", {exact: true}).first());
-      await r.wait(3200);
-      await r.move(p.getByText("Variant entropy", {exact: true}), 900);
-      await r.wait(1200);
+      await r.move(p.getByText("Variant entropy", {exact: true}), 800);
+      await r.wait(700);
       await r.click(p.locator("header").getByRole("button").filter({has: p.locator("svg.lucide-info")}).first());
-      await r.wait(4500);
+      await r.wait(1200);
+      await r.move(p.getByText("The connection between process complexity", {exact: false}).last(), 900);
+      await r.wait(3000);
     });
   },
 
   async pot(r) {
     const p = r.page;
     await go(r, `/processes/${BPI}/modules/performance_over_time`, 5000);
+    await closeAI(r);
     await r.record("pot", async () => {
       await r.wait(800);
       const chart = p.getByText("Avg cycle time over time", {exact: true});
@@ -194,6 +267,7 @@ const SCENES = {
   async cv4cdd(r) {
     const p = r.page;
     await go(r, `/processes/${BPI}/modules/cv4cdd`, 5000);
+    await closeAI(r);
     await r.record("cv4cdd", async () => {
       await r.wait(1000);
       await r.move(p.getByText("Sudden", {exact: true}).last(), 900);
@@ -248,7 +322,7 @@ const SCENES = {
 
 const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(SCENES);
 for (const n of names) {
-  const r = await launch();
+  const r = await launch({normal: NORMAL.has(n)});
   try { await SCENES[n](r); } catch (e) { console.error(n, "FAILED:", e.message.split("\n")[0]); }
   if (process.env.SHOT) await r.page.screenshot({path: `${process.env.SHOT}/${n}.png`});
   await r.browser.close();

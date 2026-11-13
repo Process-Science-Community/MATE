@@ -26,15 +26,15 @@ const chapterOf = (id: string) => {
 
 type Cam = {zoom: [number, number][]; fixed?: [number, number]; lead?: number};
 const CAMS: Record<string, Cam> = {
-  library: {zoom: [[0, 1.12], [2.5, 1.12], [3.5, 1.0], [8.5, 1.0], [10, 1.2]]},
+  devnav: {zoom: [[0, 1.0], [4, 1.0], [5, 1.15], [9, 1.15], [10, 1.0]]},
   studio: {zoom: [[0, 1.0], [1, 1.32]]},
   settings: {zoom: [[0, 1.0], [1.5, 1.08]], fixed: [940, 600]},
-  pr: {zoom: [[0, 1.2]]},
-  temporal: {zoom: [[0, 1.15], [6, 1.15], [8, 1.05]]},
-  ai: {zoom: [[0, 1.0], [1.5, 1.25]]},
-  complexity: {zoom: [[3.6, 1.0], [5.2, 1.2], [11, 1.2], [19, 1.04]]}, // slow pull-back while the voice-over finishes
+  modules: {zoom: [[0, 1.0], [3, 1.0], [4.5, 1.12]]},
+  ai: {zoom: [[0, 1.0], [1.5, 1.25], [24, 1.25], [26, 1.05]]},
+  complexity: {zoom: [[0, 1.05], [2.5, 1.3]]},
   pot: {zoom: [[0, 1.0], [2.5, 1.22]]},
   cv4cdd: {zoom: [[0, 1.15], [9, 1.15], [10.5, 1.3], [18, 1.3], [25, 1.08]]},
+  dashboard: {zoom: [[0, 1.0], [6, 1.0], [7.5, 1.18], [13, 1.18], [14.5, 1.0]]},
 };
 
 const at = (keys: [number, number][], t: number) => {
@@ -378,11 +378,10 @@ const body = (s: (typeof TIMELINE)[number]) => {
     case "ch1": return <ChapterCard n={1} title="Build a module" />;
     case "ch2": return <ChapterCard n={2} title="Share it" />;
     case "ch3": return <ChapterCard n={3} title="Use MATE" />;
-    case "setup": case "scaffold": case "test": case "push": return <><Terminal steps={TERMINALS[s.id]} />{pill}</>;
-    case "code": return <><Editor panes={CODE.code} stretch={s.dur / 21} />{pill}</>;
-    case "settings": return (
+    case "setup": case "scaffold": case "push": return <><Terminal steps={TERMINALS[s.id]} />{pill}</>;
+    case "backend": return (
       <>
-        <Sequence durationInFrames={Math.round(s.clipAt! * FPS)}><Editor panes={CODE.settings} /></Sequence>
+        <Sequence durationInFrames={Math.round(s.clipAt! * FPS)}><Editor panes={CODE.backend} /></Sequence>
         <Sequence from={Math.round(s.clipAt! * FPS) - XF}><Fade><Clip name="settings" rate={s.rate} /></Fade></Sequence>
         {pill}
       </>
@@ -394,7 +393,7 @@ const body = (s: (typeof TIMELINE)[number]) => {
       <>
         <Clip name={s.clip!} rate={s.rate} trim={s.trim} />
         {pill}
-        {s.id === "complexity" && <Paper at={Math.round(177 / s.rate)} kicker="Implements" title="The connection between process complexity of event sequences and models discovered by process mining"
+        {s.id === "complexity" && <Paper at={Math.round(90 / s.rate)} kicker="Implements" title="The connection between process complexity of event sequences and models discovered by process mining"
           authors="A. Augusto, J. Mendling, M. Vidgof, B. Wurm" venue="Information Sciences 598, 2022" link="doi.org/10.1016/j.ins.2022.03.072" />}
         {s.id === "cv4cdd" && <Paper at={Math.round(330 / s.rate)} kicker="Implements" title="Looking for Change: A Computer Vision Approach for Concept Drift Detection in Process Mining"
           authors="A. Kraus, H. van der Aa" venue="BPM 2024, LNCS, Springer" link="doi.org/10.1007/978-3-031-70396-6_16"

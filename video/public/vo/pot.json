@@ -1,1 +1,1 @@
-{"hash":"64887988b870","text":"Performance Over Time shows the average cycle time per period. Shaded bands mark when the process changed."}
+{"hash":"5c63099faa44","text":"Performance Over Time plots the average cycle time per period. The shaded bands mark the drift periods detected in the log."}

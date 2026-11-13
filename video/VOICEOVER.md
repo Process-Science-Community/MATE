@@ -1,81 +1,81 @@
 # MATE demo: voice-over script
 
-Total 3:37. Times are when each line starts in the video.
+Total 3:51. Times are when each line starts in the video.
 Edit `src/demo/script.json`, then run `node tts.mjs && node voiceover.mjs`.
 
 **0:00** · `intro`
 
-> MATE is an open-source platform for process science. Researchers turn their methods into modules, and analysts run them. We build a module, share it, and use modules on a real process.
+> MATE is an open-source platform for process science. Researchers add methods as modules, and analysts run them on event logs. We build one, share it, then use MATE on a real process.
 
-**0:14** · `ch1`
+**0:15** · `ch1`
 
 _(no voice-over)_
 
 **0:17** · `setup` · Set up
 
-> Clone the repository and run make install once. Make lite then starts MATE locally, with a sample log already loaded.
+> Clone the repository and run make install once. Then make lite starts MATE locally with a sample log.
 
 **0:26** · `scaffold` · Scaffold
 
-> The command make new creates a working module in its own folder, much like generating a component in Angular. It holds a manifest, a Python handler, a layout, a guide and tests.
+> Like generating a component in Angular, the command make new creates a module folder with a manifest, a Python handler, a page layout, a user guide and tests.
 
-**0:41** · `code` · Manifest and handler
+**0:39** · `devnav` · Into the Studio
 
-> The manifest cites the paper and lists the data the method needs. The handler is a Python class. It runs long computations as jobs and queries the log with DuckDB.
+> The new module loads without a restart. From the Dev page, one click opens the module in the Studio.
 
-**0:55** · `library` · On the platform
+**0:48** · `studio` · Studio
 
-> In development mode the module appears without a restart. Its page already runs on the sample log.
+> Here we build an example page. Dragging in the dataset adds a card. We shrink the table and make the new card a bar chart. Saving writes the layout to the module folder.
 
-**1:05** · `studio` · Studio
+**1:05** · `backend` · Backend and settings
 
-> In the Studio, we edit the page as users see it, without frontend code. We drag in the dataset, shrink the table, and make the new card a bar chart. Saving writes the layout file.
+> Behind both cards is one dataset. The manifest declares it with a parameter called top, and a Python route computes it from the event log with DuckDB. The parameter becomes a slider, and moving it reruns the route.
 
-**1:23** · `settings` · Module settings
-
-> A parameter declared in the manifest becomes a control on the page. The handler receives it as an argument. Each change reruns the analysis on the selected log.
-
-**1:38** · `test` · Test and validate
-
-> Make test runs the module's tests. Make validate checks the manifest, guide and layout.
-
-**1:46** · `ch2`
+**1:24** · `ch2`
 
 _(no voice-over)_
 
-**1:49** · `push` · Pull request
+**1:26** · `push` · Pull request
 
-> A module is one folder, so sharing it leaves the platform code unchanged. We commit it and open a pull request.
+> To share the module, run make test and make validate, then commit its folder and open a pull request. Nothing outside that folder changes.
 
-**1:58** · `contrib` · From pull request to platform
+**1:38** · `contrib` · Review and release
 
-> The MATE team reviews each contribution. After the merge, the module reaches every user with the next deployment. Your paper is cited wherever the module appears.
+> The MATE team reviews every pull request. After the merge, the next deployment brings the module to every user, and its citation appears wherever it is used.
 
-**2:10** · `ch3`
+**1:50** · `ch3`
 
 _(no voice-over)_
 
-**2:13** · `ai` · MATE AI
+**1:53** · `modules` · Module library
 
-> Now the analyst's side. The log is Request for Payment, from the BPI Challenge 2020. We ask MATE AI about complexity and change. It answers with figures from the log and links to modules.
+> Now we use MATE as an analyst would. Our example is the Request for Payment process from the BPI Challenge 2020. Its library groups modules into process discovery, intelligence and comparison.
 
-**2:31** · `complexity` · Complexity
+**2:09** · `complexity` · Sources
 
-> The Complexity module computes entropy and related measures from a 2022 paper by Augusto, Mendling, Vidgof and Wurm. Its About panel cites and links the paper.
+> Modules name their sources. The Complexity module implements a paper by Augusto, Mendling, Vidgof and Wurm. It appeared in Information Sciences in 2022.
 
-**2:46** · `pot` · Performance Over Time
+**2:23** · `ai` · MATE AI
 
-> Performance Over Time shows the average cycle time per period. Shaded bands mark when the process changed.
+> Now a business question. A process owner suspects that payment requests have taken longer since early 2018. We ask MATE AI. It points to drift detection and Performance Over Time, and links to both.
 
-**2:54** · `cv4cdd` · CV4CDD
+**2:43** · `pot` · Performance Over Time
 
-> The bands come from CV4CDD, which implements the paper Looking for Change, by Kraus and van der Aa. It reads the log as a similarity image, and a trained model detects drifts. Here, a sudden drift in December 2017, then incremental change. The module links their paper and training data.
+> Performance Over Time plots the average cycle time per period. The shaded bands mark the drift periods detected in the log.
 
-**3:19** · `synergy` · Cross-module
+**2:53** · `cv4cdd` · CV4CDD
 
-> Each method stays its own module, and their results combine in one view.
+> Those bands come from CV4CDD. It implements the paper Looking for Change by Kraus and van der Aa, from BPM 2024. It detects a sudden drift on 19 December 2017, and incremental change until October 2018. Its About panel links the papers and the training data.
 
-**3:26** · `outro`
+**3:17** · `synergy` · Two modules, one answer
 
-> MATE is a work in progress. Turn your own method or paper into a module and contribute it. Try MATE at mate.uni-muenster.de.
+> Two modules work together here. For the process owner, the answer is a change starting in December 2017.
+
+**3:26** · `dashboard` · Dashboards
+
+> For the payment process, a dashboard collects results from several modules in one place. Start from a template, pick the log, and arrange the cards.
+
+**3:39** · `outro`
+
+> MATE is a work in progress. If you have your own method, turn it into a module and send us a pull request. Try MATE at mate.uni-muenster.de.
 

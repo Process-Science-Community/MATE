@@ -1,16 +1,16 @@
 // Text shown in the demo's terminal and editor scenes. Commands and outputs are the real ones
 // (captured from this repo); long outputs are cut down to their key lines.
-import library from "../cursor/library.json";
+import devnav from "../cursor/devnav.json";
 import studio from "../cursor/studio.json";
 import settings from "../cursor/settings.json";
+import modules from "../cursor/modules.json";
 import complexity from "../cursor/complexity.json";
+import ai from "../cursor/ai.json";
 import pot from "../cursor/pot.json";
 import cv4cdd from "../cursor/cv4cdd.json";
-import temporal from "../cursor/temporal.json";
-import pr from "../cursor/pr.json";
-import ai from "../cursor/ai.json";
+import dashboard from "../cursor/dashboard.json";
 
-export const CURSORS: Record<string, number[][]> = {library, studio, settings, complexity, pot, cv4cdd, temporal, pr, ai};
+export const CURSORS: Record<string, number[][]> = {devnav, studio, settings, modules, complexity, ai, pot, cv4cdd, dashboard};
 
 export const TERMINALS: Record<string, {cmd: string; out?: string[]; at: number; cwd?: string}[]> = {
   setup: [
@@ -39,19 +39,12 @@ export const TERMINALS: Record<string, {cmd: string; out?: string[]; at: number;
       "modules/activity_summary/tests/test_activity_summary.py",
     ]},
   ],
-  test: [
-    {cmd: "make test ID=activity_summary", at: 0.6, out: [
-      "modules/activity_summary/tests/test_activity_summary.py ...   [100%]",
-      "============== 3 passed in 0.50s ==============",
-    ]},
-    {cmd: "make validate", at: 3.6, out: ["ok   activity_summary", "ok   actor_performance", "...", "19/19 module(s) valid."]},
-  ],
   push: [
-    {cmd: "git switch -c add-activity-summary", at: 0.5},
-    {cmd: "git add modules/activity_summary", at: 2.1},
-    {cmd: "git commit -m \"Add Activity summary module\"", at: 3.6},
-    {cmd: "git push -u origin add-activity-summary", at: 5.6},
-    {cmd: "gh pr create --fill", at: 7.4},
+    {cmd: "make test ID=activity_summary && make validate", at: 0.4, out: ["3 passed in 0.50s", "19/19 module(s) valid."]},
+    {cmd: "git add modules/activity_summary", at: 4.6},
+    {cmd: "git commit -m \"Add Activity summary module\"", at: 6.2},
+    {cmd: "git push -u origin add-activity-summary", at: 8.2},
+    {cmd: "gh pr create --fill", at: 10.0, out: ["https://github.com/Process-Science-Community/MATE/pull/…"]},
   ],
 };
 
@@ -113,6 +106,10 @@ export const CODE = {
   code: [
     {file: "manifest.yaml", tab: 1, lines: MANIFEST, from: 0, to: 10.5, hl: [[4, 6, 3.5], [8, 10, 6], [12, 16, 8]] as [number, number, number][]},
     {file: "module.py", tab: 2, lines: MODULE, from: 10.5, to: 99, hl: [[5, 8, 13], [10, 16, 15.5], [19, 22, 18]] as [number, number, number][]},
+  ],
+  backend: [
+    {file: "manifest.yaml", tab: 1, lines: MANIFEST, from: 0, to: 6, hl: [[12, 16, 0.8], [17, 23, 3]] as [number, number, number][]},
+    {file: "module.py", tab: 2, lines: MODULE, from: 6, to: 99, hl: [[5, 8, 6.6], [18, 22, 8.6]] as [number, number, number][]},
   ],
   settings: [
     {file: "manifest.yaml", tab: 1, lines: MANIFEST, from: 0, to: 5, hl: [[17, 23, 1.2]] as [number, number, number][]},

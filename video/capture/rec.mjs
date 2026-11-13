@@ -42,15 +42,41 @@ const CURSOR = `
     r.classList.remove('on'); void r.offsetWidth; r.classList.add('on');
   }, true);
   if (document.readyState === 'loading') addEventListener('DOMContentLoaded', init); else init();
+  // Keep the local checkout path out of the picture.
+  const scrub = () => {
+    const w = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    for (let n; (n = w.nextNode());) if (n.nodeValue.includes('/Users/')) n.nodeValue = n.nodeValue.replace(new RegExp('/Users/[^/]+/Documents/MATE/', 'g'), '~/MATE/');
+  };
+  let q1 = false; const later1 = () => { if (!q1) { q1 = true; setTimeout(() => { q1 = false; scrub(); }, 120); } };
+  const watch = () => new MutationObserver(later1).observe(document.documentElement, {subtree: true, childList: true, characterData: true});
+  if (document.documentElement) watch(); else addEventListener('DOMContentLoaded', watch);
+})();`;
+
+// "Normal" look for the analyst scenes: no developer or admin entries, no demo-user initials.
+const NORMAL = `
+(() => {
+  const css = 'a[href="/dev"],a[href^="/admin"]{display:none!important}';
+  const fix = () => {
+    if (!document.getElementById('__normal')) {
+      const st = document.createElement('style'); st.id = '__normal'; st.textContent = css; document.documentElement.appendChild(st);
+    }
+    const w = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    for (let n; (n = w.nextNode());) if (n.nodeValue.trim() === 'DU') n.nodeValue = 'PA';
+  };
+  // Init scripts run before <html> exists; start once the document is there.
+  let q2 = false; const later2 = () => { if (!q2) { q2 = true; setTimeout(() => { q2 = false; fix(); }, 120); } };
+  const start = () => { fix(); new MutationObserver(later2).observe(document.documentElement, {subtree: true, childList: true, characterData: true}); };
+  if (document.documentElement && document.body) start(); else addEventListener('DOMContentLoaded', start);
 })();`;
 
 export const STATE = path.join(TMP, "state.json");
 
-export async function launch({cursor = true} = {}) {
+export async function launch({cursor = true, normal = false} = {}) {
   const browser = await chromium.launch({executablePath: CHROME, args: ["--hide-scrollbars"]});
   const ctx = await browser.newContext({viewport: {width: 1440, height: 810}, deviceScaleFactor: 4 / 3,
     storageState: fs.existsSync(STATE) ? STATE : undefined});
   if (cursor) await ctx.addInitScript(CURSOR);
+  if (normal) await ctx.addInitScript(NORMAL);
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
   let pos = {x: 720, y: 420};

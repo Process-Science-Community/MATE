@@ -1,1 +1,1 @@
-{"hash":"c18e069d1cda","text":"In the Studio, we edit the page as users see it, without frontend code. We drag in the dataset, shrink the table, and make the new card a bar chart. Saving writes the layout file."}
+{"hash":"c4d8a99b8ccc","text":"Here we build an example page. Dragging in the dataset adds a card. We shrink the table and make the new card a bar chart. Saving writes the layout to the module folder."}

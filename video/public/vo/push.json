@@ -1,1 +1,1 @@
-{"hash":"4ee54435a03c","text":"A module is one folder, so sharing it leaves the platform code unchanged. We commit it and open a pull request."}
+{"hash":"16bf7714757d","text":"To share the module, run make test and make validate, then commit its folder and open a pull request. Nothing outside that folder changes."}
