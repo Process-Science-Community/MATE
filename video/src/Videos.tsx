@@ -135,7 +135,7 @@ export const DevDur = D.t0 + STEPS.length * DSTEP;
 
 const KW = /(@[\w.]+)|("[^"]*")|\b(from|import|class|async|def|await|with|as|None)\b/g;
 /** Minimal syntax colouring for the three file kinds shown. */
-const colorize = (line: string, tab: number): React.ReactNode => {
+export const colorize = (line: string, tab: number): React.ReactNode => {
   if (tab === 0) {
     if (line.startsWith("$ ")) return <><span style={{color: "#8b8e9b"}}>$ </span>{line.slice(2)}</>;
     if (line.startsWith("✓")) return <span style={{color: "#86efac"}}>{line}</span>;

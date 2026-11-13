@@ -1,2 +1,5 @@
 node_modules
 out
+# Recorded from a running stack by capture/scenes.mjs (large, regenerable)
+public/clips
+public/stills
