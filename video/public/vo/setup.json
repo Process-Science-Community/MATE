@@ -1,1 +1,1 @@
-{"hash":"97ab9c8bade5","text":"We clone the repository and run make install. Then make lite starts a local development stack. It needs no Docker and no configuration file. A sample log is already loaded."}
+{"hash":"28c8c8cf9676","text":"Clone the repository and run make install once. Make lite then starts Mate locally, with a sample log already loaded."}

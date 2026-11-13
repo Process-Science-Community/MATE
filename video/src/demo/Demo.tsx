@@ -19,7 +19,7 @@ export const DemoDur = TIMELINE[TIMELINE.length - 1].from + TIMELINE[TIMELINE.le
 const chapterOf = (id: string) => {
   const i = SCENES.findIndex((s) => s.id === id);
   const ch = SCENES.slice(0, i + 1).filter((s) => /^ch\d$/.test(s.id)).length;
-  return ch ? `0${ch} ${["Build a module", "Ship it", "Use MATE"][ch - 1]}` : "";
+  return ch ? `0${ch} ${["Build a module", "Share it", "Use MATE"][ch - 1]}` : "";
 };
 
 /* ---------------- screen recording with a camera that follows the cursor ---------------- */
@@ -226,7 +226,7 @@ const Editor: React.FC<{panes: Pane[]; stretch?: number}> = ({panes, stretch = 1
 const Intro: React.FC = () => {
   const f = useCurrentFrame();
   const m = tween(f, 150, 190, INOUT);
-  const items = ["Build a module", "Ship it to the platform", "Use MATE on a real process"];
+  const items = ["Build a module", "Share it", "Use modules on a real process"];
   return (
     <Backdrop>
       <div style={{position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
@@ -286,6 +286,56 @@ const Synergy: React.FC = () => {
   );
 };
 
+/** General path of a contribution: folder -> pull request -> review -> live for everyone, citation attached. */
+const Contribution: React.FC = () => {
+  const f = useCurrentFrame();
+  const steps = [
+    {k: "modules/your_method/", t: "One folder", d: "manifest, handler, page, guide, tests"},
+    {k: "GitHub", t: "Pull request", d: "against the MATE repository"},
+    {k: "MATE team", t: "Review", d: "manifest, tests and guide checked"},
+    {k: "mate.uni-muenster.de", t: "Live for every user", d: "with the next deployment"},
+  ];
+  const W = 380, G = 56, X0 = (1920 - (4 * W + 3 * G)) / 2;
+  const active = Math.min(3, Math.floor(Math.max(0, f - 20) / 38));
+  const card = tween(f, 175, 205);
+  return (
+    <Backdrop>
+      <Reveal at={2} style={{position: "absolute", left: X0, top: 150}}>
+        <div style={{fontSize: 56, fontWeight: 650, letterSpacing: -1.6}}>From your paper to every MATE user</div>
+      </Reveal>
+      {steps.map((st, i) => {
+        const p = tween(f, 12 + i * 38, 40 + i * 38);
+        const on = i <= active;
+        const line = tween(f, 30 + i * 38, 56 + i * 38, INOUT);
+        return (
+          <React.Fragment key={st.t}>
+            <div style={{position: "absolute", left: X0 + i * (W + G), top: 300, width: W, height: 230, padding: "28px 30px", boxSizing: "border-box",
+              borderRadius: 20, background: "#fff", border: `1.5px solid ${on ? C.ink : C.line}`, opacity: p,
+              transform: `translateY(${(1 - p) * 40}px)`, boxShadow: "0 2px 6px rgba(23,24,28,.05), 0 20px 50px rgba(23,24,28,.10)"}}>
+              <div style={{fontFamily: MONO, fontSize: 20, color: C.muted}}>{String(i + 1).padStart(2, "0")} · {st.k}</div>
+              <div style={{fontSize: 40, fontWeight: 650, letterSpacing: -1, marginTop: 18}}>{st.t}</div>
+              <div style={{fontSize: 23, color: C.soft, marginTop: 10, lineHeight: 1.3}}>{st.d}</div>
+            </div>
+            {i < 3 && (
+              <div style={{position: "absolute", left: X0 + i * (W + G) + W + 8, top: 412, width: G - 16, height: 3, background: C.ink,
+                transformOrigin: "0 50%", transform: `scaleX(${line})`}} />
+            )}
+          </React.Fragment>
+        );
+      })}
+      <div style={{position: "absolute", left: X0, top: 600, width: 4 * W + 3 * G, padding: "30px 36px", boxSizing: "border-box", borderRadius: 20,
+        background: "rgba(255,255,255,.96)", border: `1px solid ${C.line}`, boxShadow: "0 2px 6px rgba(23,24,28,.06), 0 30px 80px rgba(23,24,28,.14)",
+        opacity: card, transform: `translateY(${(1 - card) * 40}px)`, display: "flex", alignItems: "center", gap: 40}}>
+        <div style={{fontFamily: MONO, fontSize: 20, letterSpacing: 2, color: C.muted, width: 300}}>CITED WHEREVER THE MODULE APPEARS</div>
+        <div style={{flex: 1}}>
+          <div style={{fontSize: 30, fontWeight: 600}}>Your Name et al. Your paper title. Your venue, 2026.</div>
+          <div style={{fontFamily: MONO, fontSize: 22, color: "#4f46e5", marginTop: 8}}>↗ doi.org/10.xxxx/your-paper</div>
+        </div>
+      </div>
+    </Backdrop>
+  );
+};
+
 const URL = "mate.uni-muenster.de";
 const Outro: React.FC = () => {
   const f = useCurrentFrame();
@@ -326,7 +376,7 @@ const body = (s: (typeof TIMELINE)[number]) => {
   switch (s.id) {
     case "intro": return <Intro />;
     case "ch1": return <ChapterCard n={1} title="Build a module" />;
-    case "ch2": return <ChapterCard n={2} title="Ship it" />;
+    case "ch2": return <ChapterCard n={2} title="Share it" />;
     case "ch3": return <ChapterCard n={3} title="Use MATE" />;
     case "setup": case "scaffold": case "test": case "push": return <><Terminal steps={TERMINALS[s.id]} />{pill}</>;
     case "code": return <><Editor panes={CODE.code} stretch={s.dur / 21} />{pill}</>;
@@ -338,12 +388,13 @@ const body = (s: (typeof TIMELINE)[number]) => {
       </>
     );
     case "synergy": return <><Synergy />{pill}</>;
+    case "contrib": return <><Contribution />{pill}</>;
     case "outro": return <Outro />;
     default: return (
       <>
         <Clip name={s.clip!} rate={s.rate} trim={s.trim} />
         {pill}
-        {s.id === "complexity" && <Paper at={180} kicker="Implements" title="The connection between process complexity of event sequences and models discovered by process mining"
+        {s.id === "complexity" && <Paper at={Math.round(177 / s.rate)} kicker="Implements" title="The connection between process complexity of event sequences and models discovered by process mining"
           authors="A. Augusto, J. Mendling, M. Vidgof, B. Wurm" venue="Information Sciences 598, 2022" link="doi.org/10.1016/j.ins.2022.03.072" />}
         {s.id === "cv4cdd" && <Paper at={Math.round(330 / s.rate)} kicker="Implements" title="Looking for Change: A Computer Vision Approach for Concept Drift Detection in Process Mining"
           authors="A. Kraus, H. van der Aa" venue="BPM 2024, LNCS, Springer" link="doi.org/10.1007/978-3-031-70396-6_16"

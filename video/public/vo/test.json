@@ -1,1 +1,1 @@
-{"hash":"d34eb63660b7","text":"Make test runs three tests, and all pass. Make validate checks each manifest, user guide, and layout. All nineteen modules are valid."}
+{"hash":"77937443117d","text":"Make test runs the module's tests. Make validate checks the manifest, guide and layout."}

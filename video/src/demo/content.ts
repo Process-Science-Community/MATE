@@ -14,10 +14,10 @@ export const CURSORS: Record<string, number[][]> = {library, studio, settings, c
 
 export const TERMINALS: Record<string, {cmd: string; out?: string[]; at: number; cwd?: string}[]> = {
   setup: [
-    {cwd: "~", cmd: "git clone https://github.com/Process-Science-Community/MATE.git", out: ["Cloning into 'MATE'..."], at: 0.8},
-    {cwd: "~", cmd: "cd MATE", at: 4.4},
-    {cmd: "make install", at: 5.4},
-    {cmd: "make lite", at: 6.8, out: [
+    {cwd: "~", cmd: "git clone https://github.com/Process-Science-Community/MATE.git", out: ["Cloning into 'MATE'..."], at: 0.5},
+    {cwd: "~", cmd: "cd MATE", at: 3.5},
+    {cmd: "make install", at: 4.2},
+    {cmd: "make lite", at: 5.3, out: [
       "lite: waiting for the API on http://127.0.0.1:8000/health", "",
       "  MATE lite is up",
       "  ---------------------------------------------------------------",
@@ -27,11 +27,11 @@ export const TERMINALS: Record<string, {cmd: string; out?: string[]; at: number;
     ]},
   ],
   scaffold: [
-    {cmd: "make new ID=activity_summary", at: 0.8, out: [
+    {cmd: "make new ID=activity_summary", at: 0.5, out: [
       "created modules/activity_summary",
       "next: fill in the TODOs, then `make test ID=activity_summary` and `make validate`.",
     ]},
-    {cmd: "find modules/activity_summary -type f", at: 5.6, out: [
+    {cmd: "find modules/activity_summary -type f", at: 4.4, out: [
       "modules/activity_summary/HOW_TO_USE.md",
       "modules/activity_summary/layout.json",
       "modules/activity_summary/manifest.yaml",
@@ -44,24 +44,25 @@ export const TERMINALS: Record<string, {cmd: string; out?: string[]; at: number;
       "modules/activity_summary/tests/test_activity_summary.py ...   [100%]",
       "============== 3 passed in 0.50s ==============",
     ]},
-    {cmd: "make validate", at: 4.4, out: ["ok   activity_summary", "ok   actor_performance", "...", "19/19 module(s) valid."]},
+    {cmd: "make validate", at: 3.6, out: ["ok   activity_summary", "ok   actor_performance", "...", "19/19 module(s) valid."]},
   ],
   push: [
-    {cmd: "git switch -c add-activity-summary", at: 0.6},
-    {cmd: "git add modules/activity_summary", at: 2.6},
-    {cmd: "git commit -m \"Add Activity summary module\"", at: 4.4},
-    {cmd: "git push -u origin add-activity-summary", at: 6.8},
-    {cmd: "gh pr create --fill", at: 9.2},
+    {cmd: "git switch -c add-activity-summary", at: 0.5},
+    {cmd: "git add modules/activity_summary", at: 2.1},
+    {cmd: "git commit -m \"Add Activity summary module\"", at: 3.6},
+    {cmd: "git push -u origin add-activity-summary", at: 5.6},
+    {cmd: "gh pr create --fill", at: 7.4},
   ],
 };
 
 const MANIFEST = [
   "id: activity_summary",
   "name: \"Activity summary\"",
-  "version: 0.1.0",
-  "category: other",
   "description: Shows how often each activity occurs and in how many cases, busiest first.",
   "license: MIT",
+  "source:",
+  "  - title: \"Your paper\"",
+  "    url: https://doi.org/…",
   "",
   "requirements:",
   "  event_log:",
@@ -110,11 +111,11 @@ const MODULE = [
 // [firstLine, lastLine, secondsIntoScene] highlight bands
 export const CODE = {
   code: [
-    {file: "manifest.yaml", tab: 1, lines: MANIFEST, from: 0, to: 10.5, hl: [[7, 9, 3.5], [11, 15, 6.5]] as [number, number, number][]},
+    {file: "manifest.yaml", tab: 1, lines: MANIFEST, from: 0, to: 10.5, hl: [[4, 6, 3.5], [8, 10, 6], [12, 16, 8]] as [number, number, number][]},
     {file: "module.py", tab: 2, lines: MODULE, from: 10.5, to: 99, hl: [[5, 8, 13], [10, 16, 15.5], [19, 22, 18]] as [number, number, number][]},
   ],
   settings: [
-    {file: "manifest.yaml", tab: 1, lines: MANIFEST, from: 0, to: 5, hl: [[16, 22, 1.2]] as [number, number, number][]},
+    {file: "manifest.yaml", tab: 1, lines: MANIFEST, from: 0, to: 5, hl: [[17, 23, 1.2]] as [number, number, number][]},
     {file: "module.py", tab: 2, lines: MODULE, from: 5, to: 99, hl: [[6, 6, 5.8], [8, 8, 6.8]] as [number, number, number][]},
   ],
 };

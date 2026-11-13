@@ -1,1 +1,1 @@
-{"hash":"d023c70f8280","text":"This is a module setting. The manifest declares a parameter called top, with a default of ten. On the page it becomes a slider, and the handler receives it as an argument. Each change reruns the route, so the table and the chart update."}
+{"hash":"2f46acba1546","text":"A parameter declared in the manifest becomes a control on the page. The handler receives it as an argument. Each change re-runs the analysis on the selected log."}

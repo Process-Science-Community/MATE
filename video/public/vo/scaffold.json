@@ -1,1 +1,1 @@
-{"hash":"e973089fecb9","text":"Make new creates a working module, the way Angular generates a component. It writes the manifest, the Python handler, the layout, a user guide, and tests."}
+{"hash":"6c5f18f91502","text":"The command make new creates a working module in its own folder, much like generating a component in Angular. It holds a manifest, a Python handler, a layout, a guide and tests."}
