@@ -1,85 +1,85 @@
 # MATE demo: voice-over script
 
-Total 4:49. Each block starts at the time shown; read it in the scene's window.
-Pace: about 2.3 words per second. Regenerate with `node voiceover.mjs` after editing `src/demo/script.json`.
+Total 4:50. Times are when each line starts in the video.
+Edit `src/demo/script.json`, then run `node tts.mjs && node voiceover.mjs`.
 
-**0:00–0:21** · `intro`
+**0:00** · `intro`
 
-> This is MATE, a modular process science platform. Analysts upload event logs and run research-backed methods on them, and researchers publish their methods as modules that anyone can run. In the next few minutes we build a module, ship it to the platform, and then use MATE to analyse a real process.
+> This is MATE, an open-source, modular platform for process science. Analysts upload event logs and analyze them in the browser. Researchers publish their methods as modules that anyone can run. We will build a module, ship it to the platform, and then use MATE on a real process.
 
-**0:20–0:24** · `ch1`
-
-_(no voice-over)_
-
-**0:23–0:37** · `setup` · Set up
-
-> Clone the repository, install the dependencies once, and start the lite dev stack. No Docker and no configuration: a demo login and a sample event log are included.
-
-**0:36–0:51** · `scaffold` · Scaffold
-
-> A new module is one command away. Like generating a component in Angular, make new scaffolds a complete, working module: manifest, Python handler, page layout, user guide and tests.
-
-**0:50–1:12** · `code` · Manifest and handler
-
-> The manifest describes the module: the data it needs, the datasets it exposes, and the paper it comes from. The handler is plain Python against the typed SDK. Routes query the event log with DuckDB, and long computations run as jobs that stream their progress.
-
-**1:11–1:27** · `library` · On the platform
-
-> The platform picks up the new module on its own, without a restart. It appears in the module library of every process, and the generated page already works on the sample log.
-
-**1:26–1:52** · `studio` · Studio
-
-> To build its interface, open the Studio. It edits the module page exactly as users will see it. Drag in the dataset, turn it into a bar chart, place it next to the table, and save. The layout is written back into the module folder. No frontend code needed.
-
-**1:51–2:13** · `settings` · Module settings
-
-> Settings follow the same idea. Declare a parameter in the manifest, here how many activities to show, and accept it as an argument of the handler. MATE renders the control, and every change re-runs the route on the selected log.
-
-**2:12–2:23** · `test` · Test and validate
-
-> Before shipping, make test runs the module's own tests, and validate checks the manifest, the user guide and the layout.
-
-**2:22–2:26** · `ch2`
+**0:21** · `ch1`
 
 _(no voice-over)_
 
-**2:25–2:39** · `push` · Pull request
+**0:24** · `setup` · Set up
 
-> To share the module, put its folder on a branch and open a pull request. Everything a module needs lives in that one folder, so the change never touches the platform itself.
+> We clone the repository and run make install. Then make lite starts a local development stack. It needs no Docker and no configuration file. A sample log is already loaded.
 
-**2:38–2:54** · `pr` · Pull request #13
+**0:37** · `scaffold` · Scaffold
 
-> This is how the Temporal Mapper arrived. A contributor opened a pull request with a single module folder. We reviewed it, merged it, and with the next deployment it was available to every MATE user.
+> Make new creates a working module, the way Angular generates a component. It writes the manifest, the Python handler, the layout, a user guide, and tests.
 
-**2:53–3:06** · `temporal` · Temporal Mapper on MATE
+**0:51** · `code` · Manifest and handler
 
-> Here it is on the platform, running on a real event log, with the authors' citation attached.
+> The manifest holds the name, the license, and the required columns. It also declares one dataset with its route and a parameter. The handler is a Python class, and its routes query the event log with DuckDB. Long computations run as jobs that report progress.
 
-**3:06–3:09** · `ch3`
+**1:12** · `library` · On the platform
+
+> In development mode, MATE loads the new module without a restart. We find it in the sample log's library. The page already has a slider, a Recount button, and a table.
+
+**1:27** · `studio` · Studio
+
+> In the Studio, we edit the page as users will see it. We drag the dataset onto the board and shrink the table to half width. Then we turn the new card into a bar chart beside the table. Save writes layout.json into the module folder. We wrote no frontend code.
+
+**1:52** · `settings` · Module settings
+
+> This is a module setting. The manifest declares a parameter called top, with a default of ten. On the page it becomes a slider, and the handler receives it as an argument. Each change reruns the route, so the table and the chart update.
+
+**2:13** · `test` · Test and validate
+
+> Make test runs three tests, and all pass. Make validate checks each manifest, user guide, and layout. All 19 modules are valid.
+
+**2:23** · `ch2`
 
 _(no voice-over)_
 
-**3:09–3:34** · `ai` · MATE AI
+**2:26** · `push` · Pull request
 
-> Now the analyst's side. We imported the Request for Payment log from the BPI Challenge 2020. Instead of browsing all modules, we ask MATE AI where to start. It knows the log and the installed modules, and points us to the right ones.
+> A module lives entirely in its own folder. Adding one leaves the platform code untouched. We commit the folder on a branch and open a pull request.
 
-**3:34–3:49** · `complexity` · Complexity
+**2:39** · `pr` · Pull request #13
 
-> The Complexity module scores the log with entropy-based and structural measures. It implements the 2022 paper by Augusto, Mendling, Vidgof and Wurm in Information Sciences, and the citation travels with the module.
+> Here is a real one. Pull request 13 came from an external contributor and added the Temporal Mapper module. All 14 files sit in the module's own folder. It was merged after review.
 
-**3:49–4:02** · `pot` · Performance Over Time
+**2:54** · `temporal` · Temporal Mapper on MATE
 
-> Performance Over Time slices the log along its timeline and tracks cycle times per slice. The shaded bands mark periods in which the process changed.
+> Temporal Mapper now runs on MATE, here on a BPI Challenge 2020 log. The method is by Zhang, Chowdhury, and Saggar.
 
-**4:02–4:24** · `cv4cdd` · CV4CDD
+**3:07** · `ch3`
 
-> Those bands come from another module. CV4CDD, by Kraus and van der Aa, turns the event log into a similarity image and uses a trained object-detection model to find drifts. Here it finds a sudden drift in December 2017, followed by an incremental one. Their paper appeared at BPM 2024, and the link is right in the module.
+_(no voice-over)_
 
-**4:24–4:33** · `synergy` · Cross-module
+**3:10** · `ai` · MATE AI
 
-> That is the cross-module synergy MATE is built for: methods from different papers, working together on the same data.
+> Our example is the Request for Payment log from the BPI Challenge 2020. We ask MATE AI how complex the process is and whether it changed. The answer cites the event and activity counts, then recommends modules with links. We click through to Complexity.
 
-**4:33–4:49** · `outro`
+**3:36** · `complexity` · Complexity
 
-> MATE is work in progress, and the platform keeps evolving. If you are excited to try it or to contribute your own method, visit mate.uni-muenster.de. We look forward to your module.
+> The Complexity module implements a paper by Augusto, Mendling, Vidgof, and Wurm. It appeared in Information Sciences in 2022. It reports entropy measures and others, like magnitude, variety, and structure. Its About panel shows the citation.
+
+**3:51** · `pot` · Performance Over Time
+
+> Performance Over Time splits the log into time slices. Here it shows the average cycle time per slice. The shaded bands mark drift periods from CV4CDD, the next module.
+
+**4:04** · `cv4cdd` · CV4CDD
+
+> CV4CDD implements a method by Kraus and van der Aa. Their BPM 2024 paper is called Looking for Change. It turns the log into a similarity image, where a trained model detects drifts. Here it finds a sudden drift in December 2017. An incremental drift runs from then until October 2018. The module links to their paper and the training data.
+
+**4:26** · `synergy` · Cross-module
+
+> CV4CDD finds the drift. Performance Over Time draws it as bands over the cycle time chart.
+
+**4:35** · `outro`
+
+> MATE is still a work in progress. If you want to try it or contribute a method of your own, visit mate.uni-muenster.de. The code is on GitHub.
 

@@ -1,24 +1,19 @@
 import React from "react";
-import {AbsoluteFill, Img, OffthreadVideo, Sequence, getStaticFiles, interpolate, staticFile, useCurrentFrame} from "remotion";
+import {AbsoluteFill, Audio, Img, OffthreadVideo, Sequence, getStaticFiles, interpolate, staticFile, useCurrentFrame} from "remotion";
 import {Backdrop, C, Caret, INOUT, LogoMark, MONO, Reveal, SANS, mix, tween} from "../ui";
 import {colorize} from "../Videos";
 import SCRIPT from "./script.json";
+import VO from "./vo.json";
 import {CODE, CURSORS, TERMINALS} from "./content";
+import {FPS, XF, buildTimeline} from "./timeline.mjs";
 
-export const FPS = 30;
-const XF = 10; // crossfade frames between scenes
-
-type Scene = {id: string; dur: number; vo: string; label?: string; clip?: string};
+export {FPS};
+type Scene = {id: string; dur: number; vo: string; label?: string; clip?: string; trim?: number; clipAt?: number; min?: number};
+type Placed = Scene & {rate: number; from: number; frames: number; start: number; voStart: number};
 const SCENES = SCRIPT as Scene[];
-export const TIMELINE = (() => {
-  let at = 0;
-  return SCENES.map((s, i) => {
-    const from = Math.max(0, at - (i ? XF : 0));
-    const frames = Math.round(s.dur * FPS) + (i ? XF : 0);
-    at = from + frames;
-    return {...s, from, frames};
-  });
-})();
+const CLIP_LEN = Object.fromEntries(Object.entries(CURSORS).map(([k, v]) => [k, v[v.length - 1][0]]));
+export const TIMELINE: Placed[] = buildTimeline(SCENES, VO as Record<string, number>, CLIP_LEN);
+const hasFile = (name: string) => getStaticFiles().some((s) => s.name === name);
 export const DemoDur = TIMELINE[TIMELINE.length - 1].from + TIMELINE[TIMELINE.length - 1].frames;
 
 const chapterOf = (id: string) => {
@@ -37,7 +32,7 @@ const CAMS: Record<string, Cam> = {
   pr: {zoom: [[0, 1.2]]},
   temporal: {zoom: [[0, 1.15], [6, 1.15], [8, 1.05]]},
   ai: {zoom: [[0, 1.0], [1.5, 1.25]]},
-  complexity: {zoom: [[0, 1.0], [3, 1.0], [4.5, 1.28]]},
+  complexity: {zoom: [[3.6, 1.0], [5.2, 1.2]]},
   pot: {zoom: [[0, 1.0], [2.5, 1.22]]},
   cv4cdd: {zoom: [[0, 1.15], [9, 1.15], [10.5, 1.3]]},
 };
@@ -63,12 +58,12 @@ const camCenter = (track: number[][], t: number): [number, number] => {
   return [x / n, y / n];
 };
 
-const Clip: React.FC<{name: string; frames: number}> = ({name, frames}) => {
+/** A screen recording, optionally trimmed at the start and slowed (rate < 1) to cover a longer voice-over. */
+const Clip: React.FC<{name: string; rate?: number; trim?: number}> = ({name, rate = 1, trim = 0}) => {
   const f = useCurrentFrame();
-  const t = f / FPS;
-  const have = getStaticFiles().some((s) => s.name === `clips/${name}.mp4`);
-  if (!have) return <Pending name={name} />;
-  const len = Math.floor((CURSORS[name]?.slice(-1)[0]?.[0] ?? frames / FPS) * FPS) - 2;
+  const t = trim + (f / FPS) * rate; // position in the recording
+  if (!hasFile(`clips/${name}.mp4`)) return <Pending name={name} />;
+  const ended = t >= (CLIP_LEN[name] ?? 0) - 0.1;
   const cam = CAMS[name] ?? {zoom: [[0, 1]]};
   const s = at(cam.zoom, t);
   const [cx, cy] = cam.fixed ?? (CURSORS[name] ? camCenter(CURSORS[name], t) : [960, 540]);
@@ -76,8 +71,9 @@ const Clip: React.FC<{name: string; frames: number}> = ({name, frames}) => {
   const tx = Math.min(0, Math.max(1920 - 1920 * s, 960 - cx * s));
   const ty = Math.min(0, Math.max(1080 - 1080 * s, 540 - cy * s));
   // Past the recording's end, hold its last frame (a still, since <Freeze> counts frames absolutely).
-  const video = f < len
-    ? <OffthreadVideo src={staticFile(`clips/${name}.mp4`)} muted style={{width: 1920, height: 1080}} />
+  const video = !ended
+    ? <OffthreadVideo src={staticFile(`clips/${name}.mp4`)} muted playbackRate={rate} startFrom={Math.round(trim * FPS)}
+        style={{width: 1920, height: 1080}} />
     : <Img src={staticFile(`stills/${name}-last.png`)} style={{width: 1920, height: 1080}} />;
   return (
     <AbsoluteFill style={{background: "#fff", overflow: "hidden"}}>
@@ -179,9 +175,10 @@ const Terminal: React.FC<{steps: Step[]; title?: string}> = ({steps, title = "zs
 
 type Pane = {file: string; tab: number; lines: string[]; from: number; to: number; hl?: [number, number, number][]};
 const TABS = ["terminal", "manifest.yaml", "module.py"];
-const Editor: React.FC<{panes: Pane[]}> = ({panes}) => {
+/** `stretch` scales the pane timings when the scene runs longer or shorter than designed. */
+const Editor: React.FC<{panes: Pane[]; stretch?: number}> = ({panes, stretch = 1}) => {
   const f = useCurrentFrame();
-  const t = f / FPS;
+  const t = f / FPS / stretch;
   const enter = tween(f, 0, 26);
   const cur = panes.find((p) => t >= p.from && t < p.to) ?? panes[panes.length - 1];
   return (
@@ -332,11 +329,11 @@ const body = (s: (typeof TIMELINE)[number]) => {
     case "ch2": return <ChapterCard n={2} title="Ship it" />;
     case "ch3": return <ChapterCard n={3} title="Use MATE" />;
     case "setup": case "scaffold": case "test": case "push": return <><Terminal steps={TERMINALS[s.id]} />{pill}</>;
-    case "code": return <><Editor panes={CODE.code} />{pill}</>;
+    case "code": return <><Editor panes={CODE.code} stretch={s.dur / 21} />{pill}</>;
     case "settings": return (
       <>
-        <Sequence durationInFrames={Math.round(9 * FPS)}><Editor panes={CODE.settings} /></Sequence>
-        <Sequence from={Math.round(9 * FPS) - XF}><Fade><Clip name="settings" frames={s.frames} /></Fade></Sequence>
+        <Sequence durationInFrames={Math.round(s.clipAt! * FPS)}><Editor panes={CODE.settings} /></Sequence>
+        <Sequence from={Math.round(s.clipAt! * FPS) - XF}><Fade><Clip name="settings" rate={s.rate} /></Fade></Sequence>
         {pill}
       </>
     );
@@ -344,11 +341,11 @@ const body = (s: (typeof TIMELINE)[number]) => {
     case "outro": return <Outro />;
     default: return (
       <>
-        <Clip name={s.clip!} frames={s.frames} />
+        <Clip name={s.clip!} rate={s.rate} trim={s.trim} />
         {pill}
-        {s.id === "complexity" && <Paper at={150} kicker="Implements" title="The connection between process complexity of event sequences and models discovered by process mining"
+        {s.id === "complexity" && <Paper at={180} kicker="Implements" title="The connection between process complexity of event sequences and models discovered by process mining"
           authors="A. Augusto, J. Mendling, M. Vidgof, B. Wurm" venue="Information Sciences 598, 2022" link="doi.org/10.1016/j.ins.2022.03.072" />}
-        {s.id === "cv4cdd" && <Paper at={330} kicker="Implements" title="Looking for Change: A Computer Vision Approach for Concept Drift Detection in Process Mining"
+        {s.id === "cv4cdd" && <Paper at={Math.round(330 / s.rate)} kicker="Implements" title="Looking for Change: A Computer Vision Approach for Concept Drift Detection in Process Mining"
           authors="A. Kraus, H. van der Aa" venue="BPM 2024, LNCS, Springer" link="doi.org/10.1007/978-3-031-70396-6_16"
           extra="data: huggingface.co/datasets/pm-science/cv4cdd_4d" />}
         {s.id === "temporal" && <Paper at={150} kicker="Contributed via pull request #13" title="Temporal Mapper: Transition networks in simulated and real neural dynamics"
@@ -368,6 +365,11 @@ export const Demo: React.FC = () => (
     {TIMELINE.map((s) => (
       <Sequence key={s.id} from={s.from} durationInFrames={s.frames} name={s.id}>
         <Fade>{body(s)}</Fade>
+        {hasFile(`vo/${s.id}.mp3`) && (VO as Record<string, number>)[s.id] && (
+          <Sequence from={Math.round((s.voStart - s.start) * FPS)} name={`vo:${s.id}`}>
+            <Audio src={staticFile(`vo/${s.id}.mp3`)} />
+          </Sequence>
+        )}
       </Sequence>
     ))}
   </AbsoluteFill>

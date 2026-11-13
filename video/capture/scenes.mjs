@@ -119,25 +119,43 @@ const SCENES = {
   async ai(r) {
     const p = r.page;
     await go(r, `/processes/${BPI}`, 4000);
+    // The panel can come back open with the last conversation: close it and start a fresh chat.
+    const box = p.getByPlaceholder(/Ask MATE AI/);
+    // The closed panel stays in the DOM, slid off to the right, so "visible" means on-screen.
+    const open = async () => {
+      if (!(await box.count())) return false;
+      const b = await box.boundingBox({timeout: 1000}).catch(() => null);
+      return !!b && b.x + b.width / 2 < 1440;
+    };
+    if (await open()) {
+      await p.getByRole("button", {name: "New conversation"}).click().catch(() => {});
+      await r.wait(1000);
+      await p.getByRole("button", {name: "Close MATE AI"}).click().catch(() => {});
+      await r.wait(1200);
+    }
     await r.record("ai", async () => {
       await r.wait(900);
-      await r.click(p.getByRole("button", {name: /MATE AI/}).first());
+      if (!(await open())) await r.click(p.getByRole("button", {name: "Toggle MATE AI"}));
       await r.wait(1500);
-      const box = p.getByPlaceholder(/Ask MATE AI/);
       await r.click(box);
       await r.type(process.env.AI_Q || "How complex is this process, and did it change over time? Which modules should I use?", 38);
       await r.wait(500);
       await p.keyboard.press("Enter");
-      // Wait until the answer stops growing.
+      // Done when the composer is free again ("Waiting for response..." goes away) and the text is stable.
+      await r.wait(2000);
+      await p.getByPlaceholder(/Waiting for response/).waitFor({state: "detached", timeout: 180000}).catch(() => {});
       let last = "", still = 0;
-      for (let i = 0; i < 120 && still < 4; i++) {
+      for (let i = 0; i < 60 && still < 3; i++) {
         await r.wait(1000);
         const now = await p.locator("body").innerText();
         still = now === last ? still + 1 : 0;
         last = now;
       }
       await r.move({x: 1250, y: 450}, 900);
-      await r.wait(2500);
+      await r.wait(1800);
+      // Follow the assistant's own suggestion into the module.
+      const jump = p.getByRole("button", {name: /^Complexity$/}).or(p.getByRole("link", {name: /^Complexity$/})).last();
+      if (await jump.isVisible().catch(() => false)) { await r.click(jump); await r.wait(3500); }
     });
   },
 

@@ -8,8 +8,9 @@ import pot from "../cursor/pot.json";
 import cv4cdd from "../cursor/cv4cdd.json";
 import temporal from "../cursor/temporal.json";
 import pr from "../cursor/pr.json";
+import ai from "../cursor/ai.json";
 
-export const CURSORS: Record<string, number[][]> = {library, studio, settings, complexity, pot, cv4cdd, temporal, pr};
+export const CURSORS: Record<string, number[][]> = {library, studio, settings, complexity, pot, cv4cdd, temporal, pr, ai};
 
 export const TERMINALS: Record<string, {cmd: string; out?: string[]; at: number; cwd?: string}[]> = {
   setup: [
