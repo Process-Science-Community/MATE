@@ -154,6 +154,8 @@ config_schema:
       step: 1
       default: 5
       ui:
+        scope: dataset
+        invalidates: false
         widget: slider
     central_orchestration:
       type: boolean
@@ -161,6 +163,8 @@ config_schema:
       description: Assign work centrally instead of letting agents hand work over autonomously (the `orchestrated` mode). Ignored when "Determine automatically" is on.
       default: false
       ui:
+        scope: dataset
+        invalidates: false
         widget: switch
     extr_delays:
       type: boolean
@@ -168,6 +172,8 @@ config_schema:
       description: Also discover waiting times not explained by resource availability. Slower.
       default: false
       ui:
+        scope: dataset
+        invalidates: false
         widget: switch
     determine_automatically:
       type: boolean
@@ -175,4 +181,6 @@ config_schema:
       description: Let AgentSimulator pick handover type and extraneous delays by trial simulations. Most accurate but much slower.
       default: false
       ui:
+        scope: dataset
+        invalidates: false
         widget: switch

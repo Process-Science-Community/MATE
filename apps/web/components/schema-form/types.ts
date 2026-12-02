@@ -42,6 +42,14 @@ export interface PropSchema {
     /** Longer explanation shown behind a ⓘ rather than always-on helper text.
      * Use for the "why", and `description` for the "what". */
     help?: string;
+    /** Where the value lives. `user` (default): one value per user — display,
+     * layout, credentials. `dataset`: one value per event log — thresholds and
+     * other analysis parameters; the user's value is only the default for logs
+     * that set none. Read by the backend (`mate.api.modules.dataset_config`). */
+    scope?: "user" | "dataset";
+    /** Dataset keys only: `false` keeps the module's cached results when the
+     * value changes (the module already keys its cache on it). Default true. */
+    invalidates?: boolean;
   };
 }
 
@@ -77,4 +85,17 @@ export function groupProperties(
   }
   // Ungrouped first, then declaration order of the groups themselves.
   return [...groups.entries()].sort((a, b) => (a[0] === "" ? -1 : b[0] === "" ? 1 : 0));
+}
+
+/** Split a schema into its per-user and per-dataset (`ui.scope: "dataset"`) halves. */
+export function splitByScope(schema: ConfigSchema | null | undefined): {
+  user: ConfigSchema;
+  dataset: ConfigSchema;
+} {
+  const user: Record<string, PropSchema> = {};
+  const dataset: Record<string, PropSchema> = {};
+  for (const [key, prop] of Object.entries(schema?.properties ?? {})) {
+    (prop.ui?.scope === "dataset" ? dataset : user)[key] = prop;
+  }
+  return { user: { properties: user }, dataset: { properties: dataset } };
 }

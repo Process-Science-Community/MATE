@@ -273,6 +273,9 @@ export interface ModuleSummary {
   supports_log_filter: boolean;
   enabled: boolean;
   is_confidential_safe: boolean;
+  /** Has settings that apply per event log (`ui.scope: "dataset"` fields),
+   *  edited on the log's Settings tab. */
+  has_dataset_settings?: boolean;
   availability: { status: "available" | "unavailable" | "degraded"; reasons: string[] } | null;
   /** Modules that must have computed for a log before this one's panel can show
    *  data — itself when it precomputes, plus what it needs first, in dependency

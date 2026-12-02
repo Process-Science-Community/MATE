@@ -75,6 +75,8 @@ export const queryKeys = {
   moduleManifest: (id: string) => ["modules", id, "manifest"] as const,
   moduleGuide: (id: string) => ["modules", id, "guide"] as const,
   moduleConfig: (id: string) => ["modules", id, "config"] as const,
+  moduleDatasetConfig: (id: string, logId: string) =>
+    ["modules", id, "datasets", logId, "config"] as const,
   moduleModels: (id: string) => ["modules", id, "models"] as const,
   // Per-log module compute state. Deliberately a top-level key: `["event-logs"]`
   // is invalidated on every `job.completed`, which would refetch this for nothing.

@@ -726,6 +726,52 @@ export function useUpdateModuleConfig() {
   });
 }
 
+/** A log's dataset-scoped module settings (`ui.scope: "dataset"` keys). */
+export interface DatasetModuleConfig {
+  /** What the module computes with for this log. Keys missing here use the schema default. */
+  config: Record<string, unknown>;
+  /** The log owner's per-user values — what applies without an override. */
+  defaults: Record<string, unknown>;
+  /** Values stored on the log itself. */
+  overrides: Record<string, unknown>;
+  /** Only the log owner may edit. */
+  editable: boolean;
+  /** The module's settings card is admin-locked. */
+  locked: boolean;
+}
+
+export function useDatasetModuleConfig(moduleId: string, logId: string | null | undefined) {
+  return useQuery({
+    queryKey: queryKeys.moduleDatasetConfig(moduleId, logId ?? ""),
+    queryFn: () =>
+      api<DatasetModuleConfig>(`/api/v1/modules/${moduleId}/datasets/${logId}/config`),
+    enabled: !!logId,
+  });
+}
+
+/** Replace a log's overrides (`{}` resets to the owner's defaults). The server
+ *  drops the module's cached results for that log, so its queries on the log
+ *  are invalidated too. */
+export function useUpdateDatasetModuleConfig() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { moduleId: string; logId: string; overrides: Record<string, unknown> }) =>
+      api<DatasetModuleConfig>(
+        `/api/v1/modules/${input.moduleId}/datasets/${input.logId}/config`,
+        { method: "PUT", json: { overrides: input.overrides } },
+      ),
+    onSuccess: (data, vars) => {
+      qc.setQueryData(queryKeys.moduleDatasetConfig(vars.moduleId, vars.logId), data);
+      qc.invalidateQueries({
+        predicate: (q) =>
+          q.queryKey.includes(vars.moduleId) &&
+          q.queryKey.includes(vars.logId) &&
+          !(q.queryKey[2] === "datasets"),
+      });
+    },
+  });
+}
+
 export interface ModuleModel {
   name: string;
   size_bytes: number;

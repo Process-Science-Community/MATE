@@ -150,6 +150,7 @@ config_schema:
         - alignments
       default: token_replay
       ui:
+        scope: dataset
         widget: select
         affects: compute
     conforming_fitness_threshold:
@@ -161,6 +162,7 @@ config_schema:
       step: 0.05
       default: 1.0
       ui:
+        scope: dataset
         widget: slider
         affects: compute
     precision_max_events:
@@ -174,6 +176,7 @@ config_schema:
       maximum: 5000000
       default: 150000
       ui:
+        scope: dataset
         widget: number
         affects: compute
     alignments_max_cases:
@@ -184,6 +187,7 @@ config_schema:
       maximum: 100000
       default: 2000
       ui:
+        scope: dataset
         widget: number
     alignments_max_variants:
       type: integer
@@ -193,4 +197,5 @@ config_schema:
       maximum: 20000
       default: 300
       ui:
+        scope: dataset
         widget: number

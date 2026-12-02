@@ -72,12 +72,10 @@ export interface ProcessTreeRenderSettings {
 export interface HeuristicsRenderSettings {
   edgeLabel: "dependency" | "count" | "both";
   hideRareArcs: boolean;
-  /** Per-(log, module) threshold sliders. Held client-side because the
-   *  cascade of /config PUT + refetchType:"all" was crashing inactive
-   *  ILP/process-tree queries (OOM / recursion) mid-drag. */
-  dependencyThreshold: number;
-  andThreshold: number;
-  loopTwoThreshold: number;
+  // The mining thresholds are not render settings: they are dataset-scoped
+  // module config (`heuristics_*_threshold`, see the discovery panel's
+  // `useHeuristicsThresholds`). Older persisted blobs may still carry them;
+  // they are ignored.
 }
 
 /**
@@ -229,9 +227,6 @@ export const DEFAULT_PROCESS_TREE: ProcessTreeRenderSettings = {
 export const DEFAULT_HEURISTICS: HeuristicsRenderSettings = {
   edgeLabel: "both",
   hideRareArcs: false,
-  dependencyThreshold: 0.5,
-  andThreshold: 0.65,
-  loopTwoThreshold: 0.5,
 };
 
 // --------------------------------------------------------------------------

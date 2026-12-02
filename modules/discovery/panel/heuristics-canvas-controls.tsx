@@ -8,40 +8,48 @@ import {
   CanvasSettingsSwitch,
 } from "@/components/visualizations/canvases/shared/canvas-toolbar";
 
-import { useHeuristicsRenderSettings } from "./discovery-settings-context";
+import { useHeuristicsRenderSettings, useHeuristicsThresholds } from "./discovery-settings-context";
 
 /**
  * Heuristics-net settings – popover body of the canvas control cluster.
  *
- * The three thresholds are client-side store state that the panel's query reads;
- * committing one refetches the net (the canvas stays mounted on the previous
- * result, see `HeuristicsTab`).
+ * The three thresholds are the log's dataset settings (saved on commit, shared by
+ * every view of the log); committing one refetches the net (the canvas stays
+ * mounted on the previous result, see `HeuristicsTab`). The render options are
+ * per-user view state.
  */
 export function HeuristicsCanvasSettings() {
   const [heur, setHeur] = useHeuristicsRenderSettings();
+  const { thresholds, set: setThresholds, editable } = useHeuristicsThresholds();
+  const hint = editable ? "Saved for this event log." : "Only the log owner can change these.";
 
   return (
     <CanvasSettings>
-      <CanvasSettingsSection title="Thresholds" first>
-        <CanvasSettingsSlider
-          label="Dependency"
-          value={heur.dependencyThreshold}
-          step={0.05}
-          onCommit={(v) => setHeur({ dependencyThreshold: v })}
-        />
-        <CanvasSettingsSlider
-          label="AND"
-          value={heur.andThreshold}
-          step={0.05}
-          onCommit={(v) => setHeur({ andThreshold: v })}
-        />
-        <CanvasSettingsSlider
-          label="Loop-2"
-          value={heur.loopTwoThreshold}
-          step={0.05}
-          onCommit={(v) => setHeur({ loopTwoThreshold: v })}
-        />
-      </CanvasSettingsSection>
+      {thresholds && (
+        <CanvasSettingsSection title="Thresholds" first>
+          <CanvasSettingsSlider
+            label="Dependency"
+            value={thresholds.dependencyThreshold}
+            step={0.05}
+            hint={hint}
+            onCommit={(v) => setThresholds({ dependencyThreshold: v })}
+          />
+          <CanvasSettingsSlider
+            label="AND"
+            value={thresholds.andThreshold}
+            step={0.05}
+            hint={hint}
+            onCommit={(v) => setThresholds({ andThreshold: v })}
+          />
+          <CanvasSettingsSlider
+            label="Loop-2"
+            value={thresholds.loopTwoThreshold}
+            step={0.05}
+            hint={hint}
+            onCommit={(v) => setThresholds({ loopTwoThreshold: v })}
+          />
+        </CanvasSettingsSection>
+      )}
 
       <CanvasSettingsSection title="Render">
         <CanvasSettingsSelect

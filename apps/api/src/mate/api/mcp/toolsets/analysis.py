@@ -480,20 +480,42 @@ async def set_module_config(
     module_id: str,
     config: dict[str, Any] | None = None,
     enabled: bool | None = None,
+    log_id: str | None = None,
 ) -> dict[str, Any]:
     """Update a module's per-user configuration and/or enabled flag.
 
     Omitted fields keep their current value. Fails with [forbidden] when an
     administrator controls this module's configuration platform-wide.
+
+    With ``log_id``, ``config`` instead updates that event log's dataset
+    settings (the analysis thresholds the module's schema marks per dataset),
+    merged onto the log's current values; ``enabled`` is ignored.
     """
     p = await authz(ctx, SCOPE_MODULES_WRITE, write=True)
 
     async def _impl() -> dict[str, Any]:
-        from mate.api.routes.modules import ModuleConfigPayload, get_config, put_config
+        from mate.api.routes.modules import (
+            DatasetConfigPayload,
+            ModuleConfigPayload,
+            get_config,
+            get_dataset_config,
+            put_config,
+            put_dataset_config,
+        )
 
         sm = get_sessionmaker()
         async with sm() as session:
             try:
+                if log_id is not None:
+                    current_ds = await get_dataset_config(module_id, log_id, session, p.user)
+                    saved_ds = await put_dataset_config(
+                        module_id,
+                        log_id,
+                        DatasetConfigPayload(overrides={**current_ds.overrides, **(config or {})}),
+                        session,
+                        p.user,
+                    )
+                    return {"module_id": module_id, "log_id": log_id, "config": saved_ds.config}
                 # Same internals as GET/PUT /modules/{id}/config: per-user
                 # ownership gate (404) + the admin config lock (403).
                 current = await get_config(module_id, session, p.user)
@@ -506,7 +528,13 @@ async def set_module_config(
                 raise from_http_exception(exc) from exc
         return {"module_id": module_id, "config": saved.config, "enabled": saved.enabled}
 
-    return await guarded(p, "set_module_config", {"module_id": module_id}, _impl(), mutation=True)
+    return await guarded(
+        p,
+        "set_module_config",
+        {"module_id": module_id, "log_id": log_id},
+        _impl(),
+        mutation=True,
+    )
 
 
 @mcp_tool(toolset="analysis", write=True, destructive=True)

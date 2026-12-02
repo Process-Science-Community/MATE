@@ -522,6 +522,19 @@ class ModuleProcessingCoordinator:
                 break  # nothing after an unavailable module can run
         return states
 
+    async def invalidate(self, user_id: str, log_id: str, module_id: str) -> None:
+        """Drop `module_id`'s results for a log after its dataset settings changed.
+
+        Results are not keyed by config, so a changed threshold would otherwise
+        keep serving the old output. Empties the cache and, when the module has a
+        precompute run for the log, re-runs it (cancelling one in flight).
+        """
+        await asyncio.to_thread(ResultCache(log_id, module_id, user_id).clear, keep_reserved=True)
+        async with self._sessionmaker() as session:
+            has_run = await session.get(LogModuleRun, (log_id, module_id)) is not None
+        if has_run:
+            await self._ensure_one(user_id, log_id, module_id, restart=True)
+
     async def dispatch(
         self,
         module_id: str,

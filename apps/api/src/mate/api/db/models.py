@@ -361,6 +361,31 @@ class ModuleLayout(Base):
     )
 
 
+class LogModuleConfig(Base):
+    """Per-(log, module) analysis settings - the dataset half of a module config.
+
+    Holds only the ``config_schema`` keys a manifest marks ``ui.scope: dataset``
+    (thresholds and other analysis parameters), so two logs can be mined with
+    different values. Owned by the log, not by a user: the log owner edits it and
+    every reader (e.g. a shared-dashboard viewer) computes with the same values.
+    A key absent here falls back to the owner's per-user ``ModuleConfig`` value,
+    then the manifest default (``mate.api.modules.dataset_config``).
+    """
+
+    __tablename__ = "log_module_configs"
+
+    log_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("process_logs.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    module_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    config_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
 class LogModuleRun(Base):
     """Per-(log, module) precompute state - the lazy-processing ledger.
 

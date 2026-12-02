@@ -97,9 +97,10 @@ export default function AgentSimulatorPanel({ logId }: { logId: string; moduleId
   const ready = data?.status === "ready";
 
   // ── module config (the only channel for run params into a subprocess job) ──
-  const cfgQuery = useQuery<{ config: Partial<RunConfig>; enabled: boolean }>({
-    queryKey: ["modules", "agentsimulator", "config"],
-    queryFn: () => api(`/api/v1/modules/agentsimulator/config`),
+  // Run params are dataset-scoped: stored on this log, not on the user.
+  const cfgQuery = useQuery<{ config: Partial<RunConfig>; overrides: Partial<RunConfig> }>({
+    queryKey: ["modules", "agentsimulator", "datasets", logId, "config"],
+    queryFn: () => api(`/api/v1/modules/agentsimulator/datasets/${logId}/config`),
     staleTime: 60_000,
     retry: false,
   });
@@ -189,9 +190,9 @@ export default function AgentSimulatorPanel({ logId }: { logId: string; moduleId
     try {
       // Persist the form first – ctx.config is the only channel for run
       // params into a subprocess job – then enqueue via the shared gate.
-      await api(`/api/v1/modules/agentsimulator/config`, {
+      await api(`/api/v1/modules/agentsimulator/datasets/${logId}/config`, {
         method: "PUT",
-        json: { config: form, enabled: true },
+        json: { overrides: form },
       });
       await gate.startAsync();
     } catch (e) {

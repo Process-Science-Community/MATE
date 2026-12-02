@@ -122,6 +122,9 @@ config_schema:
       minimum: 0
       maximum: 100000
       default: 0
+      ui:
+        scope: dataset
+        invalidates: false
     max_edges:
       type: integer
       title: Max transitions to extract
@@ -129,3 +132,6 @@ config_schema:
       minimum: 10
       maximum: 1000
       default: 150
+      ui:
+        scope: dataset
+        invalidates: false

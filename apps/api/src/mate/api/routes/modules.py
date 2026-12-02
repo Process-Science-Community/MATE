@@ -7,6 +7,7 @@ router; this router covers the platform's own module-meta surface.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import tempfile
 from pathlib import Path
@@ -21,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mate.api.auth import CurrentUserDep, get_owned_event_log
 from mate.api.auth.dependencies import ensure_not_sandboxed
 from mate.api.config import get_settings
-from mate.api.db.models import ModuleConfig, ModuleLayout, UserSetting
+from mate.api.db.models import EventLog, LogModuleConfig, ModuleConfig, ModuleLayout, UserSetting
 from mate.api.db.session import SessionDep
 from mate.api.jobs.runtime import get_job_runtime
 from mate.api.modules import ModuleLoader, get_module_loader
@@ -33,6 +34,7 @@ from mate.api.modules.cards import (
     derive_cards,
     resolve_card_overlays,
 )
+from mate.api.modules.dataset_config import dataset_keys, dataset_parts, invalidating_keys
 from mate.api.modules.defaults import (
     DEFAULTS_SEEDED_KEY,
     get_admin_default_ids,
@@ -45,9 +47,11 @@ from mate.api.modules.installs import (
     user_module_ids,
     user_owns_module,
 )
+from mate.api.modules.processing import get_coordinator
 from mate.api.modules.uninstall import uninstall_for_user
 from mate.api.policy import SCOPE_CARD, resolve
 from mate.api.schemas.event_logs import LogModel
+from mate.api.sharing import user_can_access_log
 from mate.sdk.layout import LAYOUT_FILENAME
 from mate.sdk.layout import ModuleLayout as FileModuleLayout
 from mate.sdk.manifest import Artifact, Source
@@ -170,6 +174,9 @@ class ModuleSummary(BaseModel):
     supports_log_filter: bool = True
     enabled: bool = True
     is_confidential_safe: bool = False
+    # The module has settings that apply per event log (``ui.scope: dataset``),
+    # edited on the log's Settings tab via ``/datasets/{log_id}/config``.
+    has_dataset_settings: bool = False
     availability: Availability | None = None
     # Modules that must have computed for a log before this one's panel can show
     # data - itself when it precomputes, plus what it needs first (chained producers,
@@ -255,6 +262,7 @@ async def list_modules(
             and m.frontend.log_filter,
             enabled=enabled_map.get(m.id, m.default_enabled),
             is_confidential_safe=m.is_confidential_safe,
+            has_dataset_settings=bool(dataset_keys(m)),
             availability=avail_map.get(m.id),
             precompute_deps=loader.precompute_deps(m.id, owned),
         )
@@ -506,6 +514,95 @@ async def put_config(
         controlled_by_admin=bool(controlled) and all(controlled.values()),
         controlled_cards=controlled,
     )
+
+
+class DatasetConfigPayload(BaseModel):
+    """A log's dataset-scoped module settings (``ui.scope: dataset`` keys).
+
+    On PUT only ``overrides`` is read: it replaces the log's stored overrides
+    (``{}`` resets every key to the owner's default).
+    """
+
+    # What the module computes with for this log (defaults + overrides, with any
+    # admin-locked value on top). Keys with neither fall back to the schema default.
+    config: dict[str, Any] = {}
+    # The log owner's per-user values - what applies without an override.
+    defaults: dict[str, Any] = {}
+    # The values stored on the log itself.
+    overrides: dict[str, Any] = {}
+    # Only the log owner may change a log's settings.
+    editable: bool = False
+    # The module's settings card is admin-locked for this user.
+    locked: bool = False
+
+
+async def _dataset_config_payload(
+    session: AsyncSession, module_id: str, log: EventLog, user_id: str
+) -> DatasetConfigPayload:
+    loaded = get_module_loader().loaded.get(module_id)
+    if loaded is None:
+        raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
+    keys = dataset_keys(loaded.manifest)
+    defaults, overrides = await dataset_parts(session, loaded.manifest, log)
+    cfg, controlled = await resolve_card_overlays(
+        session, loaded.manifest, {**defaults, **overrides}, user_id
+    )
+    return DatasetConfigPayload(
+        config={k: v for k, v in cfg.items() if k in keys},
+        defaults=defaults,
+        overrides=overrides,
+        editable=log.user_id == user_id,
+        locked=bool(controlled.get("config")),
+    )
+
+
+@router.get("/{module_id}/datasets/{log_id}/config", response_model=DatasetConfigPayload)
+async def get_dataset_config(
+    module_id: str, log_id: str, session: SessionDep, user: CurrentUserDep
+) -> DatasetConfigPayload:
+    # Readable by anyone who can read the log (a shared board's viewer sees the
+    # values the owner's results were computed with).
+    if not await user_can_access_log(session, log_id, user.id):
+        raise HTTPException(status_code=404, detail="Event log not found.")
+    log = await session.get(EventLog, log_id)
+    assert log is not None  # user_can_access_log checked it
+    return await _dataset_config_payload(session, module_id, log, user.id)
+
+
+@router.put("/{module_id}/datasets/{log_id}/config", response_model=DatasetConfigPayload)
+async def put_dataset_config(
+    module_id: str,
+    log_id: str,
+    payload: DatasetConfigPayload,
+    session: SessionDep,
+    user: CurrentUserDep,
+) -> DatasetConfigPayload:
+    log = await get_owned_event_log(session, log_id, user.id)
+    await _assert_owns_module(session, user.id, module_id)
+    loaded = get_module_loader().loaded.get(module_id)
+    if loaded is None:
+        raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
+    keys = dataset_keys(loaded.manifest)
+    row = await session.get(LogModuleConfig, (log_id, module_id))
+    before = dict(row.config_json) if (row is not None and row.config_json) else {}
+    # An admin-locked settings card is read-only: keep what the log stores.
+    _, locked = await resolve(session, SCOPE_CARD, card_key(module_id, "config"), user.id)
+    after = before if locked else {k: v for k, v in payload.overrides.items() if k in keys}
+
+    if after != before:
+        if row is None:
+            session.add(LogModuleConfig(log_id=log_id, module_id=module_id, config_json=after))
+        else:
+            row.config_json = after
+        await session.commit()
+        # Results are not keyed by config: drop (and re-run) what the old values made.
+        changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+        coordinator = get_coordinator()
+        if coordinator is not None and changed & invalidating_keys(loaded.manifest):
+            # LookupError: module no longer available for this log - nothing to refresh.
+            with contextlib.suppress(LookupError):
+                await coordinator.invalidate(user.id, log_id, module_id)
+    return await _dataset_config_payload(session, module_id, log, user.id)
 
 
 class InstallJobResponse(BaseModel):

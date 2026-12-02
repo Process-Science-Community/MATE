@@ -20,6 +20,7 @@ import {
   type ConfigSchema,
 } from "@/components/modules/module-config-form";
 import { ModuleAboutInfo } from "@/components/modules/module-about";
+import { splitByScope } from "@/components/schema-form/types";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -114,8 +115,14 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
   const allLocked = cfg?.controlled_by_admin ?? false;
 
   const schema = (manifest?.config_schema as ConfigSchema | undefined) ?? null;
-  const properties = schema?.properties ?? {};
-  const hasSchema = Object.keys(properties).length > 0;
+  const hasSchema = Object.keys(schema?.properties ?? {}).length > 0;
+  // `ui.scope: "dataset"` fields are set per event log (its Settings tab); the
+  // value here is only the default for logs that set none.
+  const scoped = splitByScope(schema);
+  const userProperties = scoped.user.properties ?? {};
+  const datasetProperties = scoped.dataset.properties ?? {};
+  const hasUserFields = Object.keys(userProperties).length > 0;
+  const hasDatasetFields = Object.keys(datasetProperties).length > 0;
 
   const aiManifest: AiModelsManifest | null = manifest?.ai_models ?? null;
   const hasAiModels = Boolean(aiManifest && (aiManifest.llm || aiManifest.embedding));
@@ -450,10 +457,28 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
               <Skeleton className="h-24 w-full" />
             ) : (
               <>
-                {hasSchema && (
+                {hasUserFields && (
                   <div className={configLocked ? "opacity-60" : undefined}>
                     <ModuleConfigForm
-                      properties={properties}
+                      properties={userProperties}
+                      values={draft}
+                      onChange={(key, val) => setDraft((d) => ({ ...d, [key]: val }))}
+                      disabled={configLocked}
+                    />
+                  </div>
+                )}
+                {hasDatasetFields && (
+                  <div className={configLocked ? "space-y-3 opacity-60" : "space-y-3"}>
+                    {hasUserFields && <Separator />}
+                    <div>
+                      <h3 className="text-sm font-medium">Dataset defaults</h3>
+                      <p className="text-xs text-muted-foreground">
+                        Analysis settings that apply per event log. These values are used for
+                        every log that doesn&apos;t override them in its Settings tab.
+                      </p>
+                    </div>
+                    <ModuleConfigForm
+                      properties={datasetProperties}
                       values={draft}
                       onChange={(key, val) => setDraft((d) => ({ ...d, [key]: val }))}
                       disabled={configLocked}

@@ -167,6 +167,7 @@ config_schema:
       maximum: 10
       default: 3
       ui:
+        scope: dataset
         widget: number
     confidence_threshold:
       type: number
@@ -177,4 +178,5 @@ config_schema:
       step: 0.05
       default: 0.25
       ui:
+        scope: dataset
         widget: slider

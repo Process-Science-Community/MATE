@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SchemaForm } from "@/components/schema-form/schema-form";
-import type { ConfigSchema, PropSchema } from "@/components/schema-form/types";
+import { splitByScope, type ConfigSchema, type PropSchema } from "@/components/schema-form/types";
 import { VizEmpty } from "@/components/visualizations/viz-shell";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -22,7 +22,14 @@ import {
 import { useDevStatus } from "@/lib/dev-queries";
 import { jobProgress } from "@/lib/job-progress";
 import { usePageParamsOptional, withQuery } from "@/lib/module-layout/page-params";
-import { queryKeys, useModuleConfig, useModuleManifest, useUpdateModuleConfig } from "@/lib/queries";
+import {
+  queryKeys,
+  useDatasetModuleConfig,
+  useModuleConfig,
+  useModuleManifest,
+  useUpdateDatasetModuleConfig,
+  useUpdateModuleConfig,
+} from "@/lib/queries";
 import { useJobsStore } from "@/lib/stores/jobs";
 import { subscribeJob } from "@/lib/ws";
 
@@ -96,7 +103,7 @@ export function ElementBody({
   if (item.kind === "controls") {
     const keys = strList(cfg.keys);
     return cfg.source === "config" ? (
-      <ConfigControls moduleId={item.module_id} keys={keys} />
+      <ConfigControls moduleId={item.module_id} logId={logId} keys={keys} />
     ) : (
       <ParamControls moduleId={item.module_id} keys={keys} />
     );
@@ -129,45 +136,74 @@ function ParamControls({ moduleId, keys }: { moduleId: string; keys: string[] })
   );
 }
 
-function ConfigControls({ moduleId, keys }: { moduleId: string; keys: string[] }) {
+function ConfigControls({
+  moduleId,
+  logId,
+  keys,
+}: {
+  moduleId: string;
+  logId: string | null;
+  keys: string[];
+}) {
   const manifest = useModuleManifest(moduleId);
   const cfg = useModuleConfig(moduleId);
+  // `ui.scope: "dataset"` keys live on the log, the rest on the user.
+  const ds = useDatasetModuleConfig(moduleId, logId);
   const update = useUpdateModuleConfig();
+  const updateDs = useUpdateDatasetModuleConfig();
   const qc = useQueryClient();
   const [edits, setEdits] = useState<Record<string, unknown>>({});
 
   const schema = manifest.data?.config_schema as ConfigSchema | null | undefined;
-  if (manifest.isLoading || cfg.isLoading) return null;
+  if (manifest.isLoading || cfg.isLoading || ds.isLoading) return null;
   if (!Object.keys(schema?.properties ?? {}).length) {
     return <Hint>This module declares no config_schema.</Hint>;
   }
+  const datasetKeys = new Set(Object.keys(splitByScope(schema).dataset.properties ?? {}));
+  const userEdits = Object.fromEntries(Object.entries(edits).filter(([k]) => !datasetKeys.has(k)));
+  const datasetEdits = Object.fromEntries(Object.entries(edits).filter(([k]) => datasetKeys.has(k)));
   const current = cfg.data?.config ?? {};
+  const shown = { ...current, ...(ds.data?.config ?? {}) };
   const locked = !!(cfg.data?.controlled_by_admin || cfg.data?.controlled_cards?.config);
+  // Without a bound log (or on someone else's log) dataset keys are read-only.
+  const datasetReadOnly = !logId || !ds.data?.editable;
   const dirty = Object.keys(edits).length > 0;
+  const pending = update.isPending || updateDs.isPending;
 
-  const save = () =>
-    update.mutate(
-      // PUT replaces the whole dict: merge so keys this card doesn't show survive.
-      { id: moduleId, config: { ...current, ...edits }, enabled: cfg.data?.enabled ?? true },
-      {
-        onSuccess: () => {
-          // Show the saved values now, not the stale cache until the refetch lands.
-          qc.setQueryData(queryKeys.moduleConfig(moduleId), (d: typeof cfg.data) =>
-            d && { ...d, config: { ...current, ...edits } },
-          );
-          setEdits({});
-          invalidateModule(qc, moduleId);
-        },
-        onError: (e) => toast.error(`Could not save settings: ${e.message}`),
-      },
-    );
+  const save = async () => {
+    try {
+      if (Object.keys(userEdits).length > 0) {
+        // PUT replaces the whole dict: merge so keys this card doesn't show survive.
+        const next = { ...current, ...userEdits };
+        await update.mutateAsync({ id: moduleId, config: next, enabled: cfg.data?.enabled ?? true });
+        // Show the saved values now, not the stale cache until the refetch lands.
+        qc.setQueryData(queryKeys.moduleConfig(moduleId), (d: typeof cfg.data) =>
+          d && { ...d, config: next },
+        );
+      }
+      if (logId && Object.keys(datasetEdits).length > 0) {
+        await updateDs.mutateAsync({
+          moduleId,
+          logId,
+          overrides: { ...(ds.data?.overrides ?? {}), ...datasetEdits },
+        });
+      }
+      setEdits({});
+      invalidateModule(qc, moduleId);
+    } catch (e) {
+      toast.error(`Could not save settings: ${(e as Error).message}`);
+    }
+  };
 
   return (
     <div className="flex h-full flex-col gap-2">
       <SchemaForm
         schema={schema}
-        values={{ ...current, ...edits }}
-        onChange={(k, v) => setEdits((prev) => ({ ...prev, [k]: v }))}
+        values={{ ...shown, ...edits }}
+        onChange={(k, v) => {
+          if (datasetKeys.has(k) && datasetReadOnly) return;
+          setEdits((prev) => ({ ...prev, [k]: v }));
+        }}
         disabled={locked}
         density="compact"
         only={keys.length ? keys : undefined}
@@ -182,10 +218,10 @@ function ConfigControls({ moduleId, keys }: { moduleId: string; keys: string[] }
         <Button
           size="sm"
           className="h-7 text-xs"
-          disabled={!dirty || locked || update.isPending}
-          onClick={save}
+          disabled={!dirty || locked || pending}
+          onClick={() => void save()}
         >
-          {update.isPending && <Loader2 className="h-3 w-3 animate-spin" />}
+          {pending && <Loader2 className="h-3 w-3 animate-spin" />}
           Save
         </Button>
       </div>

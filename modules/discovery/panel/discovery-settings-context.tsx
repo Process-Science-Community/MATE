@@ -137,49 +137,88 @@ export function useResetPositions() {
   return (viz?: VizKey) => reset(logId, scope, viz);
 }
 
-// -- Module config (server-side) --------------------------------------------
+// -- Heuristics thresholds (dataset-scoped module config) --------------------
+//
+// Mining parameters, not render settings: they live on the event log
+// (`ui.scope: dataset` in the manifest), so every view of the log - panel,
+// dashboard cards, shared boards - mines with the same values. Written only on
+// slider commit; the server keeps the discovery cache (the thresholds are part
+// of the heuristics cache key, `ui.invalidates: false`).
 
-export interface ModuleConfigPayload {
+interface DatasetConfig {
   config: Record<string, unknown>;
-  enabled: boolean;
+  overrides: Record<string, unknown>;
+  editable: boolean;
+  locked: boolean;
 }
 
-export function useModuleConfig() {
-  const { moduleId } = useScope();
-  return useQuery<ModuleConfigPayload>({
-    queryKey: ["modules", moduleId, "config"],
-    queryFn: () => api<ModuleConfigPayload>(`/api/v1/modules/${moduleId}/config`),
-  });
+export interface HeuristicsThresholdSettings {
+  dependencyThreshold: number;
+  andThreshold: number;
+  loopTwoThreshold: number;
 }
 
-export function useModuleConfigSchema() {
-  const { moduleId } = useScope();
-  return useQuery<Record<string, unknown>>({
-    queryKey: ["modules", moduleId, "config-schema"],
-    queryFn: () => api<Record<string, unknown>>(`/api/v1/modules/${moduleId}/config-schema`),
-  });
-}
+const THRESHOLD_KEYS: Record<keyof HeuristicsThresholdSettings, string> = {
+  dependencyThreshold: "heuristics_dependency_threshold",
+  andThreshold: "heuristics_and_threshold",
+  loopTwoThreshold: "heuristics_loop_two_threshold",
+};
 
-export function useUpdateModuleConfig() {
-  const { moduleId } = useScope();
+// Mirrors the manifest defaults / `_HEURISTICS_DEFAULTS` in module.py.
+const DEFAULT_THRESHOLDS: HeuristicsThresholdSettings = {
+  dependencyThreshold: 0.5,
+  andThreshold: 0.65,
+  loopTwoThreshold: 0.5,
+};
+
+export function useHeuristicsThresholds(): {
+  /** `null` until the log's settings have loaded - don't mine with guesses. */
+  thresholds: HeuristicsThresholdSettings | null;
+  set: (patch: Partial<HeuristicsThresholdSettings>) => void;
+  /** Only the log owner may change them. */
+  editable: boolean;
+} {
+  const { logId, moduleId } = useScope();
+  // Same endpoint and query key as the host's `useDatasetModuleConfig`
+  // (`@/lib/queries` is not a module runtime external, so it can't be imported).
+  const url = `/api/v1/modules/${moduleId}/datasets/${logId}/config`;
+  const queryKey = ["modules", moduleId, "datasets", logId, "config"];
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (payload: ModuleConfigPayload) =>
-      api<ModuleConfigPayload>(`/api/v1/modules/${moduleId}/config`, {
-        method: "PUT",
-        json: payload,
-      }),
-    onSuccess: () => {
-      // Invalidate every namespaced query for this module (`config`,
-      // `config-schema`, viz queries). Default `refetchType: "active"` only
-      // refetches what's currently mounted – inactive tabs refresh lazily
-      // when the user opens them. The previous "all" setting cascaded
-      // expensive recomputes (ILP, process-tree) on every save and brought
-      // the API down via OOM / recursion errors.
-      qc.invalidateQueries({ queryKey: ["modules", moduleId] });
-      toast.success("Settings saved");
-    },
+  const { data, isError } = useQuery<DatasetConfig>({
+    queryKey,
+    queryFn: () => api<DatasetConfig>(url),
+    enabled: !!logId,
   });
+  const update = useMutation({
+    mutationFn: (overrides: Record<string, unknown>) =>
+      api<DatasetConfig>(url, { method: "PUT", json: { overrides } }),
+    // Only the cache entry: the heuristics query key carries the thresholds, so
+    // the net refetches by itself and nothing else needs to.
+    onSuccess: (saved) => qc.setQueryData(queryKey, saved),
+  });
+
+  const thresholds = useMemo(() => {
+    if (!data) return isError ? DEFAULT_THRESHOLDS : null;
+    const out = { ...DEFAULT_THRESHOLDS };
+    for (const [k, key] of Object.entries(THRESHOLD_KEYS) as [keyof HeuristicsThresholdSettings, string][]) {
+      const v = data.config[key];
+      if (typeof v === "number") out[k] = v;
+    }
+    return out;
+  }, [data, isError]);
+
+  const set = (patch: Partial<HeuristicsThresholdSettings>) => {
+    if (!data?.editable) return;
+    const overrides = { ...data.overrides };
+    for (const [k, v] of Object.entries(patch) as [keyof HeuristicsThresholdSettings, number][]) {
+      overrides[THRESHOLD_KEYS[k]] = v;
+    }
+    update.mutate(overrides, {
+      onError: (e) => toast.error(`Could not save thresholds: ${(e as Error).message}`),
+    });
+  };
+
+  return { thresholds, set, editable: !!data?.editable && !data.locked };
 }
 
 export function useDiscoveryScope(): DiscoverySettingsContextValue {

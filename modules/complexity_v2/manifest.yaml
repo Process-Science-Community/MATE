@@ -148,5 +148,6 @@ config_schema:
       default: 300
       step: 25
       ui:
+        scope: dataset
         widget: number
         affects: compute

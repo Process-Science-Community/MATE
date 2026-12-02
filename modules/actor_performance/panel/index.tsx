@@ -14,10 +14,10 @@
  * `.dark` CSS-variable overrides so theme switches need no JS. Classes are always
  * ALSO named in text (legend, cards, table) - color never carries identity alone.
  *
- * Run params travel through module config (PUT /config) because subprocess jobs
- * read ctx.config - and PUT replaces the stored dict, so the panel merges the
- * fetched config before writing (never wipe bolt_uri/password set on the
- * settings page).
+ * Run params travel through module config because subprocess jobs read
+ * ctx.config. They are dataset-scoped (stored on the log via
+ * PUT /datasets/{log_id}/config); the Neo4j connection fields stay per user on
+ * the settings page and are never touched here.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -169,9 +169,9 @@ export default function ActorPerformancePanel({ logId }: { logId: string; module
   const data = results.data;
   const ready = data?.status === "ready";
 
-  const cfg = useQuery<{ config: Record<string, unknown>; enabled: boolean }>({
-    queryKey: ["actor_performance", "config"],
-    queryFn: () => api(`/api/v1/modules/actor_performance/config`),
+  const cfg = useQuery<{ config: Record<string, unknown>; overrides: Record<string, unknown> }>({
+    queryKey: ["modules", "actor_performance", "datasets", logId, "config"],
+    queryFn: () => api(`/api/v1/modules/actor_performance/datasets/${logId}/config`),
     staleTime: 60_000,
     retry: false,
   });
@@ -202,14 +202,10 @@ export default function ActorPerformancePanel({ logId }: { logId: string; module
     if (running) return;
     setKicking(true);
     try {
-      // Merge over the fetched config - PUT replaces the whole dict and the
-      // connection fields (bolt_uri/password/...) must survive.
-      const existing = cfg.data?.config ?? {};
-      await api(`/api/v1/modules/actor_performance/config`, {
+      await api(`/api/v1/modules/actor_performance/datasets/${logId}/config`, {
         method: "PUT",
         json: {
-          config: { ...existing, edge_min_freq: minFreq, max_edges: maxEdges },
-          enabled: cfg.data?.enabled ?? true,
+          overrides: { ...(cfg.data?.overrides ?? {}), edge_min_freq: minFreq, max_edges: maxEdges },
         },
       });
       const r = await api<{ job_id: string }>(

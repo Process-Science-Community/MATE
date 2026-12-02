@@ -348,7 +348,7 @@ for i, chunk in enumerate(chunks):
 
 ## Configuration
 
-`config_schema` is JSON-Schema-flavoured with a `ui` hint the form renderer understands: `enum` becomes a select, bounded numbers a slider, booleans a switch, arrays repeating inputs, and `ui: { widget: textarea }` a text area. Values are per user and per module, so a fresh account has none — always pass defaults to `ctx.config.get`. Configuration changes do not invalidate caches automatically: delete the keys whose values they affect.
+`config_schema` is JSON-Schema-flavoured with a `ui` hint the form renderer understands: `enum` becomes a select, bounded numbers a slider, booleans a switch, arrays repeating inputs, and `ui: { widget: textarea }` a text area. Values are per user and per module, so a fresh account has none — always pass defaults to `ctx.config.get`. Mark analysis parameters (thresholds and the like) `ui: { scope: dataset }` to store them per event log instead: a log without its own value uses the owner's per-user value, then the schema default, and `ctx.config` merges both into one dict. Changing a dataset value empties the module's result cache for that log (opt out per key with `ui: { invalidates: false }` when the value is already in your cache keys). Per-user configuration changes do not invalidate caches automatically: delete the keys whose values they affect.
 
 ```python title="Invalidating on a configuration change"
 @route.put("/config-hook")

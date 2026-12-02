@@ -19,7 +19,7 @@ import { PrefixTreeCanvas } from "./canvases/PrefixTreeCanvas";
 import { ProcessTreeCanvas } from "./canvases/ProcessTreeCanvas";
 import { ProcessTreeCanvasSettings, type TreeAlgo } from "./process-tree-canvas-controls";
 import { DfgDetailsPanel } from "./dfg-details-panel";
-import { DiscoverySettingsProvider, useHeuristicsRenderSettings } from "./discovery-settings-context";
+import { DiscoverySettingsProvider, useHeuristicsThresholds } from "./discovery-settings-context";
 
 import {
   downloadBpmn,
@@ -268,20 +268,18 @@ function PrefixTreeTab({ logId }: { logId: string }) {
 }
 
 function HeuristicsTab({ logId }: { logId: string }) {
-  const [heur] = useHeuristicsRenderSettings();
+  // Dataset-scoped module config (see `useHeuristicsThresholds`). Sent as query
+  // params so a commit changes the query key and refetches just this net.
+  const { thresholds } = useHeuristicsThresholds();
+  const queryThresholds: HeuristicsThresholds = thresholds
+    ? {
+        dependency_threshold: thresholds.dependencyThreshold,
+        and_threshold: thresholds.andThreshold,
+        loop_two_threshold: thresholds.loopTwoThreshold,
+      }
+    : {};
 
-  // Thresholds live entirely client-side (the canvas settings popover writes
-  // them). Persisting them to the module /config on every slider drag used to
-  // cascade refetches across every discovery query (`refetchType: "all"`),
-  // which crashed the inactive ILP miner with OOM and overflowed FastAPI's
-  // encoder on deep process trees.
-  const queryThresholds: HeuristicsThresholds = {
-    dependency_threshold: heur.dependencyThreshold,
-    and_threshold: heur.andThreshold,
-    loop_two_threshold: heur.loopTwoThreshold,
-  };
-
-  const q = useDiscoveryHeuristicsNet(logId, queryThresholds);
+  const q = useDiscoveryHeuristicsNet(logId, queryThresholds, thresholds !== null);
   const shown = useSticky(q.data);
 
   if (q.isError) return <CanvasError message={(q.error as Error)?.message ?? "Unknown error"} />;

@@ -125,6 +125,7 @@ config_schema:
       step: 0.1
       default: 1.0
       ui:
+        scope: dataset
         widget: number
         affects: compute
     default_slices:
@@ -135,6 +136,7 @@ config_schema:
       maximum: 2000
       default: 50
       ui:
+        scope: dataset
         widget: number
         affects: compute
     min_cases_per_slice:
@@ -145,5 +147,6 @@ config_schema:
       maximum: 1000
       default: 1
       ui:
+        scope: dataset
         widget: number
         affects: compute

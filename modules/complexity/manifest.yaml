@@ -130,5 +130,6 @@ config_schema:
       step: 0.1
       default: 1.0
       ui:
+        scope: dataset
         widget: number
         affects: compute

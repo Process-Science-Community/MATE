@@ -167,9 +167,9 @@ def _layout_cache_key(body: DfgLayoutRequest, options: dict[str, Any]) -> str:
     """Digest of everything that determines the layout output.
 
     LAYOUT_VERSION rotates keys whenever the algorithm code changes behavior;
-    re-import and config changes already wipe the module cache platform-side,
-    and ephemeral dashboard filters land in their own `_v_*` namespace — so the
-    freshness semantics are exactly those of GET /dfg.
+    a data change wipes the module cache platform-side, the per-user layout
+    config is in `opts`, and ephemeral dashboard filters land in their own
+    `_v_*` namespace — so the freshness semantics are exactly those of GET /dfg.
     """
     payload = {
         "v": LAYOUT_VERSION,
@@ -197,11 +197,10 @@ async def _cached_or_compute(
     """Return the cached result if present AND `result["version"] >= min_version`.
 
     Uses only the sanctioned cache Protocol (`exists`/`get`/`set`). The result
-    cache is keyed per `(log_id, module_id)` and the platform invalidates it
-    automatically on re-import and on config change (see `modules/README.md`,
-    §"ctx.cache": "Caches are invalidated automatically when the log changes
-    (re-import) or when the module config changes."), so no manual freshness
-    check is needed. The `min_version` gate lets a callsite invalidate snapshots
+    cache is keyed per `(log_id, module_id)` and the platform empties it when
+    the log's data changes (see `modules/README.md`, §"ctx.cache"); config
+    values a result depends on are part of its key (heuristics thresholds,
+    layout options), so no manual freshness check is needed. The `min_version` gate lets a callsite invalidate snapshots
     from before a serializer-shape bump without renaming the cache key.
     """
     if await ctx.cache.exists(key):

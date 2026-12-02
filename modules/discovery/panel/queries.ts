@@ -214,7 +214,11 @@ export interface HeuristicsThresholds {
   loop_two_threshold?: number;
 }
 
-export function useDiscoveryHeuristicsNet(logId: string, thresholds: HeuristicsThresholds = {}) {
+export function useDiscoveryHeuristicsNet(
+  logId: string,
+  thresholds: HeuristicsThresholds = {},
+  enabled = true,
+) {
   return useQuery<DfgData>({
     queryKey: ["modules", "discovery", "heuristics-net", logId, thresholds],
     queryFn: () =>
@@ -225,7 +229,7 @@ export function useDiscoveryHeuristicsNet(logId: string, thresholds: HeuristicsT
           loop_two_threshold: thresholds.loop_two_threshold,
         }),
       ),
-    enabled: Boolean(logId),
+    enabled: Boolean(logId) && enabled,
     staleTime: STALE_TIME,
   });
 }

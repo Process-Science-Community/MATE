@@ -1675,8 +1675,9 @@ class ModuleLoader:
         # an owned log; for a log reached through a shared dashboard it becomes
         # the owner's id so path resolution points at the owner's data. This is
         # the single sanctioned cross-account read widening - every other facet
-        # of the context (config, owned modules, cache, bus) stays scoped to the
-        # requesting user. See mate.api.sharing.user_can_read_log.
+        # of the context (per-user config, owned modules, bus) stays scoped to
+        # the requesting user; only the log's dataset-scoped config keys follow
+        # the log. See mate.api.sharing.user_can_read_log.
         storage_user_id = user_id
         try:
             sm = get_sessionmaker()
@@ -1693,7 +1694,29 @@ class ModuleLoader:
                 row = await session.get(ModuleConfig, (user_id, module_id))
                 if row is not None and row.config_json:
                     cfg_json = dict(row.config_json)
+                # The applied Events-tab filter, so a module's view of the log
+                # matches what the user committed (see EventLog.active_filter).
+                log_row = await session.get(EventLog, log_id) if log_id else None
+                log_readable = False
+                if log_row is not None:
+                    log_model = log_row.log_model
+                    if log_row.active_filter:
+                        active_filter = log_row.active_filter
+                    log_readable = log_row.user_id == user_id
+                    # Not the owner? Only a shared dashboard bound to this
+                    # log grants read; then read from the owner's dir.
+                    if not log_readable and await user_can_read_log(session, log_id, user_id):
+                        storage_user_id = log_row.user_id
+                        log_readable = True
                 loaded_mod = self.loaded.get(module_id)
+                # Dataset-scoped keys (thresholds etc.) come from the log, not
+                # the caller - before the card overlays so an admin lock wins.
+                if loaded_mod is not None and log_row is not None and log_readable:
+                    from mate.api.modules.dataset_config import apply_dataset_config
+
+                    cfg_json = await apply_dataset_config(
+                        session, loaded_mod.manifest, log_row, cfg_json
+                    )
                 if loaded_mod is not None:
                     from mate.api.modules.cards import (
                         AI_LOCK_SENTINEL,
@@ -1716,20 +1739,6 @@ class ModuleLoader:
                 # Modules this user has installed - scopes ctx.registry so
                 # cross-module RPC can only reach the user's own modules.
                 owned_ids = await user_module_ids(session, user_id)
-                # The applied Events-tab filter, so a module's view of the log
-                # matches what the user committed (see EventLog.active_filter).
-                if log_id:
-                    log_row = await session.get(EventLog, log_id)
-                    if log_row is not None:
-                        log_model = log_row.log_model
-                        if log_row.active_filter:
-                            active_filter = log_row.active_filter
-                        # Not the owner? Only a shared dashboard bound to this
-                        # log grants read; then read from the owner's dir.
-                        if log_row.user_id != user_id and await user_can_read_log(
-                            session, log_id, user_id
-                        ):
-                            storage_user_id = log_row.user_id
         except Exception:
             cfg_json = {}
 
