@@ -577,18 +577,16 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
   which the api serves); the web container no longer does it. A panel that fails to bundle shows in
   `$DC logs module-bundler`.
 
-### One-time step: the web image runs as uid 10001
+### The web image runs as uid 10001
 
-From the release whose `apps/web/Dockerfile` sets `USER 10001:10001`, the web container can no
-longer write a root-owned session store. Before the first `up` of that release:
+From the release whose `apps/web/Dockerfile` sets `USER 10001:10001`, the web container cannot
+write a root-owned session store. The prod overlay's one-shot `web-sessions-init` service (root,
+busybox) runs `chown -R 10001:10001` on `./data/web-sessions` before every web start, so the
+upgrade and a fresh VM (where Docker creates the bind source as root) need no manual step.
 
-```bash
-sudo chown -R 10001:10001 data/web-sessions
-```
-
-Without it every login fails to persist its session (`EACCES` under `/app/sessions` in
-`$DC logs web`). The api keeps running as root on the VM (Dockerfile target `compose`) until it
-moves to the prebuilt image.
+If logins stop persisting (`EACCES` under `/app/sessions` in `$DC logs web`), check
+`$DC logs web-sessions-init`. The api keeps running as root on the VM (Dockerfile target
+`compose`) until it moves to the prebuilt image.
 
 ## Landing page auto-sync
 
