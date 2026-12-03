@@ -23,8 +23,18 @@ interface Replica {
   coordinator: RefreshCoordinator;
 }
 
-function replica(url = db.url, timeoutMs = 2000): Replica {
-  const store = new PgSessionStore({ url, keys: KEYS, poolMax: 3 });
+// Short server-side lock bound for the refresh-deadline tests (deadline = read budget
+// 1.5 s + this + the Keycloak timeout + 2 s slack).
+const LOCK_TIMEOUT_MS = 1000;
+
+function replica(url = db.url, timeoutMs = 2000, refreshLockTimeoutMs?: number): Replica {
+  const store = new PgSessionStore({
+    url,
+    keys: KEYS,
+    poolMax: 3,
+    keycloakTimeoutMs: timeoutMs,
+    refreshLockTimeoutMs,
+  });
   closers.push(() => store.close(2000));
   const coordinator = new RefreshCoordinator({
     store,
@@ -39,7 +49,7 @@ async function proxiedReplica(timeoutMs?: number): Promise<Replica & { proxy: Cu
   closers.push(async () => {
     proxy.restore();
   });
-  const r = replica(url, timeoutMs);
+  const r = replica(url, timeoutMs, LOCK_TIMEOUT_MS);
   closers.push(() => proxy.close());
   return { ...r, proxy };
 }
@@ -213,4 +223,74 @@ test("with the database already down, a session this replica served refreshes fr
   const row = await stored(seen.sid!);
   expect(row?.token.accessToken).toBe("AT-1");
   expect(row?.version).toBe(2);
+});
+
+// A primary that vanishes without a RST: the store's socket stays open and nothing
+// answers, so no server-side timeout can fire. The refresh must still settle by its
+// client-side deadline. (A wider margin than the deadline itself: this host is loaded.)
+const DEADLINE_MARGIN_MS = 3000;
+
+test("a refresh whose row lock never answers gives up by its deadline, as 'unavailable'", { timeout: 30_000 }, async () => {
+  const seen = await expiredSession();
+  const a = await proxiedReplica(1000);
+  expect(await a.store.read(seen.sid!)).not.toBeNull();
+  a.proxy.blackholeOn("FOR UPDATE"); // BEGIN went through; the SELECT ... FOR UPDATE vanishes
+
+  const fn = vi.fn(async () => "refreshed");
+  const t0 = Date.now();
+  const err = await a.store.withRefreshLock(seen.sid!, fn).catch((e: unknown) => e);
+  const elapsed = Date.now() - t0;
+  expect(err).toMatchObject({ name: "StoreUnavailableError", code: "SESSION_STORE_UNAVAILABLE" });
+  expect(elapsed).toBeLessThan(a.store.refreshDeadlineMs + DEADLINE_MARGIN_MS);
+  expect(fn).not.toHaveBeenCalled();
+  expect(kc.calls).toEqual([]);
+});
+
+test("a refresh whose commit never answers hands the new token back by its deadline and buffers it", { timeout: 30_000 }, async () => {
+  const seen = await expiredSession();
+  const a = await proxiedReplica(1000);
+  expect(await a.store.read(seen.sid!)).not.toBeNull();
+  a.proxy.blackholeOn("UPDATE web_sessions"); // Keycloak answered; the row write vanishes
+
+  const t0 = Date.now();
+  const next = await a.coordinator.refresh(seen);
+  expect(Date.now() - t0).toBeLessThan(a.store.refreshDeadlineMs + DEADLINE_MARGIN_MS);
+  expect(next.accessToken).toBe("AT-1");
+  expect(kc.calls).toEqual([seen.refreshToken]); // redeemed once, never again
+  expect(a.store.pending.size).toBe(1);
+
+  a.proxy.restore(); // the new primary: the stuck transaction's lock goes with its backend
+  await vi.waitFor(() => expect(a.store.pending.size).toBe(0), { timeout: 10_000, interval: 50 });
+  const row = await stored(seen.sid!);
+  expect(row?.token.accessToken).toBe("AT-1");
+  expect(row?.token.refreshToken).toBe(next.refreshToken);
+  expect(kc.calls).toHaveLength(1);
+});
+
+test("a connection lost while Keycloak is answering: the grant is buffered, the refresh token redeemed once", async () => {
+  const seen = await expiredSession();
+  const a = await proxiedReplica();
+  expect(await a.store.read(seen.sid!)).not.toBeNull();
+  // Hold Keycloak's answer until the store has seen its connection close, so the
+  // transaction fails while the grant is still pending.
+  let noticed!: () => void;
+  const closed = new Promise<void>((r) => (noticed = r));
+  a.store.sql.options.onclose = () => noticed();
+  kc.onGrant = async () => {
+    kc.onGrant = null;
+    a.proxy.cut();
+    await closed;
+  };
+
+  const next = await a.coordinator.refresh(seen);
+  expect(kc.calls).toEqual([seen.refreshToken]);
+  expect(next.accessToken).toBe("AT-1");
+  expect(next.error).toBeUndefined();
+  expect(a.store.pending.size).toBe(1);
+
+  a.proxy.restore();
+  await vi.waitFor(() => expect(a.store.pending.size).toBe(0), { timeout: 10_000, interval: 50 });
+  const row = await stored(seen.sid!);
+  expect(row?.token.accessToken).toBe("AT-1");
+  expect(row?.token.refreshToken).toBe(next.refreshToken);
 });

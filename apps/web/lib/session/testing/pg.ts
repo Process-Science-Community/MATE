@@ -86,7 +86,9 @@ export class CuttableProxy {
         if (!this.silent) client.write(chunk);
       });
       client.on("close", () => upstream.destroy());
-      upstream.on("close", () => client.destroy());
+      // Black-holed, the server ending its side (idle_in_transaction_session_timeout)
+      // never reaches the client either.
+      upstream.on("close", () => this.silent || client.destroy());
     });
   }
 

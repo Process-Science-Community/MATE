@@ -67,6 +67,8 @@ export function createSessionStore(env: Env = process.env): SessionStore | null 
     touchIntervalS,
     pendingMaxAgeS: num(env, "SESSION_PENDING_MAX_AGE_S", 600),
     l1Max: num(env, "SESSION_L1_MAX", 20_000),
+    // Parsed as auth.ts parses it for the Keycloak call itself (bounds the refresh deadline).
+    keycloakTimeoutMs: Number(env.KEYCLOAK_REFRESH_TIMEOUT_MS) || 5000,
   });
 }
 

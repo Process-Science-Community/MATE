@@ -39,6 +39,10 @@ export interface PgStoreOptions {
   l1Max?: number; // SESSION_L1_MAX
   /** Driver connect timeout, seconds. */
   connectTimeoutS?: number;
+  /** KEYCLOAK_REFRESH_TIMEOUT_MS: the longest a refresh holds the row lock for Keycloak. */
+  keycloakTimeoutMs?: number;
+  /** Server-side lock_timeout / statement_timeout inside the refresh transaction. */
+  refreshLockTimeoutMs?: number;
 }
 
 type Sql = postgres.Sql;
@@ -118,10 +122,22 @@ function within<T>(p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
 
+/** `p`'s value, or undefined if it has not settled within ms. */
+function settleWithin<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((r) => {
+    timer = setTimeout(() => r(undefined), ms);
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const READ_BACKOFF_MS = [100, 300, 700];
 // Server-side bounds inside the refresh transaction (spec §3.4).
-const REFRESH_LOCK_TIMEOUT = "8s";
+const REFRESH_LOCK_TIMEOUT_MS = 8000;
+// Added to the sum of the refresh's own bounds for the client-side deadline: the
+// UPDATE + COMMIT under a held row lock, and timer slop on a loaded host.
+const REFRESH_DEADLINE_SLACK_MS = 2000;
 // Sign-in may wait a little longer than a read before it reports failure.
 const CREATE_BUDGET_FACTOR = 2;
 
@@ -132,6 +148,10 @@ export class PgSessionStore implements SessionStore {
   private readonly staleMaxMs: number;
   private readonly readBudgetMs: number;
   private readonly touchIntervalS: number;
+  private readonly keycloakTimeoutMs: number;
+  private readonly refreshLockTimeoutMs: number;
+  /** Client-side bound on a whole refresh transaction (withRefreshLock). */
+  readonly refreshDeadlineMs: number;
   readonly l1: StaleReadCache;
   readonly pending: PendingBuffer;
 
@@ -139,6 +159,13 @@ export class PgSessionStore implements SessionStore {
     this.keys = opts.keys;
     this.staleMaxMs = (opts.staleMaxS ?? 600) * 1000;
     this.readBudgetMs = opts.readBudgetMs ?? 1500;
+    this.keycloakTimeoutMs = opts.keycloakTimeoutMs ?? 5000;
+    this.refreshLockTimeoutMs = opts.refreshLockTimeoutMs ?? REFRESH_LOCK_TIMEOUT_MS;
+    // Taking a connection (read budget) + waiting for the row lock + the Keycloak
+    // call + slack. Past this the connection is presumed dead (a primary gone
+    // without a RST hangs every statement until TCP gives up, ~15 min).
+    this.refreshDeadlineMs =
+      this.readBudgetMs + this.refreshLockTimeoutMs + this.keycloakTimeoutMs + REFRESH_DEADLINE_SLACK_MS;
     this.touchIntervalS = opts.touchIntervalS ?? 300;
     this.l1 = new StaleReadCache(opts.l1Max ?? 20_000);
     this.pending = new PendingBuffer({
@@ -335,10 +362,15 @@ export class PgSessionStore implements SessionStore {
    * then see the refreshed row and adopt it. Errors:
    * - StoreUnavailableError when the lock cannot be taken (DB down: the caller
    *   takes the degraded path);
-   * - RefreshCommitError when `commit` (or the COMMIT after it) failed on an
-   *   unavailable store: it carries the new token, which must be buffered, not
+   * - RefreshCommitError when `fn` obtained a new token (called `commit`) but it
+   *   did not become durable (commit or COMMIT failed, the connection died, or
+   *   the deadline passed): it carries the token, which must be buffered, not
    *   fetched from Keycloak a second time;
    * - anything `fn` throws, unchanged.
+   * The whole transaction is bounded client-side by `refreshDeadlineMs`. Once `fn`
+   * runs (it may be waiting for Keycloak), a failure of the transaction waits for
+   * fn's outcome before deciding: plain "unavailable" only when no token was
+   * obtained.
    */
   async withRefreshLock<T>(
     sid: string,
@@ -351,38 +383,70 @@ export class PgSessionStore implements SessionStore {
     const st: {
       base: StoredSession | null;
       committed: { next: JWT; version: number; expiresAtMs: number } | null;
-      commitFailure: RefreshCommitError | null;
+      /** The token fn asked to commit (Keycloak already answered). */
+      grant: JWT | null;
+      /** fn's settled outcome, once fn has been called. */
+      fnOutcome: Promise<{ ok: true; value: T } | { ok: false; error: unknown }> | null;
       begun: boolean;
       abandoned: boolean;
       lost: boolean;
-    } = { base: null, committed: null, commitFailure: null, begun: false, abandoned: false, lost: false };
+      /** We gave up on this transaction: it must not start fn or write anything. */
+      dead: boolean;
+      /** The driver connection the transaction runs on (to terminate it). */
+      conn: { terminate(): void } | null;
+    } = {
+      base: null,
+      committed: null,
+      grant: null,
+      fnOutcome: null,
+      begun: false,
+      abandoned: false,
+      lost: false,
+      dead: false,
+      conn: null,
+    };
+    const gone = () => new StoreUnavailableError("session store: refresh transaction abandoned");
 
     const body = async (tx: postgres.TransactionSql): Promise<T> => {
       // BEGIN ran late (the server came back after we gave up): do nothing.
       if (st.abandoned) throw new StoreUnavailableError("refresh lock abandoned");
       st.begun = true;
-      await tx.unsafe(`SET LOCAL lock_timeout = '${REFRESH_LOCK_TIMEOUT}'`);
-      await tx.unsafe(`SET LOCAL statement_timeout = '${REFRESH_LOCK_TIMEOUT}'`);
+      // `onexecute` (postgres.js 3.4.x, version pinned) hands us the connection, so
+      // a transaction past its deadline can be terminated instead of left queued.
+      const onexecute = (c: { terminate(): void }) => ((st.conn = c), true);
+      await tx.unsafe(`SET LOCAL lock_timeout = '${this.refreshLockTimeoutMs}ms'`, [], {
+        onexecute,
+      } as postgres.UnsafeQueryOptions);
+      await tx.unsafe(`SET LOCAL statement_timeout = '${this.refreshLockTimeoutMs}ms'`);
       const rows = await tx<Row[]>`
         SELECT key_id, token_ct, version, expires_at FROM web_sessions
          WHERE sid_hash = ${hash} AND expires_at > now() FOR UPDATE`;
       const cur = rows[0] ? this.toSession(hash, rows[0]) : null;
       st.base = cur;
+      // The lock came back after we gave up: never start a refresh nobody awaits
+      // (it would redeem the refresh token behind the degraded path's back).
+      if (st.dead) throw gone();
       const commit: RefreshCommit = async (next) => {
         if (!cur) throw new Error("commit without a session row");
+        st.grant = next;
+        if (st.dead) throw new RefreshCommitError(next, cur.version, { cause: gone() });
         let out: { version: number; expiresAtMs: number } | null;
         try {
           out = await this.casReplace(tx, hash, next, cur.version, ttlSeconds);
         } catch (e) {
           if (!isUnavailableError(e)) throw e;
-          st.commitFailure = new RefreshCommitError(next, cur.version, { cause: e });
-          throw st.commitFailure;
+          throw new RefreshCommitError(next, cur.version, { cause: e });
         }
         // Cannot happen while we hold the row lock; a bug if it does.
         if (!out) throw new Error("refresh commit lost its CAS under the row lock");
         st.committed = { next, ...out };
       };
-      return fn(cur, commit);
+      const running = fn(cur, commit);
+      st.fnOutcome = running.then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      return running;
     };
 
     const tx = this.sql.begin(
@@ -409,9 +473,11 @@ export class PgSessionStore implements SessionStore {
     tx.catch((e: unknown) => {
       if (isConnectionLost(e)) st.lost = true;
     });
-    // Taking the lock needs a connection: bound that by the read budget, then the
-    // server-side lock/statement timeouts bound the rest.
+    // Taking the lock needs a connection: bound that by the read budget. The whole
+    // transaction is bounded by the deadline: server-side timeouts cannot fire on
+    // a server that vanished without a RST, and TCP would wait ~15 min.
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const notBegun = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         if (st.begun) return;
@@ -419,22 +485,40 @@ export class PgSessionStore implements SessionStore {
         reject(new StoreUnavailableError("session store: refresh lock not acquired in time"));
       }, this.readBudgetMs);
     });
+    const deadline = new Promise<never>((_, reject) => {
+      deadlineTimer = setTimeout(() => {
+        // The connection is presumed dead: nothing may settle the body onto it
+        // (no ROLLBACK/COMMIT writes), and its queued statements are failed.
+        st.dead = true;
+        st.lost = true;
+        st.conn?.terminate();
+        reject(new StoreUnavailableError("session store: refresh transaction past its deadline"));
+      }, this.refreshDeadlineMs);
+    });
 
     let result: T;
     try {
-      result = (await Promise.race([tx, notBegun])) as T;
+      result = (await Promise.race([tx, notBegun, deadline])) as T;
     } catch (e) {
-      if (st.commitFailure) throw st.commitFailure;
-      if (isUnavailableError(e)) {
-        // The UPDATE ran but the COMMIT did not: the new token is not durable.
-        if (st.committed && st.base) {
-          throw new RefreshCommitError(st.committed.next, st.base.version, { cause: e });
+      st.dead = true; // fn must not start, and commit must not write, from now on
+      if (!isUnavailableError(e)) throw e;
+      if (st.fnOutcome) {
+        // fn has run and may still be waiting for Keycloak: its grant decides. A
+        // token Keycloak issued must be buffered, never redeemed a second time.
+        const outcome = await settleWithin(st.fnOutcome, this.keycloakTimeoutMs + REFRESH_DEADLINE_SLACK_MS);
+        const grant = st.committed?.next ?? st.grant;
+        if (grant && st.base) throw new RefreshCommitError(grant, st.base.version, { cause: e });
+        if (outcome?.ok) {
+          // fn needed no write (adopted a fresher row, Keycloak transient): its answer stands.
+          if (st.base) this.l1.set(key, st.base);
+          return outcome.value;
         }
-        throw unavailable(e);
+        if (outcome && !isUnavailableError(outcome.error)) throw outcome.error;
       }
-      throw e;
+      throw unavailable(e);
     } finally {
       clearTimeout(timer);
+      clearTimeout(deadlineTimer);
     }
     if (st.committed) {
       const { next, version, expiresAtMs } = st.committed;
