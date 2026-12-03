@@ -117,7 +117,7 @@ def stamp_image_head(engine: Any, revisions: Any = None) -> None:
     """Set ``alembic_version`` to ``revisions`` (default: this checkout's heads)."""
     from sqlalchemy import text
 
-    from mate.api.db.schema_gate import image_heads
+    from mate.api.db.migrate import image_heads
 
     revs = sorted(image_heads()) if revisions is None else list(revisions)
     with engine.begin() as conn:

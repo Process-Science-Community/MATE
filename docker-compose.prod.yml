@@ -143,6 +143,10 @@ services:
       - ./data/web-sessions:/sessions
     restart: "no"
 
+  # One-shot migration before the api (base file); prod only adds the log cap.
+  migrate:
+    logging: *log
+
   api:
     env_file: !reset []
     # 8 GiB of the VM's 15 GiB. Sized so the four capped services total

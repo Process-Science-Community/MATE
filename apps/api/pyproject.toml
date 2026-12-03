@@ -53,6 +53,7 @@ dev = [
 
 [project.scripts]
 mate-api = "mate.api.cli:main"
+mate-api-migrate = "mate.api.db.migrate:main"
 
 [tool.uv.sources]
 mate-sdk = { workspace = true }

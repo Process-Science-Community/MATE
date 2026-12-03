@@ -81,16 +81,37 @@ services:
       start_period: 60s
     restart: unless-stopped
 
-  api:
-    build:
+  # One-shot schema migration before every api start: `mate-api-migrate` runs
+  # `alembic upgrade head` with retries and exits (0: schema at head, or already
+  # ahead of this image). The api itself never migrates on boot; on Kubernetes
+  # the same command is the migrate Job (docs/k8s/ha/04-state-storage.md §3.13).
+  migrate:
+    build: &api-build
       context: .
       dockerfile: apps/api/Dockerfile
-      # Platform only, run as root, `alembic upgrade head` on start: the modules
-      # below are bind-mounted and installed at boot (MODULES_PREBUILT=false). The
-      # default `runtime` target is the immutable k8s image (prebuilt modules,
-      # uid 10001, read-only, no migration in CMD).
+      # Platform only, run as root: the modules below are bind-mounted and
+      # installed at boot (MODULES_PREBUILT=false). The default `runtime` target
+      # is the immutable k8s image (prebuilt modules, uid 10001, read-only).
       target: compose
+    container_name: mate-migrate
+    command: ["mate-api-migrate"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://mate:${APP_DB_PASSWORD:-mate}@app-db:5432/mate
+      LOG_LEVEL: info
+      # Whole-upgrade retries on a transient error (lock_timeout behind a long
+      # transaction, DB not reachable); alembic/env.py retries the connect itself.
+      MATE_MIGRATION_RETRIES: ${MATE_MIGRATION_RETRIES:-10}
+    depends_on:
+      app-db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: *api-build
     container_name: mate-api
+    # The image's `compose` target CMD would migrate first; the `migrate` service
+    # above does that, so only the server runs here.
+    command: ["mate-api", "--host", "0.0.0.0", "--port", "8000"]
     env_file: .env
     # PID 1 is the image's tini (forwards SIGTERM to uvicorn, reaps orphaned
     # offload/forkserver grandchildren), so no `init: true` here.
@@ -190,6 +211,8 @@ services:
     depends_on:
       app-db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       keycloak:
         condition: service_healthy
     healthcheck:

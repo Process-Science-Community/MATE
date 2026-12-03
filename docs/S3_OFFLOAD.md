@@ -135,7 +135,7 @@ reclaimed.
    SQLite online-backup snapshot to `{prefix}/_system/metadata.db`, so S3 is a
    complete restorable picture and losing the VM no longer orphans the bucket.
    SQLite stays single-node. **Restore is operator-invoked, not automatic** —
-   `alembic upgrade head` runs in the compose image's CMD before the app (on
+   `alembic upgrade head` runs in the compose `migrate` service before the app (on
    Kubernetes, in the migrate Job before any pod starts), so a fresh
    (empty-schema) DB already exists by lifespan; a restore there would be too
    late and racy. Recovery is a pre-boot CLI step (see *Operating* below).

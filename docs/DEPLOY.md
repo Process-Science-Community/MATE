@@ -464,6 +464,21 @@ docker compose logs -f api      # first boot installs module deps – up to ~10 
 Subsequent boots reuse the cached wheels under `data/uv-python/` and start in
 seconds.
 
+The schema is migrated by the one-shot `migrate` service, not by the api: on every
+`up` it runs `mate-api-migrate` (`alembic upgrade head` with retries) and exits, and
+the api starts only after it exited 0 (`depends_on: service_completed_successfully`).
+If the api never starts, look there first:
+
+```bash
+docker compose logs migrate     # "schema at this image's head" = done; exit 1 = a failing migration
+```
+
+Exit codes: `0` at head (or the database is already ahead of this image, e.g. after
+rolling back to an older checkout: left alone); `1` a migration failed (fix it, then
+`up -d` again); `75` the database stayed unreachable or locked through every retry
+(`MATE_MIGRATION_RETRIES`, default 10). The api no longer migrates on boot; on
+Kubernetes the same command runs as the migrate Job.
+
 ## 5a. What does *not* work out of the box
 
 `bootstrap-vm.sh` + `up -d --build` gets you the full platform: schema
@@ -571,6 +586,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
 - Changing any `NEXT_PUBLIC_*` requires `--build` – it's inlined into the client bundle. Production leaves `NEXT_PUBLIC_API_URL` empty (same-origin); a hostname change needs no web rebuild, only `AUTH_URL`, `KEYCLOAK_ISSUER` and the Keycloak redirect URIs.
+- `up` re-runs the `migrate` service before the api; `restart api` does not (it never needs to:
+  the image, and so its migrations, did not change).
 - After editing only `infra/caddy/Caddyfile`: `docker compose -f docker-compose.yml -f docker-compose.prod.yml restart proxy`.
 - The realm JSON is **not** re-imported once the Keycloak DB exists – change realm settings in the admin console, or `docker compose down -v` to wipe the Keycloak volume and re-import (this also drops all Keycloak users).
 - Module panels are bundled by the one-shot `module-bundler` service (it writes `modules/<id>/.dist/`,
@@ -856,8 +873,8 @@ with the rest of `data/`. Students never write there.
 
 **Step by step (prod, as an admin account that is not a `reviewer`):**
 
-1. **Deploy** the release (`make deploy`). The VM's api container (compose target) runs migration
-   `0018_hub_datasets` on boot; on Kubernetes the migrate Job runs it before the pods roll.
+1. **Deploy** the release (`make deploy`). The compose `migrate` service runs migration
+   `0018_hub_datasets` before the api starts; on Kubernetes the migrate Job runs it before the pods roll.
    Check `GET /api/v1/hub/status` returns `"enabled": true, "can_curate": true` for you.
 2. **Import** the XES on `/processes` as your own log (peak about 2 GB RSS for the 2025 log;
    do it when nobody else is importing). Wait for `ready`; check the activity column on the

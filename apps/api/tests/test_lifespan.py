@@ -19,7 +19,7 @@ from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import select
 
 from mate.api import shutdown
-from mate.api.db import schema_gate
+from mate.api.db import migrate, schema_gate
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import PodHeartbeat
 from mate.api.instance import instance_id
@@ -116,8 +116,8 @@ async def test_ready_false_until_schema_at_image_head(
 ) -> None:
     """A pod that starts before the migrate Job finished (DB one revision behind this
     image) must not become ready, nor start serving work, until the DB is at head."""
-    (head,) = schema_gate.image_heads()
-    previous = schema_gate.script_directory().get_revision(head).down_revision
+    (head,) = migrate.image_heads()
+    previous = migrate.script_directory().get_revision(head).down_revision
     assert isinstance(previous, str)
     stamp_image_head(fast_schema_gate, [previous])
     reads = 0
@@ -170,8 +170,8 @@ async def test_schema_gate_gives_up_after_schema_wait(
 ) -> None:
     """The gate is bounded (SCHEMA_WAIT_S): a DB that never reaches head fails startup
     instead of leaving a pod forever not ready without a log line."""
-    (head,) = schema_gate.image_heads()
-    previous = schema_gate.script_directory().get_revision(head).down_revision
+    (head,) = migrate.image_heads()
+    previous = migrate.script_directory().get_revision(head).down_revision
     assert isinstance(previous, str)
     stamp_image_head(fast_schema_gate, [previous])
     env(SCHEMA_WAIT_S="0.2")

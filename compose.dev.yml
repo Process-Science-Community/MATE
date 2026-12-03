@@ -1,4 +1,13 @@
 services:
+  # Migrate from the working tree, not the image's copy, so a new revision is
+  # applied without a rebuild.
+  migrate:
+    volumes:
+      - ./apps/api/src:/app/apps/api/src
+      - ./apps/api/alembic:/app/apps/api/alembic
+      - ./apps/api/alembic.ini:/app/apps/api/alembic.ini
+      - ./packages/module-sdk-py/src:/app/packages/module-sdk-py/src
+
   api:
     # Re-mount the source so uvicorn --reload can watch it.
     volumes:
@@ -8,6 +17,8 @@ services:
       - ./packages/module-sdk-py/src:/app/packages/module-sdk-py/src
     environment:
       LOG_LEVEL: debug
+    # The inline upgrade covers a revision added while only the api restarts
+    # (`docker compose restart api` does not re-run `migrate`).
     command:
       - sh
       - -c
