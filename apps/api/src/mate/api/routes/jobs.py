@@ -1,6 +1,7 @@
 """/api/v1/jobs/* - full surface (§7.9.5).
 
 GET  /jobs                       - paginated/filtered list (drives the drawer)
+GET  /jobs/queue                 - whether the caller's queue is paused
 GET  /jobs/{id}                  - detail / poll
 POST /jobs/{id}/cancel           - cooperative cancel
 POST /jobs/{id}/retry            - re-enqueue a failed job; returns new id
@@ -35,7 +36,7 @@ from mate.api.events import Scope, get_event_bus
 from mate.api.events.policy import TERMINAL_JOB_TOPICS
 from mate.api.events.wire import wire_json
 from mate.api.jobs.runtime import get_job_runtime
-from mate.api.schemas.jobs import JobDetail
+from mate.api.schemas.jobs import JobDetail, JobQueueState
 from mate.api.shutdown import DRAIN_FRAME, StreamDrain
 
 log = structlog.get_logger(__name__)
@@ -65,6 +66,13 @@ async def list_jobs(
         stmt = stmt.where(Job.created_at >= since)
     rows = (await session.execute(stmt)).scalars().all()
     return [JobDetail.model_validate(r) for r in rows]
+
+
+@router.get("/queue", response_model=JobQueueState)
+async def get_queue_state(user: CurrentUserDep) -> JobQueueState:
+    """Whether the caller's queue is paused (persisted; the drawer reads it on load
+    and after a stream reconnect, then follows `job.queue.paused|resumed`)."""
+    return JobQueueState(paused=await get_job_runtime().queue_paused(user.id))
 
 
 @router.get("/{job_id}", response_model=JobDetail)

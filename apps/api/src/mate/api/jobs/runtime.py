@@ -55,7 +55,7 @@ from mate.api.db.ha_ids import Channel
 from mate.api.db.listen import PgListener
 from mate.api.db.models import Job, SystemSetting
 from mate.api.db.resilience import with_db_retry
-from mate.api.events import EventBus, get_event_bus
+from mate.api.events import EventBus, Scope, get_event_bus
 from mate.api.instance import instance_id, pod_name
 from mate.api.jobs import queue
 from mate.api.jobs.queue import CancelMode, ClaimedJob
@@ -381,7 +381,9 @@ class JobRuntime:
         # Cached from the DB (own writes at once, others' on the heartbeat) for the
         # synchronous admin reads; the claim itself always reads the table.
         self._paused_cache: set[str] = set()
-        self._queue_depth_cache = 0
+        # Rows the boot sweep settled: announced (job.* events) once `start_claiming`
+        # runs, when the module-processing loop is subscribed and settles their runs.
+        self._boot_swept: queue.SweepResult | None = None
         self._cancel_tokens: dict[str, CancelToken] = {}
         self._running_tasks: dict[str, asyncio.Task[None]] = {}
         # Live JobHandles for currently-executing jobs, keyed by job-id. Mirrors
@@ -686,7 +688,9 @@ class JobRuntime:
             if not is_postgres(self._sm().kw["bind"]):
                 require_sqlite_returning()
             await with_db_retry(self._register_worker, op="jobs.register_worker")
-            await self._sweep_dead_owners()
+            if self.settings.role == "all":
+                await with_db_retry(self._retire_pod_predecessors, op="jobs.retire_pod")
+            self._boot_swept = await self._sweep(publish=False)
             self._last_loop_tick = time.monotonic()
             self._heartbeat_task = asyncio.create_task(
                 self._heartbeat_loop(), name="jobs-heartbeat"
@@ -700,6 +704,9 @@ class JobRuntime:
         if not self._running or not self.claims or self._claiming:
             return
         self._claiming = True
+        swept, self._boot_swept = self._boot_swept, None
+        if swept:
+            await self._announce_swept(swept)
         self._spawn_slots()
         if self._listener is not None and self._listen_task is None:
             self._listener.on_reconnect(self._on_listener_reconnect)
@@ -845,19 +852,44 @@ class JobRuntime:
             # The row then ages out: the next sweep treats it as dead after the TTL.
             log.warning("job_runtime.deregister_failed", error=str(exc))
 
-    async def _sweep_dead_owners(self) -> None:
-        """Settle ``running`` rows whose owner is gone (see ``queue.sweep_dead_owners``).
-
-        On SQLite + ``all`` every other worker row is an earlier boot of this
-        process (02-jobs §6), so its rows are settled at once, as before the claim
-        queue; elsewhere an owner counts as gone once its heartbeat is a lease TTL
-        old or its row was deleted at shutdown.
-        """
+    async def _retire_pod_predecessors(self) -> None:
+        """``MATE_ROLE=all`` is the only claimer of its pod (02-jobs §6): every other
+        worker row of this pod is an earlier boot that died without deregistering
+        (OOM, crash, SIGKILL after the stop timeout). Drop those rows so the sweep
+        below settles their jobs now, not a lease TTL later."""
         worker_id = self.worker_id
         assert worker_id is not None
-        ttl = 0.0 if self._single_process() else float(self.settings.job_lease_ttl_seconds)
+        async with self._sm()() as session:
+            retired = await queue.retire_pod_predecessors(
+                session, worker_id=worker_id, pod=pod_name()
+            )
+            await session.commit()
+        if retired:
+            log.info("job_runtime.pod_predecessors_retired", worker_ids=retired)
 
-        async def _sweep() -> queue.SweepResult:
+    def _sweep_ttl(self) -> float:
+        return 0.0 if self._single_process() else float(self.settings.job_lease_ttl_seconds)
+
+    async def sweep_dead_owners(self) -> queue.SweepResult:
+        """Settle ``running`` rows whose owner is gone and announce them.
+
+        The periodic ``jobs.dead_owner_sweep`` tick (one pod per interval) runs this
+        on claiming roles, so a worker that died without deregistering has its jobs
+        requeued / failed / cancelled once its heartbeat is a lease TTL old, and the
+        ``job.*`` events settle their module runs (``_module_processing_loop``).
+        """
+        return await self._sweep(publish=True)
+
+    async def _sweep(self, *, publish: bool) -> queue.SweepResult:
+        """See ``queue.sweep_dead_owners``. On SQLite + ``all`` every other worker
+        row is an earlier boot of this process (02-jobs §6), so its rows are settled
+        at once; elsewhere an owner counts as gone once its heartbeat is a lease TTL
+        old or its row was deleted (shutdown, or a same-pod successor's boot)."""
+        worker_id = self.worker_id
+        assert worker_id is not None
+        ttl = self._sweep_ttl()
+
+        async def _run() -> queue.SweepResult:
             async with self._sm()() as session:
                 result = await queue.sweep_dead_owners(
                     session,
@@ -868,8 +900,8 @@ class JobRuntime:
                 await session.commit()
                 return result
 
-        result = await with_db_retry(_sweep, op="jobs.sweep_dead_owners")
-        if result.requeued or result.failed or result.cancelled:
+        result = await with_db_retry(_run, op="jobs.sweep_dead_owners")
+        if result:
             log.info(
                 "job_runtime.orphans_reconciled",
                 requeued=len(result.requeued),
@@ -878,6 +910,41 @@ class JobRuntime:
             )
         if result.requeued:
             await self._notify_ready()
+        if publish and result:
+            await self._announce_swept(result)
+        return result
+
+    async def _announce_swept(self, result: queue.SweepResult) -> None:
+        """The ``job.*`` event of each swept row, as its dead owner would have sent
+        it: the jobs drawer updates, and the terminal ones settle their module runs
+        on this process (LOCAL ``_module_processing_loop``)."""
+        bus = self._ensure_bus()
+        for j in result.requeued:
+            await bus.publish(
+                "job.queued",
+                {
+                    "id": j.id,
+                    "user_id": j.user_id,
+                    "type": j.type,
+                    "module_id": j.module_id,
+                    "attempt": j.attempt,
+                    "requeued": True,
+                },
+            )
+        for j in result.failed:
+            await bus.publish(
+                "job.failed",
+                {
+                    "id": j.id,
+                    "user_id": j.user_id,
+                    "type": j.type,
+                    "error": queue.WORKER_LOST_ERROR,
+                },
+            )
+        for j in result.cancelled:
+            await bus.publish(
+                "job.cancelled", {"id": j.id, "user_id": j.user_id, "reason": "worker_lost"}
+            )
 
     async def other_live_workers(self) -> int:
         """Claiming processes other than this one with a fresh heartbeat."""
@@ -929,10 +996,8 @@ class JobRuntime:
                 ttl_s=float(self.settings.job_lease_ttl_seconds),
             )
             await self._upsert_worker(session)
-            depth = await queue.queue_depth(session)
             paused = await queue.paused_users(session)
             await session.commit()
-        self._queue_depth_cache = depth
         self._paused_cache = paused
         for job_id, row in owned.items():
             if row.cancel_requested_at is None:
@@ -1036,18 +1101,23 @@ class JobRuntime:
         """Claim slots of this process - reflects live changes, not just boot."""
         return self._target_concurrency
 
-    def live_stats(self) -> dict[str, int]:
+    async def live_stats(self) -> dict[str, int]:
         """Runtime snapshot for the admin dashboard (admin-only by convention).
 
-        ``queue_depth`` and ``paused_users`` are cluster-wide, as of this process's
-        last heartbeat; ``live_workers`` and ``running`` are this process's.
+        ``queue_depth`` and ``paused_users`` are cluster-wide, read from the
+        database by any role (an ``api`` pod included); ``concurrency``,
+        ``live_workers`` and ``running`` are this process's.
         """
+        async with self._sm()() as session:
+            depth = await queue.queue_depth(session)
+            paused = await queue.paused_users(session)
+        self._paused_cache = paused
         return {
             "concurrency": self._target_concurrency,
             "live_workers": self._live_worker_count(),
-            "queue_depth": self._queue_depth_cache,
+            "queue_depth": depth,
             "running": len(self._running_tasks),
-            "paused_users": len(self._paused_cache),
+            "paused_users": len(paused),
         }
 
     def running_jobs(self) -> list[RunningJobInfo]:
@@ -1098,24 +1168,42 @@ class JobRuntime:
             log.warning("job_runtime.paused_cache_failed", error=str(exc))
 
     def is_paused(self, user_id: str) -> bool:
+        """This process's last view (its own pause/resume at once, others' on the
+        heartbeat or a DB read). ``queue_paused`` is the authoritative answer."""
         return user_id in self._paused_cache
 
-    def paused_user_ids(self) -> list[str]:
-        """Users whose queue is paused (admin monitoring; as of the last refresh)."""
-        return sorted(self._paused_cache)
+    async def queue_paused(self, user_id: str) -> bool:
+        """Whether ``user_id``'s queue is paused, read from the database."""
+        async with self._sm()() as session:
+            paused = user_id in await queue.paused_users(session)
+        if paused:
+            self._paused_cache.add(user_id)
+        else:
+            self._paused_cache.discard(user_id)
+        return paused
+
+    async def paused_user_ids(self) -> list[str]:
+        """Users whose queue is paused (admin monitoring), read from the database."""
+        async with self._sm()() as session:
+            paused = await queue.paused_users(session)
+        self._paused_cache = paused
+        return sorted(paused)
 
     async def pause_queue(self, user_id: str) -> None:
-        """Stop claiming ``user_id``'s queued jobs on every worker; running ones finish."""
+        """Stop claiming ``user_id``'s queued jobs on every worker; running ones finish.
+
+        The event goes out even when the queue already was paused: a client that
+        missed the first one (reload, another tab) learns the state from it.
+        """
         async with self._sm()() as session:
             changed = await queue.pause_user(session, user_id, by=None)
             await session.commit()
         self._paused_cache.add(user_id)
-        if not changed:
-            return
         # user_id scopes the event so only the pausing user's sessions flip to
         # "Paused" - other tenants' jobs (and dock badges) are unaffected.
         await self._ensure_bus().publish("job.queue.paused", {"user_id": user_id})
-        log.info("job_runtime.queue_paused", user_id=user_id)
+        if changed:
+            log.info("job_runtime.queue_paused", user_id=user_id)
 
     async def resume_queue(self, user_id: str) -> None:
         async with self._sm()() as session:
@@ -1124,11 +1212,10 @@ class JobRuntime:
                 await queue.notify(session, Channel.JOBS_READY)
             await session.commit()
         self._paused_cache.discard(user_id)
-        if not changed:
-            return
-        self._notify_local()
+        if changed:
+            self._notify_local()
+            log.info("job_runtime.queue_resumed", user_id=user_id)
         await self._ensure_bus().publish("job.queue.resumed", {"user_id": user_id})
-        log.info("job_runtime.queue_resumed", user_id=user_id)
 
     # ---------------------------------------------------------------- submit
 
@@ -1219,6 +1306,52 @@ class JobRuntime:
         the grace.
         """
         return await self._cancel(job_id, "kill")
+
+    async def wait_stopped(self, job_id: str, timeout_s: float | None = None) -> bool:
+        """Wait until ``job_id`` is no longer ``running`` anywhere; True once it is.
+
+        After ``cancel`` a job owned by another process keeps running until its
+        owner applies the request (next heartbeat) and its handler unwinds; a
+        caller about to reuse what the job writes (``ResultCache``) waits here
+        first. Wakes on the job's terminal event (cluster bus) and re-reads the
+        row at least every second, so a lost event only costs a poll. Defaults to
+        one heartbeat plus the stop grace.
+        """
+        if timeout_s is None:
+            timeout_s = float(
+                self.settings.job_heartbeat_seconds + self.settings.job_stop_timeout_seconds
+            )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+
+        async def _stopped() -> bool:
+            async with self._sm()() as session:
+                row = (
+                    await session.execute(select(Job.status, Job.worker_id).where(Job.id == job_id))
+                ).first()
+            if row is None or row.status != "running":
+                return True
+            # Ours on paper but no handler here (its terminal write was lost): nothing
+            # runs it, so nothing can still write its output.
+            return (
+                row.worker_id is not None
+                and row.worker_id == self.worker_id
+                and job_id not in self._running_tasks
+                and job_id not in self._running_handles
+            )
+
+        async with self._ensure_bus().subscribe(
+            ("job.completed", "job.failed", "job.cancelled"), scope=Scope.CLUSTER
+        ) as stream:
+            it = aiter(stream)
+            while True:
+                if await _stopped():
+                    return True
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return False
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(anext(it), timeout=min(1.0, remaining))
 
     async def _cancel(self, job_id: str, mode: CancelMode) -> bool:
         async with self._sm()() as session:

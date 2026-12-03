@@ -216,7 +216,7 @@ async def list_jobs(
             ).all()
         }
 
-    paused = set(get_job_runtime().paused_user_ids())
+    paused = set(await get_job_runtime().paused_user_ids())
 
     items = [
         AdminJobRow(

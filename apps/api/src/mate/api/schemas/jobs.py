@@ -33,3 +33,10 @@ class JobDetail(BaseModel):
     created_at: UtcDateTime
     started_at: UtcDateTime | None = None
     finished_at: UtcDateTime | None = None
+
+
+class JobQueueState(BaseModel):
+    """The caller's own job queue. ``paused``: their queued jobs are not claimed
+    until they resume it (running ones finish)."""
+
+    paused: bool

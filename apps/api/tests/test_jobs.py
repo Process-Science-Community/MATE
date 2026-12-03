@@ -142,7 +142,7 @@ async def test_job_execution_timeout_reaps_hung_job() -> None:
         assert hang_err is not None and "timeout" in hang_err.lower()
 
         # Slot freed - the whole point: a wedged job can't hold a worker forever.
-        assert rt.live_stats()["running"] == 0
+        assert (await rt.live_stats())["running"] == 0
     finally:
         await rt.stop()
 
@@ -234,7 +234,7 @@ async def test_reaper_sigkills_offloaded_process() -> None:
                 break
             await asyncio.sleep(0.05)
         assert not _pid_alive(pid)
-        assert rt.live_stats()["running"] == 0
+        assert (await rt.live_stats())["running"] == 0
     finally:
         await rt.stop()
 
@@ -488,13 +488,29 @@ async def test_cancel_unknown_job_404(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_pause_resume_idempotent(client: AsyncClient) -> None:
-    a = await client.post("/api/v1/jobs/queue/pause")
-    assert a.status_code == 204
-    b = await client.post("/api/v1/jobs/queue/pause")
-    assert b.status_code == 204  # idempotent
-    c = await client.post("/api/v1/jobs/queue/resume")
-    assert c.status_code == 204
+async def test_pause_state_is_readable_and_every_pause_is_announced(client: AsyncClient) -> None:
+    """The pause persists, so a reloaded drawer reads it from `GET /jobs/queue`; a
+    repeated pause/resume is idempotent and still announced, so a client that
+    missed the first event (another tab, a reload) catches up from the second."""
+    from mate.api.events import get_event_bus
+
+    async def paused() -> bool:
+        resp = await client.get("/api/v1/jobs/queue")
+        assert resp.status_code == 200
+        return bool(resp.json()["paused"])
+
+    assert await paused() is False
+    async with get_event_bus().subscribe(("job.queue.*",)) as events:
+        for _ in range(2):
+            assert (await client.post("/api/v1/jobs/queue/pause")).status_code == 204
+            assert await paused() is True
+        for _ in range(2):
+            assert (await client.post("/api/v1/jobs/queue/resume")).status_code == 204
+            assert await paused() is False
+        topics: list[str] = []
+        while not events.queue.empty():
+            topics.append(events.queue.get_nowait().topic)
+    assert topics == ["job.queue.paused"] * 2 + ["job.queue.resumed"] * 2
 
 
 @pytest.mark.asyncio

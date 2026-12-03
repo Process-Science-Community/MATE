@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import { EtaTracker } from "@/lib/eta";
-import type { JobDetail } from "@/lib/api-types";
+import type { JobDetail, JobQueueState } from "@/lib/api-types";
 
 /**
  * Live job-state store. Hydrated once by the `JobsProvider` from
@@ -34,6 +34,8 @@ interface JobLive extends JobDetail {
 interface State {
   byId: Map<string, JobLive>;
   drawerOpen: boolean;
+  /** This user's queue is paused (persisted server-side; read by `hydrateQueue`,
+   * then followed live via `job.queue.paused|resumed`). */
   paused: boolean;
   finishedHidden: boolean;
 
@@ -42,12 +44,19 @@ interface State {
   applyEvent: (topic: string, payload: Record<string, unknown>) => void;
   setDrawerOpen: (open: boolean) => void;
   setPaused: (paused: boolean) => void;
+  /** Load `paused` from the server (`GET /jobs/queue`): on mount and whenever the
+   * stream re-opens, since the pause outlives a reload or a missed event. */
+  hydrateQueue: (load: () => Promise<JobQueueState>) => Promise<void>;
   setFinishedHidden: (hidden: boolean) => void;
   remove: (id: string) => void;
   clearFinished: () => void;
 }
 
 const trackers = new Map<string, EtaTracker>();
+
+/** Bumped by every live `job.queue.*` event: a `hydrateQueue` read that started
+ * before one is older than it and must not overwrite it. */
+let queueEvents = 0;
 
 const TERMINAL = new Set(["completed", "failed", "cancelled"]);
 const isTerminal = (status: string | undefined) => status !== undefined && TERMINAL.has(status);
@@ -106,17 +115,21 @@ export const useJobsStore = create<State>((set, get) => {
   },
 
   applyEvent: (topic, payload) => {
-    const id = (payload.id as string | undefined) ?? "";
-    if (!id && topic.startsWith("job.")) return;
-
+    // Queue events are about the user's queue, not a job: they carry no `id`, so
+    // they must be handled before the per-job guard below drops id-less events.
     if (topic === "job.queue.paused") {
+      queueEvents++;
       set({ paused: true });
       return;
     }
     if (topic === "job.queue.resumed") {
+      queueEvents++;
       set({ paused: false });
       return;
     }
+
+    const id = (payload.id as string | undefined) ?? "";
+    if (!id && topic.startsWith("job.")) return;
 
     const byId = new Map(get().byId);
     const prev = byId.get(id);
@@ -227,6 +240,15 @@ export const useJobsStore = create<State>((set, get) => {
 
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
   setPaused: (paused) => set({ paused }),
+  hydrateQueue: async (load) => {
+    const seen = queueEvents;
+    try {
+      const { paused } = await load();
+      if (queueEvents === seen) set({ paused });
+    } catch {
+      /* keep the last known state - the next event or reconnect corrects it */
+    }
+  },
   setFinishedHidden: (finishedHidden) => {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem("ff.jobs.finishedHidden", finishedHidden.toString());

@@ -85,10 +85,24 @@ class CancelRequested:
 
 
 @dataclass(frozen=True)
+class SweptJob:
+    """A ``running`` row a sweep settled (enough to announce it on the bus)."""
+
+    id: str
+    user_id: str
+    type: str
+    module_id: str | None
+    attempt: int
+
+
+@dataclass(frozen=True)
 class SweepResult:
-    requeued: list[str]
-    failed: list[str]
-    cancelled: list[str]
+    requeued: list[SweptJob]
+    failed: list[SweptJob]
+    cancelled: list[SweptJob]
+
+    def __bool__(self) -> bool:
+        return bool(self.requeued or self.failed or self.cancelled)
 
 
 _CLAIM_RETURNING = (
@@ -321,6 +335,22 @@ def _live_worker_ids(session: AsyncSession, ttl_s: float) -> Any:
     return select(JobWorker.id).where(JobWorker.heartbeat_at >= db_utcnow_plus(session, -ttl_s))
 
 
+async def retire_pod_predecessors(session: AsyncSession, *, worker_id: str, pod: str) -> list[str]:
+    """Delete the worker rows of ``pod`` other than ``worker_id``; return their ids.
+
+    For a process that is the only claimer of its pod (``MATE_ROLE=all``: the VM /
+    compose container, 02-jobs §6): any other row of the same pod is an earlier boot
+    that died without deregistering (OOM, SIGKILL after the stop timeout). Its
+    heartbeat may still be fresh, but its process is gone. Caller commits.
+    """
+    rows = await session.execute(
+        delete(JobWorker)
+        .where(JobWorker.pod == pod, JobWorker.id != worker_id)
+        .returning(JobWorker.id)
+    )
+    return list(rows.scalars())
+
+
 async def other_live_workers(session: AsyncSession, *, worker_id: str, ttl_s: float) -> int:
     """Workers other than ``worker_id`` that heartbeated within ``ttl_s``."""
     n = await session.scalar(
@@ -331,6 +361,19 @@ async def other_live_workers(session: AsyncSession, *, worker_id: str, ttl_s: fl
     return int(n or 0)
 
 
+_SWEPT_RETURNING = (Job.id, Job.user_id, Job.type, Job.module_id, Job.attempt)
+
+
+def _swept(row: Any) -> SweptJob:
+    return SweptJob(
+        id=row.id,
+        user_id=row.user_id,
+        type=row.type,
+        module_id=row.module_id,
+        attempt=int(row.attempt or 0),
+    )
+
+
 async def sweep_dead_owners(
     session: AsyncSession,
     *,
@@ -338,7 +381,7 @@ async def sweep_dead_owners(
     ttl_s: float,
     legacy_precompute_max_attempts: int,
 ) -> SweepResult:
-    """Settle ``running`` rows whose owner is gone; run once by a claiming process at boot.
+    """Settle ``running`` rows whose owner is gone (claiming boot + ``jobs.dead_owner_sweep``).
 
     An owner is gone when it has no ``job_workers`` row that heartbeated within
     ``ttl_s`` (a stopping worker deletes its row; a live one refreshes it every
@@ -368,49 +411,49 @@ async def sweep_dead_owners(
             .execution_options(synchronize_session=False)
             .where(*dead, Job.cancel_requested_at.is_not(None))
             .values(status="cancelled", finished_at=now, **cleared)
-            .returning(Job.id)
+            .returning(*_SWEPT_RETURNING)
         )
-    ).scalars()
-    cancelled_ids = list(cancelled)
+    ).all()
+    cancelled_jobs = [_swept(r) for r in cancelled]
     parent = aliased(Job)
     import_children = Job.parent_job_id.in_(select(parent.id).where(parent.type == IMPORT_JOB_TYPE))
     requeue = or_(
         Job.resumable.is_(True) & (Job.attempt < Job.max_attempts),
         import_children & (Job.attempt < legacy_precompute_max_attempts),
     )
-    requeued_ids = list(
-        (
-            await session.execute(
-                update(Job)
-                .execution_options(synchronize_session=False)
-                .where(*dead, requeue)
-                .values(
-                    status="queued",
-                    started_at=None,
-                    error=None,
-                    progress_current=0,
-                    run_after=None,
-                    **cleared,
-                )
-                .returning(Job.id)
+    requeued = (
+        await session.execute(
+            update(Job)
+            .execution_options(synchronize_session=False)
+            .where(*dead, requeue)
+            .values(
+                status="queued",
+                started_at=None,
+                error=None,
+                progress_current=0,
+                run_after=None,
+                **cleared,
             )
-        ).scalars()
-    )
-    failed_ids = list(
-        (
-            await session.execute(
-                update(Job)
-                .execution_options(synchronize_session=False)
-                .where(*dead)
-                .values(status="failed", error=WORKER_LOST_ERROR, finished_at=now, **cleared)
-                .returning(Job.id)
-            )
-        ).scalars()
-    )
+            .returning(*_SWEPT_RETURNING)
+        )
+    ).all()
+    failed = (
+        await session.execute(
+            update(Job)
+            .execution_options(synchronize_session=False)
+            .where(*dead)
+            .values(status="failed", error=WORKER_LOST_ERROR, finished_at=now, **cleared)
+            .returning(*_SWEPT_RETURNING)
+        )
+    ).all()
     await session.execute(
         delete(JobWorker).where(JobWorker.heartbeat_at < db_utcnow_plus(session, -600))
     )
-    return SweepResult(requeued=requeued_ids, failed=failed_ids, cancelled=cancelled_ids)
+    return SweepResult(
+        requeued=[_swept(r) for r in requeued],
+        failed=[_swept(r) for r in failed],
+        cancelled=cancelled_jobs,
+    )
 
 
 async def cancel_queued(session: AsyncSession, job_id: str) -> CancelledQueued | None:

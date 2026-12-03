@@ -14,16 +14,19 @@ import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from mate.api.config import get_settings
+from mate.api.db.dialect import db_utcnow
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import Job, JobWorker, User
 from mate.api.events.bus import EventBus
+from mate.api.instance import pod_name
 from mate.api.jobs.runtime import JobHandle, JobRuntime
 
 from .conftest import TEST_USER_ID
@@ -83,6 +86,15 @@ async def _pods(*specs: tuple[str, str]) -> AsyncIterator[list[_Pod]]:
     finally:
         for pod in pods:
             await pod.close()
+
+
+@pytest.fixture(autouse=True)
+async def _app_engine_connected() -> None:
+    """Connect the app engine before any runtime writes. Its first SQLite connection
+    switches the file to WAL, which cannot happen while another engine holds a write
+    lock; when this test ran first in its process that was mid-claim, and failed."""
+    async with get_sessionmaker()() as session:
+        await session.execute(select(1))
 
 
 @pytest.fixture
@@ -217,7 +229,7 @@ async def test_api_role_never_claims(job_type: str) -> None:
         await api.rt.start()
         job_id = await _submit(api.rt, job_type)
         assert api.rt.worker_id is None
-        assert api.rt.concurrency() == 4 and api.rt.live_stats()["live_workers"] == 0
+        assert api.rt.concurrency() == 4 and (await api.rt.live_stats())["live_workers"] == 0
         assert (await _row(job_id)).status == "queued"
 
         await w.rt.start()
@@ -411,3 +423,198 @@ async def test_paused_user_jobs_are_not_claimed_and_resume_claims_them(job_type:
             await session.execute(delete(Job).where(Job.user_id == other_user))
             await session.execute(delete(User).where(User.id == other_user))
             await session.commit()
+
+
+def _on_postgres() -> bool:
+    return not get_settings().database_url.startswith("sqlite")
+
+
+async def _seed_worker(worker_id: str, *, pod: str, age_s: float) -> None:
+    """A `job_workers` row whose last heartbeat was ``age_s`` ago (DB-clock naive UTC)."""
+    async with get_sessionmaker()() as session:
+        now = await session.scalar(select(db_utcnow(session)))
+        assert now is not None
+        at = now - timedelta(seconds=age_s)
+        session.add(
+            JobWorker(
+                id=worker_id,
+                pod=pod,
+                role="worker",
+                started_at=at,
+                heartbeat_at=at,
+                concurrency=1,
+                offload_slots=1,
+                job_types=[],
+                running_json=[],
+            )
+        )
+        await session.commit()
+
+
+async def _seed_running(typ: str, owner: str, **fields: Any) -> str:
+    job_id = str(uuid.uuid4())
+    async with get_sessionmaker()() as session:
+        session.add(
+            Job(
+                id=job_id,
+                user_id=TEST_USER_ID,
+                type=typ,
+                title="seeded",
+                payload_json={},
+                status="running",
+                worker_id=owner,
+                attempt=1,
+                **fields,
+            )
+        )
+        await session.commit()
+    return job_id
+
+
+async def _drop_workers(*ids: str) -> None:
+    async with get_sessionmaker()() as session:
+        await session.execute(delete(JobWorker).where(JobWorker.id.in_(ids)))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_periodic_sweep_settles_dead_owners_jobs_and_announces_them(job_type: str) -> None:
+    """The ``jobs.dead_owner_sweep`` body on a live worker: rows of an owner whose
+    heartbeat is a lease TTL old are failed / requeued / cancelled by their rules and
+    each is announced (the terminal events settle module runs); a fresh owner's
+    rows are left alone."""
+    typ = f"{job_type}.unhandled"
+    dead, fresh = f"dead-{uuid.uuid4().hex[:8]}", f"fresh-{uuid.uuid4().hex[:8]}"
+    async with _pods(("b", "worker")) as (b,):
+        await b.rt.start()
+        ttl = b.rt.settings.job_lease_ttl_seconds
+        await _seed_worker(dead, pod="gone", age_s=ttl + 30)
+        await _seed_worker(fresh, pod="elsewhere", age_s=1)
+        try:
+            lost = await _seed_running(typ, dead)
+            resumable = await _seed_running(typ, dead, resumable=True, max_attempts=3)
+            cancelled = await _seed_running(
+                typ, dead, cancel_requested_at=datetime(2026, 1, 1), cancel_mode="cancel"
+            )
+            alive = await _seed_running(typ, fresh)
+            async with b.bus.subscribe(("job.*",)) as events:
+                result = await b.rt.sweep_dead_owners()
+                seen: dict[str, tuple[str, dict[str, Any]]] = {}
+                while not events.queue.empty():
+                    env = events.queue.get_nowait()
+                    seen[env.payload["id"]] = (env.topic, env.payload)
+
+            assert [j.id for j in result.failed] == [lost]
+            assert [j.id for j in result.requeued] == [resumable]
+            assert [j.id for j in result.cancelled] == [cancelled]
+            row = await _row(lost)
+            assert (row.status, row.error, row.worker_id) == (
+                "failed",
+                "Worker terminated before job completed.",
+                None,
+            )
+            assert (await _row(resumable)).status == "queued"
+            assert (await _row(cancelled)).status == "cancelled"
+            assert (await _row(alive)).status == "running"
+            assert seen[lost][0] == "job.failed"
+            assert seen[lost][1]["user_id"] == TEST_USER_ID
+            assert seen[resumable][0] == "job.queued" and seen[resumable][1]["requeued"] is True
+            assert seen[cancelled][0] == "job.cancelled"
+            assert alive not in seen
+        finally:
+            await _drop_workers(dead, fresh)
+
+
+@pytest.mark.asyncio
+async def test_all_role_boot_retires_its_pods_previous_worker_row(job_type: str) -> None:
+    """A restarted ``all`` process (compose / VM: one process per pod) treats its
+    pod's earlier worker row as dead however fresh its heartbeat (SIGKILL leaves it
+    behind), so that row's job is settled at boot. Another pod's live worker keeps
+    its job on Postgres; on SQLite there is no other process to keep one."""
+    typ = f"{job_type}.unhandled"
+    prev, other = f"prev-{uuid.uuid4().hex[:8]}", f"other-{uuid.uuid4().hex[:8]}"
+    await _seed_worker(prev, pod=pod_name(), age_s=1)
+    await _seed_worker(other, pod=f"not-{pod_name()}", age_s=1)
+    try:
+        orphan = await _seed_running(typ, prev)
+        theirs = await _seed_running(typ, other)
+        async with _pods(("n", "all")) as (n,):
+            await n.rt.start(claim=False)
+            row = await _row(orphan)
+            assert (row.status, row.error) == ("failed", "Worker terminated before job completed.")
+            async with get_sessionmaker()() as session:
+                ids = set((await session.execute(select(JobWorker.id))).scalars())
+            assert prev not in ids and n.rt.worker_id in ids
+            if _on_postgres():
+                assert (await _row(theirs)).status == "running"
+                assert await n.rt.other_live_workers() == 1
+            else:
+                assert (await _row(theirs)).status == "failed"
+                assert await n.rt.other_live_workers() == 0
+    finally:
+        await _drop_workers(prev, other)
+
+
+@pytest.mark.asyncio
+async def test_wait_stopped_returns_once_the_owner_has_stopped_a_cancelled_job(
+    job_type: str,
+) -> None:
+    """A cancel from a process that does not run the job only flags it; the
+    coordinator clears the job's cache after `wait_stopped`, so that must not return
+    while the owner (heartbeat every 2 s) still runs the handler."""
+    started = asyncio.Event()
+
+    async def run(handle: JobHandle) -> None:
+        started.set()
+        while True:
+            await handle.progress(1)
+            await asyncio.sleep(0.02)
+
+    pods = [_Pod("api", "api"), _Pod("w", "worker", job_heartbeat_seconds=2)]
+    api, w = pods
+    try:
+        api.rt.register(job_type, run)
+        w.rt.register(job_type, run)
+        await api.rt.start()
+        await w.rt.start()
+        job_id = await _submit(api.rt, job_type)
+        await asyncio.wait_for(started.wait(), timeout=30)
+        assert await api.rt.cancel(job_id) is True
+        assert await api.rt.wait_stopped(job_id, timeout_s=20) is True
+        assert (await _row(job_id)).status == "cancelled"
+        assert job_id not in w.rt._running_tasks  # pyright: ignore[reportPrivateUsage]
+    finally:
+        for pod in pods:
+            await pod.close()
+
+
+async def _never_runs(handle: JobHandle) -> None:  # registered on api roles only
+    raise AssertionError(f"an api process ran {handle.id}")
+
+
+@pytest.mark.asyncio
+async def test_api_role_admin_reads_come_from_the_database(job_type: str) -> None:
+    """An api process runs no heartbeat, yet its admin reads (queue depth, paused
+    users) show what another process wrote, not a cache frozen at boot."""
+    typ = f"{job_type}.unhandled"
+    async with _pods(("api", "api"), ("x", "api")) as (api, x):
+        await api.rt.start()
+        x.rt.register(typ, _never_runs)
+        await x.rt.start()
+        await x.rt.pause_queue(TEST_USER_ID)
+        try:
+            for _ in range(3):
+                await _submit(x.rt, typ)
+            async with get_sessionmaker()() as session:
+                queued = await session.scalar(
+                    select(func.count()).select_from(Job).where(Job.status == "queued")
+                )
+            stats = await api.rt.live_stats()
+            assert stats["queue_depth"] == queued and queued is not None and queued >= 3
+            assert stats["paused_users"] >= 1
+            assert TEST_USER_ID in await api.rt.paused_user_ids()
+            assert await api.rt.queue_paused(TEST_USER_ID) is True
+        finally:
+            await x.rt.resume_queue(TEST_USER_ID)
+        assert TEST_USER_ID not in await api.rt.paused_user_ids()
+        assert await api.rt.queue_paused(TEST_USER_ID) is False

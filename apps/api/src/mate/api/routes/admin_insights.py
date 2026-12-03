@@ -781,7 +781,7 @@ async def jobs_insights(user: AdminUserDep, session: SessionDep, days: int = 90)
     days = max(1, min(days, 365))
     cutoff = _naive_utc_now() - timedelta(days=days)
 
-    stats = get_job_runtime().live_stats()
+    stats = await get_job_runtime().live_stats()
 
     by_status = _labels(
         (

@@ -12,7 +12,12 @@ import { subscribeBus } from "@/lib/ws";
 import { useJobsStore } from "@/lib/stores/jobs";
 import { useUi } from "@/lib/stores/ui";
 import { queryKeys } from "@/lib/queries";
-import type { EventLogDetail, JobDetail, ModuleRunState } from "@/lib/api-types";
+import type {
+  EventLogDetail,
+  JobDetail,
+  JobQueueState,
+  ModuleRunState,
+} from "@/lib/api-types";
 
 /** A module's precompute job (`module.<id>.event.<topic>`): started by the platform
  *  on a module's behalf, not by a button the user pressed. */
@@ -47,6 +52,9 @@ function hydrateJobs(setAll: (rows: JobDetail[]) => void, isCancelled: () => boo
     });
 }
 
+/** The user's persisted queue pause: on mount and whenever the stream re-opens. */
+const loadQueueState = () => api<JobQueueState>("/api/v1/jobs/queue");
+
 /**
  * Mounts once in the platform layout. Hydrates the jobs store, subscribes to
  * `GET /events?topic=job.*` (SSE) for the lifetime of the session (re-hydrating
@@ -58,6 +66,7 @@ function hydrateJobs(setAll: (rows: JobDetail[]) => void, isCancelled: () => boo
 export function JobsProvider() {
   const setAll = useJobsStore((s) => s.setAll);
   const apply = useJobsStore((s) => s.applyEvent);
+  const hydrateQueue = useJobsStore((s) => s.hydrateQueue);
   const muted = useUi((s) => s.notificationsMuted);
   const qc = useQueryClient();
   const router = useProgressRouter();
@@ -66,10 +75,11 @@ export function JobsProvider() {
   useEffect(() => {
     let cancelled = false;
     hydrateJobs(setAll, () => cancelled);
+    void hydrateQueue(loadQueueState);
     return () => {
       cancelled = true;
     };
-  }, [setAll]);
+  }, [setAll, hydrateQueue]);
 
   useEffect(() => {
     const sub = subscribeBus<Record<string, unknown>>(
@@ -183,14 +193,18 @@ export function JobsProvider() {
         // snapshot followed by older replayed events would regress state.
         onReset: () => {
           hydrateJobs(setAll, () => false);
+          void hydrateQueue(loadQueueState);
           void qc.invalidateQueries({ queryKey: queryKeys.eventLogs() });
           void qc.invalidateQueries({ queryKey: ["module-runs"] });
         },
+        // Re-read the pause flag after any drop: one small read, and a missed
+        // `job.queue.*` event would otherwise leave the drawer's menu wrong.
+        onReconnect: () => void hydrateQueue(loadQueueState),
       },
     );
 
     return () => sub.close();
-  }, [apply, muted, qc, router, setAll]);
+  }, [apply, hydrateQueue, muted, qc, router, setAll]);
 
   return null;
 }

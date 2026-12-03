@@ -614,6 +614,70 @@ async def test_reconcile_boot_takes_the_outcome_of_a_job_that_finished_while_dow
         assert len(await module_jobs(log_id, "precompute_mod")) == 1  # nothing resubmitted
 
 
+@pytest.mark.asyncio
+async def test_stale_run_on_another_worker_is_stopped_before_its_cache_is_cleared(
+    tmp_path: Path,
+) -> None:
+    """Re-running a stale run cancels its old job, clears the module's result cache
+    and submits a new one. When the old job runs on another worker the cancel only
+    flags it (applied on that worker's next heartbeat), so `ensure` must wait for it
+    to stop first, or the old handler could still write into the cleared cache."""
+    import uuid
+
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from mate.api.config import get_settings
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import Job
+    from mate.api.events.bus import EventBus
+    from mate.api.jobs.runtime import JobHandle, JobRuntime
+
+    async with mods_client(tmp_path, "precompute_mod") as c:
+        log_id = await import_sample(c)
+        typ = f"test.stale.{uuid.uuid4().hex[:8]}"
+        started = asyncio.Event()
+        exited = asyncio.Event()
+
+        async def old_handler(handle: JobHandle) -> None:
+            started.set()
+            try:
+                while True:
+                    await handle.progress(1)  # the cooperative cancel point
+                    await asyncio.sleep(0.02)
+            finally:
+                exited.set()
+
+        engine = create_async_engine(get_settings().database_url)
+        other = JobRuntime(
+            get_settings().model_copy(update={"role": "worker", "job_heartbeat_seconds": 2}),
+            bus=EventBus(),
+            worker_id=f"other-{uuid.uuid4().hex[:8]}",
+            sessionmaker=async_sessionmaker(engine, expire_on_commit=False),
+        )
+        other.register(typ, old_handler)
+        try:
+            await other.start()
+            old = await other.submit(type_=typ, user_id=TEST_USER_ID, title="old", payload={})
+            await asyncio.wait_for(started.wait(), timeout=30)
+            # The run points at that job and is stale (computed for older data).
+            await set_run(log_id, "precompute_mod", status="running", job_id=old, data_revision=-1)
+
+            [result] = await coordinator_or_fail().ensure(TEST_USER_ID, log_id, "precompute_mod")
+
+            assert exited.is_set(), "ensure returned while the old job still ran"
+            async with get_sessionmaker()() as session:
+                old_row = await session.get(Job, old)
+            assert old_row is not None and old_row.status == "cancelled"
+            assert result.status == "queued" and result.job_id not in (None, old)
+        finally:
+            await other.stop()
+            await engine.dispose()
+            async with get_sessionmaker()() as session:
+                await session.execute(delete(Job).where(Job.type == typ))
+                await session.commit()
+
+
 # --------------------------------------------------------------------------- #
 # Events
 # --------------------------------------------------------------------------- #

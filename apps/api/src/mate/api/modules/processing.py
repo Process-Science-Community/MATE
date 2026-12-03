@@ -63,7 +63,8 @@ _JOB_TO_RUN_STATUS = {"completed": "ready", "failed": "failed", "cancelled": "ca
 # Cell edits arrive in bursts; refresh the working set once they stop.
 REFRESH_DELAY_S = 30.0
 
-# The message `JobRuntime._reconcile_orphan_running` stamps on a job a crash killed.
+# The message the job runtime's dead-owner sweep stamps on a job a crash killed
+# (`mate.api.jobs.queue.WORKER_LOST_ERROR`).
 _WORKER_LOST = "Worker terminated before job completed."
 _ERROR_MAX = 2000
 
@@ -485,10 +486,16 @@ class ModuleProcessingCoordinator:
                     error="This module cannot precompute for this kind of log.",
                 )
 
-            # Cancel before clearing: a cancelled job never reaches its cache write,
-            # so it cannot land stale output in the cache the new run starts from.
+            # Cancel and wait for the old job to stop before clearing: a job running
+            # on another process only stops on its owner's next heartbeat, and
+            # until then it could land stale output in the cache the new run
+            # starts from. One that ignores the cancel past the grace is killed.
             if old_job_id:
-                await self._loader.runtime.cancel(old_job_id)
+                runtime = self._loader.runtime
+                if await runtime.cancel(old_job_id) and not await runtime.wait_stopped(old_job_id):
+                    log.warning("modules.processing.old_run_still_running", job_id=old_job_id)
+                    await runtime.kill(old_job_id)
+                    await runtime.wait_stopped(old_job_id)
             await asyncio.to_thread(
                 ResultCache(log_id, module_id, user_id).clear, keep_reserved=True
             )

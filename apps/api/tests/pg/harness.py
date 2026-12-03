@@ -318,6 +318,10 @@ class Cluster:
             "DATA_DIR": str(data_dir),
             "MODULES_DIR": str(self.modules_dir),
             "MATE_INSTANCE_ID": f"{name}-{restarts}",
+            # One pod per instance name, kept across restarts (a k8s pod / compose
+            # container restarted in place): a restarted `all` instance retires its
+            # predecessor's worker row, never another instance's.
+            "POD_NAME": name,
             "MATE_ROLE": role,
             "WORKER_CONCURRENCY": "1",
             "DB_POOL_SIZE": "2",

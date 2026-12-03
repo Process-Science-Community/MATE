@@ -80,9 +80,10 @@ async def test_worker_role_does_not_start_mcp_or_api_only_ticks(
     try:
         w = await c.start("w", role="worker", env=mcp_env)
         await _wait_polled([w], "retention.jobs", 3)
-        # Polled three times, yet no api-only tick was even created by the worker.
+        # Polled three times, yet no api-only tick was even created by the worker
+        # (only the worker ones: retention and the dead-owner job sweep).
         names = {r["name"] for r in await pg_db.fetch("SELECT name FROM scheduler_ticks")}
-        assert names == {"retention.jobs"}, names
+        assert names == {"retention.jobs", "jobs.dead_owner_sweep"}, names
         row = await _tick_row(pg_db, "retention.jobs")
         assert row is not None and row["last_owner"] == w.instance_id
         async with w.client(c.token(str(uuid.uuid4()))) as cw:

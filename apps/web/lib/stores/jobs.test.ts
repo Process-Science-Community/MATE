@@ -92,3 +92,38 @@ test("a cancelled job is not resurrected by a late event or a stale row", () => 
   store().setAll([row(id, "cancelled")]);
   expect(status(id)).toBe("cancelled");
 });
+
+test("live queue events flip the pause, though they carry no job id", () => {
+  store().setPaused(false);
+  store().applyEvent("job.queue.paused", { user_id: "u" });
+  expect(store().paused).toBe(true);
+  store().applyEvent("job.queue.resumed", { user_id: "u" });
+  expect(store().paused).toBe(false);
+});
+
+test("the queue pause is read from the server: it outlives a reload", async () => {
+  store().setPaused(false); // a fresh page: nothing seen on the stream yet
+  await store().hydrateQueue(async () => ({ paused: true }));
+  expect(store().paused).toBe(true);
+  await store().hydrateQueue(async () => ({ paused: false }));
+  expect(store().paused).toBe(false);
+  await store().hydrateQueue(async () => {
+    throw new Error("offline");
+  });
+  expect(store().paused).toBe(false); // a failed read keeps the last known state
+});
+
+test("a queue read older than a live pause/resume event does not undo it", async () => {
+  store().setPaused(false);
+  let answer: (v: { paused: boolean }) => void = () => {};
+  const pending = store().hydrateQueue(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  store().applyEvent("job.queue.paused", { user_id: "u" }); // lands mid-read
+  answer({ paused: false }); // the server answered from before the pause
+  await pending;
+  expect(store().paused).toBe(true);
+});

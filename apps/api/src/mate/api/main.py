@@ -158,6 +158,23 @@ def _register_ticks(
     """The ticks this track owns (04 §3.2.4 table); the scheduler filters by role."""
     scheduler.register(Tick("retention.analytics", _RETENTION_INTERVAL, _prune_analytics, _API))
     scheduler.register(Tick("retention.jobs", _RETENTION_INTERVAL, _prune_jobs, _WORKER))
+
+    async def _sweep_dead_owners() -> None:
+        # A worker that died without deregistering (OOM, SIGKILL) leaves its jobs
+        # `running`; once its heartbeat is a lease TTL old they are requeued /
+        # failed here and their module runs settle from the job.* events. One pod
+        # per interval; the lease reaper (02-jobs J4) supersedes it.
+        await runtime.sweep_dead_owners()
+
+    scheduler.register(
+        Tick(
+            "jobs.dead_owner_sweep",
+            timedelta(seconds=settings.job_reaper_seconds),
+            _sweep_dead_owners,
+            _WORKER,
+            timeout=60.0,
+        )
+    )
     scheduler.register(
         Tick(
             "retention.pod_heartbeats",

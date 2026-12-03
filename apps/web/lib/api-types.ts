@@ -231,6 +231,11 @@ export interface JobDetail {
   finished_at: string | null;
 }
 
+/** `GET /jobs/queue`: the caller's own queue. `paused`: their queued jobs wait. */
+export interface JobQueueState {
+  paused: boolean;
+}
+
 /** One cited work (manifest `source[]`). `fullCitation` carries the authors. */
 export interface ManifestSource {
   title: string;
