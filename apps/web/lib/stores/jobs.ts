@@ -12,6 +12,13 @@ import type { JobDetail } from "@/lib/api-types";
  * The Sonner toasts, the bottom-left dock, and the drawer all subscribe to
  * narrow slices of this store via tiny selectors so re-renders stay cheap
  * during high-frequency progress events.
+ *
+ * **Monotonic:** a job's status only moves forward. Once a job is terminal
+ * (completed / failed / cancelled - a retry is a new job id), a late
+ * `job.queued|started|progress`, a stale non-terminal `job.snapshot`, or an
+ * older `GET /jobs` row can never drag it back to active. Those arrive after a
+ * reconnect replay, a re-hydrate racing the live stream (03-bus §3.6, B8), or
+ * the `/jobs/{id}/stream` snapshot racing `/events`.
  */
 
 interface JobLive extends JobDetail {
@@ -42,6 +49,19 @@ interface State {
 
 const trackers = new Map<string, EtaTracker>();
 
+const TERMINAL = new Set(["completed", "failed", "cancelled"]);
+const isTerminal = (status: string | undefined) => status !== undefined && TERMINAL.has(status);
+
+/** Ids of jobs removed from the store as finished (`job.cancelled`), so a late
+ * event for one cannot resurrect it as a half-filled active row. Bounded: the
+ * oldest entries are forgotten first. */
+const gone = new Set<string>();
+const GONE_MAX = 1000;
+function markGone(id: string) {
+  gone.add(id);
+  if (gone.size > GONE_MAX) gone.delete(gone.values().next().value as string);
+}
+
 function tracker(id: string): EtaTracker {
   let t = trackers.get(id);
   if (!t) {
@@ -63,8 +83,18 @@ export const useJobsStore = create<State>((set, get) => {
     finishedHidden,
 
   setAll: (rows) => {
+    // A snapshot can be older than an event already applied: keep a terminal
+    // state the snapshot still reports as active.
+    const prevById = get().byId;
     const byId = new Map<string, JobLive>();
-    for (const r of rows) byId.set(r.id, { ...r });
+    for (const r of rows) {
+      const prev = prevById.get(r.id);
+      if (!isTerminal(r.status) && (isTerminal(prev?.status) || gone.has(r.id))) {
+        if (prev) byId.set(r.id, prev);
+        continue;
+      }
+      byId.set(r.id, { ...r });
+    }
     set({ byId });
   },
 
@@ -90,6 +120,12 @@ export const useJobsStore = create<State>((set, get) => {
 
     const byId = new Map(get().byId);
     const prev = byId.get(id);
+
+    // Monotonic guard: nothing moves a finished job back to active.
+    if (isTerminal(prev?.status) || gone.has(id)) {
+      if (topic === "job.queued" || topic === "job.started" || topic === "job.progress") return;
+      if (topic === "job.snapshot" && !isTerminal(payload.status as string | undefined)) return;
+    }
 
     if (topic === "job.queued") {
       const base: LiveJob = {
@@ -165,6 +201,7 @@ export const useJobsStore = create<State>((set, get) => {
     } else if (topic === "job.cancelled") {
       byId.delete(id);
       trackers.delete(id);
+      markGone(id);
     } else if (topic === "job.snapshot") {
       // Per-job WS sends an initial snapshot – overwrite cleanly.
       byId.set(id, payload as unknown as JobLive);

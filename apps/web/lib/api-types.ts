@@ -320,6 +320,8 @@ export interface BusEnvelope<T = Record<string, unknown>> {
   topic: string;
   payload: T;
   ts: number;
+  /** Replay cursor `<epoch>:<n>`; only on durable events (03-bus §4.5). */
+  id?: string;
 }
 
 // ── Events / Variants / Data quality / Edits ────────────────────────────────

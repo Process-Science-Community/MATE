@@ -36,9 +36,21 @@ const gateShowsJob = (qc: QueryClient, jobId: string): boolean =>
         (q.state.data as ModuleRunState[]).some((r) => r.job_id === jobId),
     );
 
+/** (Re-)load the jobs store from `GET /jobs`: on mount and on a stream reset. */
+function hydrateJobs(setAll: (rows: JobDetail[]) => void, isCancelled: () => boolean) {
+  api<JobDetail[]>("/api/v1/jobs?limit=100")
+    .then((rows) => {
+      if (!isCancelled()) setAll(rows);
+    })
+    .catch(() => {
+      /* the dock falls back to "no jobs yet" – non-fatal */
+    });
+}
+
 /**
  * Mounts once in the platform layout. Hydrates the jobs store, subscribes to
- * `WS /events?topic=job.*` for the lifetime of the session, fans events into
+ * `GET /events?topic=job.*` (SSE) for the lifetime of the session (re-hydrating
+ * when the stream reports a `reset`), fans events into
  * the store, fires Sonner toasts (debounced), and invalidates TanStack
  * caches that depend on job state (event-logs list when an import completes,
  * a log's module compute state when a run changes).
@@ -53,13 +65,7 @@ export function JobsProvider() {
   // Initial hydration.
   useEffect(() => {
     let cancelled = false;
-    api<JobDetail[]>("/api/v1/jobs?limit=100")
-      .then((rows) => {
-        if (!cancelled) setAll(rows);
-      })
-      .catch(() => {
-        /* the dock falls back to "no jobs yet" – non-fatal */
-      });
+    hydrateJobs(setAll, () => cancelled);
     return () => {
       cancelled = true;
     };
@@ -170,10 +176,21 @@ export function JobsProvider() {
           return;
         }
       },
+      {
+        // The stream lost events it cannot replay (api restart, cursor outside
+        // the retained window): re-read the state they would have changed. Only
+        // here, not on every reconnect - a reconnect replays the gap, and a
+        // snapshot followed by older replayed events would regress state.
+        onReset: () => {
+          hydrateJobs(setAll, () => false);
+          void qc.invalidateQueries({ queryKey: queryKeys.eventLogs() });
+          void qc.invalidateQueries({ queryKey: ["module-runs"] });
+        },
+      },
     );
 
     return () => sub.close();
-  }, [apply, muted, qc, router]);
+  }, [apply, muted, qc, router, setAll]);
 
   return null;
 }
