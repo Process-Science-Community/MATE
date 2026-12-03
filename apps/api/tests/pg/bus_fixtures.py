@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from mate.api.db.ha_ids import Channel
 from mate.api.db.listen import PgListener, Subscription, listen_dsn
 from mate.api.events import EventBus
-from mate.api.events.pg_backend import PgBusConfig, PostgresBackend
+from mate.api.events.pg_backend import EpochFn, PgBusConfig, PostgresBackend, default_epoch
 
 from ._db import PgDatabase
 
@@ -32,15 +32,52 @@ async def pg_engine(db: PgDatabase, *, url: str | None = None) -> AsyncIterator[
 
 @contextlib.asynccontextmanager
 async def pg_bus(
-    db: PgDatabase, cfg: PgBusConfig | None = None, *, url: str | None = None
+    db: PgDatabase,
+    cfg: PgBusConfig | None = None,
+    *,
+    url: str | None = None,
+    instance: str | None = None,
+    listen_port: int | None = None,
+    epoch_fn: EpochFn = default_epoch,
 ) -> AsyncIterator[EventBus]:
+    """A started bus on `PostgresBackend`. With `instance`, it also gets its own
+    `PgListener` (application_name `listen:<instance>`), reached through
+    `listen_port` (e.g. a FlakyProxy) when given, and delivers other
+    instances' events like a separate pod."""
     async with pg_engine(db, url=url) as engine:
-        bus = EventBus(PostgresBackend(engine, cfg))
+        listener: PgListener | None = None
+        if instance is not None:
+            listener = PgListener(
+                listen_dsn(db.url(port=listen_port)),
+                application_name=f"listen:{instance}",
+                probe_s=0.2,
+            )
+        backend = PostgresBackend(
+            engine, cfg, listener=listener, instance=instance, epoch_fn=epoch_fn
+        )
+        bus = EventBus(backend)
         await bus.start()
+        if listener is not None:
+            await listener.start()
         try:
             yield bus
         finally:
             await bus.stop(drain_s=5)
+            if listener is not None:
+                await listener.stop()
+
+
+async def wait_listening(bus: EventBus, timeout_s: float = 10.0) -> None:
+    """Until the bus's dispatcher has LISTENed and read the head."""
+    import asyncio
+
+    backend = bus._backend  # pyright: ignore[reportPrivateUsage]
+    assert isinstance(backend, PostgresBackend)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    while backend._last_seen is None:  # pyright: ignore[reportPrivateUsage]
+        assert loop.time() < deadline, "bus listener never initialised"
+        await asyncio.sleep(0.02)
 
 
 @contextlib.asynccontextmanager

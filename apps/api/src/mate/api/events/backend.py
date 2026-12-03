@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 class BusBackend(Protocol):
     name: str
+    instance: str  # origin id of this process: mate.api.instance.instance_id()
 
     async def start(self, bus: EventBus) -> None:
         """Begin delivering; remote events go to `bus.deliver_remote`, epoch

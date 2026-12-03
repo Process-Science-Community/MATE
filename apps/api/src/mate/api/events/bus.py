@@ -42,7 +42,6 @@ from mate.api.events.types import (
     ReplayPage,
     Scope,
 )
-from mate.api.instance import instance_id
 
 log = structlog.get_logger(__name__)
 
@@ -140,7 +139,7 @@ class EventBus:
 
     @property
     def instance_id(self) -> str:
-        return instance_id()
+        return self._backend.instance
 
     @property
     def subscriber_count(self) -> int:
@@ -184,7 +183,7 @@ class EventBus:
             for key, value in reserved.items():
                 payload.setdefault(key, value)
         return EventEnvelope(
-            topic=topic, payload=payload, origin=instance_id(), uid=uuid.uuid4().hex
+            topic=topic, payload=payload, origin=self._backend.instance, uid=uuid.uuid4().hex
         )
 
     # -------------------------------------------------------------- publish
@@ -304,6 +303,7 @@ def create_event_bus(settings: Settings) -> EventBus:
         raise ValueError("BUS_BACKEND=postgres needs a PostgreSQL DATABASE_URL")
     # Imported lazily: lite installs never load the Postgres-only module.
     from mate.api.db.engine import get_engine
+    from mate.api.db.listen import get_pg_listener
     from mate.api.events.pg_backend import PgBusConfig, PostgresBackend
 
     cfg = PgBusConfig(
@@ -314,7 +314,7 @@ def create_event_bus(settings: Settings) -> EventBus:
         outbox_flush_ms=settings.bus_outbox_flush_ms,
         progress_min_interval_ms=settings.bus_progress_min_interval_ms,
     )
-    return EventBus(PostgresBackend(get_engine(), cfg))
+    return EventBus(PostgresBackend(get_engine(), cfg, listener=get_pg_listener()))
 
 
 _bus: EventBus | None = None

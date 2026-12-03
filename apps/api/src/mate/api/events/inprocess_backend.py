@@ -29,7 +29,10 @@ RING_SIZE = 5000
 class InProcessBackend:
     name = "inprocess"
 
-    def __init__(self, *, ring_size: int = RING_SIZE, epoch: str | None = None) -> None:
+    def __init__(
+        self, *, ring_size: int = RING_SIZE, epoch: str | None = None, instance: str | None = None
+    ) -> None:
+        self.instance = instance or instance_id()
         self._epoch = epoch or f"local-{uuid.uuid4().hex[:8]}"
         self._ring: deque[EventEnvelope] = deque(maxlen=ring_size)
         self._next_id = 1
@@ -92,5 +95,5 @@ class InProcessBackend:
     def health(self) -> BusHealth:
         subs = self._bus.subscriber_count if self._bus is not None else 0
         return BusHealth(
-            backend=self.name, epoch=self._epoch, instance_id=instance_id(), subscribers=subs
+            backend=self.name, epoch=self._epoch, instance_id=self.instance, subscribers=subs
         )

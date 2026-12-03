@@ -32,6 +32,7 @@ from sqlalchemy import select
 from mate.api import __version__
 from mate.api.config import get_settings
 from mate.api.db.engine import dispose_engine, get_sessionmaker
+from mate.api.db.listen import get_pg_listener, reset_pg_listener
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
 from mate.api.duckdb.pool import get_duckdb_pool
 from mate.api.events import EventBus, create_event_bus, set_event_bus
@@ -313,6 +314,11 @@ async def lifespan(app: FastAPI):
 
     bus = create_event_bus(settings)
     await bus.start()
+    # The process-wide LISTEN connection (03-bus §3.4): started when the bus
+    # uses it; it connects in the background and never blocks boot.
+    pg_listener = get_pg_listener() if bus.health().backend == "postgres" else None
+    if pg_listener is not None:
+        await pg_listener.start()
     set_event_bus(bus)
 
     # Re-apply an admin's persisted worker concurrency over the env default so a
@@ -381,6 +387,7 @@ async def lifespan(app: FastAPI):
         set_module_loader(None)
         set_job_runtime(None)
         await bus.stop()
+        await reset_pg_listener()
         set_event_bus(None)
         await dispose_engine()
         raise
@@ -533,6 +540,7 @@ async def lifespan(app: FastAPI):
         set_module_loader(None)
         set_job_runtime(None)
         await bus.stop()
+        await reset_pg_listener()
         set_event_bus(None)
         # Final metadata.db snapshot to S3 (no-op in local mode) before the engine
         # closes, so a clean shutdown leaves the bucket fully current.

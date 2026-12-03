@@ -14,9 +14,13 @@
 - `job.progress` is coalesced per job and `module.log.*` rate-limited per
   (module, user), on the wire only: local subscribers still see every tick.
 
-The listener half (LISTEN, backfill, epoch changes) is step B4; until then this
-backend delivers nothing from other instances. Every Postgres-only SQL string
-of the bus lives in this module (03-bus §6).
+Listener half (03-bus §3.4, step B4): with a `PgListener`, the backend
+subscribes to `mate_bus` and a single dispatcher task delivers other
+instances' events to CLUSTER subscribers in id order (row references are
+fetched; ids at or below `last_seen_id` are dropped). After every reconnect it
+backfills: same epoch -> `id > last_seen_id`; new epoch (failover, restore) ->
+a created_at window around the outage, deduplicated by uid, then `_bus.reset`.
+Every Postgres-only SQL string of the bus lives in this module (03-bus §6).
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ import random
 import time
 import uuid
 from collections import OrderedDict, deque
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -38,6 +42,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from mate.api.db.ha_ids import Channel, LockNs, lock_args
+from mate.api.db.listen import PgListener, Subscription
 from mate.api.events.policy import (
     TERMINAL_JOB_TOPICS,
     is_control,
@@ -84,6 +89,50 @@ _REPLAY_SQL = text(
 )
 _LOW_WATERMARK_SQL = text("SELECT low_watermark FROM bus_meta WHERE id = 1")
 _HEAD_SQL = text("SELECT coalesce(max(id), 0) FROM bus_events")
+_ROW_COLUMNS = (
+    "id, uid::text AS uid, topic, payload::text AS payload, origin, "
+    "extract(epoch FROM created_at)::float8 AS ts"
+)
+_ROW_SQL = text(f"SELECT {_ROW_COLUMNS} FROM bus_events WHERE id = :id")
+_BACKFILL_SQL = text(
+    f"SELECT {_ROW_COLUMNS} FROM bus_events WHERE id > :after ORDER BY id LIMIT :limit"
+)
+_WINDOW_SQL = text(
+    f"SELECT {_ROW_COLUMNS} FROM bus_events WHERE created_at >= "
+    "timezone('UTC', statement_timestamp()) - make_interval(secs => :window_s) ORDER BY id"
+)
+_BACKFILL_PAGE = 5000
+_RECENT_UIDS = 20_000
+_WINDOW_MARGIN_S = 10.0
+_ALIVE_TICK_S = 1.0
+
+EpochFn = Callable[[AsyncConnection], Awaitable[str]]
+
+
+async def default_epoch(conn: AsyncConnection) -> str:
+    """Identity of the primary incarnation + database (03-bus §3.4): changes on
+    failover/restart (postmaster start time) and on a restored database (oid)."""
+    return str((await conn.execute(_EPOCH_SQL)).scalar_one())
+
+
+class _RecentUids:
+    """The last N uids published or delivered here (dedupe across epochs)."""
+
+    def __init__(self, size: int = _RECENT_UIDS) -> None:
+        self._order: deque[str] = deque()
+        self._set: set[str] = set()
+        self._size = size
+
+    def add(self, uid: str | None) -> None:
+        if not uid or uid in self._set:
+            return
+        self._order.append(uid)
+        self._set.add(uid)
+        if len(self._order) > self._size:
+            self._set.discard(self._order.popleft())
+
+    def __contains__(self, uid: object) -> bool:
+        return uid in self._set
 
 
 @dataclass(frozen=True)
@@ -332,10 +381,31 @@ class _Wire:
 class PostgresBackend:
     name = "postgres"
 
-    def __init__(self, engine: AsyncEngine, cfg: PgBusConfig | None = None) -> None:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        cfg: PgBusConfig | None = None,
+        *,
+        listener: PgListener | None = None,
+        instance: str | None = None,
+        epoch_fn: EpochFn = default_epoch,
+    ) -> None:
         self._engine = engine
         self._cfg = cfg or PgBusConfig()
+        self.instance = instance or instance_id()
+        self._epoch_fn = epoch_fn
         self._epoch = "pending"
+        self._listener = listener
+        self._sub: Subscription | None = None
+        self._dispatcher: asyncio.Task[None] | None = None
+        self._alive: asyncio.Task[None] | None = None
+        self._recv_lock = asyncio.Lock()
+        self._last_seen: int | None = None  # None until the first LISTEN + head read
+        self._alive_at = time.monotonic()
+        self._recent = _RecentUids()
+        self.delivered = 0
+        self.backfilled = 0
+        self.epoch_changes = 0
         self._outbox: deque[EventEnvelope] = deque()
         self._wake = asyncio.Event()
         self._full = asyncio.Event()
@@ -363,9 +433,9 @@ class PostgresBackend:
         return BusHealth(
             backend=self.name,
             epoch=self._epoch,
-            instance_id=instance_id(),
+            instance_id=self.instance,
             subscribers=self._bus.subscriber_count if self._bus is not None else 0,
-            listener_up=None,  # B4
+            listener_up=self._listener.connected if self._listener is not None else None,
             outbox_depth=len(self._outbox),
             outbox_dropped=sum(self.dropped.values()),
         )
@@ -377,7 +447,7 @@ class PostgresBackend:
 
     async def _load_epoch(self) -> None:
         async with self._engine.connect() as conn:
-            self._epoch = str((await conn.execute(_EPOCH_SQL)).scalar_one())
+            self._epoch = await self._epoch_fn(conn)
 
     async def start(self, bus: EventBus) -> None:
         self._bus = bus
@@ -388,8 +458,22 @@ class PostgresBackend:
             log.warning("event_bus.epoch_unavailable", error=repr(exc))
         if self._writer is None:
             self._writer = asyncio.create_task(self._run_writer(), name="bus-outbox-writer")
+        if self._listener is not None and self._sub is None:
+            self._sub = self._listener.subscribe(Channel.BUS)
+            self._listener.on_reconnect(self._on_reconnect)
+            self._dispatcher = asyncio.create_task(self._run_dispatcher(), name="bus-dispatcher")
+            self._alive = asyncio.create_task(self._watch_alive(), name="bus-listener-alive")
 
     async def stop(self, *, drain_s: float) -> None:
+        for task in (self._dispatcher, self._alive):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        self._dispatcher = self._alive = None
+        if self._sub is not None:
+            self._sub.close()
+            self._sub = None
         self._wire.close()
         self._stopping = True
         self._wake.set()
@@ -415,6 +499,7 @@ class PostgresBackend:
         return env  # ids are assigned by the database at write time
 
     def enqueue(self, env: EventEnvelope) -> None:
+        self._recent.add(env.uid)
         if env.id is not None:
             return  # already written in the caller's transaction
         try:
@@ -454,6 +539,8 @@ class PostgresBackend:
     ) -> list[EventEnvelope]:
         written, dropped = await _write_durable(session, envs, epoch=self._epoch, cfg=self._cfg)
         self.notify_dropped += dropped
+        for env in written:
+            self._recent.add(env.uid)
         return written
 
     # --------------------------------------------------------------- writer
@@ -467,7 +554,7 @@ class PostgresBackend:
         try:
             async with self._engine.begin() as conn:
                 if self._epoch == "pending":
-                    self._epoch = str((await conn.execute(_EPOCH_SQL)).scalar_one())
+                    self._epoch = await self._epoch_fn(conn)
                 _, dropped = await _write_durable(conn, batch, epoch=self._epoch, cfg=self._cfg)
         except BaseException:
             self._outbox.extendleft(reversed(batch))
@@ -553,3 +640,169 @@ class PostgresBackend:
             for r in rows
         ]
         return events, False, head
+
+    # ------------------------------------------------------------- listener
+
+    def _row_env(self, row: Any) -> EventEnvelope:
+        return EventEnvelope(
+            topic=row.topic,
+            payload=json.loads(row.payload),
+            ts=float(row.ts),
+            id=int(row.id),
+            epoch=self._epoch,
+            origin=row.origin,
+            uid=row.uid.replace("-", ""),
+        )
+
+    def _deliver(self, env: EventEnvelope) -> None:
+        self._recent.add(env.uid)
+        if self._bus is not None:
+            self._bus.deliver_remote(env)
+            self.delivered += 1
+
+    async def _watch_alive(self) -> None:
+        """Remember when the LISTEN connection was last known up: the outage
+        window an epoch-change backfill must cover."""
+        assert self._listener is not None
+        while True:
+            if self._listener.connected:
+                self._alive_at = time.monotonic()
+            await asyncio.sleep(_ALIVE_TICK_S)
+
+    async def _init_cursor(self) -> None:
+        attempt = 0
+        while True:
+            try:
+                async with self._engine.connect() as conn:
+                    head = int((await conn.execute(_HEAD_SQL)).scalar_one())
+                    self._epoch = await self._epoch_fn(conn)
+                self._last_seen = head
+                log.info("event_bus.listener_connected", epoch=self._epoch, last_seen_id=head)
+                return
+            except Exception as exc:
+                delay = random.uniform(0, min(_BACKOFF_MAX_S, _BACKOFF_FIRST_S * 2**attempt))
+                attempt += 1
+                log.warning("event_bus.listener_init_failed", error=repr(exc))
+                await asyncio.sleep(delay)
+
+    async def _run_dispatcher(self) -> None:
+        sub = self._sub
+        assert sub is not None
+        await sub.ready()
+        async with self._recv_lock:
+            # A fresh instance has no subscriber that needs history (SSE replay
+            # serves clients): start from the current head.
+            await self._init_cursor()
+        async for raw in sub:
+            async with self._recv_lock:
+                try:
+                    await self._handle(raw)
+                except Exception:
+                    log.exception("event_bus.dispatch_failed")
+
+    async def _handle(self, raw: str) -> None:
+        try:
+            body: dict[str, Any] = json.loads(raw)
+        except ValueError:
+            log.warning("event_bus.notify_unparseable")
+            return
+        if int(body.get("v", 0)) > WIRE_VERSION:
+            log.warning("event_bus.notify_unknown_version", v=body.get("v"))
+            return
+        kind, origin = body.get("k"), body.get("o")
+        if kind == "d":
+            event_id = int(body["i"])
+            if self._last_seen is not None and event_id <= self._last_seen:
+                return  # already backfilled
+            self._last_seen = event_id
+            if origin == self.instance:
+                return  # dispatched locally when published
+            if body.get("r"):
+                async with self._engine.connect() as conn:
+                    row = (await conn.execute(_ROW_SQL, {"id": event_id})).one_or_none()
+                if row is None:
+                    return  # removed by retention already
+                self._deliver(self._row_env(row))
+                return
+            payload = body.get("p")
+            if not isinstance(payload, dict):
+                return
+            self._deliver(
+                EventEnvelope(
+                    topic=str(body["t"]),
+                    payload=payload,  # pyright: ignore[reportUnknownArgumentType]
+                    ts=float(body.get("ts") or time.time()),
+                    id=event_id,
+                    epoch=self._epoch,
+                    origin=origin,
+                    uid=body.get("x"),
+                )
+            )
+        elif kind in ("e", "c"):
+            if origin == self.instance:
+                return  # the origin delivered it locally (publish / broadcast)
+            payload = body.get("p")
+            if isinstance(payload, dict):
+                self._deliver(
+                    EventEnvelope(
+                        topic=str(body["t"]),
+                        payload=payload,  # pyright: ignore[reportUnknownArgumentType]
+                        ts=float(body.get("ts") or time.time()),
+                        origin=origin,
+                        uid=body.get("x"),
+                    )
+                )
+
+    async def _on_reconnect(self) -> None:
+        """Backfill what was committed while the LISTEN connection was down."""
+        if self._bus is None or self._last_seen is None:
+            return
+        async with self._recv_lock:
+            try:
+                await self._backfill()
+            except Exception:
+                # Durable state stays in tables; SSE clients replay on their own.
+                log.exception("event_bus.backfill_failed")
+
+    async def _backfill(self) -> None:
+        assert self._last_seen is not None
+        outage_s = time.monotonic() - self._alive_at
+        async with self._engine.connect() as conn:
+            epoch_now = await self._epoch_fn(conn)
+            if epoch_now == self._epoch:
+                count = 0
+                while True:
+                    rows = (
+                        await conn.execute(
+                            _BACKFILL_SQL, {"after": self._last_seen, "limit": _BACKFILL_PAGE}
+                        )
+                    ).all()
+                    for row in rows:
+                        self._last_seen = int(row.id)
+                        if row.origin != self.instance:
+                            self._deliver(self._row_env(row))
+                            count += 1
+                    if len(rows) < _BACKFILL_PAGE:
+                        break
+                self.backfilled += count
+                log.info("event_bus.backfill", events=count, last_seen_id=self._last_seen)
+                return
+            # Failover / restore: ids may have regressed or advanced. Deliver what
+            # was committed around the outage that this instance has not seen.
+            self._epoch = epoch_now
+            rows = (
+                await conn.execute(_WINDOW_SQL, {"window_s": outage_s + _WINDOW_MARGIN_S})
+            ).all()
+            head = int((await conn.execute(_HEAD_SQL)).scalar_one())
+        count = 0
+        for row in rows:
+            env = self._row_env(row)
+            if row.origin != self.instance and env.uid not in self._recent:
+                self._deliver(env)
+                count += 1
+        self._last_seen = head
+        self.backfilled += count
+        self.epoch_changes += 1
+        log.warning("event_bus.epoch_changed", epoch=epoch_now, head=head, backfilled=count)
+        if self._bus is not None:
+            self._bus.deliver_reset(epoch_now, head)
