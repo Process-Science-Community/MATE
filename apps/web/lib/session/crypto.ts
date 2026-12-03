@@ -68,6 +68,19 @@ export function fileModeKeyRing(authSecret: string): KeyRing {
   return { active: { id: 0, key }, byId: new Map([[0, key]]) };
 }
 
+/** The file store's ring. Without SESSION_ENCRYPTION_KEYS: the AUTH_SECRET-derived
+ *  kid 0 seals. With them: the first listed key seals, and kid 0 (when AUTH_SECRET
+ *  is set) stays decrypt-only, so files sealed before the keys were configured
+ *  still open and are re-sealed under the new key on their next write. kid 0 is
+ *  never the active key once explicit keys exist. */
+export function fileStoreKeyRing(spec: string | undefined, authSecret: string | undefined): KeyRing {
+  if (!spec) return fileModeKeyRing(authSecret ?? "");
+  const ring = parseKeyRing(spec);
+  if (!authSecret) return ring;
+  const legacy = fileModeKeyRing(authSecret).active.key;
+  return { active: ring.active, byId: new Map([...ring.byId, [0, legacy]]) };
+}
+
 /** sha256(utf8(sid)): the only form of the sid that is ever stored. */
 export function sidHash(sid: string): Buffer {
   return createHash("sha256").update(sid, "utf8").digest();

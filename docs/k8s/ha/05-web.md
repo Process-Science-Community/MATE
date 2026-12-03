@@ -162,6 +162,7 @@ if op.get_bind().dialect.name == "postgresql":
   - Unknown `key_id` raises `SessionKeyUnavailableError`. This is treated like an unavailable store (§3.5), not like "logged out", so a pod rolled out without the new key cannot log everyone out. It also logs `[session] key_id N not configured` at error level.
   - A failed auth tag or bad JSON with a known key means "no session" (null), plus a warning log.
 - File mode uses the same seal, with `key_id` stored in the file. If `SESSION_ENCRYPTION_KEYS` is unset in file mode, the key is `HKDF-SHA256(AUTH_SECRET, salt="mate.web_session.file", info="v1")` with `kid=0`. Plaintext files from the old format (no `ct` field) are still read once and re-sealed on the next write.
+- Adding `SESSION_ENCRYPTION_KEYS` to a file-mode deployment (required before the pg cutover, §3.10) logs nobody out: while `AUTH_SECRET` is set, the `kid=0` key stays in the ring as decrypt-only, and each file is re-sealed under the first listed key on its next write. `kid=0` never seals once explicit keys exist.
 
 **Key rotation (zero downtime):**
 1. Deploy with `new,old`. The old key stays readable and new rows use the new key.

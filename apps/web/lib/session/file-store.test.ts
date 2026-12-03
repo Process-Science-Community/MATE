@@ -10,6 +10,7 @@ import type { JWT } from "next-auth/jwt";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { type KeyRing, fileModeKeyRing, open, sidHash } from "./crypto";
 import { FileSessionStore } from "./file-store";
+import { createSessionStore } from "./index";
 
 const SID = "a".repeat(64);
 const OTHER = "b".repeat(64);
@@ -145,6 +146,30 @@ test("a logout between a touch's read and its write is not undone by the touch",
 
   expect(await store.read(SID)).toBeNull();
   await expect(fs.readdir(dir)).resolves.toEqual([]);
+});
+
+test("adding SESSION_ENCRYPTION_KEYS keeps file sessions sealed under AUTH_SECRET, and re-seals them", async () => {
+  const authSecret = randomBytes(32).toString("hex");
+  const before = createSessionStore({ SESSION_STORE_DIR: dir, AUTH_SECRET: authSecret });
+  await before!.create(SID, TOKEN, 60);
+  const file = path.join(dir, `${SID}.json`);
+  expect(JSON.parse(await fs.readFile(file, "utf8"))).toMatchObject({ key_id: 0 });
+
+  // The step 05-web.md §3.10 requires before the pg cutover: explicit keys appear.
+  const after = createSessionStore({
+    SESSION_STORE_DIR: dir,
+    AUTH_SECRET: authSecret,
+    SESSION_ENCRYPTION_KEYS: `7:${randomBytes(32).toString("base64")}`,
+  }) as FileSessionStore;
+  expect((await after.read(SID))?.token).toEqual(TOKEN);
+
+  await after.touch(SID, DAY); // next write re-seals under the active (explicit) key
+  expect(JSON.parse(await fs.readFile(file, "utf8"))).toMatchObject({ key_id: 7 });
+  expect((await after.read(SID))?.token).toEqual(TOKEN);
+  await after.create(OTHER, TOKEN, DAY);
+  expect(JSON.parse(await fs.readFile(path.join(dir, `${OTHER}.json`), "utf8"))).toMatchObject({
+    key_id: 7,
+  });
 });
 
 test("sweep deletes only sessions expired more than an hour ago", async () => {

@@ -12,7 +12,7 @@
  *
  * Node runtime only. auth.ts is the consumer (step W2).
  */
-import { fileModeKeyRing, parseKeyRing } from "./crypto";
+import { fileStoreKeyRing, parseKeyRing } from "./crypto";
 import { FileSessionStore } from "./file-store";
 import { PgSessionStore } from "./pg-store";
 import type { SessionStore, SessionStoreMode } from "./types";
@@ -52,9 +52,7 @@ export function createSessionStore(env: Env = process.env): SessionStore | null 
   if (mode === "file") {
     const dir = env.SESSION_STORE_DIR;
     if (!dir) throw new Error("SESSION_STORE=file needs SESSION_STORE_DIR");
-    const keys = env.SESSION_ENCRYPTION_KEYS
-      ? parseKeyRing(env.SESSION_ENCRYPTION_KEYS)
-      : fileModeKeyRing(env.AUTH_SECRET ?? "");
+    const keys = fileStoreKeyRing(env.SESSION_ENCRYPTION_KEYS, env.AUTH_SECRET);
     return new FileSessionStore({ dir, keys, touchIntervalS });
   }
   const url = env.WEB_SESSION_DATABASE_URL;
