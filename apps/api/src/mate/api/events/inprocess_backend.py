@@ -44,6 +44,10 @@ class InProcessBackend:
     def epoch(self) -> str:
         return self._epoch
 
+    @property
+    def cluster_via_listener(self) -> bool:
+        return False  # one process: the ring stamps ids at publish
+
     async def start(self, bus: EventBus) -> None:
         self._bus = bus
 

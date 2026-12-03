@@ -9,7 +9,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncConnection, async_sessionmaker
 
 from mate.api.events import EventBus, EventEnvelope, Scope
-from mate.api.events.pg_backend import PostgresBackend, default_epoch
+from mate.api.events.pg_backend import PgBusConfig, PostgresBackend, default_epoch
 
 from ..conftest import TEST_USER_ID
 from ._db import PgDatabase
@@ -55,40 +55,38 @@ async def test_event_from_instance_a_reaches_cluster_subscriber_on_b(pg_db: PgDa
 
 
 async def test_own_origin_event_delivered_once(pg_db: PgDatabase) -> None:
-    """The origin dispatches locally at publish; its own NOTIFY must not deliver
-    the event a second time."""
+    """Durable events this instance publishes reach its CLUSTER subscribers
+    exactly once, through its own listener: with their ids and in id order,
+    like everyone else's (SSE cursors and overflow detection need the id).
+    LOCAL work subscribers get them at once; control events go out at once."""
     async with (
         pg_bus(pg_db, instance="a") as a,
         pg_bus(pg_db, instance="b") as b,
         a.subscribe(["*"], scope=Scope.CLUSTER) as a_cluster,
+        a.subscribe(["*"]) as a_local,
     ):
         await wait_listening(a)
         await wait_listening(b)
         await a.publish("log.imported", {"user_id": ME, "via": "publish"})
+        assert (await _take(a_local, 1))[0].id is None  # before the outbox flush
         sm = async_sessionmaker(_backend(a)._engine)  # pyright: ignore[reportPrivateUsage]
         async with sm() as session:
             await a.publish_and_commit(session, [("log.ready", {"user_id": ME, "via": "tx"})])
         await a.broadcast("_ctl.cache.invalidate", {"cache": "c"})
-        # Let A's own NOTIFYs reach A's dispatcher first: NOTIFY order follows
-        # commit order, so any duplicate would be queued before the sentinel.
         loop = asyncio.get_running_loop()
         deadline = loop.time() + 5
-        while True:
-            own_max = await pg_db.fetchval("SELECT max(id) FROM bus_events WHERE origin = 'a'")
-            seen = _backend(a)._last_seen  # pyright: ignore[reportPrivateUsage]
-            if own_max == 2 and seen is not None and seen >= own_max:
-                break
+        while await pg_db.fetchval("SELECT count(*) FROM bus_events WHERE origin = 'a'") != 2:
             assert loop.time() < deadline
             await asyncio.sleep(0.02)
-        await b.publish("log.ready", {"user_id": ME, "via": "b"})  # sentinel
+        await b.publish("log.ready", {"user_id": ME, "via": "b"})  # sentinel, after both
         got = await _take(a_cluster, 4)
-        assert [e.payload.get("via") or e.topic for e in got] == [
-            "publish",
-            "tx",
-            "_ctl.cache.invalidate",
-            "b",
-        ]
-        await asyncio.sleep(0)  # nothing else is queued behind the sentinel
+        durable = [e for e in got if e.topic != "_ctl.cache.invalidate"]
+        rows = await pg_db.fetch("SELECT id, payload->>'via' AS via FROM bus_events ORDER BY id")
+        assert [(e.id, e.payload["via"]) for e in durable] == [(r["id"], r["via"]) for r in rows]
+        assert durable[-1].payload["via"] == "b"
+        assert sum(e.topic == "_ctl.cache.invalidate" for e in got) == 1
+        # NOTIFYs are handled in commit order: a duplicate of A's own events
+        # would have been queued before the sentinel.
         assert a_cluster.queue.empty()  # pyright: ignore[reportAttributeAccessIssue]
 
 
@@ -221,3 +219,47 @@ async def test_listener_down_does_not_fail_readiness(pg_db: PgDatabase, cluster:
     while await pg_db.fetchval(query, user) != 1:
         assert loop.time() < deadline, inst.logs()
         await asyncio.sleep(0.1)
+
+
+async def test_own_publish_reaches_cluster_subscriber_that_joined_before_the_flush(
+    pg_db: PgDatabase,
+) -> None:
+    """An SSE stream that subscribes between a local `publish()` and its outbox
+    flush must still get the event, with its id. Delivered at publish time
+    (before the stream existed) and skipped by the listener as own-origin, it
+    was lost to that stream for good once a later id moved its cursor past it."""
+    cfg = PgBusConfig(outbox_flush_ms=400)
+    async with pg_bus(pg_db, cfg, instance="a") as a:
+        await wait_listening(a)
+        await a.publish("log.imported", {"user_id": ME, "n": 1})
+        async with a.subscribe(["*"], scope=Scope.CLUSTER) as stream:
+            [env] = await _take(stream, 1)
+        assert env.payload["n"] == 1 and env.id is not None
+        assert env.id == await pg_db.fetchval("SELECT max(id) FROM bus_events")
+
+
+async def test_failed_row_fetch_is_backfilled_in_order_once_the_db_is_back(
+    pg_db: PgDatabase, pg_proxy: FlakyProxy
+) -> None:
+    """B's listener stays up but its queries fail: the row-reference event
+    (r=1) it cannot fetch must not be skipped. Events behind it are still
+    delivered; once queries work again the missed one is backfilled, and
+    nothing is delivered twice."""
+    small_inline = PgBusConfig(notify_inline_max_bytes=512)  # the publisher decides r=1
+    async with (
+        pg_bus(pg_db, small_inline, instance="a") as a,
+        pg_bus(pg_db, url=pg_db.url("asyncpg", port=pg_proxy.port), instance="b") as b,
+        b.subscribe(["*"], scope=Scope.CLUSTER) as b_cluster,
+    ):
+        await wait_listening(b)
+        pg_proxy.cut()  # B's engine only; its LISTEN connection is direct
+        await a.publish("log.imported", {"user_id": ME, "n": 1, "blob": "x" * 2000})  # r=1
+        await a.publish("log.ready", {"user_id": ME, "n": 2})
+        [second] = await _take(b_cluster, 1)
+        assert second.payload["n"] == 2
+        pg_proxy.restore()
+        [first] = await _take(b_cluster, 1, timeout_s=20)
+        assert first.payload["n"] == 1 and len(first.payload["blob"]) == 2000
+        await a.publish("log.ready", {"user_id": ME, "n": 3})
+        [third] = await _take(b_cluster, 1)
+        assert third.payload["n"] == 3  # n=2 was not redelivered by the backfill

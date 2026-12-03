@@ -109,7 +109,8 @@ trap cleanup INT TERM EXIT
 set -m
 
 # --reload covers platform + SDK code only; modules/ is hot-reloaded by the app itself (ENV=dev).
-uv run --extra dev uvicorn mate.api.main:app --reload \
+# SSE_DRAIN_SPREAD_S=0: a reload must close SSE streams within the 3 s grace.
+SSE_DRAIN_SPREAD_S=0 uv run --extra dev uvicorn mate.api.main:app --reload \
   --reload-dir apps/api/src --reload-dir packages/module-sdk-py/src \
   --app-dir apps/api/src --host 127.0.0.1 --port "$PORT" --timeout-graceful-shutdown 3 &
 API_PID=$!

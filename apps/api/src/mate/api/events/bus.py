@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mate.api.config import Settings
 from mate.api.events.backend import BusBackend
 from mate.api.events.inprocess_backend import InProcessBackend
-from mate.api.events.policy import RESET_TOPIC, is_control, topic_matches
+from mate.api.events.policy import RESET_TOPIC, is_control, is_durable, topic_matches
 from mate.api.events.types import (
     BusHealth,
     Cursor,
@@ -193,7 +193,7 @@ class EventBus:
         if is_control(topic):
             raise ValueError(f"{topic!r} is a control topic; use broadcast()")
         env = self._backend.stamp(self._envelope(topic, payload))
-        self._dispatch(env, remote=False)
+        self._dispatch_published(env)
         self._backend.enqueue(env)
 
     async def publish_and_commit(
@@ -212,7 +212,7 @@ class EventBus:
         await session.commit()
         out = [self._backend.stamp(env) for env in written]
         for env in out:
-            self._dispatch(env, remote=False)
+            self._dispatch_published(env)
         return out
 
     async def broadcast(self, topic: str, payload: dict[str, Any]) -> None:
@@ -237,6 +237,18 @@ class EventBus:
         for sub in list(self._subs):
             if sub.scope is Scope.CLUSTER:
                 sub.offer(env)
+
+    def _dispatch_published(self, env: EventEnvelope) -> None:
+        """An event published here. A durable one goes to CLUSTER subscribers
+        through the backend's listener when it has one, so they get it with its
+        id and in id order (SSE cursors, overflow detection, replay dedupe all
+        rely on both); LOCAL work subscribers get it now."""
+        if self._backend.cluster_via_listener and is_durable(env.topic):
+            for sub in list(self._subs):
+                if sub.scope is Scope.LOCAL and sub.matches(env.topic):
+                    sub.offer(env)
+            return
+        self._dispatch(env, remote=False)
 
     def _dispatch(self, env: EventEnvelope, *, remote: bool) -> None:
         for sub in list(self._subs):

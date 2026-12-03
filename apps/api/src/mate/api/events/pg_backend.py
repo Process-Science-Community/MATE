@@ -88,7 +88,12 @@ _REPLAY_SQL = text(
     "FROM bus_events WHERE user_id = :user_id AND id > :after ORDER BY id LIMIT :limit"
 )
 _LOW_WATERMARK_SQL = text("SELECT low_watermark FROM bus_meta WHERE id = 1")
-_HEAD_SQL = text("SELECT coalesce(max(id), 0) FROM bus_events")
+# Never below the low watermark: once retention has emptied the table, max(id)
+# would fall to 0 and every valid cursor would look like it is from the future.
+_HEAD_SQL = text(
+    "SELECT GREATEST((SELECT coalesce(max(id), 0) FROM bus_events), "
+    "(SELECT coalesce(max(low_watermark), 0) FROM bus_meta))"
+)
 _ROW_COLUMNS = (
     "id, uid::text AS uid, topic, payload::text AS payload, origin, "
     "extract(epoch FROM created_at)::float8 AS ts"
@@ -176,8 +181,14 @@ def _strip_nul(value: Any) -> Any:
 
 
 def _is_poison(exc: BaseException) -> bool:
-    """A deterministic data/integrity error (SQLSTATE class 22/23): retrying the
-    same event can never succeed, unlike a connection failure."""
+    """A deterministic data/integrity error (SQLSTATE class 22/23, or a value
+    the driver cannot encode): retrying the same event can never succeed,
+    unlike a connection failure."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, UnicodeError):
+            return True
+        seen = seen.__cause__ or seen.__context__
     orig = getattr(exc, "orig", None)
     state = getattr(orig, "sqlstate", None) or getattr(exc, "sqlstate", None)
     return isinstance(state, str) and state[:2] in ("22", "23")
@@ -418,7 +429,9 @@ class PostgresBackend:
         self._recv_lock = asyncio.Lock()
         self._last_seen: int | None = None  # None until the first LISTEN + head read
         self._alive_at = time.monotonic()
-        self._recent = _RecentUids()
+        self._was_down = False  # the alive watcher saw LISTEN down since the last backfill
+        self._gap = False  # a backfill is owed (failed fetch or backfill)
+        self._recent = _RecentUids()  # uids delivered to CLUSTER subscribers here
         self.delivered = 0
         self.backfilled = 0
         self.epoch_changes = 0
@@ -440,6 +453,12 @@ class PostgresBackend:
     @property
     def epoch(self) -> str:
         return self._epoch
+
+    @property
+    def cluster_via_listener(self) -> bool:
+        """Durable events reach CLUSTER subscribers through the listener only
+        (in commit order, with ids), never at publish time."""
+        return self._listener is not None
 
     @property
     def outbox_depth(self) -> int:
@@ -517,7 +536,6 @@ class PostgresBackend:
         return env  # ids are assigned by the database at write time
 
     def enqueue(self, env: EventEnvelope) -> None:
-        self._recent.add(env.uid)
         if env.id is not None:
             return  # already written in the caller's transaction
         try:
@@ -557,8 +575,6 @@ class PostgresBackend:
     ) -> list[EventEnvelope]:
         written, dropped = await _write_durable(session, envs, epoch=self._epoch, cfg=self._cfg)
         self.notify_dropped += dropped
-        for env in written:
-            self._recent.add(env.uid)
         return written
 
     # --------------------------------------------------------------- writer
@@ -720,12 +736,24 @@ class PostgresBackend:
             self.delivered += 1
 
     async def _watch_alive(self) -> None:
-        """Remember when the LISTEN connection was last known up: the outage
-        window an epoch-change backfill must cover."""
+        """Track the outage window an epoch-change backfill must cover, and
+        retry a backfill that failed (`_gap`).
+
+        `_alive_at` is the last tick the LISTEN connection was known up. Once a
+        tick has seen it down, it is not refreshed again until a backfill has
+        succeeded: the reconnect callback may run after a tick already sees the
+        new connection, and must still measure the whole outage."""
         assert self._listener is not None
         while True:
             if self._listener.connected:
-                self._alive_at = time.monotonic()
+                if not self._was_down:
+                    self._alive_at = time.monotonic()
+                if self._gap and self._last_seen is not None:
+                    async with self._recv_lock:
+                        if self._gap:
+                            await self._try_backfill()
+            else:
+                self._was_down = True
             await asyncio.sleep(_ALIVE_TICK_S)
 
     async def _init_cursor(self) -> None:
@@ -760,6 +788,12 @@ class PostgresBackend:
                     log.exception("event_bus.dispatch_failed")
 
     async def _handle(self, raw: str) -> None:
+        """One NOTIFY, in commit order (the single LISTEN connection delivers
+        them in the order their transactions committed).
+
+        Durable events reach this instance's CLUSTER subscribers only through
+        here, its own included (`cluster_via_listener`): ids then arrive in
+        order, with their id, whichever pod raised them."""
         try:
             body: dict[str, Any] = json.loads(raw)
         except ValueError:
@@ -770,33 +804,42 @@ class PostgresBackend:
             return
         kind, origin = body.get("k"), body.get("o")
         if kind == "d":
+            if self._gap:
+                await self._try_backfill()  # deliver what was missed first
             event_id = int(body["i"])
             if self._last_seen is not None and event_id <= self._last_seen:
                 return  # already backfilled
-            self._last_seen = event_id
-            if origin == self.instance:
-                return  # dispatched locally when published
+            uid = body.get("x")
+            if isinstance(uid, str) and uid in self._recent:
+                self._advance(event_id)  # delivered by a window backfill
+                return
             if body.get("r"):
-                async with self._engine.connect() as conn:
-                    row = (await conn.execute(_ROW_SQL, {"id": event_id})).one_or_none()
-                if row is None:
-                    return  # removed by retention already
-                self._deliver(self._row_env(row))
+                try:
+                    async with self._engine.connect() as conn:
+                        row = (await conn.execute(_ROW_SQL, {"id": event_id})).one_or_none()
+                except Exception as exc:
+                    # Keep the cursor before this event: a backfill fetches it.
+                    self._gap = True
+                    log.warning("event_bus.row_fetch_failed", id=event_id, error=repr(exc))
+                    return
+                if row is not None:  # None: removed by retention already
+                    self._deliver(self._row_env(row))
+                self._advance(event_id)
                 return
             payload = body.get("p")
-            if not isinstance(payload, dict):
-                return
-            self._deliver(
-                EventEnvelope(
-                    topic=str(body["t"]),
-                    payload=payload,  # pyright: ignore[reportUnknownArgumentType]
-                    ts=float(body.get("ts") or time.time()),
-                    id=event_id,
-                    epoch=self._epoch,
-                    origin=origin,
-                    uid=body.get("x"),
+            if isinstance(payload, dict):
+                self._deliver(
+                    EventEnvelope(
+                        topic=str(body["t"]),
+                        payload=payload,  # pyright: ignore[reportUnknownArgumentType]
+                        ts=float(body.get("ts") or time.time()),
+                        id=event_id,
+                        epoch=self._epoch,
+                        origin=origin,
+                        uid=uid if isinstance(uid, str) else None,
+                    )
                 )
-            )
+            self._advance(event_id)
         elif kind in ("e", "c"):
             if origin == self.instance:
                 return  # the origin delivered it locally (publish / broadcast)
@@ -812,16 +855,31 @@ class PostgresBackend:
                     )
                 )
 
+    def _advance(self, event_id: int) -> None:
+        # While a gap is open the cursor stays before it; events delivered
+        # meanwhile are skipped by uid when the backfill reaches them.
+        if not self._gap:
+            self._last_seen = event_id
+
     async def _on_reconnect(self) -> None:
         """Backfill what was committed while the LISTEN connection was down."""
         if self._bus is None or self._last_seen is None:
             return
         async with self._recv_lock:
-            try:
-                await self._backfill()
-            except Exception:
-                # Durable state stays in tables; SSE clients replay on their own.
-                log.exception("event_bus.backfill_failed")
+            await self._try_backfill()
+
+    async def _try_backfill(self) -> None:
+        """Run a backfill (caller holds `_recv_lock`). On failure the gap stays
+        open and is retried by the next NOTIFY or the alive watcher."""
+        try:
+            await self._backfill()
+        except Exception as exc:
+            self._gap = True
+            log.warning("event_bus.backfill_failed", error=repr(exc))
+            return
+        self._gap = False
+        self._was_down = False
+        self._alive_at = time.monotonic()
 
     async def _backfill(self) -> None:
         assert self._last_seen is not None
@@ -830,33 +888,36 @@ class PostgresBackend:
             epoch_now = await self._epoch_fn(conn)
             if epoch_now == self._epoch:
                 count = 0
+                last = self._last_seen
                 while True:
                     rows = (
-                        await conn.execute(
-                            _BACKFILL_SQL, {"after": self._last_seen, "limit": _BACKFILL_PAGE}
-                        )
+                        await conn.execute(_BACKFILL_SQL, {"after": last, "limit": _BACKFILL_PAGE})
                     ).all()
                     for row in rows:
-                        self._last_seen = int(row.id)
-                        if row.origin != self.instance:
-                            self._deliver(self._row_env(row))
+                        last = int(row.id)
+                        env = self._row_env(row)
+                        if env.uid not in self._recent:
+                            self._deliver(env)
                             count += 1
                     if len(rows) < _BACKFILL_PAGE:
                         break
+                self._last_seen = last
                 self.backfilled += count
-                log.info("event_bus.backfill", events=count, last_seen_id=self._last_seen)
+                log.info("event_bus.backfill", events=count, last_seen_id=last)
                 return
             # Failover / restore: ids may have regressed or advanced. Deliver what
             # was committed around the outage that this instance has not seen.
-            self._epoch = epoch_now
+            # Head first: a row committed after it is in the window (delivered,
+            # then skipped by uid when its NOTIFY arrives) or arrives live.
+            head = int((await conn.execute(_HEAD_SQL)).scalar_one())
             rows = (
                 await conn.execute(_WINDOW_SQL, {"window_s": outage_s + _WINDOW_MARGIN_S})
             ).all()
-            head = int((await conn.execute(_HEAD_SQL)).scalar_one())
+        self._epoch = epoch_now
         count = 0
         for row in rows:
             env = self._row_env(row)
-            if row.origin != self.instance and env.uid not in self._recent:
+            if env.uid not in self._recent:
                 self._deliver(env)
                 count += 1
         self._last_seen = head

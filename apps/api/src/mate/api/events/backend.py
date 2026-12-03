@@ -59,4 +59,12 @@ class BusBackend(Protocol):
     @property
     def epoch(self) -> str: ...
 
+    @property
+    def cluster_via_listener(self) -> bool:
+        """True when this backend delivers durable events to CLUSTER subscribers
+        itself (commit order, with ids), including the ones this instance
+        publishes: the bus then dispatches durable publishes to LOCAL
+        subscribers only."""
+        ...
+
     def health(self) -> BusHealth: ...

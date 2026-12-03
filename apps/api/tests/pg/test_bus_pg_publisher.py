@@ -200,17 +200,20 @@ async def test_publish_never_raises_while_db_unreachable(pg_db: PgDatabase) -> N
 
 async def test_poison_event_is_dropped_without_stalling_the_outbox(pg_db: PgDatabase) -> None:
     """A deterministic data error (here a 40-char user_id > varchar(36)) must cost
-    only that event; retrying it forever would block every later event. A NUL in
-    a payload string (jsonb rejects it) is stored, not dropped."""
+    only that event; retrying it forever would block every later event. A NUL
+    (jsonb rejects it) or a lone surrogate (not encodable as UTF-8, e.g. from a
+    subprocess module's JSON-RPC) in a payload string is stored, not dropped."""
     async with pg_bus(pg_db) as bus, bus_listener(pg_db) as sub:
         backend = bus._backend  # pyright: ignore[reportPrivateUsage]
         assert isinstance(backend, PostgresBackend)
         await bus.publish("job.failed", {"user_id": ME, "id": "j0", "error": "bad\x00byte"})
+        await bus.publish("job.progress", {"user_id": ME, "id": "j1", "message": "lone \udc80"})
         await bus.publish("log.ready", {"user_id": "u" * 40})  # poison
-        await bus.publish("log.ready", {"user_id": ME, "after": True})
-        bodies = [await next_body(sub) for _ in range(2)]
-        assert bodies[0]["p"]["error"] == "bad�byte"
-        assert bodies[1]["p"]["after"] is True
+        await bus.publish("log.ready", {"user_id": ME, "after": True, "s": "x\ud800y"})
+        bodies = [await next_body(sub) for _ in range(3)]
+        assert bodies[0]["p"]["error"] == "bad\ufffdbyte"
+        assert bodies[1]["p"]["message"] == "lone \ufffd"
+        assert bodies[2]["p"]["after"] is True and bodies[2]["p"]["s"] == "x\ufffdy"
         assert backend.dropped.get("poison") == 1
     assert await pg_db.fetchval("SELECT count(*) FROM bus_events") == 2
 

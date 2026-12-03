@@ -204,15 +204,17 @@ async def stream_job(job_id: str, session: SessionDep, user: CurrentUserDep) -> 
                         return
                     done, _ = await asyncio.wait({nxt}, timeout=drain.wait_s(_SHUTDOWN_POLL_S))
                     now = loop.time()
+                    # Checked whether or not an event arrived: other jobs' events
+                    # (the subscription is `job.*`) must not starve the recheck.
+                    if now - last_seen >= _RECHECK_IDLE_S:
+                        last_seen = now
+                        snapshot = await _job_snapshot(job_id, user.id)
+                        if snapshot is None:
+                            return
+                        if snapshot["status"] in _TERMINAL_STATUSES:
+                            yield _sse({"topic": "job.snapshot", "payload": snapshot})
+                            return
                     if not done:
-                        if now - last_seen >= _RECHECK_IDLE_S:
-                            last_seen = now
-                            snapshot = await _job_snapshot(job_id, user.id)
-                            if snapshot is None:
-                                return
-                            if snapshot["status"] in _TERMINAL_STATUSES:
-                                yield _sse({"topic": "job.snapshot", "payload": snapshot})
-                                return
                         if now - last_ping >= _HEARTBEAT_S:
                             last_ping = now
                             yield ": ping\n\n"

@@ -46,6 +46,10 @@ async def _wait(pred: Any, timeout_s: float, what: str) -> None:
         await asyncio.sleep(0.05)
 
 
+async def _is(value: Any, expected: object) -> bool:
+    return await value == expected
+
+
 async def _sse(
     c: httpx.AsyncClient, n: int, *, last_event_id: str | None = None, timeout_s: float = 20
 ) -> list[dict[str, Any]]:
@@ -154,6 +158,17 @@ async def test_sse_reset_when_cursor_below_low_watermark(pg_db: PgDatabase) -> N
         assert below.reset and below.events == [] and below.head == e3.id
         at = await bus.replay(user_id=ME, patterns=["*"], after=Cursor(bus.epoch, e2.id), limit=100)
         assert not at.reset and [e.payload["n"] for e in at.events] == [3]
+
+        # A quiet hour later retention has emptied the table. The newest cursor
+        # is still valid: head must not fall back to 0 (a "future" cursor).
+        await pg_db.execute("UPDATE bus_events SET created_at = created_at - interval '2 hours'")
+        await _wait(
+            lambda: _is(pg_db.fetchval("SELECT count(*) FROM bus_events"), 0), 10, "an empty table"
+        )
+        quiet = await bus.replay(
+            user_id=ME, patterns=["*"], after=Cursor(bus.epoch, e3.id), limit=100
+        )
+        assert not quiet.reset and quiet.events == [] and quiet.head == e3.id
 
 
 async def test_sse_reset_when_replay_exceeds_limit(pg_db: PgDatabase) -> None:

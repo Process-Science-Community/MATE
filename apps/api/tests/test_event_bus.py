@@ -354,6 +354,43 @@ async def test_sse_emits_drain_frame_on_shutdown(
         await frames.close()
 
 
+async def test_job_stream_recheck_runs_while_other_jobs_are_busy(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stream listens to `job.*`: a steady flow of other jobs' events must
+    not starve the idle re-read that ends it after a missed terminal event."""
+    from sqlalchemy import update
+
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import Job
+    from mate.api.events import get_event_bus
+    from mate.api.routes import jobs as jobs_routes
+
+    monkeypatch.setattr(jobs_routes, "_SHUTDOWN_POLL_S", 0.05)
+    monkeypatch.setattr(jobs_routes, "_RECHECK_IDLE_S", 0.2)
+    job_id = await _add_job("running")
+    frames = await _open_job(job_id)
+    bus = get_event_bus()
+
+    async def other_jobs() -> None:
+        while True:
+            await bus.publish("job.progress", {"id": "someone-else", "user_id": ME})
+            await asyncio.sleep(0.01)
+
+    noise = asyncio.create_task(other_jobs())
+    try:
+        assert '"running"' in (await frames.next_message())["data"]
+        async with get_sessionmaker()() as s:
+            await s.execute(update(Job).where(Job.id == job_id).values(status="completed"))
+            await s.commit()
+        healed = await frames.next_message()
+        assert '"topic":"job.snapshot"' in healed["data"] and '"completed"' in healed["data"]
+        assert await frames.ended(timeout=3)
+    finally:
+        noise.cancel()
+        await frames.close()
+
+
 async def test_job_stream_emits_drain_frame_on_shutdown(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

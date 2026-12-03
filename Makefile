@@ -31,13 +31,13 @@ dev: preflight ## Run the API and the web dev server together (no docker)
 	uv run alembic -c apps/api/alembic.ini upgrade head
 	@set -a; . ./.env; set +a; \
 	trap 'kill 0' INT; \
-	(uv run uvicorn mate.api.main:app --reload --reload-dir apps/api/src --reload-dir packages/module-sdk-py/src --app-dir apps/api/src --host 127.0.0.1 --port $(PORT) --timeout-graceful-shutdown 3) & \
+	(SSE_DRAIN_SPREAD_S=0 uv run uvicorn mate.api.main:app --reload --reload-dir apps/api/src --reload-dir packages/module-sdk-py/src --app-dir apps/api/src --host 127.0.0.1 --port $(PORT) --timeout-graceful-shutdown 3) & \
 	(cd apps/web && pnpm dev) & \
 	wait
 
 api: preflight ## Run only the API (with --reload)
 	uv run alembic -c apps/api/alembic.ini upgrade head
-	uv run uvicorn mate.api.main:app --reload --reload-dir apps/api/src --reload-dir packages/module-sdk-py/src --app-dir apps/api/src --host 127.0.0.1 --port $(PORT) --timeout-graceful-shutdown 3
+	SSE_DRAIN_SPREAD_S=0 uv run uvicorn mate.api.main:app --reload --reload-dir apps/api/src --reload-dir packages/module-sdk-py/src --app-dir apps/api/src --host 127.0.0.1 --port $(PORT) --timeout-graceful-shutdown 3
 
 web: preflight ## Run only the web dev server
 	set -a; . ./.env; set +a; cd apps/web && pnpm dev

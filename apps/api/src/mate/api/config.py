@@ -96,7 +96,8 @@ class Settings(BaseSettings):
     # Drain-aware streaming (03-bus §3.9). Each SSE stream closes with
     # `event: drain` at a random moment within this spread after shutdown began,
     # so reconnects to the remaining pods are staggered. Keep it well below
-    # API_GRACEFUL_SHUTDOWN_S.
+    # the uvicorn graceful timeout (API_GRACEFUL_SHUTDOWN_S via `mate-api`; the
+    # dev `uvicorn --reload` runs use 3 s and set this to 0).
     sse_drain_spread_s: float = Field(
         default=5.0, ge=0, le=120, description="SSE_DRAIN_SPREAD_S - stagger of drain frames."
     )
