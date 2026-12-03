@@ -262,6 +262,83 @@ def upload_object(local_file: Path, key: str, s: StorageSettings | None = None) 
         raise StorageError(str(exc)) from exc
 
 
+def copy_object(src_key: str, dst_key: str, s: StorageSettings | None = None) -> None:
+    """Server-side copy of one object (no bytes through this process).
+
+    ``client.copy`` switches to a multipart copy above boto3's threshold, so a large
+    retained upload copies correctly (a single ``CopyObject`` caps at 5 GB).
+    """
+    s = s or get_storage_settings()
+    client = make_client(s)
+    bucket = _bucket(s)
+    try:
+        client.copy({"Bucket": bucket, "Key": src_key}, bucket, dst_key)
+    except Exception as exc:
+        raise StorageError(str(exc)) from exc
+
+
+def upload_files(items: list[tuple[Path, str]], s: StorageSettings | None = None) -> int:
+    """Upload each ``(local_file, key)`` to its explicit key, in parallel on one client.
+
+    The generation layer names every object itself (immutable ``o/{rel}~{objid}``
+    keys), so it cannot use :func:`upload_dir`'s mirrored layout. Returns the count.
+    """
+    if not items:
+        return 0
+    s = s or get_storage_settings()
+    client = make_client(s)
+    bucket = _bucket(s)
+    try:
+        _run_parallel(
+            [lambda p=path, k=key: client.upload_file(str(p), bucket, k) for path, key in items]
+        )
+    except Exception as exc:
+        raise StorageError(str(exc)) from exc
+    return len(items)
+
+
+def download_files(items: list[tuple[str, Path, int]], s: StorageSettings | None = None) -> int:
+    """Download each ``(key, dest, expected_size)`` in parallel on one client.
+
+    A byte count other than ``expected_size`` raises (truncated / partial fetch, or an
+    object that is not the one the manifest describes). Parent dirs are created.
+    """
+    if not items:
+        return 0
+    s = s or get_storage_settings()
+    client = make_client(s)
+    bucket = _bucket(s)
+
+    def _download(key: str, dest: Path, size: int) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        client.download_file(bucket, key, str(dest))
+        actual = dest.stat().st_size
+        if actual != size:
+            raise StorageError(f"Partial download of {key}: expected {size} bytes, got {actual}")
+
+    try:
+        _run_parallel([lambda k=k, d=d, n=n: _download(k, d, n) for k, d, n in items])
+    except Exception as exc:
+        raise StorageError(str(exc)) from exc
+    return len(items)
+
+
+def delete_keys(keys: list[str], s: StorageSettings | None = None) -> int:
+    """Delete objects by exact key, 1000 per request. Returns the count requested."""
+    if not keys:
+        return 0
+    s = s or get_storage_settings()
+    client = make_client(s)
+    bucket = _bucket(s)
+    try:
+        for i in range(0, len(keys), 1000):
+            batch = [{"Key": k} for k in keys[i : i + 1000]]
+            client.delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+    except Exception as exc:
+        raise StorageError(str(exc)) from exc
+    return len(keys)
+
+
 def delete_object(key: str, s: StorageSettings | None = None) -> None:
     """Delete a single object by exact key (no prefix expansion)."""
     s = s or get_storage_settings()

@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from mate.api.storage import s3
-from mate.api.storage import sync as storage_sync
 from mate.api.storage.config import StorageSettings
 
 _S = StorageSettings(mode="s3", endpoint_url="https://s3", bucket="b")
@@ -125,50 +124,3 @@ def test_upload_dir_uploads_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert n == 3
     assert client.uploaded["pre/events.parquet"] == b"E"
     assert client.uploaded["pre/ocel/objects.parquet"] == b"O"
-
-
-# --------------------------------------------------------------------------
-# Lazy original hydration (sync layer)
-# --------------------------------------------------------------------------
-
-
-def test_is_original() -> None:
-    assert storage_sync._is_original("original.csv") is True
-    assert storage_sync._is_original("original.xes.gz") is True
-    assert storage_sync._is_original("events.parquet") is False
-    assert storage_sync._is_original("ocel/events.parquet") is False
-    assert storage_sync._is_original("meta.json") is False
-
-
-def test_hydrate_original_skips_when_present(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(storage_sync, "is_s3", lambda: True)
-    d = tmp_path / "log"
-    d.mkdir()
-    (d / "original.csv").write_text("x")
-    called: list[int] = []
-    monkeypatch.setattr(storage_sync.s3, "download_prefix", lambda *a, **k: called.append(1))
-    storage_sync.hydrate_original_sync(d)
-    assert called == []  # already local - no fetch
-
-
-def test_hydrate_original_downloads_only_original(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(storage_sync, "is_s3", lambda: True)
-    monkeypatch.setattr(storage_sync, "rel_key", lambda d: "k/")
-    captured: dict[str, object] = {}
-
-    def fake_dl(key, local_dir, s=None, skip=None):
-        captured["skip"] = skip
-        (local_dir / "original.csv").write_bytes(b"x")
-        return 1
-
-    monkeypatch.setattr(storage_sync.s3, "download_prefix", fake_dl)
-    d = tmp_path / "log"
-    storage_sync.hydrate_original_sync(d)
-    assert (d / "original.csv").exists()
-    skip = captured["skip"]
-    assert skip("events.parquet") is True  # non-original skipped
-    assert skip("original.csv") is False  # original kept

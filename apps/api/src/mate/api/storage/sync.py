@@ -1,56 +1,49 @@
 """Lifecycle sync between local working dirs and the S3 primary store.
 
 Every op no-ops unless :func:`is_s3`; in local mode the platform behaves exactly
-as before (byte-for-byte). When S3 is the selected backend, a log/output dir is
-uploaded to the bucket after it is written (the durable primary copy) and
-hydrated back on a read-miss (fresh VM / wiped local cache). S3 keys mirror the
-on-disk tree relative to ``data_dir`` (under the configured prefix), so the
-local cache and the bucket share one layout.
+as before (byte-for-byte) and ``persist`` returns 0. In S3 mode the work is done by
+:mod:`mate.api.storage.generations` (04 §3.4): every dir is a generation-managed
+key, ``persist`` publishes a new generation (fenced, CAS on the DB row) and
+``hydrate`` checks the row on every read, so a write on one pod is visible to the
+next read on any pod.
 
-Failures are logged, not raised: a transient S3 hiccup must not break an import
-or a module read (local disk still holds the working copy).
+Errors are raised, not swallowed (04 §7 risk 3): ``persist`` raises
+``StoragePersistError`` / ``StaleGeneration`` / ``StorageKeyDeleted``; ``hydrate``
+raises ``DatabaseUnavailable`` when the DB is down and the dir has no local copy,
+and ``s3.StorageError`` when a cold dir cannot be fetched. A stamped (warm) dir is
+served from local disk through either outage.
 """
 
 from __future__ import annotations
 
 import asyncio
-import threading
+from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Literal
 
 import structlog
 
 from mate.api.config import get_settings
-from mate.api.storage import eviction, quota, s3
-from mate.api.storage.config import get_storage_settings, is_s3
+from mate.api.storage import generations
+from mate.api.storage.config import is_s3
 
 log = structlog.get_logger(__name__)
 
-# Dirs already hydrated (or confirmed locally present) in this process - bounds
-# the S3 list/download attempts to once per dir so repeated reads of a warm
-# cache don't hit the network. Only populated on a *successful* hydrate or a
-# confirmed-non-empty local dir, so a failure is retried on the next read.
-_hydrated: set[str] = set()
-_hydrated_lock = threading.Lock()
+PersistMode = Literal["replace", "merge"]
 
 
 def rel_key(local_dir: Path) -> str:
     """Map a local dir under ``data_dir`` to its mirrored S3 key prefix."""
-    data_dir = get_settings().data_dir.resolve()
-    rel = local_dir.resolve().relative_to(data_dir).as_posix()
-    prefix = get_storage_settings().prefix.strip("/")
-    base = f"{prefix}/{rel}" if prefix else rel
-    return base.rstrip("/") + "/"
+    return generations.default_store().rel_key(local_dir)
 
 
 def forget(local_dir: Path) -> None:
-    """Drop a dir's hydration short-circuit so the next read re-pulls from S3.
+    """Drop a dir's hydration short-circuit so the next read re-checks the DB.
 
-    Called by the cache reaper after it evicts the local copy: without this the
-    ``_hydrated`` membership check would skip the re-download and the read would
-    find an empty dir.
+    Called by the cache reaper after it evicts the local copy (the stamp went with
+    the files, so the next hydrate downloads the whole current generation).
     """
-    with _hydrated_lock:
-        _hydrated.discard(str(local_dir.resolve()))
+    generations.default_store().forget(local_dir)
 
 
 # --------------------------------------------------------------------------
@@ -58,51 +51,42 @@ def forget(local_dir: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-def _is_original(rel: str) -> bool:
-    """True for a log's retained upload (``original.{ext}``) at the dir root.
+def persist_dir_sync(
+    local_dir: Path,
+    *,
+    mode: PersistMode = "replace",
+    changed: Iterable[str] | None = None,
+    deleted: Iterable[str] | None = None,
+    base_gen: int | None = None,
+    fence: Callable[[], None] | None = None,
+) -> int:
+    """Publish ``local_dir`` as a new generation; returns it (0 in local mode).
 
-    Data hydration skips it - it's large and only re-import / remap / duplicate /
-    admin-download need it, fetched on demand via :func:`hydrate_original_sync`.
+    ``replace`` (default) publishes the local tree and requires the local copy to
+    be based on the current generation (``base_gen``, default: the local stamp).
+    A root ``original.*`` is uploaded out of band. ``merge`` applies ``changed`` /
+    ``deleted`` relpaths onto the current manifest. ``fence`` runs right before the
+    commit (Jobs-track run fencing).
     """
-    return rel.split("/", 1)[0].startswith("original.")
+    if not is_s3():
+        return 0
+    return generations.default_store().persist(
+        local_dir, mode=mode, changed=changed, deleted=deleted, base_gen=base_gen, fence=fence
+    )
 
 
-def persist_dir_sync(local_dir: Path) -> None:
-    if not is_s3() or not local_dir.exists():
-        return
-    key = rel_key(local_dir)
-    try:
-        n = s3.upload_dir(local_dir, key)
-        eviction.touch(local_dir)  # a write counts as an access for the reaper
-        log.info("storage.persist", dir=str(local_dir), key=key, objects=n)
-    except s3.StorageError as exc:
-        log.error("storage.persist_failed", dir=str(local_dir), error=str(exc))
-
-
-def hydrate_dir_sync(local_dir: Path) -> None:
+def hydrate_dir_sync(local_dir: Path, *, include_original: bool = False) -> None:
+    """Bring ``local_dir`` to the current generation (one DB lookup per call)."""
     if not is_s3():
         return
-    marker = str(local_dir.resolve())
-    with _hydrated_lock:
-        if marker in _hydrated:
-            return
-    # Local cache already warm - nothing to fetch.
-    if local_dir.exists() and any(local_dir.iterdir()):
-        eviction.touch(local_dir)
-        with _hydrated_lock:
-            _hydrated.add(marker)
+    generations.default_store().hydrate(local_dir, include_original=include_original)
+
+
+def persist_original_sync(local_dir: Path) -> None:
+    """Upload the dir's root ``original.*`` to ``{key}original.{ext}`` if not yet there."""
+    if not is_s3():
         return
-    key = rel_key(local_dir)
-    try:
-        local_dir.mkdir(parents=True, exist_ok=True)
-        # Skip the (potentially large) original upload - data reads never need it.
-        n = s3.download_prefix(key, local_dir, skip=_is_original)
-        eviction.touch(local_dir)
-        log.info("storage.hydrate", dir=str(local_dir), key=key, objects=n)
-        with _hydrated_lock:
-            _hydrated.add(marker)
-    except s3.StorageError as exc:
-        log.error("storage.hydrate_failed", dir=str(local_dir), error=str(exc))
+    generations.default_store().persist_original(local_dir)
 
 
 def hydrate_original_sync(local_dir: Path) -> None:
@@ -110,34 +94,24 @@ def hydrate_original_sync(local_dir: Path) -> None:
 
     Data hydration deliberately skips the original; re-import / remap / duplicate /
     admin-download call this to pull it on demand. No-op if a local ``original.*``
-    already exists or in local mode. Independent of the ``_hydrated`` data marker.
+    already exists or in local mode. Failures are logged (the caller then finds no
+    original and reports it).
     """
     if not is_s3():
         return
-    if local_dir.exists() and any(local_dir.glob("original.*")):
-        return
-    key = rel_key(local_dir)
-    try:
-        local_dir.mkdir(parents=True, exist_ok=True)
-        n = s3.download_prefix(key, local_dir, skip=lambda rel: not _is_original(rel))
-        log.info("storage.hydrate_original", dir=str(local_dir), key=key, objects=n)
-    except s3.StorageError as exc:
-        log.error("storage.hydrate_original_failed", dir=str(local_dir), error=str(exc))
+    generations.default_store().hydrate_original(local_dir)
 
 
 def delete_dir_remote_sync(local_dir: Path) -> None:
+    """Delete a dir remotely: tombstone it (and every key under it).
+
+    A result dir of a log that still exists is cleared instead (new generation with
+    an empty manifest, the key stays writable): that is ``ResultCache.clear``, which
+    persists what it kept right after. See ``GenerationStore.delete_remote``.
+    """
     if not is_s3():
         return
-    key = rel_key(local_dir)
-    try:
-        s3.delete_prefix(key)
-        # Freed space - drop the cached usage total so a quota-blocked user who
-        # deletes to make room isn't held back by a stale count.
-        quota.invalidate_usage_cache()
-    except s3.StorageError as exc:
-        log.error("storage.delete_failed", key=key, error=str(exc))
-    with _hydrated_lock:
-        _hydrated.discard(str(local_dir.resolve()))
+    generations.default_store().delete_remote(local_dir)
 
 
 # --------------------------------------------------------------------------
@@ -145,12 +119,24 @@ def delete_dir_remote_sync(local_dir: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-async def persist_dir(local_dir: Path) -> None:
-    await asyncio.to_thread(persist_dir_sync, local_dir)
+async def persist_dir(
+    local_dir: Path,
+    *,
+    mode: PersistMode = "replace",
+    changed: Iterable[str] | None = None,
+    deleted: Iterable[str] | None = None,
+    base_gen: int | None = None,
+    fence: Callable[[], None] | None = None,
+) -> int:
+    return await asyncio.to_thread(
+        lambda: persist_dir_sync(
+            local_dir, mode=mode, changed=changed, deleted=deleted, base_gen=base_gen, fence=fence
+        )
+    )
 
 
-async def hydrate_dir(local_dir: Path) -> None:
-    await asyncio.to_thread(hydrate_dir_sync, local_dir)
+async def hydrate_dir(local_dir: Path, *, include_original: bool = False) -> None:
+    await asyncio.to_thread(lambda: hydrate_dir_sync(local_dir, include_original=include_original))
 
 
 async def delete_dir_remote(local_dir: Path) -> None:
@@ -161,8 +147,29 @@ def _log_dir(user_id: str, log_id: str) -> Path:
     return get_settings().event_logs_dir_for(user_id) / log_id
 
 
-async def persist_log(user_id: str, log_id: str) -> None:
-    await persist_dir(_log_dir(user_id, log_id))
+async def persist_log(
+    user_id: str,
+    log_id: str,
+    *,
+    mode: PersistMode = "replace",
+    changed: Iterable[str] | None = None,
+    deleted: Iterable[str] | None = None,
+    base_gen: int | None = None,
+    fence: Callable[[], None] | None = None,
+) -> int:
+    return await persist_dir(
+        _log_dir(user_id, log_id),
+        mode=mode,
+        changed=changed,
+        deleted=deleted,
+        base_gen=base_gen,
+        fence=fence,
+    )
+
+
+async def persist_original(user_id: str, log_id: str) -> None:
+    """Upload a log's retained upload before an import job is submitted (S8 wires it)."""
+    await asyncio.to_thread(persist_original_sync, _log_dir(user_id, log_id))
 
 
 async def hydrate_log(user_id: str, log_id: str) -> None:
@@ -176,4 +183,5 @@ async def hydrate_original(user_id: str, log_id: str) -> None:
 
 
 async def delete_log(user_id: str, log_id: str) -> None:
-    await delete_dir_remote(_log_dir(user_id, log_id))
+    """Tombstone a deleted log's dir and all its module result keys (S3 mode)."""
+    await asyncio.to_thread(generations.tombstone_log_sync, user_id, log_id)
