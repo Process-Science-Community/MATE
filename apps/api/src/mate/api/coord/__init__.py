@@ -29,6 +29,7 @@ from mate.api.coord.ticks import (
     ensure_tick,
     finish_tick,
     get_tick_scheduler,
+    set_tick_scheduler,
     trigger_tick,
 )
 
@@ -48,6 +49,7 @@ __all__ = [
     "finish_tick",
     "get_tick_scheduler",
     "leader_fence",
+    "set_tick_scheduler",
     "trigger_tick",
     "try_xact_lock",
     "xact_lock",

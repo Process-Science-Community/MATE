@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import faulthandler
 import logging
-import shutil
 import signal
 import sys
 from contextlib import asynccontextmanager, suppress
@@ -28,13 +27,16 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy import select
+from sqlalchemy.engine import make_url
 
 from mate.api import __version__
-from mate.api.config import get_settings
+from mate.api.config import Settings, get_settings
+from mate.api.coord.ticks import Tick, TickScheduler, set_tick_scheduler
 from mate.api.db.engine import dispose_engine, get_sessionmaker
 from mate.api.db.listen import get_pg_listener, reset_pg_listener
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
 from mate.api.db.resilience import install_db_error_handlers
+from mate.api.db.schema_gate import SchemaGateTimeoutError, wait_for_schema
 from mate.api.duckdb.pool import get_duckdb_pool
 from mate.api.events import EventBus, create_event_bus, set_event_bus
 from mate.api.ingest.dispatch import register_import_handler
@@ -51,17 +53,31 @@ from mate.api.modules.loader import PREBUILT_INDEX_NAME, ModulesRequiredError, c
 from mate.api.modules.processing import ModuleProcessingCoordinator, set_coordinator
 from mate.api.routes import v1
 from mate.api.routes.analytics import prune_expired, record_server_event
-from mate.api.schemas.common import HealthResponse
+from mate.api.routes.health import clear_checks, set_schema_ok
+from mate.api.routes.health import router as health_router
 from mate.api.services.analytics_objects import ObjectRef
 from mate.api.services.sample_content import seed_from_settings as seed_sample_content
 from mate.api.services.usage_recorder import flush_all as flush_usage_events
 from mate.api.services.usage_recorder import server_event_writer_loop
-from mate.api.shutdown import install_signal_observer, mark_shutting_down
+from mate.api.shutdown import (
+    install_signal_observer,
+    mark_not_ready,
+    mark_ready,
+    mark_shutting_down,
+    reset_for_startup,
+)
 from mate.api.storage import get_storage_settings
-from mate.api.storage.db_backup import backup_sync, db_backup_loop
+from mate.api.storage.db_backup import (
+    BACKUP_INTERVAL,
+    backup_sync,
+    backup_tick,
+    in_app_backup_enabled,
+    shutdown_backup_enabled,
+)
 from mate.api.storage.eviction import eviction_loop
 from mate.api.storage.module_archive import restore_missing_modules_sync
 from mate.api.system.metrics import ResourceSampler, set_resource_sampler
+from mate.api.system.pods import PodHeartbeatWriter, prune_stale_heartbeats
 
 # On-demand thread-stack dump for diagnosing an event-loop wedge without killing the
 # process first: `docker exec mate-api kill -USR1 1` writes every thread's real stack
@@ -70,42 +86,126 @@ from mate.api.system.metrics import ResourceSampler, set_resource_sampler
 with suppress(ValueError):
     faulthandler.register(signal.SIGUSR1)
 
-# Daily - re-evaluated every loop iteration against the current
-# `analytics.config.retention_days` setting.
-_RETENTION_INTERVAL_SECONDS = 24 * 60 * 60
+# Periodic singletons (04-state-storage §3.2.4): one run per interval cluster-wide,
+# claimed through `scheduler_ticks` by whichever process polls first. A process
+# only runs the ticks whose roles include its own (MATE_ROLE).
+_API = frozenset({"api", "all"})
+_WORKER = frozenset({"worker", "all"})
+_RETENTION_INTERVAL = timedelta(days=1)
+_POD_HEARTBEAT_RETENTION_INTERVAL = timedelta(minutes=10)
+_SAMPLE_SEED_INTERVAL = timedelta(minutes=10)
+# A seeding run waits for every sample import (up to IMPORT_TIMEOUT_SECONDS per
+# account); the tick only bounds a run that hangs outright.
+_SAMPLE_SEED_TIMEOUT_S = 24 * 3600.0
+# Uploads staged by the import wizard live on this process's disk, so their
+# sweep stays a per-process loop (the remote sweep is the `staging.sweep_remote`
+# tick of the S3 staging step).
+_STAGING_SWEEP_INTERVAL_SECONDS = 24 * 60 * 60
 
 
-async def _retention_loop() -> None:
-    """Periodically prune expired analytics rows + terminal jobs.
+async def _prune_analytics() -> None:
+    """Tick ``retention.analytics``: no-op while no retention window is set."""
+    async with get_sessionmaker()() as session:
+        pruned = await prune_expired(session)
+    if pruned:
+        structlog.get_logger("retention").info("retention.analytics_pruned", events=pruned)
 
-    Both no-op when their retention window is unset (forever); a deployment that
-    keeps everything pays nothing. Errors are swallowed so a transient DB hiccup
-    never tears down the loop.
-    """
+
+async def _prune_jobs() -> None:
+    """Tick ``retention.jobs``: terminal jobs older than JOB_RETENTION_DAYS (0 = keep)."""
+    days = get_settings().job_retention_days
+    if days <= 0:
+        return
+    async with get_sessionmaker()() as session:
+        removed = await prune_old_jobs(session, days)
+    if removed:
+        structlog.get_logger("retention").info("retention.jobs_pruned", jobs=removed)
+
+
+async def _prune_pod_heartbeats() -> None:
+    await prune_stale_heartbeats()
+
+
+async def _staging_sweep_loop() -> None:
+    """Daily: drop wizard uploads on this process's disk that were never confirmed
+    (the user closed the tab on the mapping step). Errors never end the loop."""
     log = structlog.get_logger("retention")
-    sm = get_sessionmaker()
-    job_retention_days = get_settings().job_retention_days
     while True:
         try:
-            await asyncio.sleep(_RETENTION_INTERVAL_SECONDS)
-            async with sm() as session:
-                pruned = await prune_expired(session)
-                if pruned:
-                    log.info("retention.analytics_pruned", events=pruned)
-            if job_retention_days > 0:
-                async with sm() as session:
-                    removed = await prune_old_jobs(session, job_retention_days)
-                    if removed:
-                        log.info("retention.jobs_pruned", jobs=removed)
-            # Uploads staged by the import wizard and never confirmed (the user
-            # closed the tab on the mapping step) are pure garbage after the TTL.
+            await asyncio.sleep(_STAGING_SWEEP_INTERVAL_SECONDS)
             swept = await asyncio.to_thread(sweep_staging)
             if swept:
                 log.info("retention.staging_swept", directories=swept)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.warning("retention.failed", error=str(exc))
+            log.warning("retention.staging_sweep_failed", error=str(exc))
+
+
+def _register_ticks(
+    scheduler: TickScheduler,
+    settings: Settings,
+    *,
+    runtime: JobRuntime,
+    loader: ModuleLoader,
+    coordinator: ModuleProcessingCoordinator,
+) -> None:
+    """The ticks this track owns (04 §3.2.4 table); the scheduler filters by role."""
+    scheduler.register(Tick("retention.analytics", _RETENTION_INTERVAL, _prune_analytics, _API))
+    scheduler.register(Tick("retention.jobs", _RETENTION_INTERVAL, _prune_jobs, _WORKER))
+    scheduler.register(
+        Tick(
+            "retention.pod_heartbeats",
+            _POD_HEARTBEAT_RETENTION_INTERVAL,
+            _prune_pod_heartbeats,
+            _API,
+        )
+    )
+    if in_app_backup_enabled():
+        # Metadata DB snapshot to S3 (no-op in local mode), so losing the VM
+        # doesn't orphan the bucket's objects. k8s: DB_BACKUP_IN_APP=false.
+        scheduler.register(Tick("db_backup.in_app", BACKUP_INTERVAL, backup_tick, _API))
+    if settings.sample_content_manifest.strip():
+        # Sample content for the accounts in SAMPLE_CONTENT_MANIFEST (the
+        # conference-reviewer accounts): imports + starter dashboard through the
+        # normal job path, once per account.
+        async def _seed() -> None:
+            await seed_sample_content(get_sessionmaker(), runtime, loader, coordinator)
+
+        scheduler.register(
+            Tick(
+                "sample_content.seed",
+                _SAMPLE_SEED_INTERVAL,
+                _seed,
+                _API,
+                timeout=_SAMPLE_SEED_TIMEOUT_S,
+            )
+        )
+
+
+class StartupRefusedError(RuntimeError):
+    """A configuration this process must not run with (04 §3.8.1)."""
+
+
+def _startup_refusals(settings: Settings) -> list[str]:
+    """Why this process must not start; empty when it may."""
+    if settings.role == "all":
+        return []
+    reasons: list[str] = []
+    if settings.module_upload_enabled:
+        reasons.append(
+            "MODULE_UPLOAD_ENABLED=true needs MATE_ROLE=all: uploaded modules are per-process files"
+        )
+    if settings.storage_mode == "local":
+        reasons.append("STORAGE_MODE=local needs MATE_ROLE=all: local storage is not shared")
+    if make_url(settings.database_url).get_backend_name() != "postgresql":
+        reasons.append(f"MATE_ROLE={settings.role} needs a PostgreSQL DATABASE_URL")
+    return reasons
+
+
+def _mcp_served(settings: Settings) -> bool:
+    """MCP runs where there is ingress: never on a worker (04 §3.8.1)."""
+    return settings.mcp_enabled and settings.role != "worker"
 
 
 async def _job_event_recorder_loop(bus: EventBus) -> None:
@@ -251,6 +351,9 @@ def _configure_logging(level: str) -> None:
     from mate.api.system.log_buffer import ring_buffer_renderer
 
     logging.basicConfig(level=level.upper())
+    # basicConfig is a no-op once an import configured the root logger (the MCP SDK
+    # does, at INFO), which left LOG_LEVEL without effect on stdlib loggers.
+    logging.getLogger().setLevel(level.upper())
     structlog.configure(
         processors=[
             structlog.processors.add_log_level,
@@ -263,24 +366,6 @@ def _configure_logging(level: str) -> None:
             getattr(logging, level.upper(), logging.INFO)
         ),
     )
-
-
-def _purge_legacy_storage_once(settings) -> None:
-    """One-shot wipe of pre-multi-user on-disk layout.
-
-    The fresh-start migration in Alembic drops the rows for ``process_logs``
-    etc. but leaves the parquet directories behind. Without this, the next
-    boot would still have orphan ``data/event_logs/<id>/`` directories. We
-    write a sentinel after the wipe so subsequent boots skip the check.
-    """
-    sentinel = settings.data_dir / ".multi_user_migrated"
-    if sentinel.exists():
-        return
-    for legacy in (settings.data_dir / "event_logs", settings.data_dir / "module_results"):
-        if legacy.exists():
-            shutil.rmtree(legacy, ignore_errors=True)
-    sentinel.parent.mkdir(parents=True, exist_ok=True)
-    sentinel.write_text("multi-user storage layout active\n")
 
 
 # Per-phase grace for the lifespan teardown. Both wrapped phases are already
@@ -306,14 +391,48 @@ def _start_debugpy(port: int) -> None:
     structlog.get_logger("api.startup").info("debugpy.listening", port=port)
 
 
+# In-flight tick bodies get this long to finish at shutdown, then are cancelled
+# (their claim is simply consumed, 04 §3.8.4).
+_TICK_STOP_GRACE_S = 5.0
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Startup in the order of 04-state-storage §3.8.2, teardown as §3.8.4.
+
+    Per role (``MATE_ROLE``, §3.8.1): every role runs the schema gate, heartbeat,
+    loader, tick scheduler (role-filtered ticks), usage writer and eviction reaper;
+    the watched-folder poller runs on ``all`` and ``worker``, MCP on ``all`` and
+    ``api``, hot reload only on a dev ``all``.
+    """
     settings = get_settings()
     settings.ensure_dirs()
-    _purge_legacy_storage_once(settings)
     _configure_logging(settings.log_level)
+    startup_log = structlog.get_logger("api.startup")
+    role = settings.role
+    reset_for_startup()
+    set_schema_ok(False)
+    refusals = _startup_refusals(settings)
+    if refusals:
+        for reason in refusals:
+            startup_log.error("startup.refused", role=role, reason=reason)
+        raise StartupRefusedError("; ".join(refusals))
     if settings.debugpy_port:
         _start_debugpy(settings.debugpy_port)
+
+    # Schema gate (§3.8.3): the migrate Job, not this process, brings the DB to
+    # head. Wait for it (or accept a newer schema: this pod is N-1 in a rollout).
+    try:
+        schema_state = await wait_for_schema(wait_s=settings.schema_wait_s)
+    except SchemaGateTimeoutError as exc:
+        startup_log.error("startup.schema_gate_failed", error=str(exc))
+        await dispose_engine()
+        raise
+    set_schema_ok(True)
+    startup_log.info("startup.role", role=role, schema=schema_state)
+
+    heartbeat = PodHeartbeatWriter(role=role, version=settings.mate_build_sha)
+    await heartbeat.start()
 
     bus = create_event_bus(settings)
     await bus.start()
@@ -392,6 +511,8 @@ async def lifespan(app: FastAPI):
         await bus.stop()
         await reset_pg_listener()
         set_event_bus(None)
+        await heartbeat.stop()
+        set_schema_ok(False)
         await dispose_engine()
         raise
 
@@ -425,6 +546,13 @@ async def lifespan(app: FastAPI):
     # import children it just requeued are left to finish on their own.
     await coordinator.reconcile_boot()
 
+    # Periodic singletons (retention, backup, sample content): one run per
+    # interval cluster-wide; this process runs only its role's ticks.
+    scheduler = TickScheduler()
+    set_tick_scheduler(scheduler)
+    _register_ticks(scheduler, settings, runtime=runtime, loader=loader, coordinator=coordinator)
+    await scheduler.start()
+
     # Sweep any `ff-mod-*` temp dirs older than 24h that earlier crashes left
     # behind (the per-invocation cleanup in `_invoke_handler` handles the
     # happy path; this catches SIGKILL/restart leaks).
@@ -432,7 +560,7 @@ async def lifespan(app: FastAPI):
 
     # Dev-only watchdog so module edits hot-reload without a restart (§5.3 #7).
     hot_reload: HotReload | None = None
-    if settings.env == "dev":
+    if settings.env == "dev" and role == "all":
         hot_reload = HotReload(loader)
         hot_reload.start()
 
@@ -443,24 +571,20 @@ async def lifespan(app: FastAPI):
     # primary store) are live from the first request after a restart.
     get_storage_settings()
 
-    retention_task = asyncio.create_task(_retention_loop())
-    job_event_task = asyncio.create_task(_job_event_recorder_loop(bus))
-    # Batched writer behind the all-requests UsageTrackingMiddleware - drafts
-    # are queued in-memory on the request path and persisted here.
-    usage_writer_task = asyncio.create_task(server_event_writer_loop())
-    watch_poll_task = asyncio.create_task(_watched_folder_poll_loop(runtime))
-    # S3-mode local-cache reaper: bounds the working set so the bucket can be the
-    # authoritative copy. No-op in local mode or with no budget set.
-    eviction_task = asyncio.create_task(eviction_loop())
-    # S3-mode metadata.db snapshot loop: keeps a restorable DB copy in the bucket
-    # so losing the VM doesn't orphan its objects. No-op in local mode.
-    db_backup_task = asyncio.create_task(db_backup_loop())
-    # Sample content for accounts listed in SAMPLE_CONTENT_MANIFEST (the
-    # conference-reviewer accounts): imports + starter dashboard through the
-    # normal job path, once per account. No-op when the setting is empty.
-    sample_content_task = asyncio.create_task(
-        seed_sample_content(get_sessionmaker(), runtime, loader, coordinator)
-    )
+    # Per-process loops (their state is this process's).
+    tasks: list[asyncio.Task[None]] = [
+        asyncio.create_task(_job_event_recorder_loop(bus)),
+        # Batched writer behind the all-requests UsageTrackingMiddleware - drafts
+        # are queued in-memory on the request path and persisted here.
+        asyncio.create_task(server_event_writer_loop()),
+        # S3-mode local-cache reaper: bounds the working set so the bucket can be
+        # the authoritative copy. No-op in local mode or with no budget set.
+        asyncio.create_task(eviction_loop()),
+        asyncio.create_task(_staging_sweep_loop()),
+        processing_task,
+    ]
+    if role in ("all", "worker"):
+        tasks.append(asyncio.create_task(_watched_folder_poll_loop(runtime)))
 
     # Live CPU/RAM sampler for Admin → System. Built after the loader so its first
     # breakdown can already see subprocess workers; manages its own asyncio task.
@@ -471,7 +595,7 @@ async def lifespan(app: FastAPI):
     # Run the MCP streamable-HTTP session manager for the app's lifetime when
     # the server is mounted (a mounted sub-app's own lifespan never fires).
     mcp_cm = None
-    if settings.mcp_enabled:
+    if _mcp_served(settings):
         from mate.api.mcp import mcp_session_manager
 
         mcp_cm = mcp_session_manager()
@@ -483,8 +607,11 @@ async def lifespan(app: FastAPI):
     # flipped in the `finally` below arrives far too late: the drain would hit
     # `--timeout-graceful-shutdown`, force-cancel the open `/events` stream and
     # print a CancelledError ASGI traceback + a 500 on every `--reload` restart.
+    # The same flag turns `/health/ready` to 503 (k8s stops routing here).
     restore_signals = install_signal_observer()
+    mark_ready()
 
+    shutdown_log = structlog.get_logger("api.shutdown")
     try:
         yield
     finally:
@@ -492,36 +619,41 @@ async def lifespan(app: FastAPI):
         # signal (programmatic teardown, test harness): anything still streaming
         # gets one more chance to notice and close itself.
         mark_shutting_down()
+        mark_not_ready()
         restore_signals()
+        # No new periodic work; a tick body still running gets a short grace.
+        try:
+            await asyncio.wait_for(
+                scheduler.stop(grace=_TICK_STOP_GRACE_S), timeout=_SHUTDOWN_PHASE_TIMEOUT_S
+            )
+        except TimeoutError:
+            shutdown_log.warning("shutdown.phase_timeout", phase="tick_scheduler")
+        except Exception:
+            shutdown_log.exception("shutdown.phase_failed", phase="tick_scheduler")
+        set_tick_scheduler(None)
         if mcp_cm is not None:
             try:
                 await mcp_cm.__aexit__(None, None, None)
             except Exception:
-                structlog.get_logger("api.shutdown").exception("shutdown.mcp_stop_failed")
-        # Authoritative stop, first and unconditional: SIGKILL every child the
-        # platform owns (offload children, subprocess + per-job workers) through
-        # the one controller, so nothing survives shutdown regardless of how the
-        # graceful per-subsystem teardown below fares. Idempotent with it. The
-        # parent-death guard covers the SIGKILL case where this never runs.
+                shutdown_log.exception("shutdown.mcp_stop_failed")
+        # Authoritative stop, unconditional: SIGKILL every child the platform owns
+        # (offload children, subprocess + per-job workers) through the one
+        # controller, so nothing survives shutdown regardless of how the graceful
+        # per-subsystem teardown below fares. Idempotent with it. The parent-death
+        # guard covers the SIGKILL case where this never runs.
         try:
             get_child_supervisor().kill_all()
         except Exception:
-            structlog.get_logger("api.shutdown").exception("shutdown.kill_all_failed")
-        for task in (
-            retention_task,
-            job_event_task,
-            usage_writer_task,
-            watch_poll_task,
-            processing_task,
-            eviction_task,
-            db_backup_task,
-            sample_content_task,
-        ):
+            shutdown_log.exception("shutdown.kill_all_failed")
+        for task in tasks:
             task.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 await task
         # The writer is stopped: write what it still held (bounded; 04 §3.8.4).
-        await flush_usage_events(timeout=_USAGE_FLUSH_TIMEOUT_S)
+        flushed = await flush_usage_events(timeout=_USAGE_FLUSH_TIMEOUT_S)
+        shutdown_log.info("shutdown.usage_flushed", events=flushed)
+        # This pod's heartbeat row goes now; the retention tick covers a crash.
+        await heartbeat.stop()
         if hot_reload is not None:
             hot_reload.stop()
         await sampler.stop()
@@ -539,21 +671,26 @@ async def lifespan(app: FastAPI):
             try:
                 await asyncio.wait_for(coro, timeout=_SHUTDOWN_PHASE_TIMEOUT_S)
             except TimeoutError:
-                structlog.get_logger("api.shutdown").warning("shutdown.phase_timeout", phase=label)
+                shutdown_log.warning("shutdown.phase_timeout", phase=label)
             except Exception:
-                structlog.get_logger("api.shutdown").exception("shutdown.phase_failed", phase=label)
+                shutdown_log.exception("shutdown.phase_failed", phase=label)
         set_module_loader(None)
         set_job_runtime(None)
+        # The bus flushes its outbox on stop, before the engine closes below.
         await bus.stop()
         await reset_pg_listener()
         set_event_bus(None)
-        # Final metadata.db snapshot to S3 (no-op in local mode) before the engine
-        # closes, so a clean shutdown leaves the bucket fully current.
-        try:
-            await asyncio.to_thread(backup_sync)
-        except Exception:
-            structlog.get_logger("api.shutdown").warning("shutdown.db_backup_failed", exc_info=True)
+        # Final metadata DB snapshot to S3 (no-op in local mode), only for a
+        # single-process deployment with the in-app backup on (DB_BACKUP_IN_APP):
+        # never a pg_dump per api/worker pod (04 §3.8.4).
+        if shutdown_backup_enabled():
+            try:
+                await asyncio.to_thread(backup_sync)
+            except Exception:
+                shutdown_log.warning("shutdown.db_backup_failed", exc_info=True)
         get_duckdb_pool().close_all()
+        clear_checks()
+        set_schema_ok(False)
         await dispose_engine()
 
 
@@ -598,7 +735,7 @@ def create_app() -> FastAPI:
     # Read-only MCP server for external consumers (opt-in). Mounted as a raw
     # ASGI sub-app (the module loader's @route mechanism can't host one); its
     # streamable-HTTP session manager is run from the lifespan below.
-    if settings.mcp_enabled:
+    if _mcp_served(settings):
         from mate.api.mcp import build_mcp_asgi_app
         from mate.api.mcp.oauth import router as mcp_oauth_router
 
@@ -606,9 +743,8 @@ def create_app() -> FastAPI:
         # OAuth protected-resource metadata at the root (RFC 9728 well-known path).
         app.include_router(mcp_oauth_router)
 
-    @app.get("/health", response_model=HealthResponse, tags=["meta"])
-    async def health() -> HealthResponse:
-        return HealthResponse(status="ok", version=__version__)
+    # /health, /health/live, /health/ready (04 §3.8.3): no DB, no auth.
+    app.include_router(health_router)
 
     return app
 

@@ -25,6 +25,10 @@ the drain completes cleanly and no force-cancel happens. Behind a load balancer
 (03-bus §3.9) they close with `event: drain` at a per-stream random moment
 within `SSE_DRAIN_SPREAD_S` of `shutting_down_since()` (`StreamDrain`), so the
 clients' reconnects to the remaining pods are staggered rather than a burst.
+
+Readiness (04-state-storage §3.8.3): the lifespan calls `mark_ready()` once
+startup finished; `is_ready()` is that flag and not shutting down, which is the
+core of `GET /health/ready` (`routes/health.py`).
 """
 
 from __future__ import annotations
@@ -48,6 +52,7 @@ def _never() -> bool:
 _probe: Callable[[], bool] = _never
 _signalled = False
 _since: float | None = None  # time.monotonic() when shutdown was first seen
+_ready = False  # startup finished (lifespan), see mark_ready()
 
 # The SSE frame that tells a client to reconnect elsewhere now (03-bus §4.5).
 DRAIN_FRAME = "event: drain\ndata: {}\n\n"
@@ -75,6 +80,32 @@ def is_shutting_down() -> bool:
         mark_shutting_down()  # remember when, for shutting_down_since()
         return True
     return False
+
+
+def reset_for_startup() -> None:
+    """A lifespan starts: not ready, not shutting down (the flag is sticky by design,
+    and a previous app lifetime in this process - tests - must not leak into this
+    one's readiness while it starts). A shutdown *during* startup is still seen:
+    the server probe, and the signal observer once installed."""
+    global _signalled, _since, _ready
+    _signalled, _since, _ready = False, None, False
+
+
+def mark_ready() -> None:
+    """Startup finished: the lifespan reached its `yield` (04 §3.8.2, last step)."""
+    global _ready
+    _ready = True
+
+
+def mark_not_ready() -> None:
+    """Startup not (or no longer) finished: lifespan start and teardown."""
+    global _ready
+    _ready = False
+
+
+def is_ready() -> bool:
+    """Startup finished and shutdown has not begun."""
+    return _ready and not is_shutting_down()
 
 
 def shutting_down_since() -> float | None:

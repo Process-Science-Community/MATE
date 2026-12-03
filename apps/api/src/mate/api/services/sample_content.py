@@ -3,9 +3,10 @@
 Some accounts, such as the anonymous conference-reviewer ones, should find
 ready-to-explore content on their first login: a few sample logs with the
 default modules already computed, and one example dashboard. This module
-seeds that content in-process, at API start, through the same paths a user's
-own upload takes. The import job, ``log.imported``, the eager discovery
-precompute and the per-(log, module) run rows all behave exactly as they would
+seeds that content in-process, from the ``sample_content.seed`` tick (due at
+start, then every 10 min, on one pod cluster-wide: 04-state-storage §3.2.4),
+through the same paths a user's own upload takes. The import job,
+``log.imported``, the eager discovery precompute and the per-(log, module) run rows all behave exactly as they would
 for a browser upload. That rules out a separate CLI process, which would share
 neither the job runtime nor the event bus.
 
@@ -28,7 +29,7 @@ is already in place before the first login.
 What it does:
 
 - Each account is seeded once. A ``sample_content.seeded`` user setting
-  records it, and later starts skip the account, so a reviewer who deletes a
+  records it, and later runs skip the account, so a reviewer who deletes a
   sample log does not get it back.
 - Inside one run, an existing log or dashboard with the manifest's name is
   reused instead of duplicated, so a run cut short by a restart resumes
@@ -36,7 +37,9 @@ What it does:
 - With ``tracking_exempt`` the account gets the persisted tracking-exemption
   flag *before* any job runs for it, so not even the seeding jobs are recorded.
 - It never raises into the app. Every failure is logged and the account is
-  retried at the next start.
+  retried at the next tick.
+- One seeder per account cluster-wide (``LockNs.SAMPLE_SEED``): a run still
+  importing when the next tick fires on another pod skips that account there.
 """
 
 from __future__ import annotations
@@ -54,7 +57,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mate.api.config import get_settings
+from mate.api.coord.locks import LockTimeout, advisory_lock
 from mate.api.dashboard_templates import get_template
+from mate.api.db.ha_ids import LockNs
 from mate.api.db.models import Dashboard, EventLog, Job, User, UserSetting
 from mate.api.ingest.detect import detect_format, original_extension, sniff_format
 from mate.api.ingest.dispatch import IMPORT_JOB_TYPE
@@ -151,7 +156,16 @@ async def seed_from_settings(
     seeded: list[tuple[SampleUser, list[str]]] = []
     for user in manifest.users:
         try:
-            log_ids = await seed_user(sessionmaker, runtime, loader, manifest, path.parent, user)
+            # One seeder per account cluster-wide: a run that outlasts the tick
+            # interval must not meet a second pod's run for the same account
+            # (04 §3.2.4). Held elsewhere = being seeded there; skip it.
+            async with advisory_lock(LockNs.SAMPLE_SEED, user.id, timeout=0):
+                log_ids = await seed_user(
+                    sessionmaker, runtime, loader, manifest, path.parent, user
+                )
+        except LockTimeout:
+            log.info("sample_content.seed_in_progress_elsewhere", user_id=user.id)
+            continue
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -11,6 +11,8 @@ lives outside the row, so a failover needs no hand-over.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import functools
 import logging
 import random
 from collections.abc import Awaitable, Callable
@@ -25,6 +27,7 @@ from mate.api.config import get_settings
 from mate.api.db.dialect import db_utcnow, db_utcnow_plus
 from mate.api.db.engine import get_engine
 from mate.api.db.models import SchedulerTick
+from mate.api.db.resilience import with_db_retry
 from mate.api.db.upsert import upsert_insert
 from mate.api.instance import instance_id
 
@@ -177,6 +180,7 @@ class TickScheduler:
     owner: str | None = None
     _entries: dict[str, _Entry] = field(default_factory=dict[str, _Entry], init=False)
     _loop_task: asyncio.Task[None] | None = field(default=None, init=False)
+    _stopping: asyncio.Event = field(default_factory=asyncio.Event, init=False)
 
     def register(self, tick: Tick) -> None:
         if self._loop_task is not None:
@@ -192,13 +196,24 @@ class TickScheduler:
 
     async def start(self) -> None:
         if self._loop_task is None:
+            self._stopping = asyncio.Event()
             self._loop_task = asyncio.create_task(self._run(), name="tick-scheduler")
 
     async def stop(self, grace: float = 5.0) -> None:
+        """Stop polling, give running tick bodies ``grace`` s, then cancel them.
+
+        The poll loop is asked to stop and finishes the claim it is in rather than
+        being cancelled mid-statement: a DB call cancelled half-way can leave its
+        connection checked out inside a transaction (on SQLite: the write lock).
+        Only a poll still stuck after ``grace`` (DB retries in an outage) is cancelled.
+        """
         loop_task, self._loop_task = self._loop_task, None
         if loop_task is not None:
-            loop_task.cancel()
-            await asyncio.wait({loop_task})  # a cancel of stop() itself propagates
+            self._stopping.set()
+            _done, pending = await asyncio.wait({loop_task}, timeout=grace)
+            if pending:
+                loop_task.cancel()
+                await asyncio.wait({loop_task})  # a cancel of stop() itself propagates
         running = [e.running for e in self._entries.values() if e.running is not None]
         if running:
             _done, pending = await asyncio.wait(running, timeout=grace)
@@ -213,21 +228,35 @@ class TickScheduler:
         started: list[str] = []
         for entry in self._entries.values():
             tick = entry.tick
+            if self._stopping.is_set():
+                break  # stop() was called: claim nothing more
             if role not in tick.roles:
                 continue
             if entry.running is not None and not entry.running.done():
                 continue  # previous run still going here; never overlap ourselves
             try:
                 if not entry.ensured:
-                    await ensure_tick(tick.name, tick.interval, engine=self.engine)
+                    await with_db_retry(
+                        functools.partial(
+                            ensure_tick, tick.name, tick.interval, engine=self.engine
+                        ),
+                        op=f"tick.ensure:{tick.name}",
+                    )
                     entry.ensured = True
-                won = await claim_tick(
-                    tick.name, tick.interval, engine=self.engine, owner=self.owner
+                # A claim whose commit acknowledgement was lost is retried and then
+                # finds the row moved on: that run is skipped, never doubled.
+                won = await with_db_retry(
+                    functools.partial(
+                        claim_tick, tick.name, tick.interval, engine=self.engine, owner=self.owner
+                    ),
+                    op=f"tick.claim:{tick.name}",
                 )
             except Exception as exc:
                 log.warning("tick.db_error %s: %r", tick.name, exc)
                 continue
-            if won:
+            if not won:
+                log.debug("tick.not_due %s", tick.name)
+            else:
                 log.info("tick.claimed %s", tick.name)
                 entry.running = asyncio.create_task(self._execute(tick), name=f"tick:{tick.name}")
                 started.append(tick.name)
@@ -248,19 +277,31 @@ class TickScheduler:
         finally:
             try:
                 await asyncio.shield(
-                    finish_tick(tick.name, error=error, engine=self.engine, owner=self.owner)
+                    with_db_retry(
+                        functools.partial(
+                            finish_tick,
+                            tick.name,
+                            error=error,
+                            engine=self.engine,
+                            owner=self.owner,
+                        ),
+                        op=f"tick.finish:{tick.name}",
+                    )
                 )
             except Exception as exc:
                 log.warning("tick.finish_failed %s: %r", tick.name, exc)
 
     async def _run(self) -> None:
-        while True:
+        while not self._stopping.is_set():
             try:
                 await self.poll_once()
             except Exception:  # pragma: no cover - poll_once already isolates ticks
                 log.exception("tick.poll_failed")
             poll_s = self.poll_s if self.poll_s is not None else get_settings().tick_poll_s
-            await asyncio.sleep(poll_s * random.uniform(1 - _JITTER, 1 + _JITTER))
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    self._stopping.wait(), poll_s * random.uniform(1 - _JITTER, 1 + _JITTER)
+                )
 
 
 _scheduler: TickScheduler | None = None
@@ -272,3 +313,10 @@ def get_tick_scheduler() -> TickScheduler:
     if _scheduler is None:
         _scheduler = TickScheduler()
     return _scheduler
+
+
+def set_tick_scheduler(scheduler: TickScheduler | None) -> None:
+    """Install (lifespan start) or drop (teardown) the process's scheduler, so a
+    second lifespan in one process (tests) starts from an empty registry."""
+    global _scheduler
+    _scheduler = scheduler

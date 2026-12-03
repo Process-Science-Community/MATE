@@ -4,7 +4,9 @@ In S3 mode user data (parquet, caches) lives in the bucket, but the SQLite
 metadata DB - the authoritative index mapping every object key to a user/log -
 is VM-local. Lose the VM and the bucket is orphaned. This ships a consistent
 online snapshot of ``metadata.db`` to ``{prefix}/_system/metadata.db``
-periodically and on shutdown, so S3 holds a complete restorable picture.
+hourly (the ``db_backup.in_app`` tick) and on shutdown (role ``all`` only), so
+S3 holds a complete restorable picture. Both are gated by ``DB_BACKUP_IN_APP``
+(04-state-storage §3.8.1): k8s turns them off and backs Postgres up outside the app.
 
 **Backup** depends on the engine. On SQLite it uses the online-backup API
 (``Connection.backup``), safe against the live WAL database. On PostgreSQL it
@@ -40,6 +42,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 
 import structlog
@@ -300,23 +303,29 @@ async def backup() -> None:
     await asyncio.to_thread(backup_sync)
 
 
-# How often the periodic backup loop wakes (seconds). Snapshots are cheap and
-# idempotent; hourly keeps the S3 copy fresh without churn.
-_BACKUP_INTERVAL_SECONDS = 60 * 60
+# Interval of the `db_backup.in_app` tick. Snapshots are cheap and idempotent;
+# hourly keeps the S3 copy fresh without churn.
+BACKUP_INTERVAL = timedelta(hours=1)
 
 
-async def db_backup_loop() -> None:
-    """Periodically snapshot metadata.db to S3 (no-op in local mode). Errors are
-    swallowed so a transient S3 hiccup never tears the loop down."""
-    while True:
-        try:
-            await asyncio.sleep(_BACKUP_INTERVAL_SECONDS)
-            if is_s3():
-                await backup()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.warning("storage.db_backup.loop_failed", exc_info=True)
+def in_app_backup_enabled() -> bool:
+    """DB_BACKUP_IN_APP (default true: the VM keeps hourly + shutdown backups). k8s
+    sets false: the database is backed up outside the app (04 §3.8.1)."""
+    return get_settings().db_backup_in_app
+
+
+def shutdown_backup_enabled() -> bool:
+    """The shutdown dump runs only for a single-process deployment (role ``all``)
+    with the in-app backup on; never per api/worker pod (04 §3.8.4)."""
+    s = get_settings()
+    return s.db_backup_in_app and s.role == "all"
+
+
+async def backup_tick() -> None:
+    """Body of the ``db_backup.in_app`` tick (one pod per hour cluster-wide);
+    a no-op in local mode."""
+    if is_s3():
+        await backup()
 
 
 def main(argv: list[str] | None = None) -> int:

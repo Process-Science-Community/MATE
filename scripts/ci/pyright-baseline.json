@@ -15,7 +15,6 @@
  "apps/api/src/mate/api/ingest/xes.py": 2,
  "apps/api/src/mate/api/ingest/xml_parser.py": 3,
  "apps/api/src/mate/api/jobs/runtime.py": 9,
- "apps/api/src/mate/api/main.py": 3,
  "apps/api/src/mate/api/modules/event_editing.py": 6,
  "apps/api/src/mate/api/modules/event_log_access.py": 18,
  "apps/api/src/mate/api/modules/finder.py": 1,

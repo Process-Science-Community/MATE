@@ -154,6 +154,28 @@ class Settings(BaseSettings):
         le=600,
         description="API_GRACEFUL_SHUTDOWN_S - uvicorn timeout_graceful_shutdown (k8s: 60).",
     )
+    # Process role (04 §3.8.1; the jobs track's J3 gives `api`/`worker` their job
+    # semantics). `all` runs everything in one process (VM, lite, compose, tests).
+    # `api`/`worker` need Postgres + S3 storage and no module upload (refused at start).
+    role: Literal["all", "api", "worker"] = Field(
+        default="all",
+        validation_alias="MATE_ROLE",
+        description="MATE_ROLE - all | api | worker.",
+    )
+    # The in-app metadata DB backup (hourly tick + shutdown dump, storage/db_backup.py).
+    # k8s sets false: Patroni/pgBackRest own backups there (04 §3.8.1).
+    db_backup_in_app: bool = Field(
+        default=True,
+        description="DB_BACKUP_IN_APP - in-app metadata backup tick + shutdown dump (S3 mode).",
+    )
+    # Readiness schema gate (04 §3.8.3): how long startup waits for the database to
+    # reach this image's alembic head (the migrate Job) before giving up.
+    schema_wait_s: float = Field(
+        default=600.0, gt=0, le=86_400, description="SCHEMA_WAIT_S - schema gate wait."
+    )
+    mate_build_sha: str = Field(
+        default="dev", description="MATE_BUILD_SHA - build id, in pod_heartbeats.version."
+    )
 
     log_level: Literal["debug", "info", "warning", "error"] = "info"
 

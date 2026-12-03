@@ -116,6 +116,59 @@ async def test_scheduler_runs_due_tick_once_records_outcome_and_filters_roles() 
     assert runs.count(ok) == 2
 
 
+async def test_scheduler_stop_lets_an_in_flight_claim_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shutdown must not cancel a claim mid-statement: a DB call cancelled half-way
+    can leave its connection checked out inside a transaction (on SQLite the write
+    lock stayed held and the next writer failed with "database is locked"). A claim
+    stuck past the grace (DB outage) is still cancelled, so shutdown stays bounded."""
+    from mate.api.coord import ticks
+
+    real_claim = ticks.claim_tick
+    release = asyncio.Event()
+    entered = asyncio.Event()
+    outcomes: list[str] = []
+
+    async def gated_claim(*args: object, **kwargs: object) -> bool:
+        entered.set()
+        try:
+            await release.wait()
+            won = await real_claim(*args, **kwargs)  # type: ignore[arg-type]
+        except asyncio.CancelledError:
+            outcomes.append("cancelled")
+            raise
+        outcomes.append(f"won={won}")
+        return won
+
+    monkeypatch.setattr(ticks, "claim_tick", gated_claim)
+    name, runs = _name("t.stop"), []
+
+    async def body() -> None:
+        runs.append(name)
+
+    sched = TickScheduler(role="api", owner="pod-stop", poll_s=3600)
+    sched.register(Tick(name, HOUR, body))
+    await sched.start()
+    await asyncio.wait_for(entered.wait(), 10)
+    stopping = asyncio.create_task(sched.stop(grace=5))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait_for(stopping, 10)
+    assert outcomes == ["won=True"]
+    assert runs == [name]
+    assert (await _tick_row(name)).run_count == 1
+
+    entered.clear()
+    release.clear()
+    stuck = TickScheduler(role="api", owner="pod-stuck", poll_s=3600)
+    stuck.register(Tick(_name("t.stuck"), HOUR, body))
+    await stuck.start()
+    await asyncio.wait_for(entered.wait(), 10)
+    await asyncio.wait_for(stuck.stop(grace=0.1), 5)
+    assert outcomes[-1] == "cancelled"
+
+
 async def test_advisory_lock_serialises_a_key_and_times_out() -> None:
     key = _name("k")
     holding, release = asyncio.Event(), asyncio.Event()

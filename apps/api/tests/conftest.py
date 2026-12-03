@@ -113,6 +113,25 @@ def seed_test_user(engine: Any) -> None:
             s.commit()
 
 
+def stamp_image_head(engine: Any, revisions: Any = None) -> None:
+    """Set ``alembic_version`` to ``revisions`` (default: this checkout's heads)."""
+    from sqlalchemy import text
+
+    from mate.api.db.schema_gate import image_heads
+
+    revs = sorted(image_heads()) if revisions is None else list(revisions)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS alembic_version "
+                "(version_num VARCHAR(32) NOT NULL PRIMARY KEY)"
+            )
+        )
+        conn.execute(text("DELETE FROM alembic_version"))
+        for rev in revs:
+            conn.execute(text("INSERT INTO alembic_version (version_num) VALUES (:r)"), {"r": rev})
+
+
 @pytest.fixture(scope="session")
 def session_data_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     root = tmp_path_factory.mktemp("ff-data")
@@ -164,6 +183,9 @@ def _configure_env(session_data_dir: Path) -> Iterator[None]:
 
     engine = create_engine(sync_url(os.environ["DATABASE_URL"]), future=True)
     Base.metadata.create_all(engine)
+    # create_all == head: stamp it, as `alembic upgrade head` would, so the
+    # lifespan's schema gate (04 §3.8.3) passes.
+    stamp_image_head(engine)
     # Seed the test user so route handlers don't need to JIT-create one (the
     # JIT path goes through JWT validation, which we stub out below).
     seed_test_user(engine)
