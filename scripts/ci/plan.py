@@ -38,10 +38,24 @@ LANES = ("static", "api", "modules", "web", "jvm", "pg", "image")
 LOCAL_ONLY_LANES = frozenset({"image"})
 
 # Container images whose build + read-only smoke (scripts/ci/image_smoke.py) the
-# `image` lane runs, keyed by image_smoke.py kind, with the files that select them.
-# Only the image's own build definition: the landing *content* (landing/**) is
-# static files with no build step and stays NO_LANE.
+# `image` lane runs, keyed by image_smoke.py kind, with the path patterns (as in
+# NO_LANE: fnmatch, or a `/**` prefix) that select them. An image input keeps every
+# other lane its path selects; the image is added on top. Only what defines the
+# image (docs/k8s/ha/06-images-ci.md §3.6 guard list): the landing *content*
+# (landing/**) is static files with no build step and stays NO_LANE, and a module's
+# code is covered by its own suite (its manifest and pyproject decide the venvs).
 IMAGE_INPUTS: dict[str, tuple[str, ...]] = {
+    "api": (
+        "apps/api/Dockerfile",
+        ".dockerignore",
+        "modules/*/manifest.yaml",
+        "modules/*/pyproject.toml",
+        "apps/api/src/mate/api/modules/installer.py",
+        "apps/api/src/mate/api/modules/prebuild.py",
+        "apps/api/src/mate/api/modules/runtimes/**",
+        "apps/web/scripts/bundle-modules.mjs",
+        "apps/web/scripts/bundler/**",
+    ),
     "landing": ("landing/Dockerfile", "landing/Dockerfile.dockerignore", "landing/nginx.conf"),
 }
 
@@ -217,6 +231,10 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
         plan.make_full(f"ci-contract:{p}", all_modules)
         return
 
+    for kind, inputs in IMAGE_INPUTS.items():
+        if _match(p, inputs):
+            plan.add_image(kind, "image-input")
+
     # Python dependency lock: every Python lane, not the web.
     if p == "uv.lock":
         for lane in ("static", "api"):
@@ -231,11 +249,6 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
         # The lock alone can move the session store's `postgres` driver.
         plan.add("pg", "js-lock")
         return
-
-    for kind, inputs in IMAGE_INPUTS.items():
-        if p in inputs:
-            plan.add_image(kind, "image-input")
-            return
 
     hit = False
 

@@ -40,7 +40,7 @@ make up / up-dev    # docker compose (prod-style / dev overlay with hot reload)
 - **Run a single Python test:** `uv run --extra dev pytest apps/api/tests/test_foo.py::test_bar -v`
 - **Modules:** `make new ID=x [PANEL=1]` scaffolds, `make test ID=x` runs `modules/x/tests`, `make validate` checks manifest + `HOW_TO_USE.md` + `layout.json` (all via the SDK's `mate-module` CLI). Debugging recipes per execution mode: [`docs/DEV_LITE.md`](./docs/DEV_LITE.md).
 - **Type-check Python:** `uv run pyright` (strict mode, `apps/api/src` + `packages/module-sdk-py/src`).
-- **DB migration:** add a file under `apps/api/alembic/versions/`; `make api` and the api container both run `alembic upgrade head` on boot.
+- **DB migration:** add a file under `apps/api/alembic/versions/`; `make api` and the compose api container (Dockerfile target `compose`, the VM) run `alembic upgrade head` on boot. The k8s api image (default `runtime` target) never migrates on start: the migrate Job runs it once per release.
 - After changing API route signatures or Pydantic schemas, run `make codegen` (API must be running on `:8000`) so the web app's generated types stay in sync.
 
 ## Architecture

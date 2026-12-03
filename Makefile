@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: ci check-changed ci-plan ci-static ci-api ci-pg ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy
+.PHONY: image-api image-smoke ci check-changed ci-plan ci-static ci-api ci-pg ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy
 
 # Tab indentation is required for Make recipes.
 
@@ -77,6 +77,16 @@ down: ## Stop the compose stack
 
 build: ## Build both Docker images
 	docker compose build
+
+# --- Cluster images (docs/k8s/ha/06-images-ci.md). The api image is ~8 GB: every module
+# venv, the JRE and the panel bundles are baked in. ------------------------------------
+IMAGE_TAG ?= local
+
+image-api: ## Build the k8s api image (apps/api/Dockerfile, target runtime) as mate/api:$(IMAGE_TAG)
+	docker build -f apps/api/Dockerfile --build-arg GIT_SHA=$$(git rev-parse HEAD) -t mate/api:$(IMAGE_TAG) .
+
+image-smoke: ## Run an image read-only as the cluster does: make image-smoke KIND=api [IMAGE=mate/api:local]
+	python3 scripts/ci/image_smoke.py --kind $(KIND) --image $(or $(IMAGE),mate/$(KIND):$(IMAGE_TAG))
 
 test: ## Run the Python test suite; make test ID=my_module runs one module's tests
 ifneq ($(ID),)

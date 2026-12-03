@@ -170,13 +170,46 @@ def test_landing_image_definition_runs_its_smoke(path: str) -> None:
     assert set(p.lanes) == {"image"} and set(p.images) == {"landing"}
 
 
+@pytest.mark.parametrize(
+    ("path", "also"),
+    [
+        # Each also keeps the lanes it selected before it was an image input.
+        ("apps/api/Dockerfile", {"api"}),
+        (".dockerignore", set()),
+        ("modules/discovery/manifest.yaml", {"api", "modules"}),
+        ("modules/pcomp/pyproject.toml", {"api", "modules"}),
+        ("apps/api/src/mate/api/modules/installer.py", {"api", "static"}),
+        ("apps/api/src/mate/api/modules/runtimes/jvm.py", {"api", "jvm"}),
+        ("apps/web/scripts/bundle-modules.mjs", {"web"}),
+        ("apps/web/scripts/bundler/package-lock.json", {"web"}),
+    ],
+)
+def test_api_image_definition_runs_its_smoke(path: str, also: set[str]) -> None:
+    # The api image bakes every module venv, the panel bundles and the prebuilt
+    # mode: a manifest dep that needs a writable HOME, or a bundler that stops
+    # failing the build on a broken panel, only shows up when the image runs
+    # read-only. Without these rules such a change merges unbuilt.
+    p = plan_for([path], MODS)
+    assert set(p.images) == {"api"}
+    assert {"image", *also} <= set(p.lanes)
+
+
+def test_module_code_does_not_rebuild_the_api_image() -> None:
+    # Code is covered by the module's own suite; only manifest/pyproject decide venvs.
+    p = plan_for(["modules/discovery/module.py"], MODS)
+    assert "image" not in p.lanes and not p.images
+
+
 def test_image_inputs_name_real_files_and_smoke_kinds() -> None:
-    # A renamed Dockerfile would otherwise silently stop selecting its smoke.
+    # A renamed Dockerfile or moved input would otherwise silently stop selecting its smoke.
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
     for kind, inputs in IMAGE_INPUTS.items():
         assert kind in image_smoke.KINDS, f"no image_smoke.py kind for planner image {kind!r}"
         assert image_smoke.KINDS[kind].dockerfile in inputs
-        for path in inputs:
-            assert (REPO / path).is_file(), f"stale image input: {path}"
+        for pattern in inputs:
+            assert any(_match(f, [pattern]) for f in tracked), f"stale image input: {pattern}"
 
 
 def test_jvm_sdk_runs_jvm_only() -> None:

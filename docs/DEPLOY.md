@@ -842,7 +842,8 @@ with the rest of `data/`. Students never write there.
 
 **Step by step (prod, as an admin account that is not a `reviewer`):**
 
-1. **Deploy** the release (`make deploy`). The api runs migration `0018_hub_datasets` on boot.
+1. **Deploy** the release (`make deploy`). The VM's api container (compose target) runs migration
+   `0018_hub_datasets` on boot; on Kubernetes the migrate Job runs it before the pods roll.
    Check `GET /api/v1/hub/status` returns `"enabled": true, "can_curate": true` for you.
 2. **Import** the XES on `/processes` as your own log (peak about 2 GB RSS for the 2025 log;
    do it when nobody else is importing). Wait for `ready`; check the activity column on the
