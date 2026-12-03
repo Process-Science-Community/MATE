@@ -295,7 +295,9 @@ precompute job included - has ended, and two quick routes of M on L queue up.
 Calls of other modules, or of M on other logs, never wait; nor does
 `guidance_payload` on the AI paths (it only reads results, and is not a call
 that publishes). Re-entering M on L from inside the call (same call chain)
-does not wait. Pods do not wait for each other: their writes meet in the
+does not wait. A plain `@on_event` handler waits the same way, per log: its
+events for other logs (and users) are handled meanwhile, and the events of one
+log stay in order. Pods do not wait for each other: their writes meet in the
 storage generation (merge, per file). Local mode has no such wait.
 
 ## 8. Errors and cancellation

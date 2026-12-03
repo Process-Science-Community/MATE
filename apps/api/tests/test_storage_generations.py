@@ -1534,6 +1534,84 @@ async def test_a_call_re_entering_its_own_scope_does_not_wait_for_itself(
     assert (od / "inner.bin").read_bytes() == b"inner"
 
 
+async def test_an_event_handler_waiting_on_one_log_never_stalls_its_other_logs(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """A plain ``@on_event`` handler (real ``_bind_event`` runner, real bus, real
+    ``_invoke_handler``) whose call on log L1 waits for a running call of its
+    module on L1: its events on L2 are handled meanwhile, and L1's events are
+    handled in order once the scope is free."""
+    import asyncio
+    import types
+
+    from mate.api.events import EventBus
+    from mate.api.modules.cache import ResultCache
+    from mate.api.modules.loader import ModuleLoader
+
+    l1, l2 = _make_log(), _make_log()
+    roots = {l1: _seed_edit_log(l1), l2: _seed_edit_log(l2)}
+    seen: list[tuple[str, int]] = []
+    l2_done, opened, close = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    class _Perf:
+        async def on_tick(self, ctx: Any, payload: dict[str, Any]) -> None:
+            seen.append((payload["log_id"], payload["n"]))
+            if payload["log_id"] == l2:
+                l2_done.set()
+
+    perf = types.SimpleNamespace(id="perf", instance=_Perf())
+    loader = object.__new__(ModuleLoader)
+    loader.bus = EventBus()
+    loader.loaded = {"perf": perf}  # pyright: ignore[reportAttributeAccessIssue]
+    loader._event_subscribers = {}  # pyright: ignore[reportPrivateUsage]
+    loader._precompute_subscribers = {}  # pyright: ignore[reportPrivateUsage]
+    loader._precompute_job_specs = {}  # pyright: ignore[reportPrivateUsage]
+    loader._sub_event_tasks = []  # pyright: ignore[reportPrivateUsage]
+
+    async def owns(_user_id: str, _module_id: str) -> bool:
+        return True
+
+    async def make_context(module_id: str, log_id: str, user_id: str) -> Any:
+        workdir = tmp_path / f"w-{uuid.uuid4().hex}"
+        workdir.mkdir()
+        return types.SimpleNamespace(
+            cache=ResultCache(log_id, module_id, user_id),
+            event_log=_LogAccess(roots[log_id]),
+            workdir=workdir,
+            module_id=module_id,
+        )
+
+    loader._user_owns = owns  # type: ignore[method-assign]
+    loader._make_context = make_context  # type: ignore[method-assign]
+
+    async def long_call(ctx: Any) -> str:
+        opened.set()
+        await close.wait()
+        return "done"
+
+    held = asyncio.create_task(_run_module("perf", l1, roots[l1], tmp_path, long_call))
+    await opened.wait()
+    sub = types.SimpleNamespace(topic="perf.tick")
+    loader._bind_event(perf, perf.instance.on_tick, sub)  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    try:
+        while loader.bus.subscriber_count == 0:
+            await asyncio.sleep(0)  # the runner subscribes on its first step
+        for log_id, n in ((l1, 1), (l1, 2), (l2, 1)):
+            payload = {"user_id": TEST_USER_ID, "log_id": log_id, "n": n}
+            await loader.bus.publish("perf.tick", payload)
+        await asyncio.wait_for(l2_done.wait(), timeout=30)  # hang guard only
+        assert seen == [(l2, 1)]  # L1's events wait for the running call on L1
+        close.set()
+        assert await held == "done"
+        while len(seen) < 3:
+            await asyncio.sleep(0)
+        assert seen == [(l2, 1), (l1, 1), (l1, 2)]
+    finally:
+        close.set()
+        for task in loader._sub_event_tasks:  # pyright: ignore[reportPrivateUsage]
+            task.cancel()
+
+
 async def test_ai_guidance_never_waits_behind_a_running_call_of_its_module(
     s3_mode: StorageSettings, tmp_path: Path
 ) -> None:

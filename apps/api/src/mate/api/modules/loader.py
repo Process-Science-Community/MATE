@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import collections
 import contextlib
 import hashlib
 import importlib.util
@@ -44,6 +45,7 @@ from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import EventLog, ModuleConfig
 from mate.api.events import EventBus, Scope
 from mate.api.events.policy import is_internal, topic_matches
+from mate.api.events.types import EventEnvelope
 from mate.api.hub.gate import ensure_external_ai_allowed, ensure_log_usable
 from mate.api.jobs.runtime import JobHandle, JobRuntime
 from mate.api.modules.availability import Availability
@@ -236,6 +238,55 @@ class _JobCancellation:
 
     async def check_cancelled(self) -> None:
         self._handle.raise_if_cancelled()
+
+
+class _EventLanes:
+    """Ordered, per-key dispatch of a plain ``@on_event`` handler's events.
+
+    One lane per key (the event's user and log): a lane runs its events one after
+    another, in arrival order; lanes run side by side. A handler that waits (e.g.
+    behind a running call of its module on that log, ``module_run_storage``) holds
+    up its own log only, not the module's events for every other log and user.
+    At most ``max_running`` handlers run at once; a lane keeps at most
+    ``max_pending`` events and drops its oldest beyond that (as the bus does).
+    """
+
+    def __init__(
+        self,
+        run: Callable[[EventEnvelope], Awaitable[None]],
+        *,
+        max_running: int = 16,
+        max_pending: int = 64,
+    ) -> None:
+        self._run = run
+        self._running = asyncio.Semaphore(max_running)
+        self._max_pending = max_pending
+        self._lanes: dict[tuple[str, str], collections.deque[EventEnvelope]] = {}
+        self._tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
+
+    def submit(self, key: tuple[str, str], env: EventEnvelope) -> None:
+        lane = self._lanes.get(key)
+        if lane is None:
+            lane = self._lanes[key] = collections.deque(maxlen=self._max_pending)
+        if len(lane) == self._max_pending:
+            log.warning("modules.event_lane_dropped", key=key, topic=env.topic)
+        lane.append(env)
+        if key not in self._tasks:
+            self._tasks[key] = asyncio.create_task(self._drain(key, lane))
+
+    async def _drain(self, key: tuple[str, str], lane: collections.deque[EventEnvelope]) -> None:
+        try:
+            while lane:
+                env = lane.popleft()
+                async with self._running:
+                    await self._run(env)
+        finally:
+            self._tasks.pop(key, None)
+            self._lanes.pop(key, None)
+
+    def cancel(self) -> None:
+        for task in list(self._tasks.values()):
+            task.cancel()
 
 
 class _JobProgressAdapter:
@@ -1482,40 +1533,49 @@ class ModuleLoader:
 
         if job_spec is None:
 
+            async def _handle(env: EventEnvelope) -> None:
+                try:
+                    event_user_id = str(env.payload.get("user_id"))
+                    # The bus is process-global, but a module must only react to
+                    # events from users who installed it - otherwise user B's
+                    # import would run user A's module against B's data.
+                    if not await self._user_owns(event_user_id, module_id):
+                        return
+                    handler = self._live_handler(module_id, attr_name)
+                    if handler is None:
+                        return
+                    ctx = await self._make_context(
+                        module_id,
+                        env.payload.get("log_id", ""),
+                        event_user_id,
+                    )
+                    await self._invoke_handler(handler, ctx, env.payload)
+                except Exception:
+                    log.exception(
+                        "modules.event_handler_failed",
+                        module_id=module_id,
+                        topic=topic,
+                    )
+
             async def _runner() -> None:
+                # One lane per (user, log): events of one log stay in order, and a
+                # handler waiting on one log never stalls the others (`_EventLanes`).
+                lanes = _EventLanes(_handle)
                 try:
                     async with self.bus.subscribe([topic]) as stream:
                         async for env in stream:
-                            try:
-                                event_user_id = env.payload.get("user_id")
-                                if not event_user_id:
-                                    # System events without user ownership are
-                                    # only forwarded to module handlers that
-                                    # don't need per-user paths.
-                                    continue
-                                # The bus is process-global, but a module must
-                                # only react to events from users who installed
-                                # it - otherwise user B's import would run user
-                                # A's module against B's data.
-                                if not await self._user_owns(event_user_id, module_id):
-                                    continue
-                                handler = self._live_handler(module_id, attr_name)
-                                if handler is None:
-                                    continue
-                                ctx = await self._make_context(
-                                    module_id,
-                                    env.payload.get("log_id", ""),
-                                    event_user_id,
-                                )
-                                await self._invoke_handler(handler, ctx, env.payload)
-                            except Exception:
-                                log.exception(
-                                    "modules.event_handler_failed",
-                                    module_id=module_id,
-                                    topic=topic,
-                                )
+                            event_user_id = env.payload.get("user_id")
+                            if not event_user_id:
+                                # System events without user ownership are only
+                                # forwarded to module handlers that don't need
+                                # per-user paths.
+                                continue
+                            key = (str(event_user_id), str(env.payload.get("log_id", "")))
+                            lanes.submit(key, env)
                 except asyncio.CancelledError:
                     return
+                finally:
+                    lanes.cancel()
 
             self._sub_event_tasks.append(asyncio.create_task(_runner()))
             return
