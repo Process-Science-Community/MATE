@@ -44,6 +44,8 @@ from psycopg import sql
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.engine import URL, make_url
 
+from mate.api.db.ha_ids import LockNs
+
 REPO = Path(__file__).resolve().parents[4]
 _ALEMBIC_INI = REPO / "apps" / "api" / "alembic.ini"
 _ALEMBIC_DIR = REPO / "apps" / "api" / "alembic"
@@ -52,9 +54,7 @@ _ALEMBIC_DIR = REPO / "apps" / "api" / "alembic"
 # part of the hash input).
 SEED_VERSION = 1
 
-# LockNs.TEST_TEMPLATE in the advisory-lock registry (00-overview §4.2). The
-# registry module `mate.api.db.ha_ids` lands in F2, which switches this to it.
-_TEMPLATE_LOCK_NS = 0x4D7F
+_TEMPLATE_LOCK_NS = int(LockNs.TEST_TEMPLATE)
 
 Driver = Literal["asyncpg", "psycopg"]
 

@@ -35,7 +35,6 @@ def sync_url(url: str) -> str:
 
     `postgresql+asyncpg` -> `postgresql+psycopg` (psycopg 3), `sqlite+aiosqlite`
     -> `sqlite`. Anything else is returned unchanged. Used where SQLAlchemy runs
-    synchronously; today only the test fixtures call it. `alembic/env.py` and
-    `migrate_to_postgres.py` still carry their own copies until F2 switches them here.
+    synchronously: `alembic/env.py`, `migrate_to_postgres.py` and the test fixtures.
     """
     return url.replace("+aiosqlite", "").replace("+asyncpg", "+psycopg")

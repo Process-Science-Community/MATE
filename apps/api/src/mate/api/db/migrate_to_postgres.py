@@ -37,17 +37,13 @@ from sqlalchemy import Integer, create_engine, func, insert, select
 from sqlalchemy.engine import Engine, make_url
 
 from mate.api.config import get_settings
+from mate.api.db.dialect import sync_url
 from mate.api.db.models import Base
 
 # Rows per executemany batch. Large enough to keep the round trips down, small
 # enough that a wide table (event_edits carries JSON payloads) does not build a
 # multi-hundred-megabyte parameter list.
 BATCH = 1_000
-
-
-def _sync_url(url: str) -> str:
-    """Swap async driver tokens for their sync counterparts."""
-    return url.replace("+aiosqlite", "").replace("+asyncpg", "+psycopg")
 
 
 def _row_count(engine: Engine, table) -> int:  # type: ignore[no-untyped-def]
@@ -85,8 +81,8 @@ def _reset_sequences(dst: Engine, table) -> None:  # type: ignore[no-untyped-def
 
 
 def migrate(source_url: str, target_url: str, *, force: bool = False) -> int:
-    src = create_engine(_sync_url(source_url), future=True)
-    dst = create_engine(_sync_url(target_url), future=True)
+    src = create_engine(sync_url(source_url), future=True)
+    dst = create_engine(sync_url(target_url), future=True)
 
     tables = list(Base.metadata.sorted_tables)
 
@@ -155,12 +151,12 @@ def main(argv: list[str] | None = None) -> int:
         source = f"sqlite:///{path}"
 
     target = args.target or get_settings().database_url
-    if make_url(_sync_url(target)).get_backend_name() == "sqlite":
+    if make_url(sync_url(target)).get_backend_name() == "sqlite":
         print("✗ target is SQLite - set DATABASE_URL to the PostgreSQL URL.", file=sys.stderr)
         return 2
 
     print(
-        f"source: {source}\ntarget: {make_url(_sync_url(target)).render_as_string(hide_password=True)}\n"
+        f"source: {source}\ntarget: {make_url(sync_url(target)).render_as_string(hide_password=True)}\n"
     )
     return migrate(source, target, force=args.force)
 
