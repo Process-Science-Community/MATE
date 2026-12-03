@@ -1,0 +1,483 @@
+"""The DB claim queue (02-jobs §3.3-3.5, step J3).
+
+Jobs are ``jobs`` rows. Any process may enqueue (``status='queued'``); a claiming
+process (``MATE_ROLE`` ``worker`` or ``all``) takes the next claimable row with one
+statement and owns it under a lease on the database clock. Postgres claims with
+``FOR UPDATE SKIP LOCKED`` so any number of workers never take one row twice;
+SQLite has a single writer, so a select followed by a ``status='queued'``-guarded
+``UPDATE ... RETURNING`` is enough there.
+
+Every write the owner makes on its row afterwards is *fenced*
+(``WHERE worker_id = :me AND attempt = :attempt AND status = 'running'``): a row
+somebody else has taken over (reaped, cancelled, re-claimed) is never overwritten.
+
+Statements only; the caller owns the session and its transaction. Timestamps come
+from ``db_utcnow`` (01 §4.2): Postgres' clock in production, Python's on SQLite.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final, Literal
+
+from sqlalchemy import delete, exists, func, or_, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+
+from mate.api.db.dialect import db_utcnow, db_utcnow_plus, is_postgres
+from mate.api.db.ha_ids import Channel
+from mate.api.db.models import Job, JobQueuePause, JobWorker
+from mate.api.db.upsert import upsert_insert
+
+WORKER_LOST_ERROR: Final = "Worker terminated before job completed."
+SHUTDOWN_ERROR: Final = "Worker shut down before job completed."
+
+ACTIVE_STATUSES: Final = ("queued", "running")
+TERMINAL_STATUSES: Final = ("completed", "failed", "cancelled")
+
+# Import jobs are the parents of the per-module precompute children. Mirrors
+# ``mate.api.ingest.dispatch.IMPORT_JOB_TYPE`` (the jobs layer never imports ingest).
+IMPORT_JOB_TYPE: Final = "event_log.import"
+
+# A select-then-update claim on SQLite can lose a row to another connection between
+# the two statements; it then tries the next candidate, this many times.
+_SQLITE_CLAIM_TRIES = 5
+
+CancelMode = Literal["cancel", "kill"]
+
+
+@dataclass(frozen=True)
+class ClaimedJob:
+    id: str
+    user_id: str
+    type: str
+    title: str
+    subtitle: str | None
+    module_id: str | None
+    payload: dict[str, Any]
+    attempt: int
+    deadline_at: datetime | None
+    parent_job_id: str | None
+
+
+@dataclass(frozen=True)
+class HeartbeatRow:
+    id: str
+    attempt: int
+    cancel_requested_at: datetime | None
+    cancel_mode: str | None
+
+
+@dataclass(frozen=True)
+class CancelledQueued:
+    user_id: str
+    type: str
+    module_id: str | None
+
+
+@dataclass(frozen=True)
+class CancelRequested:
+    worker_id: str | None
+    attempt: int
+    module_id: str | None
+
+
+@dataclass(frozen=True)
+class SweepResult:
+    requeued: list[str]
+    failed: list[str]
+    cancelled: list[str]
+
+
+_CLAIM_RETURNING = (
+    Job.id,
+    Job.user_id,
+    Job.type,
+    Job.title,
+    Job.subtitle,
+    Job.module_id,
+    Job.payload_json,
+    Job.attempt,
+    Job.deadline_at,
+    Job.parent_job_id,
+)
+
+
+def _claimed(row: Any) -> ClaimedJob:
+    payload = row.payload_json
+    return ClaimedJob(
+        id=row.id,
+        user_id=row.user_id,
+        type=row.type,
+        title=row.title,
+        subtitle=row.subtitle,
+        module_id=row.module_id,
+        payload=dict(payload) if isinstance(payload, dict) else {},
+        attempt=int(row.attempt),
+        deadline_at=row.deadline_at,
+        parent_job_id=row.parent_job_id,
+    )
+
+
+async def notify(session: AsyncSession, channel: Channel, payload: str = "") -> None:
+    """``pg_notify`` inside the caller's transaction (delivered on commit); no-op on SQLite."""
+    if is_postgres(session):
+        await session.execute(
+            text("SELECT pg_notify(:channel, :payload)"),
+            {"channel": str(channel), "payload": payload},
+        )
+
+
+async def claim_one(
+    session: AsyncSession,
+    *,
+    worker_id: str,
+    types: Collection[str],
+    per_user_cap: int,
+    ttl_s: float,
+    timeout_s: float,
+) -> ClaimedJob | None:
+    """Claim the next runnable job of one of ``types`` for ``worker_id`` and commit.
+
+    Runnable: ``queued``, due (``run_after``), its owner's queue not paused, and the
+    owner under ``per_user_cap`` running jobs (0 = no cap; approximate under
+    concurrency). Order: priority, then age. The claim bumps ``attempt`` (the fencing
+    token), sets the lease and, when ``timeout_s > 0``, the execution deadline.
+    """
+    if not types:
+        return None
+    now = db_utcnow(session)
+    running = aliased(Job)
+    cand = select(Job.id).where(
+        Job.status == "queued",
+        or_(Job.run_after.is_(None), Job.run_after <= now),
+        Job.type.in_(sorted(types)),
+        ~exists().where(JobQueuePause.user_id == Job.user_id),
+    )
+    if per_user_cap > 0:
+        n_running = (
+            select(func.count())
+            .select_from(running)
+            .where(running.user_id == Job.user_id, running.status == "running")
+            .scalar_subquery()
+        )
+        cand = cand.where(n_running < per_user_cap)
+    cand = cand.order_by(Job.priority.desc(), Job.created_at, Job.id).limit(1)
+    values: dict[str, Any] = {
+        "status": "running",
+        "worker_id": worker_id,
+        "attempt": Job.attempt + 1,
+        "started_at": now,
+        "finished_at": None,
+        "error": None,
+        "lease_expires_at": db_utcnow_plus(session, ttl_s),
+        "heartbeat_at": now,
+        "deadline_at": db_utcnow_plus(session, timeout_s) if timeout_s > 0 else None,
+        "cancel_requested_at": None,
+        "cancel_mode": None,
+        "progress_current": 0,
+    }
+    if is_postgres(session):
+        locked = cand.with_for_update(of=Job, skip_locked=True).cte("cand")
+        stmt = (
+            update(Job)
+            .execution_options(synchronize_session=False)
+            .where(Job.id == locked.c.id, Job.status == "queued")
+            .values(**values)
+            .returning(*_CLAIM_RETURNING)
+        )
+        row = (await session.execute(stmt)).first()
+        await session.commit()
+        return _claimed(row) if row is not None else None
+
+    for _ in range(_SQLITE_CLAIM_TRIES):
+        job_id = (await session.execute(cand)).scalar_one_or_none()
+        if job_id is None:
+            await session.commit()
+            return None
+        stmt = (
+            update(Job)
+            .execution_options(synchronize_session=False)
+            .where(Job.id == job_id, Job.status == "queued")
+            .values(**values)
+            .returning(*_CLAIM_RETURNING)
+        )
+        row = (await session.execute(stmt)).first()
+        await session.commit()
+        if row is not None:
+            return _claimed(row)
+    return None
+
+
+def _fence(job_id: str, worker_id: str, attempt: int) -> Any:
+    return (
+        Job.id == job_id,
+        Job.worker_id == worker_id,
+        Job.attempt == attempt,
+        Job.status == "running",
+    )
+
+
+async def fenced_update(
+    session: AsyncSession, *, job_id: str, worker_id: str, attempt: int, **values: Any
+) -> bool:
+    """Update the owner's row iff this worker still owns this attempt of it.
+
+    False means the row was taken over (or already left ``running``): the caller
+    must write nothing else, publish nothing and run no terminal hook. The caller
+    commits.
+    """
+    result = await session.execute(
+        update(Job)
+        .execution_options(synchronize_session=False)
+        .where(*_fence(job_id, worker_id, attempt))
+        .values(**values)
+    )
+    return int(getattr(result, "rowcount", 0) or 0) == 1
+
+
+def terminal_values(session: AsyncSession, status: str, error: str | None) -> dict[str, Any]:
+    """Column values of an owner's terminal transition (DB clock)."""
+    return {
+        "status": status,
+        "error": error,
+        "finished_at": db_utcnow(session),
+        "lease_expires_at": None,
+    }
+
+
+async def heartbeat(
+    session: AsyncSession, *, worker_id: str, local: Mapping[str, int], ttl_s: float
+) -> dict[str, HeartbeatRow]:
+    """Extend the leases of this worker's running jobs; ``local`` maps id -> attempt.
+
+    Returns the rows still owned (id -> row), with any cancel request another pod
+    left on them. A local job missing from the result has lost ownership. The
+    caller commits.
+    """
+    if not local:
+        return {}
+    now = db_utcnow(session)
+    stmt = (
+        update(Job)
+        .execution_options(synchronize_session=False)
+        .where(Job.worker_id == worker_id, Job.status == "running", Job.id.in_(list(local)))
+        .values(lease_expires_at=db_utcnow_plus(session, ttl_s), heartbeat_at=now)
+        .returning(Job.id, Job.attempt, Job.cancel_requested_at, Job.cancel_mode)
+    )
+    out: dict[str, HeartbeatRow] = {}
+    for row in (await session.execute(stmt)).all():
+        if local.get(row.id) == int(row.attempt):
+            out[row.id] = HeartbeatRow(
+                id=row.id,
+                attempt=int(row.attempt),
+                cancel_requested_at=row.cancel_requested_at,
+                cancel_mode=row.cancel_mode,
+            )
+    return out
+
+
+async def upsert_worker(
+    session: AsyncSession,
+    *,
+    worker_id: str,
+    pod: str,
+    role: str,
+    version: str | None,
+    concurrency: int,
+    offload_slots: int,
+    draining: bool,
+    job_types: Sequence[str],
+    running: list[dict[str, Any]],
+) -> None:
+    """Register this worker or refresh its heartbeat row (``job_workers``). Caller commits."""
+    now = db_utcnow(session)
+    fields: dict[str, Any] = {
+        "pod": pod,
+        "role": role,
+        "version": version,
+        "heartbeat_at": now,
+        "concurrency": concurrency,
+        "offload_slots": offload_slots,
+        "draining": draining,
+        "job_types": sorted(job_types),
+        "running_json": running,
+    }
+    stmt = (
+        upsert_insert(session, JobWorker)
+        .values(id=worker_id, started_at=now, **fields)
+        .on_conflict_do_update(index_elements=[JobWorker.id], set_=fields)
+    )
+    await session.execute(stmt)
+
+
+async def delete_worker(session: AsyncSession, worker_id: str) -> None:
+    await session.execute(delete(JobWorker).where(JobWorker.id == worker_id))
+
+
+def _live_worker_ids(session: AsyncSession, ttl_s: float) -> Any:
+    return select(JobWorker.id).where(JobWorker.heartbeat_at >= db_utcnow_plus(session, -ttl_s))
+
+
+async def other_live_workers(session: AsyncSession, *, worker_id: str, ttl_s: float) -> int:
+    """Workers other than ``worker_id`` that heartbeated within ``ttl_s``."""
+    n = await session.scalar(
+        select(func.count())
+        .select_from(JobWorker)
+        .where(JobWorker.id != worker_id, JobWorker.id.in_(_live_worker_ids(session, ttl_s)))
+    )
+    return int(n or 0)
+
+
+async def sweep_dead_owners(
+    session: AsyncSession,
+    *,
+    worker_id: str,
+    ttl_s: float,
+    legacy_precompute_max_attempts: int,
+) -> SweepResult:
+    """Settle ``running`` rows whose owner is gone; run once by a claiming process at boot.
+
+    An owner is gone when it has no ``job_workers`` row that heartbeated within
+    ``ttl_s`` (a stopping worker deletes its row; a live one refreshes it every
+    heartbeat), or when the row predates the claim queue (``worker_id`` NULL). Live
+    owners' jobs are never touched, whichever process boots. Such a row becomes
+    ``cancelled`` when a cancel was requested, ``queued`` again when it is safe to
+    re-run (``resumable`` within ``max_attempts``, or a precompute child of an
+    import, the rule before ``resumable`` existed), else ``failed`` with
+    ``WORKER_LOST_ERROR``. Also forgets worker rows silent for ten minutes. The
+    caller commits.
+    """
+    dead = (
+        Job.status == "running",
+        or_(Job.worker_id.is_(None), Job.worker_id.not_in(_live_worker_ids(session, ttl_s))),
+        or_(Job.worker_id.is_(None), Job.worker_id != worker_id),
+    )
+    now = db_utcnow(session)
+    cleared: dict[str, Any] = {
+        "worker_id": None,
+        "lease_expires_at": None,
+        "heartbeat_at": None,
+        "deadline_at": None,
+    }
+    cancelled = (
+        await session.execute(
+            update(Job)
+            .execution_options(synchronize_session=False)
+            .where(*dead, Job.cancel_requested_at.is_not(None))
+            .values(status="cancelled", finished_at=now, **cleared)
+            .returning(Job.id)
+        )
+    ).scalars()
+    cancelled_ids = list(cancelled)
+    parent = aliased(Job)
+    import_children = Job.parent_job_id.in_(select(parent.id).where(parent.type == IMPORT_JOB_TYPE))
+    requeue = or_(
+        Job.resumable.is_(True) & (Job.attempt < Job.max_attempts),
+        import_children & (Job.attempt < legacy_precompute_max_attempts),
+    )
+    requeued_ids = list(
+        (
+            await session.execute(
+                update(Job)
+                .execution_options(synchronize_session=False)
+                .where(*dead, requeue)
+                .values(
+                    status="queued",
+                    started_at=None,
+                    error=None,
+                    progress_current=0,
+                    run_after=None,
+                    **cleared,
+                )
+                .returning(Job.id)
+            )
+        ).scalars()
+    )
+    failed_ids = list(
+        (
+            await session.execute(
+                update(Job)
+                .execution_options(synchronize_session=False)
+                .where(*dead)
+                .values(status="failed", error=WORKER_LOST_ERROR, finished_at=now, **cleared)
+                .returning(Job.id)
+            )
+        ).scalars()
+    )
+    await session.execute(
+        delete(JobWorker).where(JobWorker.heartbeat_at < db_utcnow_plus(session, -600))
+    )
+    return SweepResult(requeued=requeued_ids, failed=failed_ids, cancelled=cancelled_ids)
+
+
+async def cancel_queued(session: AsyncSession, job_id: str) -> CancelledQueued | None:
+    """``queued`` -> ``cancelled`` in one statement (no race with a claim). Caller commits."""
+    row = (
+        await session.execute(
+            update(Job)
+            .execution_options(synchronize_session=False)
+            .where(Job.id == job_id, Job.status == "queued")
+            .values(status="cancelled", finished_at=db_utcnow(session))
+            .returning(Job.user_id, Job.type, Job.module_id)
+        )
+    ).first()
+    if row is None:
+        return None
+    return CancelledQueued(user_id=row.user_id, type=row.type, module_id=row.module_id)
+
+
+async def request_cancel(
+    session: AsyncSession, job_id: str, mode: CancelMode
+) -> CancelRequested | None:
+    """Flag a ``running`` job for cancel (``kill`` wins over ``cancel``). Caller commits.
+
+    The owner applies it: at once when it is this process, otherwise from its next
+    heartbeat.
+    """
+    mode_expr: Any = "kill" if mode == "kill" else func.coalesce(Job.cancel_mode, "cancel")
+    row = (
+        await session.execute(
+            update(Job)
+            .execution_options(synchronize_session=False)
+            .where(Job.id == job_id, Job.status == "running")
+            .values(
+                cancel_requested_at=func.coalesce(Job.cancel_requested_at, db_utcnow(session)),
+                cancel_mode=mode_expr,
+            )
+            .returning(Job.worker_id, Job.attempt, Job.module_id)
+        )
+    ).first()
+    if row is None:
+        return None
+    return CancelRequested(
+        worker_id=row.worker_id, attempt=int(row.attempt), module_id=row.module_id
+    )
+
+
+async def queue_depth(session: AsyncSession) -> int:
+    n = await session.scalar(select(func.count()).select_from(Job).where(Job.status == "queued"))
+    return int(n or 0)
+
+
+async def pause_user(session: AsyncSession, user_id: str, *, by: str | None) -> bool:
+    """Pause ``user_id``'s queue; True when it was not paused. Caller commits."""
+    stmt = (
+        upsert_insert(session, JobQueuePause)
+        .values(user_id=user_id, paused_at=db_utcnow(session), paused_by=by)
+        .on_conflict_do_nothing(index_elements=[JobQueuePause.user_id])
+        .returning(JobQueuePause.user_id)
+    )
+    return (await session.execute(stmt)).first() is not None
+
+
+async def resume_user(session: AsyncSession, user_id: str) -> bool:
+    """Resume ``user_id``'s queue; True when it was paused. Caller commits."""
+    result = await session.execute(delete(JobQueuePause).where(JobQueuePause.user_id == user_id))
+    return int(getattr(result, "rowcount", 0) or 0) > 0
+
+
+async def paused_users(session: AsyncSession) -> set[str]:
+    return set((await session.execute(select(JobQueuePause.user_id))).scalars())

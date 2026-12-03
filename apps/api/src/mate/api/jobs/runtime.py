@@ -1,21 +1,31 @@
-"""In-process asyncio job runtime.
+"""Job runtime on the DB claim queue (02-jobs, step J3).
 
-What's wired (phase 4):
-
-  - SQLite-persisted Job rows; UUID v7 ids.
-  - Configurable worker pool (asyncio tasks) with cooperative cancellation
-    via a per-job `asyncio.Event`.
-  - Lifecycle events emitted on the platform `EventBus`: `job.queued`,
-    `job.started`, `job.progress`, `job.completed`, `job.failed`,
-    `job.cancelled`, `job.queue.paused`, `job.queue.resumed`.
-  - Per-user pause/resume: a paused user's dequeued jobs are parked until
-    they resume; other tenants keep flowing and already-running jobs of the
-    paused user finish (the spec calls pause/resume out in §7.9.5).
-  - Progress is throttled to SQLite (every `progress_persist_every` ticks),
-    but every call broadcasts on the bus - this keeps the drawer's per-job
-    `WS /jobs/{id}/stream` smooth without writing to disk thousands of times
-    per import.
-  - Retry: re-enqueue with the same payload but a fresh job id.
+- Jobs are ``jobs`` rows (UUID v7 ids). ``submit`` inserts a ``queued`` row on
+  any process; claiming processes (``MATE_ROLE`` ``worker`` or ``all``) take
+  rows with ``jobs.queue.claim_one`` (Postgres ``FOR UPDATE SKIP LOCKED``,
+  SQLite one writer) into ``worker_concurrency`` claim slots. An ``api``
+  process never claims. ``all`` (lite, compose, VM, tests) does both in one
+  process, which is today's single-process behaviour.
+- A claim makes this process the owner of one *attempt* of the row (lease on
+  the DB clock, extended by the heartbeat). Every owner write - progress and
+  terminal status - is fenced on ``worker_id`` + ``attempt``, so a row another
+  process took over is never overwritten.
+- Wake-ups: ``mate_jobs_ready`` NOTIFY (Postgres, via the shared
+  ``PgListener``) and an in-process event, with a jittered poll as the
+  fallback for both.
+- Lifecycle events on the platform ``EventBus`` (``job.queued``,
+  ``job.started``, ``job.progress``, ``job.completed``, ``job.failed``,
+  ``job.cancelled``, ``job.queue.paused``, ``job.queue.resumed``), each with
+  ``user_id``. Published by the process that made the transition.
+- Cancel: a queued row is cancelled in one statement from any process; a
+  running one is flagged on its row and stopped by its owner (at once when
+  that is this process, else from the owner's next heartbeat).
+- Per-user pause lives in ``job_queue_pauses`` (the claim skips paused users);
+  running jobs of a paused user finish.
+- Progress is throttled to the DB (every ``progress_persist_every`` ticks,
+  best-effort: a DB error never fails the job), but every call broadcasts on
+  the bus.
+- Retry: re-enqueue with the same payload but a fresh job id.
 """
 
 from __future__ import annotations
@@ -24,6 +34,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import random
 import signal
 import sys
 import time
@@ -31,27 +42,28 @@ from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any
 
 import structlog
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from sqlalchemy.orm import aliased
 
 from mate.api.config import Settings, get_settings
+from mate.api.db.dialect import is_postgres, require_sqlite_returning
 from mate.api.db.engine import get_sessionmaker
+from mate.api.db.ha_ids import Channel
+from mate.api.db.listen import PgListener
 from mate.api.db.models import Job, SystemSetting
+from mate.api.db.resilience import with_db_retry
 from mate.api.events import EventBus, get_event_bus
+from mate.api.instance import instance_id, pod_name
+from mate.api.jobs import queue
+from mate.api.jobs.queue import CancelMode, ClaimedJob
 from mate.api.jobs.supervisor import ChildHandle, get_child_supervisor
 from mate.api.uuid7 import uuid7_str
 from mate.sdk import Cancelled as SdkCancelled
 
 log = structlog.get_logger(__name__)
-
-
-def _utcnow_naive() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None)
 
 
 # Set in `_run_one` before the handler task is created, so the handler's context -
@@ -109,16 +121,15 @@ MAX_WORKERS = 8
 # persisted so it survives a restart (re-applied in ``main.py`` at boot).
 WORKER_CONCURRENCY_KEY = "worker_concurrency"
 
-# Queue sentinel that asks one worker to retire (graceful scale-down). It can
-# never collide with a real job id (those are UUIDv7 strings).
-_RETIRE = object()
+# Roles that claim and run jobs (02-jobs §3.1). `api` only submits and observes.
+CLAIMING_ROLES = frozenset({"worker", "all"})
 
-# Import-job type whose children are the per-module precompute jobs. Mirrors
-# ``mate.api.ingest.dispatch.IMPORT_JOB_TYPE`` - inlined so the jobs layer never
-# imports the ingest layer. A precompute child is idempotent (it recomputes from
-# the log and overwrites its result cache), so one interrupted by a restart is
-# safe to re-run; the import job itself is not (partial parquet writes).
-_IMPORT_JOB_TYPE = "event_log.import"
+# `/health/live` fails when the heartbeat/claim loop of a claiming process has not
+# ticked for this long (00-overview §4.4).
+LOOP_STALL_S = 120.0
+
+# Bound on deleting this worker's `job_workers` row at shutdown.
+_DEREGISTER_TIMEOUT_S = 2.0
 
 # Per-batch grace for `stop()`'s task drains. Pure-asyncio tasks settle far
 # inside this; it only bites when a handler is wedged in an uncancellable C call
@@ -218,12 +229,18 @@ class JobHandle:
     subtitle: str | None
     module_id: str | None
     payload: dict[str, Any]
-    sessionmaker: async_sessionmaker
+    sessionmaker: async_sessionmaker[Any]
     settings: Settings
     bus: EventBus
     cancel_token: CancelToken
     started_at: float
+    # The claim this handle runs under (02-jobs §3.4): every write on the row is
+    # fenced on it. `worker_id` None: a handle built outside a claim (tests).
+    attempt: int = 0
+    worker_id: str | None = None
     _last_persist_count: int = 0
+    # The cancel mode this process already applied to the job (None, "cancel", "kill").
+    cancel_applied: str | None = None
 
     @property
     def cancelled(self) -> bool:
@@ -270,20 +287,31 @@ class JobHandle:
         if not force and (current - self._last_persist_count) < every:
             return
         self._last_persist_count = current
-        async with self.sessionmaker() as session:
-            await session.execute(
-                update(Job)
-                .where(Job.id == self.id)
-                .values(
-                    progress_current=current,
-                    progress_total=total,
-                    stage=stage,
-                    message=message,
-                    rate=rate,
-                    eta_seconds=eta,
-                )
-            )
-            await session.commit()
+        values = {
+            "progress_current": current,
+            "progress_total": total,
+            "stage": stage,
+            "message": message,
+            "rate": rate,
+            "eta_seconds": eta,
+        }
+        # Best-effort (02-jobs §3.9): the bus tick above already reached the UI, and
+        # a failover must not fail a long job over a progress row.
+        try:
+            async with self.sessionmaker() as session:
+                if self.worker_id is None:
+                    await session.execute(update(Job).where(Job.id == self.id).values(**values))
+                else:
+                    await queue.fenced_update(
+                        session,
+                        job_id=self.id,
+                        worker_id=self.worker_id,
+                        attempt=self.attempt,
+                        **values,
+                    )
+                await session.commit()
+        except Exception as exc:
+            log.warning("job_runtime.progress_persist_failed", job_id=self.id, error=str(exc))
 
 
 @dataclass(frozen=True)
@@ -314,24 +342,46 @@ def _mp_context():
 
 
 class JobRuntime:
-    """Asyncio queue + worker pool. Handlers register by `type`."""
+    """Submits jobs to the DB queue and, in a claiming role, claims and runs them.
 
-    def __init__(self, settings: Settings | None = None, bus: EventBus | None = None) -> None:
+    Handlers register by `type`; a process only claims types it has a handler for.
+    """
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        bus: EventBus | None = None,
+        *,
+        listener: PgListener | None = None,
+        worker_id: str | None = None,
+        sessionmaker: async_sessionmaker[Any] | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
         self._bus = bus
-        # Carries job-id strings plus the ``_RETIRE`` sentinel (graceful scale-down).
-        self._queue: asyncio.Queue[object] = asyncio.Queue()
+        # The process-wide LISTEN connection (Postgres with the postgres bus), for
+        # `mate_jobs_ready` wake-ups; None: in-process wake-ups + the poll only.
+        self._listener = listener
+        # `job_workers.id` / `jobs.worker_id` of this process. Tests running two
+        # runtimes in one process pass distinct ids.
+        self._worker_id_override = worker_id
+        self._sessionmaker_override = sessionmaker
         self._handlers: dict[str, JobHandler] = {}
-        self._workers: list[asyncio.Task[None]] = []
+        # Claim slots by index; slot k exits once k >= the target concurrency.
+        self._slots: dict[int, asyncio.Task[None]] = {}
         self._target_concurrency = _clamp_workers(self.settings.worker_concurrency)
         self._running = False
-        # Pause is per-user (the queue itself is shared across all tenants). A
-        # user in `_paused_users` has their dequeued jobs parked in `_deferred`
-        # instead of run; everyone else keeps flowing. Resuming re-enqueues the
-        # parked ids. Held in memory only - like queued jobs, deferred ids don't
-        # survive a process restart (the queue isn't rebuilt from SQLite).
-        self._paused_users: set[str] = set()
-        self._deferred: dict[str, list[str]] = {}
+        self._claiming = False
+        # Set (and replaced) on every wake-up: a slot captures the current event
+        # before it claims, so a submit between its empty claim and its wait is
+        # never missed.
+        self._wake = asyncio.Event()
+        self._heartbeat_task: asyncio.Task[None] | None = None
+        self._listen_task: asyncio.Task[None] | None = None
+        self._last_loop_tick = time.monotonic()
+        # Cached from the DB (own writes at once, others' on the heartbeat) for the
+        # synchronous admin reads; the claim itself always reads the table.
+        self._paused_cache: set[str] = set()
+        self._queue_depth_cache = 0
         self._cancel_tokens: dict[str, CancelToken] = {}
         self._running_tasks: dict[str, asyncio.Task[None]] = {}
         # Live JobHandles for currently-executing jobs, keyed by job-id. Mirrors
@@ -585,116 +635,100 @@ class JobRuntime:
             raise RuntimeError(f"Job type already registered: {type_}")
         self._handlers[type_] = handler
 
-    async def start(self) -> None:
+    # ------------------------------------------------------------- identity
+
+    @property
+    def claims(self) -> bool:
+        """Whether this process claims and runs jobs (``worker`` / ``all``)."""
+        return self.settings.role in CLAIMING_ROLES
+
+    @property
+    def worker_id(self) -> str | None:
+        """This process's ``job_workers.id``; None for role ``api`` (it never owns a job)."""
+        if not self.claims:
+            return None
+        return self._worker_id_override or instance_id()
+
+    @property
+    def claiming(self) -> bool:
+        """True while claim slots run (readiness of a claiming process)."""
+        return self._claiming
+
+    def _sm(self) -> async_sessionmaker[Any]:
+        return self._sessionmaker_override or get_sessionmaker()
+
+    def _single_process(self) -> bool:
+        """SQLite + ``all``: the one process using this database (02-jobs §6), so a
+        worker row other than ours belongs to an earlier boot of this process."""
+        if self.settings.role != "all":
+            return False
+        bind = self._sm().kw.get("bind")
+        return bind is not None and not is_postgres(bind)
+
+    # ------------------------------------------------------------ lifecycle
+
+    async def start(self, *, claim: bool = True) -> None:
+        """Start the runtime.
+
+        Every role loads the pause cache. A claiming role also registers its
+        ``job_workers`` row, settles the rows a dead owner left ``running``
+        (``jobs.queue.sweep_dead_owners``; live owners' jobs are never touched),
+        starts the heartbeat and - unless ``claim=False`` - the claim slots.
+        The lifespan passes ``claim=False`` and calls ``start_claiming()`` once the
+        module loader has registered every handler.
+        """
         if self._running:
             return
-        await self._reconcile_orphan_running()
         self._running = True
         self._target_concurrency = _clamp_workers(self.settings.worker_concurrency)
-        for _ in range(self._target_concurrency):
-            self._workers.append(asyncio.create_task(self._worker_loop()))
-        log.info("job_runtime.started", workers=self._target_concurrency)
-
-    async def _reconcile_orphan_running(self) -> None:
-        """Reconcile rows left ``running`` by a previous process.
-
-        A worker can only crash mid-job (process killed, ``--reload`` restart,
-        container stop) - there's no in-process thread to resume an in-flight
-        job, so a ``running`` row would otherwise stay ``running`` forever and
-        show a phantom active task. We split by resumability:
-
-        * **Precompute children** (an idempotent ``@on_event`` + ``@job`` under
-          an import job) are reset to ``queued`` instead of failed;
-          ``resume_interrupted_precompute()`` re-enqueues them once the loader
-          has re-registered their handlers. Without this a log whose *slow*
-          modules (cv4cdd, complexity-over-time) were still running at a dev
-          ``--reload`` restart stranded them as ``failed`` with empty result
-          caches - the panels then read "nothing", so the jobs looked like they
-          "did nothing".
-        * **Everything else** (the import job itself, route-triggered jobs) is
-          failed as before: re-running isn't safe / wasn't asked for.
-        """
-        sm = get_sessionmaker()
-        parent = aliased(Job)
-        async with sm() as session:
-            # Interrupted precompute children (parent is an import job) → requeue.
-            resumable = set(
-                (
-                    await session.execute(
-                        select(Job.id)
-                        .join(parent, Job.parent_job_id == parent.id)
-                        .where(Job.status == "running", parent.type == _IMPORT_JOB_TYPE)
-                    )
-                ).scalars()
+        await self._refresh_paused_cache()
+        if self.claims:
+            if not is_postgres(self._sm().kw["bind"]):
+                require_sqlite_returning()
+            await with_db_retry(self._register_worker, op="jobs.register_worker")
+            await self._sweep_dead_owners()
+            self._last_loop_tick = time.monotonic()
+            self._heartbeat_task = asyncio.create_task(
+                self._heartbeat_loop(), name="jobs-heartbeat"
             )
-            if resumable:
-                await session.execute(
-                    update(Job)
-                    .where(Job.id.in_(resumable))
-                    .values(status="queued", started_at=None, error=None, progress_current=0)
-                )
-            # Anything still `running` after the requeue is non-resumable → fail.
-            failed = await session.execute(
-                update(Job)
-                .where(Job.status == "running")
-                .values(
-                    status="failed",
-                    error="Worker terminated before job completed.",
-                    finished_at=_utcnow_naive(),
-                )
-            )
-            await session.commit()
-            if resumable or failed.rowcount:
-                log.info(
-                    "job_runtime.orphans_reconciled",
-                    requeued=len(resumable),
-                    failed=failed.rowcount,
-                )
+        log.info("job_runtime.started", role=self.settings.role, worker_id=self.worker_id)
+        if claim:
+            await self.start_claiming()
 
-    async def resume_interrupted_precompute(self) -> None:
-        """Re-enqueue precompute children a previous process left ``queued``.
+    async def start_claiming(self) -> None:
+        """Start the claim slots (no-op for role ``api`` or when already claiming)."""
+        if not self._running or not self.claims or self._claiming:
+            return
+        self._claiming = True
+        self._spawn_slots()
+        if self._listener is not None and self._listen_task is None:
+            self._listener.on_reconnect(self._on_listener_reconnect)
+            self._listen_task = asyncio.create_task(self._listen_ready(), name="jobs-listen")
+        self._notify_local()
+        log.info("job_runtime.claiming", slots=self._target_concurrency)
 
-        Covers both jobs genuinely queued at the crash and the ``running`` ones
-        ``_reconcile_orphan_running()`` reset to ``queued``. Called from the
-        lifespan *after* the loader re-registers the ``module.<id>.event.<topic>``
-        handlers (a queued job with no handler would just fail in ``_run_one``)
-        and before the app serves any new import, so it never double-enqueues a
-        live job. Each precompute handler rebuilds its context purely from the
-        persisted payload (``log_id`` + ``_event_payload``), so the DB row alone
-        is enough to re-run it to completion - which writes the module output and
-        lets the processing gate finally reach ``ready``.
-        """
-        sm = get_sessionmaker()
-        parent = aliased(Job)
-        async with sm() as session:
-            rows = (
-                await session.execute(
-                    select(Job.id, Job.type)
-                    .join(parent, Job.parent_job_id == parent.id)
-                    .where(Job.status == "queued", parent.type == _IMPORT_JOB_TYPE)
-                )
-            ).all()
-        # Skip a job whose module was uninstalled since the crash (handler gone);
-        # enqueuing it would only fail it. Rare, and the gate cascade-skips it.
-        resumable = [jid for (jid, jtype) in rows if jtype in self._handlers]
-        unhandled = {jtype for (_jid, jtype) in rows if jtype not in self._handlers}
-        for job_id in resumable:
-            await self._queue.put(job_id)
-        if resumable or unhandled:
-            log.info(
-                "job_runtime.precompute_resumed",
-                resumed=len(resumable),
-                unhandled=len(unhandled),
-            )
+    def stop_claiming(self) -> None:
+        """Claim nothing new; running jobs carry on until ``stop()`` (shutdown start)."""
+        if not self._claiming:
+            return
+        self._claiming = False
+        self._notify_local()
 
     async def stop(self) -> None:
         if not self._running:
             return
         self._running = False
-        for w in self._workers:
-            w.cancel()
-        await self._drain_tasks("workers", self._workers)
-        self._workers.clear()
+        self._claiming = False
+        self._notify_local()
+        background = [t for t in (self._heartbeat_task, self._listen_task) if t is not None]
+        for t in background:
+            t.cancel()
+        await self._drain_tasks("background", background)
+        self._heartbeat_task = None
+        self._listen_task = None
+        slots = list(self._slots.values())
+        for s in slots:
+            s.cancel()
         # Cancel every in-flight handler, then *immediately* SIGKILL its offload
         # children. A handler blocked in `_recv_offload` (a worker thread parked on
         # `conn.recv()`) only unblocks once its child dies and the pipe EOFs - so the
@@ -705,6 +739,8 @@ class JobRuntime:
         for task in self._running_tasks.values():
             task.cancel()
         get_child_supervisor().kill_all()
+        await self._drain_tasks("slots", slots)
+        self._slots.clear()
         await self._drain_tasks("jobs", self._running_tasks.values())
         self._running_tasks.clear()
         # Tear down any in-flight grace watchdogs so they don't fire (and try to
@@ -721,14 +757,19 @@ class JobRuntime:
         for tok in self._cancel_tokens.values():
             tok.cancel()
         self._cancel_tokens.clear()
+        self._running_handles.clear()
         self._global_offload_sem = None
         self._user_offload_sems.clear()
         self._running_by_user.clear()
+        # Last: this worker's row goes, so the jobs it was running (stopped above,
+        # their rows still `running`) are settled by the next claiming boot.
+        if self.claims:
+            await self._deregister_worker()
         log.info("job_runtime.stopped")
 
-    async def _drain_tasks(self, group: str, tasks: Iterable[asyncio.Task[Any]]) -> None:
+    async def _drain_tasks(self, group: str, tasks: Iterable[asyncio.Task[Any] | None]) -> None:
         """Await a batch of just-cancelled tasks, time-boxed so teardown can never
-        hang. Pure-asyncio tasks (workers, reapers, watchdogs) settle in
+        hang. Pure-asyncio tasks (slots, reapers, watchdogs) settle in
         microseconds; the one batch that can stall is ``jobs``, when a handler is
         wedged in an uncancellable C call (pm4py/DuckDB on a worker thread). Each
         job's offload children are SIGKILLed *before* this runs, so the only
@@ -754,26 +795,263 @@ class JobRuntime:
         finally:
             await self.stop()
 
+    # --------------------------------------------------------- worker row
+
+    def _running_snapshot(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": h.id,
+                "user_id": h.user_id,
+                "type": h.type,
+                "module_id": h.module_id,
+                "attempt": h.attempt,
+            }
+            for h in self._running_handles.values()
+        ]
+
+    async def _upsert_worker(self, session: Any) -> None:
+        worker_id = self.worker_id
+        assert worker_id is not None
+        await queue.upsert_worker(
+            session,
+            worker_id=worker_id,
+            pod=pod_name(),
+            role=self.settings.role,
+            version=self.settings.mate_build_sha,
+            concurrency=self._target_concurrency,
+            offload_slots=self._offload_limits()[0],
+            draining=False,
+            job_types=list(self._handlers),
+            running=self._running_snapshot(),
+        )
+
+    async def _register_worker(self) -> None:
+        async with self._sm()() as session:
+            await self._upsert_worker(session)
+            await session.commit()
+
+    async def _deregister_worker(self) -> None:
+        worker_id = self.worker_id
+        assert worker_id is not None
+
+        async def _delete() -> None:
+            async with self._sm()() as session:
+                await queue.delete_worker(session, worker_id)
+                await session.commit()
+
+        try:
+            await asyncio.wait_for(_delete(), timeout=_DEREGISTER_TIMEOUT_S)
+        except Exception as exc:
+            # The row then ages out: the next sweep treats it as dead after the TTL.
+            log.warning("job_runtime.deregister_failed", error=str(exc))
+
+    async def _sweep_dead_owners(self) -> None:
+        """Settle ``running`` rows whose owner is gone (see ``queue.sweep_dead_owners``).
+
+        On SQLite + ``all`` every other worker row is an earlier boot of this
+        process (02-jobs §6), so its rows are settled at once, as before the claim
+        queue; elsewhere an owner counts as gone once its heartbeat is a lease TTL
+        old or its row was deleted at shutdown.
+        """
+        worker_id = self.worker_id
+        assert worker_id is not None
+        ttl = 0.0 if self._single_process() else float(self.settings.job_lease_ttl_seconds)
+
+        async def _sweep() -> queue.SweepResult:
+            async with self._sm()() as session:
+                result = await queue.sweep_dead_owners(
+                    session,
+                    worker_id=worker_id,
+                    ttl_s=ttl,
+                    legacy_precompute_max_attempts=self.settings.job_precompute_max_attempts,
+                )
+                await session.commit()
+                return result
+
+        result = await with_db_retry(_sweep, op="jobs.sweep_dead_owners")
+        if result.requeued or result.failed or result.cancelled:
+            log.info(
+                "job_runtime.orphans_reconciled",
+                requeued=len(result.requeued),
+                failed=len(result.failed),
+                cancelled=len(result.cancelled),
+            )
+        if result.requeued:
+            await self._notify_ready()
+
+    async def other_live_workers(self) -> int:
+        """Claiming processes other than this one with a fresh heartbeat."""
+        worker_id = self.worker_id or ""
+        if self._single_process():
+            return 0
+        async with self._sm()() as session:
+            return await queue.other_live_workers(
+                session, worker_id=worker_id, ttl_s=float(self.settings.job_lease_ttl_seconds)
+            )
+
+    # ------------------------------------------------------------ heartbeat
+
+    def loop_alive(self, max_age_s: float = LOOP_STALL_S) -> bool:
+        """Liveness: the heartbeat loop of a claiming process ticked recently.
+
+        Ticks count whether or not the database answered: a failover must not
+        restart every worker (it only stops leases from being extended)."""
+        if not self.claims or not self._running:
+            return True
+        task = self._heartbeat_task
+        if task is None or task.done():
+            return False
+        return time.monotonic() - self._last_loop_tick < max_age_s
+
+    async def _heartbeat_loop(self) -> None:
+        interval = float(self.settings.job_heartbeat_seconds)
+        while self._running:
+            self._last_loop_tick = time.monotonic()
+            try:
+                await self._heartbeat_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("job_runtime.heartbeat_failed", error=str(exc))
+            await asyncio.sleep(interval * random.uniform(0.9, 1.1))
+
+    async def _heartbeat_once(self) -> None:
+        """Extend this worker's leases, refresh its row and the admin caches, and
+        apply cancel requests other processes left on its running jobs."""
+        worker_id = self.worker_id
+        assert worker_id is not None
+        local = {jid: h.attempt for jid, h in self._running_handles.items()}
+        async with self._sm()() as session:
+            owned = await queue.heartbeat(
+                session,
+                worker_id=worker_id,
+                local=local,
+                ttl_s=float(self.settings.job_lease_ttl_seconds),
+            )
+            await self._upsert_worker(session)
+            depth = await queue.queue_depth(session)
+            paused = await queue.paused_users(session)
+            await session.commit()
+        self._queue_depth_cache = depth
+        self._paused_cache = paused
+        for job_id, row in owned.items():
+            if row.cancel_requested_at is None:
+                continue
+            handle = self._running_handles.get(job_id)
+            if handle is None or handle.attempt != row.attempt:
+                continue
+            mode: CancelMode = "kill" if row.cancel_mode == "kill" else "cancel"
+            await self._apply_cancel_local(job_id, mode, handle.module_id)
+        lost = [jid for jid in local if jid not in owned and jid in self._running_handles]
+        if lost:
+            # Lease expiry and fencing on lost ownership arrive with the reaper (J4).
+            log.warning("job_runtime.heartbeat_ownership_lost", job_ids=lost)
+
+    # ------------------------------------------------------------- wake-ups
+
+    def _notify_local(self) -> None:
+        wake, self._wake = self._wake, asyncio.Event()
+        wake.set()
+
+    async def _notify_ready(self) -> None:
+        """Wake this process's slots and, on Postgres, every other worker's."""
+        self._notify_local()
+        try:
+            async with self._sm()() as session:
+                await queue.notify(session, Channel.JOBS_READY)
+                await session.commit()
+        except Exception as exc:  # the poll covers a lost wake-up
+            log.warning("job_runtime.notify_failed", error=str(exc))
+
+    async def _listen_ready(self) -> None:
+        assert self._listener is not None
+        sub = self._listener.subscribe(Channel.JOBS_READY)
+        try:
+            async for _ in sub:
+                self._notify_local()
+        finally:
+            sub.close()
+
+    async def _on_listener_reconnect(self) -> None:
+        # NOTIFYs sent while disconnected are lost: claim once now.
+        if self._running:
+            self._notify_local()
+
+    def _poll_delay(self) -> float:
+        base = float(self.settings.job_claim_poll_seconds)
+        return base * random.uniform(0.75, 1.25)
+
+    # ---------------------------------------------------------- claim slots
+
+    def _spawn_slots(self) -> None:
+        for k in range(self._target_concurrency):
+            task = self._slots.get(k)
+            if task is None or task.done():
+                self._slots[k] = asyncio.create_task(self._slot_loop(k), name=f"jobs-slot-{k}")
+
+    async def _slot_loop(self, k: int) -> None:
+        current = asyncio.current_task()
+        try:
+            while self._running and self._claiming and k < self._target_concurrency:
+                wake = self._wake
+                try:
+                    job = await self._claim()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log.warning("job_runtime.claim_failed", slot=k, error=str(exc), exc_info=True)
+                    job = None
+                if job is None:
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(wake.wait(), timeout=self._poll_delay())
+                    continue
+                try:
+                    await self._run_one(job)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log.exception("job_runtime.unexpected_error", job_id=job.id, error=str(exc))
+        finally:
+            if self._slots.get(k) is current:
+                del self._slots[k]
+
+    async def _claim(self) -> ClaimedJob | None:
+        worker_id = self.worker_id
+        assert worker_id is not None
+        if not self._handlers:
+            return None
+        async with self._sm()() as session:
+            return await queue.claim_one(
+                session,
+                worker_id=worker_id,
+                types=list(self._handlers),
+                per_user_cap=self.settings.job_max_running_per_user,
+                ttl_s=float(self.settings.job_lease_ttl_seconds),
+                timeout_s=float(self.settings.job_execution_timeout_seconds or 0),
+            )
+
+    # ------------------------------------------------------- admin snapshot
+
     def concurrency(self) -> int:
-        """Current target worker count - reflects live changes, not just boot."""
+        """Claim slots of this process - reflects live changes, not just boot."""
         return self._target_concurrency
 
     def live_stats(self) -> dict[str, int]:
-        """In-memory runtime snapshot for the admin dashboard.
+        """Runtime snapshot for the admin dashboard (admin-only by convention).
 
-        Cross-user counts (the asyncio queue is shared across all tenants), so
-        this is admin-only by convention - the route gates it.
+        ``queue_depth`` and ``paused_users`` are cluster-wide, as of this process's
+        last heartbeat; ``live_workers`` and ``running`` are this process's.
         """
         return {
             "concurrency": self._target_concurrency,
             "live_workers": self._live_worker_count(),
-            "queue_depth": self._queue.qsize(),
+            "queue_depth": self._queue_depth_cache,
             "running": len(self._running_tasks),
-            "paused_users": len(self._paused_users),
+            "paused_users": len(self._paused_cache),
         }
 
     def running_jobs(self) -> list[RunningJobInfo]:
-        """Snapshot of currently-executing jobs (admin resource breakdown).
+        """Snapshot of jobs executing in this process (admin resource breakdown).
 
         Cross-user and in-memory - admin-only by convention, like `live_stats`.
         """
@@ -790,62 +1068,69 @@ class JobRuntime:
         ]
 
     def _live_worker_count(self) -> int:
-        return sum(1 for w in self._workers if not w.done())
+        return sum(1 for t in self._slots.values() if not t.done())
 
     async def set_concurrency(self, n: int) -> int:
-        """Resize the worker pool live (Settings → General → Jobs, admin-only).
+        """Resize this process's claim slots live (Settings → General → Jobs).
 
-        Scale-up spawns workers immediately. Scale-down is graceful: one retire
-        sentinel is queued per surplus worker; an idle worker retires at once, a
-        busy one only after it finishes its current job - so a resize never
-        orphans a running job, and a backlog is drained before any worker is
-        shed. The ProcessPool (CPU offload, §8.3) keeps its current size until
-        next (re)created; the asyncio worker pool - the meaningful knob - is
-        resized here. Returns the clamped value actually applied.
+        Scale-up spawns slots at once. Scale-down is graceful: a surplus slot exits
+        when idle or after its current job, so a resize never orphans a running
+        job. Returns the clamped value actually applied.
         """
         n = _clamp_workers(n)
-        # Mutate the shared Settings singleton so a future ProcessPool and the
-        # diagnostics blob reflect the live value.
+        # Mutate the shared Settings singleton so the diagnostics blob reflects it.
         self.settings.worker_concurrency = n
+        before = self._live_worker_count()
         self._target_concurrency = n
-        if not self._running:
-            return n
-        self._workers = [w for w in self._workers if not w.done()]
-        live = len(self._workers)
-        if n > live:
-            for _ in range(n - live):
-                self._workers.append(asyncio.create_task(self._worker_loop()))
-        elif n < live:
-            for _ in range(live - n):
-                self._queue.put_nowait(_RETIRE)
-        log.info("job_runtime.concurrency_changed", workers=n, live_before=live)
+        if self._claiming:
+            self._spawn_slots()
+            self._notify_local()  # idle surplus slots re-check the target and exit
+        log.info("job_runtime.concurrency_changed", workers=n, live_before=before)
         return n
 
+    # ----------------------------------------------------------------- pause
+
+    async def _refresh_paused_cache(self) -> None:
+        try:
+            async with self._sm()() as session:
+                self._paused_cache = await queue.paused_users(session)
+        except Exception as exc:
+            log.warning("job_runtime.paused_cache_failed", error=str(exc))
+
     def is_paused(self, user_id: str) -> bool:
-        return user_id in self._paused_users
+        return user_id in self._paused_cache
 
     def paused_user_ids(self) -> list[str]:
-        """Snapshot of users whose queue is currently paused (admin monitoring)."""
-        return sorted(self._paused_users)
+        """Users whose queue is paused (admin monitoring; as of the last refresh)."""
+        return sorted(self._paused_cache)
 
     async def pause_queue(self, user_id: str) -> None:
-        if user_id in self._paused_users:
+        """Stop claiming ``user_id``'s queued jobs on every worker; running ones finish."""
+        async with self._sm()() as session:
+            changed = await queue.pause_user(session, user_id, by=None)
+            await session.commit()
+        self._paused_cache.add(user_id)
+        if not changed:
             return
-        self._paused_users.add(user_id)
         # user_id scopes the event so only the pausing user's sessions flip to
         # "Paused" - other tenants' jobs (and dock badges) are unaffected.
         await self._ensure_bus().publish("job.queue.paused", {"user_id": user_id})
         log.info("job_runtime.queue_paused", user_id=user_id)
 
     async def resume_queue(self, user_id: str) -> None:
-        if user_id not in self._paused_users:
+        async with self._sm()() as session:
+            changed = await queue.resume_user(session, user_id)
+            if changed:
+                await queue.notify(session, Channel.JOBS_READY)
+            await session.commit()
+        self._paused_cache.discard(user_id)
+        if not changed:
             return
-        self._paused_users.discard(user_id)
-        deferred = self._deferred.pop(user_id, [])
-        for job_id in deferred:
-            await self._queue.put(job_id)
+        self._notify_local()
         await self._ensure_bus().publish("job.queue.resumed", {"user_id": user_id})
-        log.info("job_runtime.queue_resumed", user_id=user_id, requeued=len(deferred))
+        log.info("job_runtime.queue_resumed", user_id=user_id)
+
+    # ---------------------------------------------------------------- submit
 
     async def submit(
         self,
@@ -859,12 +1144,16 @@ class JobRuntime:
         priority: int = 0,
         parent_job_id: str | None = None,
         job_id: str | None = None,
+        resumable: bool = False,
+        max_attempts: int = 1,
     ) -> str:
+        """Enqueue a job (any role). ``resumable`` jobs may be re-run from their
+        payload when their owner dies, up to ``max_attempts`` claims."""
         if type_ not in self._handlers:
             raise RuntimeError(f"No handler registered for job type: {type_}")
         job_id = job_id or uuid7_str()
-        sm = get_sessionmaker()
-        async with sm() as session:
+        log_id = payload.get("log_id")
+        async with self._sm()() as session:
             session.add(
                 Job(
                     id=job_id,
@@ -877,8 +1166,13 @@ class JobRuntime:
                     status="queued",
                     priority=priority,
                     parent_job_id=parent_job_id,
+                    log_id=log_id if isinstance(log_id, str) else None,
+                    resumable=resumable,
+                    max_attempts=max(1, int(max_attempts)),
                 )
             )
+            await session.flush()
+            await queue.notify(session, Channel.JOBS_READY)
             await session.commit()
 
         await self._ensure_bus().publish(
@@ -892,96 +1186,100 @@ class JobRuntime:
                 "module_id": module_id,
                 "priority": priority,
                 "parent_job_id": parent_job_id,
+                "attempt": 0,
+                "requeued": False,
             },
         )
-        await self._queue.put(job_id)
+        self._notify_local()
         return job_id
 
+    # ---------------------------------------------------------------- cancel
+
     async def cancel(self, job_id: str) -> bool:
-        """Mark a job cancelled. Returns True if it was queued or running.
+        """Cancel a job from any process. True when it was queued or running.
 
-        - If running: the cooperative `CancelToken` is set; the handler is
-          expected to call `handle.raise_if_cancelled()` periodically (any
-          progress tick polls it for free). The worker catches `JobCancelled`
-          and updates the row + emits the event. For a subprocess module the
-          token can't reach the worker, so we additionally run the two-phase
-          soft→grace→hard cancel (see below).
-        - If queued: we mark the row cancelled and emit the event right away;
-          when the worker pulls the id off the queue it'll see the status and
-          skip the work.
+        - Queued: cancelled in one statement (a concurrent claim either took it
+          first - then it is running - or never will) and ``job.cancelled`` is
+          published here.
+        - Running: the request is flagged on the row. The owner applies it - at
+          once when that is this process, else on its next heartbeat - through
+          the cooperative ``CancelToken`` (any progress tick polls it), the task
+          cancel, the offload SIGKILL and, for a subprocess module, the two-phase
+          soft→grace→hard cancel. The owner records the outcome and publishes it.
         """
-        sm = get_sessionmaker()
-        async with sm() as session:
-            job = await session.get(Job, job_id)
-            if job is None:
-                return False
-            if job.status not in {"queued", "running"}:
-                return False
-            running = job.status == "running"
-            owner_id = job.user_id
-            module_id = job.module_id
-            if not running:
-                job.status = "cancelled"
-                job.finished_at = _utcnow_naive()
-                await session.commit()
-
-        token = self._cancel_tokens.get(job_id)
-        if token is not None:
-            token.cancel()
-
-        task = self._running_tasks.get(job_id)
-        if task is not None:
-            task.cancel()
-
-        # An offloaded computation (`ctx.run_in_process`) is pure CPU in a separate
-        # process: it ignores both the cooperative token and the asyncio
-        # task-cancel above. Hard-kill its children so a reaper-fired timeout (or a
-        # user cancel) actually stops the burn instead of orphaning the process to
-        # run to natural completion long past its deadline.
-        if running:
-            self._kill_offload(job_id)
-
-        # The token/task-cancel above only unwinds the host-side await for a
-        # subprocess module - the worker keeps running. Two-phase stop: ask it to
-        # wind down cooperatively now (soft), then escalate to kill+respawn after
-        # a grace window if it's still running.
-        if running and module_id:
-            await self._begin_subprocess_cancel(job_id, module_id)
-
-        if not running:
-            await self._ensure_bus().publish(
-                "job.cancelled",
-                {"id": job_id, "user_id": owner_id, "reason": "queued"},
-            )
-        return True
+        return await self._cancel(job_id, "cancel")
 
     async def kill(self, job_id: str) -> bool:
         """Hard-stop a job *now*, skipping the cooperative grace window.
 
         The nuclear option behind the admin Jobs "Kill" button for a job that
-        won't respond to a normal cancel: run the usual `cancel()` (mark the row,
-        flip the token, cancel the task, SIGKILL offload children, soft-signal a
-        subprocess worker), then immediately escalate - SIGKILL the job's whole
-        process tree via the supervisor and, for a subprocess-module job, fire the
-        hard kill+respawn at once instead of waiting out the grace.
+        won't respond to a normal cancel: the cancel path above, then at once
+        SIGKILL the job's whole process tree via the supervisor and, for a
+        subprocess-module job, fire the hard kill+respawn instead of waiting out
+        the grace.
         """
-        sm = get_sessionmaker()
-        async with sm() as session:
-            job = await session.get(Job, job_id)
-            if job is None or job.status not in {"queued", "running"}:
-                return False
-            module_id = job.module_id
-            running = job.status == "running"
+        return await self._cancel(job_id, "kill")
 
-        await self.cancel(job_id)
-        # Escalate immediately rather than via the grace watchdog.
-        get_child_supervisor().kill_job(job_id)
-        if running and module_id and self._subprocess_hard_canceller is not None:
-            try:
-                await self._subprocess_hard_canceller(job_id, module_id)
-            except Exception:
-                logging.exception("hard-kill hook failed for job %s", job_id)
+    async def _cancel(self, job_id: str, mode: CancelMode) -> bool:
+        async with self._sm()() as session:
+            queued = await queue.cancel_queued(session, job_id)
+            requested: queue.CancelRequested | None = None
+            if queued is None:
+                requested = await queue.request_cancel(session, job_id, mode)
+            await session.commit()
+        if queued is not None:
+            await self._ensure_bus().publish(
+                "job.cancelled",
+                {"id": job_id, "user_id": queued.user_id, "reason": "queued"},
+            )
+            return True
+        if requested is None:
+            return False
+        # This process runs it: stop it now. (A job running elsewhere is stopped by
+        # its owner from the flag, on the owner's next heartbeat.)
+        if job_id in self._running_tasks or job_id in self._running_handles:
+            await self._apply_cancel_local(job_id, mode, requested.module_id)
         return True
+
+    async def _apply_cancel_local(
+        self, job_id: str, mode: CancelMode, module_id: str | None
+    ) -> None:
+        """Stop a job this process runs (the owner's half of a cancel request)."""
+        handle = self._running_handles.get(job_id)
+        if handle is not None:
+            if handle.cancel_applied == "kill" or handle.cancel_applied == mode:
+                return
+            first = handle.cancel_applied is None
+            handle.cancel_applied = mode
+        else:
+            first = True
+        if first:
+            token = self._cancel_tokens.get(job_id)
+            if token is not None:
+                token.cancel()
+            task = self._running_tasks.get(job_id)
+            if task is not None:
+                task.cancel()
+            # An offloaded computation (`ctx.run_in_process`) is pure CPU in a
+            # separate process: it ignores both the cooperative token and the asyncio
+            # task-cancel above. Hard-kill its children so a reaper-fired timeout (or
+            # a user cancel) actually stops the burn instead of orphaning the process
+            # to run to natural completion long past its deadline.
+            self._kill_offload(job_id)
+            # The token/task-cancel above only unwinds the host-side await for a
+            # subprocess module - the worker keeps running. Two-phase stop: ask it to
+            # wind down cooperatively now (soft), then escalate to kill+respawn after
+            # a grace window if it's still running.
+            if module_id:
+                await self._begin_subprocess_cancel(job_id, module_id)
+        if mode == "kill":
+            # Escalate immediately rather than via the grace watchdog.
+            get_child_supervisor().kill_job(job_id)
+            if module_id and self._subprocess_hard_canceller is not None:
+                try:
+                    await self._subprocess_hard_canceller(job_id, module_id)
+                except Exception:
+                    logging.exception("hard-kill hook failed for job %s", job_id)
 
     async def _begin_subprocess_cancel(self, job_id: str, module_id: str) -> None:
         """Soft-cancel a running subprocess job, then arm the grace watchdog.
@@ -999,7 +1297,7 @@ class JobRuntime:
                 logging.exception("subprocess soft-cancel hook failed for job %s", job_id)
         # Arm the escalation watchdog only if a hard hook exists and one isn't
         # already running for this job. The watchdog sleeps off the event loop in
-        # its own task - it never blocks cancel() or the worker pool.
+        # its own task - it never blocks cancel() or the claim slots.
         if self._subprocess_hard_canceller is not None and job_id not in self._escalation_tasks:
             self._escalation_tasks[job_id] = asyncio.create_task(
                 self._escalate_subprocess_cancel(job_id, module_id)
@@ -1039,7 +1337,7 @@ class JobRuntime:
         A handler still running after `timeout` seconds is force-stopped via the
         normal `cancel()` path (cooperative token + asyncio task-cancel + the
         subprocess two-phase soft->hard kill), then recorded as a timeout failure
-        by `_run_one`. This is what stops a wedged job from holding its worker slot
+        by `_run_one`. This is what stops a wedged job from holding its claim slot
         forever - the slot leak behind cross-user job starvation. Cancelled by
         `_run_one`'s finally the instant the job ends, so a job that finishes
         within budget is never reaped.
@@ -1056,49 +1354,43 @@ class JobRuntime:
         await self.cancel(job_id)
 
     async def cancel_for_logs(self, log_ids: list[str]) -> int:
-        """Cancel every queued/running job whose payload references one of `log_ids`.
+        """Cancel every queued/running job of one of `log_ids`.
 
-        Jobs don't carry an indexed `log_id` column - the affiliation lives in
-        `payload_json["log_id"]`. We pull all active jobs and filter in Python,
-        which is fine because the active set is small (bounded by the worker
-        pool + queue depth, not history).
+        Matches ``jobs.log_id`` (set by ``submit``) and, for rows written without
+        it, ``payload_json["log_id"]``. The active set is small (claim slots +
+        queue depth, not history), so the payload check runs in Python.
         """
         if not log_ids:
             return 0
         wanted = set(log_ids)
-        sm = get_sessionmaker()
-        async with sm() as session:
+        async with self._sm()() as session:
             rows = (
                 await session.execute(
-                    select(Job.id, Job.payload_json).where(Job.status.in_(("queued", "running")))
+                    select(Job.id, Job.log_id, Job.payload_json).where(
+                        Job.status.in_(queue.ACTIVE_STATUSES)
+                    )
                 )
             ).all()
-
         cancelled = 0
-        for job_id, payload in rows:
-            if (
-                isinstance(payload, dict)
-                and payload.get("log_id") in wanted
-                and await self.cancel(job_id)
-            ):
+        for job_id, log_id, payload in rows:
+            payload_log = payload.get("log_id") if isinstance(payload, dict) else None
+            if (log_id in wanted or payload_log in wanted) and await self.cancel(job_id):
                 cancelled += 1
         return cancelled
 
     async def cancel_all(self) -> int:
         """Cancel every queued and running job. Returns the count cancelled.
 
-        Issues per-job `cancel()` calls so the existing path (DB row flip,
-        token signal, asyncio task cancel, `job.cancelled` event) runs for
-        each one - keeps the UI in sync without a separate broadcast.
+        Issues per-job `cancel()` calls so the existing path (row flip or request,
+        token signal, task cancel, `job.cancelled` event) runs for each one -
+        keeps the UI in sync without a separate broadcast.
         """
-        sm = get_sessionmaker()
-        async with sm() as session:
+        async with self._sm()() as session:
             rows = (
-                (await session.execute(select(Job.id).where(Job.status.in_(("queued", "running")))))
+                (await session.execute(select(Job.id).where(Job.status.in_(queue.ACTIVE_STATUSES))))
                 .scalars()
                 .all()
             )
-
         cancelled = 0
         for job_id in rows:
             if await self.cancel(job_id):
@@ -1106,169 +1398,157 @@ class JobRuntime:
         return cancelled
 
     async def cancel_for_user(self, user_id: str) -> int:
-        """Cancel every queued/running job owned by *user_id* and drop any
-        parked queue state for them. Returns the count cancelled.
+        """Cancel every queued/running job owned by *user_id* and drop their queue
+        pause. Returns the count cancelled.
 
-        Used by the admin user-deletion flow: workers must stop before the
-        user's on-disk data is removed (the ordering `cancel_for_logs` relies
-        on). `Job.user_id` is a real indexed column, so unlike `cancel_for_logs`
-        this filters in SQL.
+        Used by the admin user-deletion flow: jobs must stop before the user's
+        on-disk data is removed (the ordering `cancel_for_logs` relies on).
         """
-        sm = get_sessionmaker()
-        async with sm() as session:
+        async with self._sm()() as session:
             rows = (
                 (
                     await session.execute(
                         select(Job.id).where(
                             Job.user_id == user_id,
-                            Job.status.in_(("queued", "running")),
+                            Job.status.in_(queue.ACTIVE_STATUSES),
                         )
                     )
                 )
                 .scalars()
                 .all()
             )
-
         cancelled = 0
         for job_id in rows:
             if await self.cancel(job_id):
                 cancelled += 1
-        # Drop parked queue state so a re-created account (same sub) never
-        # inherits the deleted user's paused flag or deferred job ids.
-        self._paused_users.discard(user_id)
-        self._deferred.pop(user_id, None)
+        # Drop the pause so a re-created account (same sub) never inherits it.
+        async with self._sm()() as session:
+            await queue.resume_user(session, user_id)
+            await session.commit()
+        self._paused_cache.discard(user_id)
         return cancelled
 
     async def retry(self, job_id: str) -> str | None:
         """Re-enqueue a failed job with the same payload. Returns the new job id."""
-        sm = get_sessionmaker()
-        async with sm() as session:
+        async with self._sm()() as session:
             job = await session.get(Job, job_id)
             if job is None or job.status != "failed":
                 return None
-            new_id = await self.submit(
-                type_=job.type,
-                user_id=job.user_id,
-                title=job.title,
-                subtitle=job.subtitle,
-                module_id=job.module_id,
-                payload=dict(job.payload_json),
-                priority=job.priority,
-                parent_job_id=job.parent_job_id,
-            )
-        return new_id
+            type_, user_id, title = job.type, job.user_id, job.title
+            subtitle, module_id, payload = job.subtitle, job.module_id, dict(job.payload_json)
+            priority, parent_job_id = job.priority, job.parent_job_id
+            resumable, max_attempts = bool(job.resumable), int(job.max_attempts or 1)
+        return await self.submit(
+            type_=type_,
+            user_id=user_id,
+            title=title,
+            subtitle=subtitle,
+            module_id=module_id,
+            payload=payload,
+            priority=priority,
+            parent_job_id=parent_job_id,
+            resumable=resumable,
+            max_attempts=max_attempts,
+        )
 
-    async def _worker_loop(self) -> None:
-        sm = get_sessionmaker()
-        while self._running:
-            try:
-                item = await self._queue.get()
-            except asyncio.CancelledError:
-                return
+    # --------------------------------------------------------------- running
 
-            try:
-                if item is _RETIRE:
-                    # Graceful scale-down signal: retire this worker iff we're
-                    # still over target. A scale-up that arrived after the
-                    # sentinel was queued cancels the need - then it's a no-op.
-                    if self._live_worker_count() > self._target_concurrency:
-                        current = asyncio.current_task()
-                        self._workers = [w for w in self._workers if w is not current]
-                        return
-                    continue
-                if not isinstance(item, str):
-                    continue
-                job_id = item
-                # Pause is per-user: if this job's owner is paused, park it and
-                # move on so other tenants' jobs keep running. resume_queue()
-                # re-enqueues the parked ids.
-                if await self._maybe_defer(job_id, sm):
-                    continue
-                await self._run_one(job_id, sm)
-            except Exception as exc:
-                log.exception("job_runtime.unexpected_error", job_id=item, error=str(exc))
-            finally:
-                self._queue.task_done()
+    async def _write_terminal(self, job: ClaimedJob, status: str, error: str | None = None) -> bool:
+        """The owner's fenced terminal write, retried over a failover.
 
-    async def _maybe_defer(self, job_id: str, sm: async_sessionmaker) -> bool:
-        """Park *job_id* if its owner is currently paused. Returns True if parked.
-
-        Fast-paths the common case (nobody paused) without touching the DB.
+        False: another process owns the row now (or it already left ``running``),
+        so the caller publishes nothing (``job_runtime.fenced_write_rejected``).
         """
-        if not self._paused_users:
-            return False
-        async with sm() as session:
-            owner = await session.scalar(select(Job.user_id).where(Job.id == job_id))
-        if owner is not None and owner in self._paused_users:
-            self._deferred.setdefault(owner, []).append(job_id)
-            return True
-        return False
+        worker_id = self.worker_id
+        assert worker_id is not None
 
-    async def _run_one(self, job_id: str, sm: async_sessionmaker) -> None:
-        bus = self._ensure_bus()
-
-        async with sm() as session:
-            job = await session.get(Job, job_id)
-            if job is None:
-                log.warning("job_runtime.missing_job", job_id=job_id)
-                return
-            if job.status == "cancelled":
-                # Cancelled while queued - already handled in `cancel()`.
-                return
-            handler = self._handlers.get(job.type)
-            if handler is None:
-                job.status = "failed"
-                job.error = f"No handler registered for type {job.type!r}"
-                job.finished_at = _utcnow_naive()
+        async def _write() -> bool:
+            async with self._sm()() as session:
+                ok = await queue.fenced_update(
+                    session,
+                    job_id=job.id,
+                    worker_id=worker_id,
+                    attempt=job.attempt,
+                    **queue.terminal_values(session, status, error),
+                )
                 await session.commit()
+                if ok:
+                    return True
+                # A retry after a commit whose acknowledgement was lost finds the
+                # row already in the state it wrote.
+                row = (
+                    await session.execute(
+                        select(Job.status, Job.worker_id, Job.attempt).where(Job.id == job.id)
+                    )
+                ).first()
+                return (
+                    row is not None
+                    and row.status == status
+                    and row.worker_id == worker_id
+                    and int(row.attempt) == job.attempt
+                )
+
+        ok = await with_db_retry(
+            _write,
+            op="jobs.terminal_write",
+            deadline_s=self.settings.job_terminal_write_deadline_seconds,
+        )
+        if not ok:
+            log.warning(
+                "job_runtime.fenced_write_rejected",
+                job_id=job.id,
+                attempt=job.attempt,
+                status=status,
+            )
+        return ok
+
+    async def _run_one(self, job: ClaimedJob) -> None:
+        bus = self._ensure_bus()
+        job_id = job.id
+        handler = self._handlers.get(job.type)
+        if handler is None:
+            # Defensive: the claim filters on registered types, but a module can be
+            # unloaded between the claim and here.
+            error = f"No handler registered for type {job.type!r}"
+            if await self._write_terminal(job, "failed", error):
                 await bus.publish(
                     "job.failed",
-                    {
-                        "id": job.id,
-                        "user_id": job.user_id,
-                        "type": job.type,
-                        "error": job.error,
-                    },
+                    {"id": job_id, "user_id": job.user_id, "type": job.type, "error": error},
                 )
-                return
-            job.status = "running"
-            job.started_at = _utcnow_naive()
-            await session.commit()
-
-            handle_payload = dict(job.payload_json)
-            handle_title = job.title
-            handle_subtitle = job.subtitle
-            handle_module_id = job.module_id
-            handle_type = job.type
-            handle_user_id = job.user_id
+            return
 
         token = CancelToken()
+        handle = JobHandle(
+            id=job_id,
+            user_id=job.user_id,
+            type=job.type,
+            title=job.title,
+            subtitle=job.subtitle,
+            module_id=job.module_id,
+            payload=job.payload,
+            sessionmaker=self._sm(),
+            settings=self.settings,
+            bus=bus,
+            cancel_token=token,
+            started_at=time.monotonic(),
+            attempt=job.attempt,
+            worker_id=self.worker_id,
+        )
+        # Registered before the first await, so a cancel landing from now on finds it.
         self._cancel_tokens[job_id] = token
+        self._running_handles[job_id] = handle
 
         await bus.publish(
             "job.started",
             {
                 "id": job_id,
-                "user_id": handle_user_id,
-                "type": handle_type,
-                "title": handle_title,
-                "module_id": handle_module_id,
+                "user_id": job.user_id,
+                "type": job.type,
+                "title": job.title,
+                "module_id": job.module_id,
+                "attempt": job.attempt,
+                "worker_id": self.worker_id,
             },
-        )
-
-        handle = JobHandle(
-            id=job_id,
-            user_id=handle_user_id,
-            type=handle_type,
-            title=handle_title,
-            subtitle=handle_subtitle,
-            module_id=handle_module_id,
-            payload=handle_payload,
-            sessionmaker=sm,
-            settings=self.settings,
-            bus=bus,
-            cancel_token=token,
-            started_at=time.monotonic(),
         )
 
         # Stamp the owning job/user onto the context *before* the handler task is
@@ -1276,11 +1556,10 @@ class JobRuntime:
         # them - that's how `run_offloaded` knows which job to register the killable
         # child under and which user's offload cap to charge.
         _CURRENT_JOB.set(job_id)
-        _CURRENT_USER.set(handle_user_id)
-        self._running_by_user[handle_user_id] += 1
-        handler_task = asyncio.create_task(self._handlers[handle_type](handle))
+        _CURRENT_USER.set(job.user_id)
+        self._running_by_user[job.user_id] += 1
+        handler_task = asyncio.create_task(handler(handle))
         self._running_tasks[job_id] = handler_task
-        self._running_handles[job_id] = handle
         timeout = self.settings.job_execution_timeout_seconds
         if timeout and timeout > 0:
             self._timeout_tasks[job_id] = asyncio.create_task(
@@ -1291,9 +1570,11 @@ class JobRuntime:
         except _COOPERATIVE_CANCEL_EXC as exc:
             # A genuine task-cancel with no cooperative token set is a shutdown
             # signal (stop() cancels every running task) - propagate it so the
-            # worker exits cleanly. JobCancelled / SDK Cancelled, by contrast,
-            # only ever mean "this job was cancelled", so they always record the
-            # cancelled outcome even if the token flip hasn't been observed yet.
+            # slot exits cleanly; the row stays `running` under this worker and is
+            # settled by the next claiming boot. JobCancelled / SDK Cancelled, by
+            # contrast, only ever mean "this job was cancelled", so they always
+            # record the cancelled outcome even if the token flip hasn't been
+            # observed yet.
             if isinstance(exc, asyncio.CancelledError) and not token.cancelled:
                 handler_task.cancel()
                 with contextlib.suppress(Exception, asyncio.CancelledError):
@@ -1307,68 +1588,36 @@ class JobRuntime:
                     f"Job exceeded the {self.settings.job_execution_timeout_seconds}s "
                     "execution timeout and was stopped."
                 )
-                async with sm() as session:
-                    await session.execute(
-                        update(Job)
-                        .where(Job.id == job_id)
-                        .values(status="failed", error=error, finished_at=_utcnow_naive()),
+                if await self._write_terminal(job, "failed", error):
+                    await bus.publish(
+                        "job.failed",
+                        {"id": job_id, "user_id": job.user_id, "type": job.type, "error": error},
                     )
-                    await session.commit()
-                await bus.publish(
-                    "job.failed",
-                    {
-                        "id": job_id,
-                        "user_id": handle_user_id,
-                        "type": handle_type,
-                        "error": error,
-                    },
-                )
                 return
-            async with sm() as session:
-                await session.execute(
-                    update(Job)
-                    .where(Job.id == job_id)
-                    .values(status="cancelled", finished_at=_utcnow_naive()),
+            if await self._write_terminal(job, "cancelled"):
+                await bus.publish(
+                    "job.cancelled",
+                    {"id": job_id, "user_id": job.user_id, "reason": "running"},
                 )
-                await session.commit()
-            await bus.publish(
-                "job.cancelled",
-                {"id": job_id, "user_id": handle_user_id, "reason": "running"},
-            )
             return
         except Exception as exc:
             logging.exception("Job handler failed for %s", job_id)
-            async with sm() as session:
-                await session.execute(
-                    update(Job)
-                    .where(Job.id == job_id)
-                    .values(
-                        status="failed",
-                        error=str(exc),
-                        finished_at=_utcnow_naive(),
-                    )
+            if await self._write_terminal(job, "failed", str(exc)):
+                await bus.publish(
+                    "job.failed",
+                    {"id": job_id, "user_id": job.user_id, "type": job.type, "error": str(exc)},
                 )
-                await session.commit()
-            await bus.publish(
-                "job.failed",
-                {
-                    "id": job_id,
-                    "user_id": handle_user_id,
-                    "type": handle_type,
-                    "error": str(exc),
-                },
-            )
             return
         finally:
             self._running_tasks.pop(job_id, None)
             self._running_handles.pop(job_id, None)
             self._cancel_tokens.pop(job_id, None)
             self._timed_out.discard(job_id)
-            remaining = self._running_by_user.get(handle_user_id, 0) - 1
+            remaining = self._running_by_user.get(job.user_id, 0) - 1
             if remaining > 0:
-                self._running_by_user[handle_user_id] = remaining
+                self._running_by_user[job.user_id] = remaining
             else:
-                self._running_by_user.pop(handle_user_id, None)
+                self._running_by_user.pop(job.user_id, None)
             # Any offload child still registered here leaked past its handler
             # (handler raised/was cancelled mid-offload before `_spawn_offload`'s
             # own finally ran). Kill + forget so a stuck process can't outlive its
@@ -1386,23 +1635,16 @@ class JobRuntime:
             if escalation is not None:
                 escalation.cancel()
 
-        async with sm() as session:
-            await session.execute(
-                update(Job)
-                .where(Job.id == job_id)
-                .values(status="completed", finished_at=_utcnow_naive()),
+        if await self._write_terminal(job, "completed"):
+            await bus.publish(
+                "job.completed",
+                {
+                    "id": job_id,
+                    "user_id": job.user_id,
+                    "type": job.type,
+                    "module_id": job.module_id,
+                },
             )
-            await session.commit()
-
-        await bus.publish(
-            "job.completed",
-            {
-                "id": job_id,
-                "user_id": handle_user_id,
-                "type": handle_type,
-                "module_id": handle_module_id,
-            },
-        )
 
 
 _runtime: JobRuntime | None = None

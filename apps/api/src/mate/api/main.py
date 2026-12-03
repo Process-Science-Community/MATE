@@ -53,7 +53,12 @@ from mate.api.modules.loader import PREBUILT_INDEX_NAME, ModulesRequiredError, c
 from mate.api.modules.processing import ModuleProcessingCoordinator, set_coordinator
 from mate.api.routes import v1
 from mate.api.routes.analytics import prune_expired, record_server_event
-from mate.api.routes.health import clear_checks, set_schema_ok
+from mate.api.routes.health import (
+    clear_checks,
+    register_liveness,
+    register_readiness,
+    set_schema_ok,
+)
 from mate.api.routes.health import router as health_router
 from mate.api.services.analytics_objects import ObjectRef
 from mate.api.services.sample_content import seed_from_settings as seed_sample_content
@@ -282,7 +287,7 @@ async def _module_processing_loop(bus: EventBus, coordinator: ModuleProcessingCo
     coordinator, which updates the matching ``log_module_runs`` row, announces it
     and wakes anything waiting on that module. Failures are swallowed so the bus
     keeps draining (a missed tick is recovered by the boot reconcile on the next
-    restart).
+    restart). Local scope: the process that made a terminal transition settles it.
     """
     proc_log = structlog.get_logger("modules.processing")
     async with bus.subscribe(("job.completed", "job.failed", "job.cancelled")) as stream:
@@ -466,10 +471,14 @@ async def lifespan(app: FastAPI):
     if persisted_concurrency is not None:
         settings.worker_concurrency = persisted_concurrency
 
-    runtime = JobRuntime(settings, bus=bus)
+    # MATE_ROLE (02-jobs §3.1): every role submits to the DB queue; `worker` and
+    # `all` also claim. Started without claiming: a claiming role registers its
+    # worker row and settles what a dead owner left running, and claims only once
+    # every handler (modules included) is registered, below.
+    runtime = JobRuntime(settings, bus=bus, listener=pg_listener)
     register_import_handler(runtime)
     set_job_runtime(runtime)
-    await runtime.start()
+    await runtime.start(claim=False)
 
     registry = CapabilityRegistry()
     loader = ModuleLoader(
@@ -544,23 +553,28 @@ async def lifespan(app: FastAPI):
     # job (an eager module, or one already computed for the log) instead of
     # submitting one for every module on every import.
     loader.precompute_dispatcher = coordinator.dispatch
-    # Subscribe to terminal job events *before* anything can finish: the resume
-    # below restarts jobs immediately, and a `job.completed` published before this
-    # loop is listening would leave its run stuck in flight. The sleep lets the
-    # task reach its subscription.
+    # Subscribe to terminal job events *before* anything can finish: claiming
+    # starts below, and a `job.completed` published before this loop is listening
+    # would leave its run stuck in flight. The sleep lets the task reach its
+    # subscription.
     processing_task = asyncio.create_task(_module_processing_loop(bus, coordinator))
     await asyncio.sleep(0)
 
-    # Re-enqueue precompute jobs a prior process left interrupted (its slow
-    # modules were still running/queued at a `--reload` restart or crash). Runs
-    # now that the loader has re-registered their handlers, and before the app
-    # serves any new import, so a killed cv4cdd / complexity-over-time actually
-    # reruns and writes its output instead of leaving an empty result cache the
-    # panel reads as "nothing happened".
-    await runtime.resume_interrupted_precompute()
-    # Then settle the runs that process left in flight - after the resume, so the
-    # import children it just requeued are left to finish on their own.
-    await coordinator.reconcile_boot()
+    # Settle the runs a previous process left in flight. `runtime.start` already
+    # requeued the precompute jobs its dead owner left running (the queued ones
+    # wait in the table), so import children are left to finish on their own.
+    # It restarts runs whose job is still queued/running, which is only right
+    # when no other worker can own that job: never on an `api` pod, and on a
+    # claiming pod only while it is the one live worker (the cross-pod
+    # replacement is `reconcile_runs`, 02-jobs J6).
+    if runtime.claims and await runtime.other_live_workers() == 0:
+        await coordinator.reconcile_boot()
+    # Every handler is registered: claim (a no-op for MATE_ROLE=api).
+    await runtime.start_claiming()
+    if runtime.claims:
+        # /health/live fails when the heartbeat/claim loop stalls (00-overview §4.4).
+        register_liveness("jobs.loop", runtime.loop_alive)
+        register_readiness("jobs.claiming", lambda: runtime.claiming)
 
     # Periodic singletons (retention, backup, sample content): one run per
     # interval cluster-wide; this process runs only its role's ticks.
@@ -637,6 +651,9 @@ async def lifespan(app: FastAPI):
         mark_shutting_down()
         mark_not_ready()
         restore_signals()
+        # Claim nothing more while the rest of the process winds down (running
+        # jobs keep going until `runtime.stop` below).
+        runtime.stop_claiming()
         # No new periodic work; a tick body still running gets a short grace.
         try:
             await asyncio.wait_for(

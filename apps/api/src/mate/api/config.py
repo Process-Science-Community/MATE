@@ -312,6 +312,71 @@ class Settings(BaseSettings):
     # `0` disables it. Tune down only if every job on the deployment is known-fast.
     job_execution_timeout_seconds: int = Field(default=1800, ge=0, le=86400)
 
+    # DB claim queue (02-jobs §3.3-3.11, §4.1). Jobs are rows claimed with
+    # `FOR UPDATE SKIP LOCKED` (SQLite: one writer) by every `worker`/`all` process;
+    # `worker_concurrency` is the claim-slot count of *this* process. Every lease
+    # and deadline is on the database clock.
+    job_lease_ttl_seconds: int = Field(
+        default=90, ge=30, le=600, description="JOB_LEASE_TTL_SECONDS - running-job lease."
+    )
+    job_heartbeat_seconds: int = Field(
+        default=10, ge=2, le=60, description="JOB_HEARTBEAT_SECONDS - lease renewal interval."
+    )
+    job_claim_poll_seconds: float = Field(
+        default=2.0,
+        ge=0.2,
+        le=30,
+        description="JOB_CLAIM_POLL_SECONDS - idle claim poll (NOTIFY/local wake-ups are faster).",
+    )
+    job_reaper_seconds: int = Field(
+        default=15, ge=5, le=300, description="JOB_REAPER_SECONDS - lease-expiry sweep interval."
+    )
+    job_drain_seconds: int = Field(
+        default=0,
+        ge=0,
+        le=3600,
+        description="JOB_DRAIN_SECONDS - SIGTERM drain of running jobs (k8s worker: 120).",
+    )
+    job_retry_backoff_seconds: float = Field(
+        default=15.0,
+        ge=0,
+        le=300,
+        description="JOB_RETRY_BACKOFF_SECONDS - first requeue backoff, doubles per attempt.",
+    )
+    job_max_running_per_user: int = Field(
+        default=0,
+        ge=0,
+        le=64,
+        description="JOB_MAX_RUNNING_PER_USER - running jobs per user cluster-wide (0 = off).",
+    )
+    job_precompute_max_attempts: int = Field(
+        default=3, ge=1, le=10, description="JOB_PRECOMPUTE_MAX_ATTEMPTS - precompute re-runs."
+    )
+    job_import_max_attempts: int = Field(
+        default=2, ge=1, le=10, description="JOB_IMPORT_MAX_ATTEMPTS - import re-runs."
+    )
+    job_stop_timeout_seconds: float = Field(
+        default=30.0,
+        ge=0,
+        le=600,
+        description="JOB_STOP_TIMEOUT_SECONDS - delete flows wait this long for jobs to stop.",
+    )
+    job_terminal_write_deadline_seconds: float = Field(
+        default=120.0,
+        ge=1,
+        le=600,
+        description="JOB_TERMINAL_WRITE_DEADLINE_SECONDS - retry window of a terminal write.",
+    )
+    job_log_flush_seconds: float = Field(
+        default=1.0, ge=0.1, le=60, description="JOB_LOG_FLUSH_SECONDS - job log line flush."
+    )
+    coord_lock_max_connections: int = Field(
+        default=4,
+        ge=1,
+        le=32,
+        description="COORD_LOCK_MAX_CONNECTIONS - coordinator advisory-lock connections.",
+    )
+
     # CPU offload (§8.3). `ctx.run_in_process` ships the heaviest module compute
     # (pm4py/networkx mining) to a `ProcessPoolExecutor` so it runs on multiple
     # cores instead of contending on the GIL. Sized independently of
@@ -618,6 +683,18 @@ class Settings(BaseSettings):
                 "DEMO_MODE must not be enabled when ENV=prod: the demo bypass "
                 "accepts an unauthenticated sentinel token. Set DEMO_MODE=false "
                 "(and DEMO_ADMIN=false) for any hosted deployment."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _lease_outlives_heartbeats(self) -> Settings:
+        """A lease must survive a Patroni failover plus retries (02-jobs §3.4): the
+        owner self-fences after ``ttl - 2 * heartbeat`` without a heartbeat, which has
+        to leave several heartbeats of slack."""
+        if self.job_lease_ttl_seconds < 6 * self.job_heartbeat_seconds:
+            raise ValueError(
+                f"JOB_LEASE_TTL_SECONDS={self.job_lease_ttl_seconds} must be at least 6 x "
+                f"JOB_HEARTBEAT_SECONDS={self.job_heartbeat_seconds}"
             )
         return self
 

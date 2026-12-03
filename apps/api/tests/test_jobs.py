@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import delete
 
 pytestmark = pytest.mark.pg_parity
 
@@ -304,6 +305,118 @@ async def test_per_user_offload_cap_bounds_concurrency() -> None:
     assert open_rt._offload_limits() == (3, 3)
 
 
+@pytest.mark.asyncio
+async def test_submit_then_claim_runs_on_sqlite() -> None:
+    """In the single-process role (`all`, lite and tests) a submitted job goes
+    through the DB queue: it is claimed by this process under a lease, run once,
+    and every lifecycle event carries the owner's `user_id`. The same test runs on
+    Postgres in the pg lane."""
+    from mate.api.config import get_settings
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import Job, JobWorker
+    from mate.api.events.bus import EventBus
+    from mate.api.jobs.runtime import JobHandle, JobRuntime
+
+    from .conftest import TEST_USER_ID
+
+    bus = EventBus()
+    rt = JobRuntime(settings=get_settings(), bus=bus)
+    ran: list[tuple[str, int]] = []
+
+    async def handler(handle: JobHandle) -> None:
+        ran.append((handle.id, handle.attempt))
+
+    rt.register("test.claim_sqlite", handler)
+    sm = get_sessionmaker()
+    try:
+        await rt.start()
+        async with sm() as session:
+            assert await session.get(JobWorker, rt.worker_id) is not None
+        async with bus.subscribe(("job.*",)) as events:
+            job_id = await rt.submit(
+                type_="test.claim_sqlite",
+                user_id=TEST_USER_ID,
+                title="t",
+                payload={"log_id": "log-x"},
+            )
+            seen: list[tuple[str, dict]] = []
+            while not seen or seen[-1][0] != "job.completed":
+                env = await asyncio.wait_for(events.queue.get(), timeout=10)
+                seen.append((env.topic, env.payload))
+        assert [t for t, _ in seen] == ["job.queued", "job.started", "job.completed"]
+        assert all(p["user_id"] == TEST_USER_ID for _, p in seen)
+        assert seen[1][1]["attempt"] == 1 and seen[1][1]["worker_id"] == rt.worker_id
+        assert ran == [(job_id, 1)]
+        async with sm() as session:
+            job = await session.get(Job, job_id)
+            assert job is not None
+            assert (job.status, job.worker_id, job.attempt, job.log_id) == (
+                "completed",
+                rt.worker_id,
+                1,
+                "log-x",
+            )
+            assert job.started_at is not None and job.finished_at is not None
+    finally:
+        await rt.stop()
+    async with sm() as session:
+        assert await session.get(JobWorker, rt.worker_id) is None  # deregistered on stop
+        await session.execute(delete(Job).where(Job.type == "test.claim_sqlite"))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_progress_db_error_does_not_fail_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Progress persistence is best-effort: a DB error writing the progress row (a
+    failover) is logged, the bus tick still goes out, and the job completes. It used
+    to raise into the handler and fail a long import or precompute."""
+    from sqlalchemy.exc import OperationalError
+
+    from mate.api.config import get_settings
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import Job
+    from mate.api.events.bus import EventBus
+    from mate.api.jobs import queue
+    from mate.api.jobs.runtime import JobHandle, JobRuntime
+
+    from .conftest import TEST_USER_ID
+
+    real_fenced_update = queue.fenced_update
+
+    async def failing_progress_write(session: object, **kw: object) -> bool:
+        if "progress_current" in kw:  # the progress row; terminal writes go through
+            raise OperationalError("UPDATE jobs", {}, Exception("server closed the connection"))
+        return await real_fenced_update(session, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(queue, "fenced_update", failing_progress_write)
+    bus = EventBus()
+    rt = JobRuntime(settings=get_settings(), bus=bus)
+
+    async def handler(handle: JobHandle) -> None:
+        await handle.progress(5, 10, force=True)
+
+    rt.register("test.progress_db_error", handler)
+    sm = get_sessionmaker()
+    try:
+        await rt.start()
+        async with bus.subscribe(("job.*",)) as events:
+            job_id = await rt.submit(
+                type_="test.progress_db_error", user_id=TEST_USER_ID, title="t", payload={}
+            )
+            topics: list[str] = []
+            while not topics or topics[-1] not in ("job.completed", "job.failed"):
+                topics.append((await asyncio.wait_for(events.queue.get(), timeout=10)).topic)
+        assert topics == ["job.queued", "job.started", "job.progress", "job.completed"]
+        async with sm() as session:
+            job = await session.get(Job, job_id)
+            assert job is not None and (job.status, job.error) == ("completed", None)
+    finally:
+        await rt.stop()
+        async with sm() as session:
+            await session.execute(delete(Job).where(Job.type == "test.progress_db_error"))
+            await session.commit()
+
+
 async def _wait(
     client: AsyncClient, log_id: str, target: str = "ready", timeout: float = 5.0
 ) -> dict:
@@ -519,14 +632,16 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
         await session.commit()
 
     try:
-        await rt.start()  # runs _reconcile_orphan_running
+        # Settles the dead owner's rows, then claims: no separate resume step - a
+        # queued row is in the claim queue whichever process enqueued it.
+        await rt.start(claim=False)
 
         # Killed precompute child → reset to `queued` (resumable), not failed.
         assert await _status("pc-running") == "queued"
         # Unrelated running job (no import parent) → failed as before.
         assert await _status("other-running") == "failed"
 
-        await rt.resume_interrupted_precompute()
+        await rt.start_claiming()
 
         for jid in ("pc-running", "pc-queued"):
             for _ in range(60):  # ≤3s
