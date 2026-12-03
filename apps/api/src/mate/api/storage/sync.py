@@ -17,7 +17,8 @@ served from local disk through either outage.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable
+import contextlib
+from collections.abc import AsyncGenerator, Callable, Generator, Iterable
 from pathlib import Path
 from typing import Literal
 
@@ -49,6 +50,67 @@ def forget(local_dir: Path) -> None:
 # --------------------------------------------------------------------------
 # Sync core (safe to call from worker threads, e.g. the result cache).
 # --------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def local_write(local_dir: Path, rels: Iterable[str] | None = None) -> Generator[None]:
+    """Wrap a write into ``local_dir`` (``rels``, or the whole dir) and its persist.
+
+    S3 mode: while the block runs a hydrate on this pod keeps the written files (a
+    hydrate otherwise replaces local files that are not clean copies of the current
+    generation); if the block raises (the write or its persist failed) the
+    unpersisted files are removed, so this pod serves the committed generation, not
+    the failed write. Enter it *after* any hydrate the writer does first. Local mode:
+    nothing.
+    """
+    if not is_s3():
+        yield
+        return
+    with generations.default_store().writing(local_dir, rels):
+        yield
+
+
+@contextlib.asynccontextmanager
+async def local_write_async(
+    local_dir: Path, rels: Iterable[str] | None = None
+) -> AsyncGenerator[None]:
+    """:func:`local_write` for async writers (the exit runs off the event loop)."""
+    if not is_s3():
+        yield
+        return
+    store = generations.default_store()
+    token = store.begin_write(local_dir, rels)
+    ok = False
+    try:
+        yield
+        ok = True
+    finally:
+        await asyncio.to_thread(lambda: store.end_write(token, ok=ok))
+
+
+def local_generation(local_dir: Path) -> int | None:
+    """The generation ``local_dir``'s local copy is based on (None: local mode or
+    no stamp). Read it right after a hydrate and pass it as a replace persist's
+    ``base_gen``."""
+    if not is_s3():
+        return None
+    return generations.default_store().local_generation(local_dir)
+
+
+def unpublished_sync(local_dir: Path) -> list[str]:
+    """Files a writer put into ``local_dir`` directly that no persist published
+    yet (S3 mode; ``[]`` in local mode)."""
+    if not is_s3():
+        return []
+    return generations.default_store().unpublished(local_dir)
+
+
+def clear_dir_sync(local_dir: Path, *, keep: Callable[[str], bool] | None = None) -> None:
+    """Remove every published file of ``local_dir`` (except ``keep``) and of every
+    key under it, in merge mode (S3 mode; no-op locally)."""
+    if not is_s3():
+        return
+    generations.default_store().clear_tree(local_dir, keep=keep)
 
 
 def persist_dir_sync(

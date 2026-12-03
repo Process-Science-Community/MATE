@@ -14,9 +14,10 @@ simpler, no stale-state UX, but every edit pays the cost of rewriting
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
 import os
-from collections.abc import Iterable
+from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -25,6 +26,8 @@ import pandas as pd
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mate.api.coord.locks import advisory_lock
+from mate.api.db.ha_ids import LockNs
 from mate.api.db.models import EventEdit, EventLog
 from mate.api.ingest.aggregation import compute_cases
 from mate.api.ingest.storage import log_paths
@@ -32,6 +35,7 @@ from mate.api.modules.processing import get_coordinator
 from mate.api.schemas.common import utc_isoformat
 from mate.api.schemas.event_log_data import ColumnSpec, EventsHeader
 from mate.api.storage import sync as storage_sync
+from mate.api.storage.config import is_s3
 
 _locks: dict[str, asyncio.Lock] = {}
 _locks_guard = asyncio.Lock()
@@ -46,6 +50,44 @@ async def _lock_for(log_id: str) -> asyncio.Lock:
             lock = asyncio.Lock()
             _locks[log_id] = lock
         return lock
+
+
+@contextlib.asynccontextmanager
+async def _log_data_lock(log_id: str) -> AsyncGenerator[None]:
+    """S3 mode: the cross-pod ``LOG_DATA`` lock (04 §3.4.3), so an edit on one pod
+    hydrates, rewrites and persists without another pod's whole-log write in
+    between. Local mode has one process: the per-log asyncio lock is enough."""
+    if not is_s3():
+        yield
+        return
+    async with advisory_lock(LockNs.LOG_DATA, log_id):
+        yield
+
+
+async def _edit(
+    log_id: str,
+    user_id: str,
+    edits: list[tuple[int, str, Any]],
+    session: AsyncSession,
+) -> CellEditOutcome:
+    """Hydrate, rewrite, persist: one whole-log write, serialised per log.
+
+    The persist is a replace based on the generation the hydrate brought (a write
+    that interleaved anyway is refused with ``StaleGeneration``, never lost) and
+    runs before the DB commit, so a failed persist leaves neither the counters nor
+    the audit rows pointing at data that was never published; the local rewrite is
+    then rolled back (``local_write_async``).
+    """
+    paths = log_paths(log_id, user_id)
+    lock = await _lock_for(log_id)
+    async with lock, _log_data_lock(log_id):
+        # Pull the log dir from S3 if the local cache is cold or behind (no-op locally).
+        await storage_sync.hydrate_dir(paths.root)
+        base_gen = storage_sync.local_generation(paths.root)
+        async with storage_sync.local_write_async(paths.root):
+            outcome = await asyncio.to_thread(_rewrite_with_edits, log_id, user_id, edits)
+            await _persist_after_write(log_id, outcome, session, user_id, base_gen)
+    return outcome
 
 
 @dataclass
@@ -123,13 +165,7 @@ async def apply_cell_edit(
     audit + header counters. Returns the resulting row + new index.
     """
     coerced = coerce_value(field, raw_value, specs)
-    lock = await _lock_for(log_id)
-    async with lock:
-        outcome = await asyncio.to_thread(
-            _rewrite_with_edits, log_id, user_id, [(row_index, field, coerced)]
-        )
-        await _persist_after_write(log_id, outcome, session, user_id)
-    return outcome  # type: ignore[return-value]
+    return await _edit(log_id, user_id, [(row_index, field, coerced)], session)
 
 
 async def apply_bulk_fill(
@@ -143,10 +179,7 @@ async def apply_bulk_fill(
 ) -> BulkFillOutcome:
     coerced = coerce_value(field, raw_value, specs)
     edits = [(idx, field, coerced) for idx in row_indices]
-    lock = await _lock_for(log_id)
-    async with lock:
-        outcome = await asyncio.to_thread(_rewrite_with_edits, log_id, user_id, edits)
-        await _persist_after_write(log_id, outcome, session, user_id)
+    outcome = await _edit(log_id, user_id, edits, session)
     return BulkFillOutcome(
         updated=len(edits),
         header=outcome.header,
@@ -159,10 +192,8 @@ def _rewrite_with_edits(
     user_id: str,
     edits: list[tuple[int, str, Any]],
 ) -> CellEditOutcome:
-    """Synchronous parquet rewrite - runs on a worker thread."""
+    """Synchronous parquet rewrite - runs on a worker thread (after the hydrate)."""
     paths = log_paths(log_id, user_id)
-    # Pull the log dir from S3 if the local cache is cold (no-op in local mode).
-    storage_sync.hydrate_dir_sync(paths.root)
     if not paths.events.exists():
         raise FileNotFoundError(f"events.parquet missing for log {log_id!r}.")
 
@@ -235,7 +266,12 @@ async def _persist_after_write(
     outcome: CellEditOutcome,
     session: AsyncSession,
     user_id: str,
+    base_gen: int | None = None,
 ) -> None:
+    # Publish the edited parquet first (S3 mode; no-op locally): the row's counters,
+    # data_revision and audit only commit once the data is there. (Before this
+    # session writes: on SQLite its open write would lock the generation CAS out.)
+    await storage_sync.persist_log(log_id=log_id, user_id=user_id, base_gen=base_gen)
     now = datetime.now(UTC).replace(tzinfo=None)
     await session.execute(
         update(EventLog)
@@ -264,8 +300,6 @@ async def _persist_after_write(
             )
         )
     await session.commit()
-    # Re-mirror the edited parquet to the S3 primary store (no-op in local mode).
-    await storage_sync.persist_log(log_id=log_id, user_id=user_id)
     # Refresh the modules already used on this log - but once the edits go quiet, not
     # after every cell: edits come in bursts and each refresh recomputes real work.
     coordinator = get_coordinator()

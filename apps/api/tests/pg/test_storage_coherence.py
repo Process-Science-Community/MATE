@@ -10,6 +10,7 @@ from Postgres alone. The bucket is moto (``fake_s3``); the network cut is the
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import uuid
 from collections.abc import Callable, Iterator
@@ -18,10 +19,16 @@ from pathlib import Path
 import pytest
 from sqlalchemy import Engine
 
+from mate.api.coord.locks import advisory_lock_sync
 from mate.api.db.engine import create_sync_engine
+from mate.api.db.ha_ids import LockNs
 from mate.api.db.resilience import DatabaseUnavailable
 from mate.api.storage.config import StorageSettings
-from mate.api.storage.generations import GenerationStore, StoragePersistError
+from mate.api.storage.generations import (
+    GenerationStore,
+    StaleGeneration,
+    StoragePersistError,
+)
 
 from ._db import PgDatabase
 from ._proxy import FlakyProxy
@@ -125,18 +132,100 @@ def test_db_outage_serves_stamped_local_and_fails_persist(
         cold = make_pod("pod-b2", port=pg_proxy.port)
         with pytest.raises(DatabaseUnavailable):
             cold.hydrate(_hub_dir(cold, rel))
-        (db / "events.parquet").write_bytes(b"b during outage")
-        with pytest.raises(StoragePersistError):
+        with pytest.raises(StoragePersistError), b.writing(db):
+            (db / "events.parquet").write_bytes(b"b during outage")
             b.persist(db)
         (da / "events.parquet").write_bytes(b"v2 by a")
         assert a.persist(da) == 2
 
+    # B's failed write was rolled back: B and a fresh pod read A's acknowledged one.
     b.hydrate(db)
-    # B's unpersisted write is never overwritten by a hydrate...
-    assert (db / "events.parquet").read_bytes() == b"b during outage"
+    assert (db / "events.parquet").read_bytes() == b"v2 by a"
     manifest = b.current_manifest(b.rel_key(db))
     assert manifest is not None and manifest.gen == 2
-    # ...and a fresh pod (or B once it drops its write) reads A's acknowledged one.
     c = make_pod("pod-c")
     c.hydrate(_hub_dir(c, rel))
     assert (_hub_dir(c, rel) / "events.parquet").read_bytes() == b"v2 by a"
+
+
+def _increment(pod: GenerationStore, d: Path, *, lock_key: str | None) -> bool:
+    """One whole-dir edit as event_editing does it: (LOG_DATA,) hydrate, read the
+    base generation, rewrite inside a registered write, replace persist on that
+    base. False when the persist was refused as stale (the write is rolled back)."""
+    lock = (
+        advisory_lock_sync(LockNs.LOG_DATA, lock_key, timeout=30.0, engine=pod.engine)
+        if lock_key is not None
+        else contextlib.nullcontext()
+    )
+    with lock:
+        pod.hydrate(d)
+        base = pod.local_generation(d)
+        try:
+            with pod.writing(d):
+                n = int((d / "counter").read_text())
+                (d / "counter").write_text(str(n + 1))
+                pod.persist(d, base_gen=base)
+        except StaleGeneration:
+            return False
+    return True
+
+
+@pytest.mark.parametrize("locked", [True, False], ids=["log-data-lock", "no-lock"])
+def test_concurrent_whole_dir_edits_from_two_pods_lose_no_update(
+    make_pod: MakePod, locked: bool
+) -> None:
+    """Two pods (separate Postgres sessions) increment one counter file with
+    whole-dir replace writes while a reader thread per pod keeps hydrating (the
+    events-table poll). With the LOG_DATA lock every edit lands; without it some
+    are refused as stale, but none is lost: the final value is exactly the number
+    of acknowledged edits and the generation moved once per acknowledged edit."""
+    a, b = make_pod("pod-a"), make_pod("pod-b")
+    rel = f"datasets/{uuid.uuid4().hex}/r1/data"
+    da = _hub_dir(a, rel)
+    da.mkdir(parents=True)
+    (da / "counter").write_text("0")
+    a.persist(da)
+    lock_key = rel if locked else None
+    acked: list[bool] = []
+    errors: list[BaseException] = []
+    done = threading.Event()
+    # Same-pod writers are serialised by event_editing's per-log asyncio lock (and
+    # LOG_DATA): without the cross-pod lock there is one writer per pod.
+    per_pod, rounds = (3, 3) if locked else (1, 9)
+    start = threading.Barrier(2 * per_pod + 2)
+
+    def writer(pod: GenerationStore) -> None:
+        start.wait()
+        try:
+            for _ in range(rounds):
+                acked.append(_increment(pod, _hub_dir(pod, rel), lock_key=lock_key))
+        except BaseException as exc:
+            errors.append(exc)
+
+    def poller(pod: GenerationStore) -> None:
+        start.wait()
+        try:
+            while not done.is_set():
+                pod.hydrate(_hub_dir(pod, rel))
+        except BaseException as exc:
+            errors.append(exc)
+
+    writers = [threading.Thread(target=writer, args=(p,)) for p in (a, b) for _ in range(per_pod)]
+    pollers = [threading.Thread(target=poller, args=(p,)) for p in (a, b)]
+    for t in writers + pollers:
+        t.start()
+    for t in writers:
+        t.join()
+    done.set()
+    for t in pollers:
+        t.join()
+    assert errors == []
+    ok = sum(acked)
+    if locked:
+        assert ok == 18
+    c = make_pod("pod-c")
+    dc = _hub_dir(c, rel)
+    c.hydrate(dc)
+    assert int((dc / "counter").read_text()) == ok
+    manifest = c.current_manifest(c.rel_key(dc))
+    assert manifest is not None and manifest.gen == 1 + ok

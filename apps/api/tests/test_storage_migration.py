@@ -1,4 +1,8 @@
-"""Backend-switch data migration (S3_OFFLOAD Phase 3.1). S3 + sync stubbed."""
+"""Backend-switch data migration (S3_OFFLOAD Phase 3.1). S3 + sync stubbed.
+
+The pull (``to_local``) runs against moto and the real generation store in
+``test_storage_generations.py::test_migration_to_local_pulls_generation_and_legacy_dirs``.
+"""
 
 from __future__ import annotations
 
@@ -56,20 +60,6 @@ def test_push_one_verifies_remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     d.mkdir()
     assert migration._push_one(d) is True
     assert pushed == [d]
-
-
-def test_pull_one_downloads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(migration.storage_sync, "rel_key", lambda d: "k/")
-
-    def fake_download(key: str, local_dir: Path, s=None) -> int:
-        local_dir.mkdir(parents=True, exist_ok=True)
-        (local_dir / "events.parquet").write_bytes(b"x")
-        return 1
-
-    monkeypatch.setattr(migration.s3, "download_prefix", fake_download)
-    d = tmp_path / "log"
-    assert migration._pull_one(d) is True
-    assert (d / "events.parquet").exists()
 
 
 def test_migrate_to_s3_runs_push_over_cache_dirs(

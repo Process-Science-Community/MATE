@@ -18,6 +18,14 @@ from mate.api.config import get_settings
 from mate.api.path_segments import safe_segment
 from mate.api.storage import eviction
 from mate.api.storage import sync as storage_sync
+from mate.api.storage.config import is_s3
+
+_EXTS = ("json", "parquet", "bin")
+
+
+def _is_reserved(rel: str) -> bool:
+    """A platform ``__*`` entry at the namespace root (kept by ``clear(keep_reserved)``)."""
+    return "/" not in rel and rel.startswith("__")
 
 
 class ResultCache:
@@ -72,14 +80,24 @@ class ResultCache:
     async def set(self, key: str, value: Any) -> None:
         await asyncio.to_thread(self._set_and_persist, key, value)
 
+    def _names(self, key: str) -> list[str]:
+        return [self._candidate(f"{key}.{ext}").name for ext in _EXTS]
+
     def _set_and_persist(self, key: str, value: Any) -> None:
         # One lease spans write + upload so the reaper can't reclaim the dir
-        # between the local write and its S3 persist.
-        with eviction.LeaseDir(self.dir):
-            self._set_sync(key, value)
-            storage_sync.persist_dir_sync(self.dir)
+        # between the local write and its S3 persist. S3 mode: a merge persist
+        # publishes this key (plus files a module wrote into the dir directly)
+        # without touching other keys, so concurrent writers of one dir on several
+        # pods all land; a failed persist rolls the local write back.
+        with eviction.LeaseDir(self.dir), storage_sync.local_write(self.dir, self._names(key)):
+            name = self._set_sync(key, value)
+            # ``_v_*`` filter variants are keys of their own (they persist themselves).
+            direct = [r for r in storage_sync.unpublished_sync(self.dir) if not r.startswith("_v_")]
+            changed = [name, *direct]
+            storage_sync.persist_dir_sync(self.dir, mode="merge", changed=changed)
 
-    def _set_sync(self, key: str, value: Any) -> None:
+    def _set_sync(self, key: str, value: Any) -> str:
+        """Write ``value`` locally; returns the file name it went to."""
         # Pick the encoding by type.
         try:
             import pandas as pd
@@ -89,22 +107,31 @@ class ResultCache:
         if pd is not None and hasattr(pd, "DataFrame") and isinstance(value, pd.DataFrame):
             path = self._candidate(f"{key}.parquet")
             value.to_parquet(path, engine="pyarrow", compression="zstd", index=False)
-            return
+            return path.name
         if isinstance(value, (bytes, bytearray)):
             path = self._candidate(f"{key}.bin")
             path.write_bytes(bytes(value))
-            return
+            return path.name
         path = self._candidate(f"{key}.json")
         path.write_text(json.dumps(value, default=str))
+        return path.name
 
     async def exists(self, key: str) -> bool:
         return any(self._candidate(f"{key}.{ext}").exists() for ext in ("json", "parquet", "bin"))
 
     async def delete(self, key: str) -> None:
-        for ext in ("json", "parquet", "bin"):
+        for ext in _EXTS:
             path = self._candidate(f"{key}.{ext}")
             if path.exists():
                 path.unlink()
+        # S3 mode: drop the key from the published dir too (no-op locally), so
+        # another pod's (or this pod's next) hydrate does not bring it back.
+        if is_s3():
+            await asyncio.to_thread(
+                lambda: storage_sync.persist_dir_sync(
+                    self.dir, mode="merge", deleted=self._names(key)
+                )
+            )
 
     def clear(self, *, keep_reserved: bool = False) -> None:
         """Drop every cached result in this namespace, filter variants included.
@@ -119,6 +146,8 @@ class ResultCache:
                 for path in list(self.dir.iterdir()):
                     if path.is_file() and path.name.startswith("__"):
                         continue
+                    if path.name.startswith(".mate-"):
+                        continue  # S3 mode's generation stamp: not a result
                     if path.is_dir():
                         shutil.rmtree(path)
                     else:
@@ -126,9 +155,8 @@ class ResultCache:
             else:
                 shutil.rmtree(self.dir)
                 self.dir.mkdir(parents=True, exist_ok=True)
-        # Drop the mirrored outputs from S3 too, so a cold cache doesn't
-        # re-hydrate stale results (no-op in local mode). What was kept is
-        # re-uploaded so the mirror matches the local directory.
-        storage_sync.delete_dir_remote_sync(self.dir)
-        if keep_reserved:
-            storage_sync.persist_dir_sync(self.dir)
+        # Drop the published outputs too (S3 mode; no-op locally), in merge mode:
+        # every file of the current generation goes except the kept ``__*`` ones,
+        # and every filter variant key below is emptied. Keys stay writable, so
+        # the recompute that follows can set again.
+        storage_sync.clear_dir_sync(self.dir, keep=_is_reserved if keep_reserved else None)

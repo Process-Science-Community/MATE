@@ -213,10 +213,99 @@ def test_stale_pod_replace_persist_raises_stale_generation(pods: Pods) -> None:
 
     c.hydrate(at(c, rel))
     assert (at(c, rel) / "events.parquet").read_bytes() == b"edit by a"
-    # B's unpersisted edit is a local write: a hydrate never overwrites it.
+    # B's refused edit is not a write in flight any more: it is a leftover, and B's
+    # next hydrate serves the committed generation instead of uncommitted bytes.
     b.hydrate(at(b, rel))
-    assert (at(b, rel) / "events.parquet").read_bytes() == b"edit by b on gen 1"
-    assert not b.is_local_clean(at(b, rel))
+    assert (at(b, rel) / "events.parquet").read_bytes() == b"edit by a"
+    assert b.is_local_clean(at(b, rel))
+
+
+def test_hydrate_during_a_pending_write_keeps_its_base_generation(pods: Pods) -> None:
+    """Lost-update guard (04 §3.4.5): a hydrate on pod B while B's edit of gen 1 is
+    in flight keeps the edit and does not move B's base generation on to A's gen 2.
+    B's persist is then refused instead of publishing gen-1 data over A's commit;
+    the refused write is rolled back and B serves A's data."""
+    a, b, c = pods.pod("a"), pods.pod("b"), pods.pod("c")
+    rel = log_rel(_make_log())
+    db = at(b, rel)
+    write(at(a, rel), "events.parquet", b"base")
+    write(at(a, rel), "cases.parquet", b"cases v1")
+    a.persist(at(a, rel))
+    b.hydrate(db)
+
+    with pytest.raises(StaleGeneration), b.writing(db):
+        write(db, "events.parquet", b"edit by b on gen 1")
+        write(at(a, rel), "cases.parquet", b"cases by a")
+        assert a.persist(at(a, rel)) == 2
+        b.hydrate(db)  # the events-table poll, between B's write and its persist
+        assert (db / "events.parquet").read_bytes() == b"edit by b on gen 1"
+        assert (db / "cases.parquet").read_bytes() == b"cases by a"  # clean: refreshed
+        assert b.local_generation(db) == 1
+        b.persist(db)
+
+    c.hydrate(at(c, rel))
+    assert (at(c, rel) / "cases.parquet").read_bytes() == b"cases by a"
+    assert (at(c, rel) / "events.parquet").read_bytes() == b"base"
+    assert b.unpublished(db) == []  # rolled back
+    b.hydrate(db)
+    assert (db / "events.parquet").read_bytes() == b"base"
+    assert b.is_local_clean(db)
+
+
+def test_failed_persist_rolls_back_the_local_write(pods: Pods) -> None:
+    """A write whose persist fails (here the Jobs-track fence) leaves no uncommitted
+    file behind on the writer's pod: the next read serves the committed bytes and
+    a later persist of that pod cannot republish the failed write."""
+
+    class SupersededError(Exception):
+        pass
+
+    def refuse() -> None:
+        raise SupersededError
+
+    a = pods.pod("a")
+    rel = results_rel(_make_log())
+    d = at(a, rel)
+    write(d, "dfg.json", b"committed")
+    a.persist(d, mode="merge", changed=["dfg.json"])
+
+    with pytest.raises(SupersededError), a.writing(d, ["dfg.json", "new.json"]):
+        write(d, "dfg.json", b"superseded run")
+        write(d, "new.json", b"superseded run")
+        a.persist(d, mode="merge", changed=["dfg.json", "new.json"], fence=refuse)
+    assert not (d / "dfg.json").exists()
+    assert not (d / "new.json").exists()
+    assert a.unpublished(d) == []
+    a.hydrate(d)
+    assert (d / "dfg.json").read_bytes() == b"committed"
+    assert a.is_local_clean(d)
+
+
+def test_merge_keeps_stale_clean_copies_refreshable(pods: Pods) -> None:
+    """B holds a clean copy of x.json from gen 1; A replaces x.json; B then merges
+    another key. B's copy of x.json is still known as a (stale) clean copy: it is
+    not mistaken for a write of B's, so B's next merge does not republish it over
+    A's, and B's next hydrate fetches A's version."""
+    a, b = pods.pod("a"), pods.pod("b")
+    rel = results_rel(_make_log())
+    da, db = at(a, rel), at(b, rel)
+    write(da, "x.json", b"x v1")
+    a.persist(da, mode="merge", changed=["x.json"])
+    b.hydrate(db)
+    write(da, "x.json", b"x v2 by a")
+    a.persist(da, mode="merge", changed=["x.json"])
+
+    write(db, "y.json", b"y by b")
+    b.persist(db, mode="merge", changed=["y.json"])
+    assert b.unpublished(db) == []
+    write(db, "z.json", b"z by b")
+    b.persist(db, mode="merge", changed=["z.json", *b.unpublished(db)])
+
+    a.hydrate(da)
+    assert (da / "x.json").read_bytes() == b"x v2 by a"
+    b.hydrate(db)
+    assert (db / "x.json").read_bytes() == b"x v2 by a"
+    assert b.is_local_clean(db)
 
 
 def test_merge_persist_keeps_other_pods_keys(pods: Pods) -> None:
@@ -449,6 +538,56 @@ def test_hydrate_serves_stamped_local_when_db_down(pods: Pods) -> None:
         dead.dispose()
 
 
+def _put(storage: StorageSettings, key: str, body: bytes) -> None:
+    s3.make_client(storage).put_object(Bucket=storage.bucket, Key=key, Body=body)
+
+
+def test_legacy_layout_dir_is_adopted_on_first_read(pods: Pods) -> None:
+    """A dir an S3-mode VM wrote before generations existed (objects mirrored at
+    ``{key}{relpath}``, no row) is served after the upgrade: the first read adopts
+    it as gen 1 pointing at the legacy objects, a merge keeps its other files, and
+    filter variants stay their own keys."""
+    a, b = pods.pod("a"), pods.pod("b")
+    log_id = _make_log()
+    lrel, rrel = log_rel(log_id), results_rel(log_id)
+    lkey, rkey = a.rel_key(at(a, lrel)), a.rel_key(at(a, rrel))
+    _put(pods.storage, f"{lkey}events.parquet", b"legacy events")
+    _put(pods.storage, f"{lkey}ocel/objects.parquet", b"legacy objects")
+    _put(pods.storage, f"{lkey}original.csv", b"raw")
+    _put(pods.storage, f"{rkey}dfg.json", b"legacy dfg")
+    _put(pods.storage, f"{rkey}_v_f1/dfg.json", b"legacy variant")
+
+    a.hydrate(at(a, lrel))
+    assert (at(a, lrel) / "events.parquet").read_bytes() == b"legacy events"
+    assert (at(a, lrel) / "ocel" / "objects.parquet").read_bytes() == b"legacy objects"
+    assert not (at(a, lrel) / "original.csv").exists()  # out of band, on demand
+    manifest = a.current_manifest(lkey)
+    assert manifest is not None and manifest.gen == 1
+    assert manifest.files["events.parquet"].obj == "events.parquet"  # no copy
+    assert a.is_local_clean(at(a, lrel))
+
+    # A merge into a legacy result dir that no pod has read yet adopts it first.
+    write(at(b, rrel), "stats.json", b"new")
+    b.persist(at(b, rrel), mode="merge", changed=["stats.json"])
+    a.hydrate(at(a, rrel))
+    assert (at(a, rrel) / "dfg.json").read_bytes() == b"legacy dfg"
+    assert (at(a, rrel) / "stats.json").read_bytes() == b"new"
+    assert not (at(a, rrel) / "_v_f1").exists()  # not part of the parent key
+    a.hydrate(at(a, rrel) / "_v_f1")
+    assert (at(a, rrel) / "_v_f1" / "dfg.json").read_bytes() == b"legacy variant"
+
+
+def test_legacy_objects_of_a_deleted_log_are_not_adopted(pods: Pods) -> None:
+    """Leftover legacy objects of a deleted log never come back as a live key."""
+    a = pods.pod("a")
+    rel = log_rel(_make_log(deleted=True))
+    key = a.rel_key(at(a, rel))
+    _put(pods.storage, f"{key}events.parquet", b"deleted log")
+    a.hydrate(at(a, rel))
+    assert not (at(a, rel) / "events.parquet").exists()
+    assert _row(key) is None
+
+
 # --------------------------------------------------------------------------- #
 # The storage.sync entry points the existing callers use (default store, S3 mode)
 # --------------------------------------------------------------------------- #
@@ -516,6 +655,254 @@ async def test_result_cache_set_get_clear_in_s3_mode(s3_mode: StorageSettings) -
     assert await cache.get("dfg") is None
     assert await cache.get("__ai_guidance") is None
     assert await cache.get("stats") == {"s": 1}
+
+
+def test_eviction_only_drops_dirs_equal_to_a_committed_generation(
+    s3_mode: StorageSettings,
+) -> None:
+    """The cache reaper deletes a local dir only when a live generation row holds
+    exactly what is on disk. Objects under the prefix are not enough: a warm
+    legacy dir (objects, no row), a dir with an unpublished write and a dir whose
+    variant key has one all stay."""
+    from mate.api.config import get_settings
+    from mate.api.storage import eviction
+    from mate.api.storage import sync as storage_sync
+
+    log_id = _make_log()
+    settings = get_settings()
+    d = settings.event_logs_dir_for(TEST_USER_ID) / log_id
+    key = storage_sync.rel_key(d)
+    write(d, "events.parquet", b"warm legacy copy")
+    _put(s3_mode, f"{key}events.parquet", b"warm legacy copy")
+    assert s3.prefix_nonempty(key)
+    assert not eviction._remote_has_copy(d)  # pyright: ignore[reportPrivateUsage]
+
+    storage_sync.hydrate_dir_sync(d)  # adopts: now a committed generation
+    assert eviction._remote_has_copy(d)  # pyright: ignore[reportPrivateUsage]
+    write(d, "events.parquet", b"local edit, not persisted")
+    assert not eviction._remote_has_copy(d)  # pyright: ignore[reportPrivateUsage]
+
+    results = settings.module_results_dir_for(TEST_USER_ID) / log_id / "perf"
+    write(results, "dfg.json", b"{}")
+    storage_sync.persist_dir_sync(results, mode="merge", changed=["dfg.json"])
+    write(results / "_v_f1", "dfg.json", b"{}")
+    storage_sync.persist_dir_sync(results / "_v_f1", mode="merge", changed=["dfg.json"])
+    assert eviction._remote_has_copy(results)  # pyright: ignore[reportPrivateUsage]
+    write(results / "_v_f1", "dfg.json", b'{"unpublished": 1}')
+    assert not eviction._remote_has_copy(results)  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_result_cache_first_sets_from_two_pods_both_land(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """Two pods compute different results of one module for a log that has no
+    results yet: both first ``ResultCache.set`` calls land (merge mode; replace
+    refused the second for not having seen the first), and ``delete`` of a key
+    reaches the other pod."""
+    from mate.api.config import get_settings
+    from mate.api.modules.cache import ResultCache
+
+    log_id = _make_log()
+    cache = ResultCache(log_id, "perf", TEST_USER_ID)
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    od = other.data_dir / cache.dir.relative_to(get_settings().data_dir)
+    write(od, "stats.json", b'{"from": "other"}')
+    other.persist(od, mode="merge", changed=["stats.json"])
+
+    await cache.set("dfg", {"from": "this pod"})
+    assert await cache.get("stats") == {"from": "other"}
+    other.hydrate(od)
+    assert (od / "dfg.json").exists()
+
+    await cache.delete("stats")
+    other.hydrate(od)
+    assert not (od / "stats.json").exists()
+    assert (od / "dfg.json").exists()
+
+
+async def test_migration_to_local_pulls_generation_and_legacy_dirs(
+    s3_mode: StorageSettings,
+) -> None:
+    """``migration to_local`` lists every dir with a live generation (and legacy
+    dirs without one) and pulls each through the generation store: real file names
+    with the current bytes and the retained original, never the raw ``o/`` objects
+    or a superseded generation; it verifies the result against the manifest."""
+    import shutil
+
+    from mate.api.config import get_settings
+    from mate.api.storage import migration
+    from mate.api.storage import sync as storage_sync
+
+    settings = get_settings()
+    log_id, legacy_id = _make_log(), _make_log()
+    d = settings.event_logs_dir_for(TEST_USER_ID) / log_id
+    write(d, "events.parquet", b"v1")
+    write(d, "stale.parquet", b"dropped in v2")
+    write(d, "original.csv", b"raw")
+    await storage_sync.persist_log(TEST_USER_ID, log_id)
+    write(d, "events.parquet", b"v2 current")
+    (d / "stale.parquet").unlink()
+    await storage_sync.persist_log(TEST_USER_ID, log_id)
+    legacy = settings.event_logs_dir_for(TEST_USER_ID) / legacy_id
+    _put(s3_mode, f"{storage_sync.rel_key(legacy)}events.parquet", b"legacy")
+
+    dirs = migration._s3_cache_dirs()  # pyright: ignore[reportPrivateUsage]
+    assert d.resolve() in dirs and legacy.resolve() in dirs
+    for target in (d, legacy):
+        shutil.rmtree(target, ignore_errors=True)
+        assert migration._pull_one(target) is True  # pyright: ignore[reportPrivateUsage]
+    assert (d / "events.parquet").read_bytes() == b"v2 current"
+    assert (d / "original.csv").read_bytes() == b"raw"
+    assert not (d / "stale.parquet").exists()
+    assert not (d / "o").exists()
+    assert (legacy / "events.parquet").read_bytes() == b"legacy"
+
+
+def _seed_edit_log(log_id: str) -> Path:
+    """A persisted case-centric log dir (events + cases) on the default store."""
+    import pandas as pd
+
+    from mate.api.ingest.aggregation import compute_cases
+    from mate.api.ingest.storage import log_paths
+    from mate.api.storage import sync as storage_sync
+
+    paths = log_paths(log_id, TEST_USER_ID)
+    paths.root.mkdir(parents=True, exist_ok=True)
+    df = pd.DataFrame(
+        {
+            "case_id": ["c1", "c1", "c2"],
+            "activity": ["a", "b", "a"],
+            "timestamp": pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03"]),
+        }
+    )
+    df.to_parquet(paths.events, index=False)
+    compute_cases(df).to_parquet(paths.cases, index=False)
+    storage_sync.persist_dir_sync(paths.root)
+    return paths.root
+
+
+def _edit_specs() -> list[Any]:
+    from mate.api.schemas.event_log_data import ColumnSpec
+
+    return [
+        ColumnSpec(name="case_id", label="Case", role="case_id", type="string", nullable=False),
+        ColumnSpec(
+            name="activity", label="Activity", role="activity", type="string", nullable=False
+        ),
+        ColumnSpec(
+            name="timestamp", label="Time", role="timestamp", type="datetime", nullable=False
+        ),
+    ]
+
+
+def _racing_pod_edit(other: GenerationStore, root: Path, activity: str) -> None:
+    """Another pod rewrites the log (row 2's activity) and publishes it."""
+    import pandas as pd
+
+    d = other.data_dir / root.relative_to(gens.default_store().data_dir)
+    other.hydrate(d)
+    df = pd.read_parquet(d / "events.parquet")
+    df.at[2, "activity"] = activity
+    df.to_parquet(d / "events.parquet", index=False)
+    other.persist(d)
+
+
+def _activities(root: Path) -> list[str]:
+    import pandas as pd
+
+    from mate.api.storage import sync as storage_sync
+
+    storage_sync.hydrate_dir_sync(root)
+    return [str(v) for v in pd.read_parquet(root / "events.parquet")["activity"]]
+
+
+def _data_revision(log_id: str) -> int:
+    with get_sync_engine().connect() as conn:
+        return int(
+            conn.execute(select(EventLog.data_revision).where(EventLog.id == log_id)).scalar_one()
+        )
+
+
+async def test_cell_edit_holds_log_data_lock_across_hydrate_rewrite_persist(
+    s3_mode: StorageSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole-log writer on another pod that takes ``LOG_DATA`` (04 §3.4.3) cannot
+    get in between an edit's hydrate and its persist; it runs after the edit, on
+    top of it, and both changes are kept."""
+    from mate.api.coord.locks import LockTimeout, advisory_lock_sync
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.ha_ids import LockNs
+    from mate.api.modules import event_editing
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    blocked: list[bool] = []
+    rewrite = event_editing._rewrite_with_edits  # pyright: ignore[reportPrivateUsage]
+
+    def rewrite_then_race(*args: Any) -> Any:
+        out = rewrite(*args)
+        try:
+            with advisory_lock_sync(LockNs.LOG_DATA, log_id, timeout=0):
+                _racing_pod_edit(other, root, "raced")
+        except LockTimeout:
+            blocked.append(True)
+        return out
+
+    monkeypatch.setattr(event_editing, "_rewrite_with_edits", rewrite_then_race)
+    async with get_sessionmaker()() as session:
+        await event_editing.apply_cell_edit(
+            log_id, 0, "activity", "edited", _edit_specs(), session, TEST_USER_ID
+        )
+    monkeypatch.undo()
+    assert blocked == [True]
+    with advisory_lock_sync(LockNs.LOG_DATA, log_id, timeout=0):
+        _racing_pod_edit(other, root, "after the edit")
+    assert _activities(root) == ["edited", "b", "after the edit"]
+
+
+async def test_cell_edit_racing_an_unlocked_writer_is_refused_and_rolled_back(
+    s3_mode: StorageSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole-log write that bypassed ``LOG_DATA`` and committed between an edit's
+    hydrate and its persist (plus this pod's events-table poll in that window) is
+    never overwritten: the edit fails with ``StaleGeneration`` (409 ``log_changed``),
+    the DB commit (counters, data_revision, audit) does not happen, and this pod's
+    unpublished rewrite is rolled back, so it serves the other pod's data."""
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.modules import event_editing
+    from mate.api.storage import sync as storage_sync
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    rewrite = event_editing._rewrite_with_edits  # pyright: ignore[reportPrivateUsage]
+
+    def rewrite_then_race(*args: Any) -> Any:
+        out = rewrite(*args)
+        _racing_pod_edit(other, root, "raced")
+        storage_sync.hydrate_dir_sync(root)  # the events-table poll on this pod
+        return out
+
+    monkeypatch.setattr(event_editing, "_rewrite_with_edits", rewrite_then_race)
+    revision = _data_revision(log_id)
+    async with get_sessionmaker()() as session:
+        with pytest.raises(StaleGeneration):
+            await event_editing.apply_cell_edit(
+                log_id, 0, "activity", "edited", _edit_specs(), session, TEST_USER_ID
+            )
+    monkeypatch.undo()
+    assert _data_revision(log_id) == revision
+    assert gens.default_store().unpublished(root) == []
+    assert _activities(root) == ["a", "b", "raced"]
+
+    async with get_sessionmaker()() as session:
+        await event_editing.apply_cell_edit(
+            log_id, 0, "activity", "edited", _edit_specs(), session, TEST_USER_ID
+        )
+    assert _data_revision(log_id) == revision + 1
+    other.hydrate(other.data_dir / root.relative_to(gens.default_store().data_dir))
+    assert _activities(root) == ["edited", "b", "raced"]
 
 
 async def test_log_callers_persist_hydrate_original_and_delete_in_s3_mode(
@@ -592,3 +979,35 @@ def test_local_mode_is_a_no_op(tmp_path: Path) -> None:
     assert (d / "x.parquet").read_bytes() == b"x"
     assert not (d / gens.STAMP_NAME).exists()
     assert _row(storage_sync.rel_key(d)) is None
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (StaleGeneration("k/", 1, 2), 409, "log_changed"),
+        (s3.StorageError("bucket unreachable"), 503, "storage_unavailable"),
+        (gens.StoragePersistError("k/: LockTimeout"), 503, "storage_unavailable"),
+        (gens.StorageCacheFull("no room"), 503, "storage_unavailable"),
+    ],
+    ids=["stale", "s3", "persist", "cache-full"],
+)
+async def test_storage_errors_map_to_http_status(error: Exception, status: int, code: str) -> None:
+    """The app ``create_app`` builds answers a raced whole-log write with 409
+    ``log_changed`` (reload and retry) and a storage outage with 503 + Retry-After,
+    instead of a 500."""
+    from httpx import ASGITransport, AsyncClient
+
+    from mate.api.main import create_app
+
+    app = create_app()
+
+    async def boom() -> None:
+        raise error
+
+    app.add_api_route("/__test/storage-error", boom)
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://t") as c:
+        resp = await c.get("/__test/storage-error")
+    assert resp.status_code == status, resp.text
+    assert resp.json()["code"] == code
+    assert ("retry-after" in resp.headers) == (status == 503)

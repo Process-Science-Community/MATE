@@ -25,8 +25,16 @@ which are local writes not yet persisted (never touched by a hydrate).
 - ``hydrate`` (readers): one PK lookup per call (``STORAGE_GEN_CHECK_TTL_MS`` = 0:
   always). Files whose object changed are downloaded to a temp dir and swapped in
   with ``os.replace`` (an open handle keeps the old inode) and a fresh mtime, so
-  identity-keyed in-process caches see a new file. With the DB down a stamped dir
-  is served as is; an unstamped one raises ``DatabaseUnavailable`` (503).
+  identity-keyed in-process caches see a new file. A local file that is not a clean
+  copy survives only while a write registered on this pod covers it
+  (``writing`` / ``begin_write``); the stamp then keeps its base generation, so a
+  replace persist of that write is still checked against what it was built on.
+  Otherwise it is a leftover and is replaced or removed. A failed registered write
+  is rolled back. With the DB down a stamped dir is served as is; an unstamped one
+  raises ``DatabaseUnavailable`` (503).
+- legacy layout: a key with no row whose prefix holds objects mirrored by a
+  pre-generation build (``{key}{relpath}``) is adopted as gen 1 on first read or
+  merge, its manifest pointing at those objects.
 - ``tombstone_*``: delete = new generation with an empty manifest and
   ``deleted_at``; persist never resurrects it. GC drops the row after
   ``STORAGE_TOMBSTONE_TTL_S``.
@@ -42,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import os
 import shutil
@@ -55,6 +64,8 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import structlog
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, Table, delete, exists, insert, literal, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -338,6 +349,14 @@ class GenerationStore:
         self._validated: dict[str, tuple[int, float]] = {}
         self._dir_locks: dict[str, threading.RLock] = {}
         self._state_lock = threading.Lock()
+        # Local writes in flight on this pod: token -> (resolved dir, relpaths or
+        # None = the whole dir). A hydrate keeps an unstamped local file only while
+        # one of these covers it; anything else is replaced / removed per manifest.
+        self._pending: dict[int, tuple[Path, frozenset[str] | None]] = {}
+        self._pending_seq = itertools.count()
+        # Keys with no row whose prefix held no legacy (pre-generation) objects.
+        # Nothing writes the legacy layout any more, so the answer is final.
+        self._no_legacy: set[str] = set()
 
     # -- resolution --------------------------------------------------------
 
@@ -399,6 +418,93 @@ class GenerationStore:
             for k in [k for k in self._validated if k.startswith(key)]:
                 del self._validated[k]
 
+    # -- local writes in flight ----------------------------------------------
+
+    def begin_write(self, local_dir: Path, rels: Iterable[str] | None = None) -> int:
+        """Register a local write into ``local_dir`` (``rels``, or the whole dir)
+        that a persist will publish. Until :meth:`end_write`, a hydrate on this pod
+        keeps the written files and does not move the dir's base generation on."""
+        scope = None if rels is None else frozenset(_check_rel(r) for r in rels)
+        with self._state_lock:
+            token = next(self._pending_seq)
+            self._pending[token] = (local_dir.resolve(), scope)
+        return token
+
+    def end_write(self, token: int, *, ok: bool) -> None:
+        """End a registered write. ``ok=False`` (the write or its persist failed)
+        rolls the local write back: its unpersisted files are removed, so the next
+        hydrate serves the current generation instead of uncommitted bytes."""
+        with self._state_lock:
+            entry = self._pending.get(token)
+        if entry is None:
+            return
+        local_dir, scope = entry
+        key = self.rel_key(local_dir)
+        with self._dir_lock(key):
+            with self._state_lock:
+                del self._pending[token]
+            if not ok:
+                self._rollback(local_dir, key, scope)
+
+    @contextlib.contextmanager
+    def writing(self, local_dir: Path, rels: Iterable[str] | None = None) -> Generator[None]:
+        token = self.begin_write(local_dir, rels)
+        ok = False
+        try:
+            yield
+            ok = True
+        finally:
+            self.end_write(token, ok=ok)
+
+    def unpublished(self, local_dir: Path) -> list[str]:
+        """Local files of ``local_dir`` that are not clean copies of a generation
+        and that no write in flight on this pod covers (files a writer put there
+        directly, to be published by its next persist)."""
+        key = self.rel_key(local_dir)
+        with self._dir_lock(key):
+            stamp = _read_stamp(local_dir, key)
+            known = stamp.files if stamp else {}
+            out: list[str] = []
+            for rel, path in _local_files(local_dir).items():
+                k = known.get(rel)
+                if k is not None and _identity(path) == (k.size, k.mtime_ns):
+                    continue
+                if not self._is_pending(path):
+                    out.append(rel)
+            return sorted(out)
+
+    def _is_pending(self, path: Path) -> bool:
+        path = path.resolve()
+        with self._state_lock:
+            entries = list(self._pending.values())
+        for d, scope in entries:
+            if d != path and d not in path.parents:
+                continue
+            if scope is None or path.relative_to(d).as_posix() in scope:
+                return True
+        return False
+
+    def _rollback(self, local_dir: Path, key: str, scope: frozenset[str] | None) -> None:
+        stamp = _read_stamp(local_dir, key)
+        known = stamp.files if stamp else {}
+        rels = scope if scope is not None else frozenset(_local_files(local_dir))
+        dropped = 0
+        for rel in rels:
+            path = local_dir / rel
+            ident = _identity(path)
+            if ident is None:
+                continue
+            k = known.get(rel)
+            if k is not None and (k.size, k.mtime_ns) == ident:
+                continue  # a clean copy: nothing of the failed write in it
+            if self._is_pending(path):
+                continue  # another writer's file on this pod
+            path.unlink()
+            _remove_empty_parents(path, local_dir)
+            dropped += 1
+        if dropped:
+            log.info("storage.local_write_rolled_back", key=key, files=dropped)
+
     # -- DB ----------------------------------------------------------------
 
     def _read_row(self, key: str) -> _Row | None:
@@ -414,6 +520,20 @@ class GenerationStore:
             manifest=_parse_manifest(int(r.gen), r.manifest, deleted),
             deleted=deleted,
         )
+
+    def keys_under(self, prefix: str) -> dict[str, bool]:
+        """Every generation key starting with ``prefix`` -> whether it is tombstoned."""
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                select(_T.c.key, _T.c.deleted_at).where(
+                    _T.c.key.startswith(prefix, autoescape=True)
+                )
+            ).all()
+        return {str(r.key): r.deleted_at is not None for r in rows}
+
+    def local_dir_for(self, key: str) -> Path:
+        """The local dir of a generation key (inverse of :meth:`rel_key`)."""
+        return self._local_dir_for(key)
 
     def current_manifest(self, key: str) -> Manifest | None:
         row = self._read_row(key)
@@ -519,11 +639,14 @@ class GenerationStore:
         deleted: Iterable[str] | None = None,
         base_gen: int | None = None,
         fence: Callable[[], None] | None = None,
+        drop: Callable[[str], bool] | None = None,
     ) -> int:
         """Publish ``local_dir`` (``replace``) or named changes to it (``merge``).
 
         Returns the generation the dir now has. ``fence`` runs inside the lock right
-        before the CAS; whatever it raises aborts the persist unchanged.
+        before the CAS; whatever it raises aborts the persist unchanged. ``drop``
+        (merge only) also deletes every file of the current manifest it accepts,
+        decided under the lock (a clear that cannot miss a concurrent writer's key).
         """
         if mode not in ("replace", "merge"):
             raise ValueError(f"unknown persist mode {mode!r}")
@@ -546,7 +669,7 @@ class GenerationStore:
                     handle.check()
 
                 gen = self._persist_locked(
-                    local_dir, key, mode, changed_set, deleted_set, base_gen, before_commit
+                    local_dir, key, mode, changed_set, deleted_set, base_gen, before_commit, drop
                 )
         except (LockTimeout, LockLost) as exc:
             raise StoragePersistError(f"{key}: {type(exc).__name__}: {exc}") from exc
@@ -564,12 +687,19 @@ class GenerationStore:
         deleted: set[str],
         base_gen: int | None,
         before_commit: Callable[[], None],
+        drop: Callable[[str], bool] | None = None,
     ) -> int:
         row = self._read_row(key)
+        if row is None and mode == "merge":
+            # A merge adds to what the dir holds: a pre-generation dir must be
+            # adopted first, or its other files would vanish from the manifest.
+            row = self._adopt_locked(local_dir, key)
         if row is not None and row.deleted:
             raise StorageKeyDeleted(key)
         remote_gen = row.gen if row else 0
         remote: Mapping[str, FileRef] = row.manifest.files if row else {}
+        if drop is not None:
+            deleted = deleted | {r for r in remote if drop(r)}
         stamp = _read_stamp(local_dir, key)
         new_files: dict[str, FileRef] = {}
         stamp_files: dict[str, _StampFile] = {}
@@ -590,12 +720,11 @@ class GenerationStore:
                     continue  # vanished while walking
                 known = stamp.files.get(rel) if stamp else None
                 ref = remote.get(rel)
-                if (
-                    known is not None
-                    and (known.size, known.mtime_ns) == ident
-                    and ref is not None
-                    and ref.obj == known.obj
-                ):
+                if known is not None and (known.size, known.mtime_ns) == ident:
+                    if ref is None or ref.obj != known.obj:
+                        # An untouched copy of an object the current generation no
+                        # longer has: publishing it would revert a newer write.
+                        raise StaleGeneration(key, local_gen, remote_gen)
                     new_files[rel] = ref
                     stamp_files[rel] = known
                 else:
@@ -603,13 +732,11 @@ class GenerationStore:
         else:
             new_files.update({r: f for r, f in remote.items() if r not in deleted})
             if stamp:
-                stamp_files.update(
-                    {
-                        r: f
-                        for r, f in stamp.files.items()
-                        if r in new_files and new_files[r].obj == f.obj
-                    }
-                )
+                # Clean copies keep their entry even when the generation has a newer
+                # object for them: the stamp then records the old object and the next
+                # hydrate fetches the new one. (Dropping the entry would turn the
+                # stale copy into an unknown local file.)
+                stamp_files.update({r: f for r, f in stamp.files.items() if r in new_files})
             for rel in sorted(changed - deleted):
                 path = local_dir / rel
                 ident = _identity(path)
@@ -634,6 +761,8 @@ class GenerationStore:
             before_commit()
             if row is not None and dict(remote) == new_files:
                 gen = remote_gen  # nothing changed: no new generation
+            elif row is None and mode == "merge" and not new_files:
+                return 0  # nothing to publish and nothing published before
             else:
                 gen = self._cas(key, row, new_files, self._owner_of(local_dir))
         except (
@@ -718,6 +847,66 @@ class GenerationStore:
         except (s3.StorageError, OSError) as exc:
             raise StoragePersistError(f"{key}: {type(exc).__name__}: {exc}") from exc
 
+    # -- legacy (pre-generation) layout ---------------------------------------
+
+    def _legacy_files(self, key: str) -> dict[str, FileRef]:
+        """Objects a pre-generation build mirrored at ``{key}{relpath}``.
+
+        Skipped: the generation layout's own ``o/`` objects, the out-of-band root
+        ``original.*``, ``.mate-*`` names and ``_v_*`` subdirs (filter variants are
+        nested keys of their own, adopted when they are read).
+        """
+        files: dict[str, FileRef] = {}
+        for o in s3.list_objects(key, self.storage):
+            rel = o.key[len(key) :]
+            if rel.startswith(_OBJ_DIR) or any(p.startswith("_v_") for p in rel.split("/")[:-1]):
+                continue
+            try:
+                _check_rel(rel)
+            except ValueError:
+                continue
+            files[rel] = FileRef(rel, int(o.size))
+        return files
+
+    def _adopt_locked(self, local_dir: Path, key: str) -> _Row | None:
+        """Adopt a key that has objects in the legacy layout but no row as gen 1,
+        its manifest pointing at the legacy objects (no copy). Caller holds the
+        STORAGE_DIR lock and the dir lock; the insert is the CAS (``row is None``)
+        with the live-log guard, so a deleted log's leftovers are never adopted."""
+        with self._state_lock:
+            if key in self._no_legacy:
+                return None
+        files = self._legacy_files(key)
+        if not files:
+            with self._state_lock:
+                self._no_legacy.add(key)
+            return None
+        try:
+            self._cas(key, None, files, self._owner_of(local_dir))
+        except StorageKeyDeleted:
+            return None
+        except StaleGeneration:
+            pass  # adopted (or written) by another pod meanwhile: read theirs
+        log.info("storage.legacy_adopted", key=key, files=len(files))
+        return self._read_row(key)
+
+    def _adopt(self, local_dir: Path, key: str) -> _Row | None:
+        with self._state_lock:
+            if key in self._no_legacy:
+                return None
+        try:
+            with (
+                advisory_lock_sync(
+                    LockNs.STORAGE_DIR, key, timeout=self.lock_timeout_s, engine=self.engine
+                ),
+                self._dir_lock(key),
+            ):
+                return self._read_row(key) or self._adopt_locked(local_dir, key)
+        except (s3.StorageError, LockTimeout, LockLost, SQLAlchemyError, DatabaseUnavailable):
+            # Never fail a read of a dir this pod may be writing over a legacy probe.
+            log.warning("storage.legacy_probe_failed", key=key, exc_info=True)
+            return None
+
     # -- hydrate -------------------------------------------------------------
 
     def hydrate(self, local_dir: Path, *, include_original: bool = False) -> None:
@@ -742,6 +931,10 @@ class GenerationStore:
                 log.warning("storage.hydrate_stale_served", key=key, error=type(exc).__name__)
                 return
             raise DatabaseUnavailable(f"storage generation lookup failed for {key}") from exc
+        if row is None:
+            stamp = _read_stamp(local_dir, key)
+            if stamp is None or stamp.gen == 0:
+                row = self._adopt(local_dir, key)
         for attempt in (1, 2):
             try:
                 self._apply(local_dir, key, row)
@@ -789,33 +982,67 @@ class GenerationStore:
         shutil.rmtree(local_dir, ignore_errors=True)
 
     def _sync_to(self, local_dir: Path, key: str, row: _Row, stamp: _Stamp | None) -> None:
+        """Make ``local_dir`` the row's generation.
+
+        A local file that is not a clean copy (not in the stamp, or changed since) is
+        kept only while a write on this pod covers it (:meth:`begin_write`); then the
+        stamp keeps its old generation, so a replace persist built on that write is
+        still checked against the generation the write started from. Without a
+        pending write such a file is a leftover (a failed or crashed persist) and is
+        replaced or removed like any stale copy.
+        """
         known = stamp.files if stamp else {}
+        base = stamp.gen if stamp else 0
         keep: dict[str, _StampFile] = {}
         fetch: list[tuple[str, FileRef]] = []
+        drop: list[str] = []
+        pending = False
         for rel, ref in row.manifest.files.items():
-            ident = _identity(local_dir / rel)
+            path = local_dir / rel
+            ident = _identity(path)
             k = known.get(rel)
             if ident is None:
                 fetch.append((rel, ref))
             elif k is None or (k.size, k.mtime_ns) != ident:
-                # A local write not persisted yet (or a crash mid-swap): never
-                # overwrite it; it is not recorded as clean either.
-                continue
+                if self._is_pending(path):
+                    pending = True  # a local write about to be persisted
+                    continue
+                fetch.append((rel, ref))
             elif k.obj == ref.obj:
                 keep[rel] = k
             else:
                 fetch.append((rel, ref))
-        gone = {rel: k for rel, k in known.items() if rel not in row.manifest.files}
-        if not fetch and not gone and stamp is not None and stamp.gen == row.gen:
-            return  # warm and current
+        for rel, path in _local_files(local_dir).items():
+            if rel in row.manifest.files:
+                continue
+            k = known.get(rel)
+            clean = k is not None and _identity(path) == (k.size, k.mtime_ns)
+            if not clean and self._is_pending(path):
+                pending = True
+                continue
+            drop.append(rel)
+        gen = base if pending else row.gen
+        if not fetch and not drop and gen == base and keep == known:
+            return  # warm and current (or held at its base by a pending write)
         if fetch:
             keep.update(self._download(local_dir, key, fetch))
-        self._drop_clean(local_dir, stamp or _Stamp(key, 0), gone)
+        for rel in drop:
+            path = local_dir / rel
+            with contextlib.suppress(FileNotFoundError):
+                path.unlink()
+                _remove_empty_parents(path, local_dir)
         _write_stamp(
             local_dir,
-            _Stamp(key=key, gen=row.gen, files=keep, originals=stamp.originals if stamp else {}),
+            _Stamp(key=key, gen=gen, files=keep, originals=stamp.originals if stamp else {}),
         )
-        log.info("storage.hydrate", key=key, gen=row.gen, fetched=len(fetch), dropped=len(gone))
+        log.info(
+            "storage.hydrate",
+            key=key,
+            gen=row.gen,
+            base=gen,
+            fetched=len(fetch),
+            dropped=len(drop),
+        )
 
     def _download(
         self, local_dir: Path, key: str, fetch: list[tuple[str, FileRef]]
@@ -886,6 +1113,45 @@ class GenerationStore:
         return all(
             _identity(p) == (stamp.files[r].size, stamp.files[r].mtime_ns) for r, p in local.items()
         )
+
+    def evictable(self, local_dir: Path) -> bool:
+        """True iff deleting ``local_dir`` loses nothing: it and every nested key
+        under it (a result dir's ``_v_*`` variants) equal their committed generation."""
+        if not self.is_local_clean(local_dir):
+            return False
+        for root, dirs, _files in os.walk(local_dir):
+            here = Path(root)
+            dirs[:] = [d for d in dirs if not d.startswith(_EXCLUDED_PREFIX)]
+            if here != local_dir and (here / STAMP_NAME).exists() and not self.is_local_clean(here):
+                return False
+        return True
+
+    def clear_tree(self, local_dir: Path, *, keep: Callable[[str], bool] | None = None) -> None:
+        """Merge-delete every file of ``local_dir``'s key (except those ``keep``
+        accepts) and every file of each live key under it. Keys stay writable; a
+        concurrent writer's new file either lands before the clear or survives it."""
+        key = self.rel_key(local_dir)
+        try:
+            with self.engine.connect() as conn:
+                below = [
+                    str(k)
+                    for k in conn.execute(
+                        select(_T.c.key).where(
+                            _T.c.key.startswith(key, autoescape=True),
+                            _T.c.key != key,
+                            _T.c.deleted_at.is_(None),
+                        )
+                    ).scalars()
+                ]
+        except (SQLAlchemyError, DatabaseUnavailable) as exc:
+            raise StoragePersistError(f"{key}: {type(exc).__name__}: {exc}") from exc
+
+        def own(rel: str) -> bool:
+            return keep is None or not keep(rel)
+
+        self.persist(local_dir, mode="merge", drop=own)
+        for k in below:
+            self.persist(self._local_dir_for(k), mode="merge", drop=lambda _r: True)
 
     # -- delete ----------------------------------------------------------------
 
@@ -1034,9 +1300,10 @@ class GenerationStore:
     def delete_remote(self, local_dir: Path) -> None:
         """What ``sync.delete_dir_remote_sync`` means for its callers.
 
-        A dir of a live log is a result namespace being cleared (``ResultCache.clear``
-        until S7 moves it to merge mode): clear it. Anything else (a deleted log or
-        user, a hub revision) is a real delete: tombstone it.
+        A dir of a live log is cleared (its key stays writable); no caller does that
+        any more since ``ResultCache.clear`` uses :meth:`clear_tree`, but a clear is
+        the safe reading of it. Anything else (a deleted log or user, a hub
+        revision) is a real delete: tombstone it.
         """
         _user_id, log_id = self._owner_of(local_dir)
         if log_id is not None and self._log_alive(log_id):
@@ -1099,6 +1366,42 @@ class GenerationStore:
 
 
 # --------------------------------------------------------------------------- #
+# HTTP mapping (04 §3.4.3, §4.6)
+# --------------------------------------------------------------------------- #
+
+
+async def _log_changed_handler(request: Request, exc: Exception) -> JSONResponse:
+    log.info("storage.log_changed", path=request.url.path, error=str(exc))
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": "The log was changed elsewhere; reload and try again.",
+            "code": "log_changed",
+        },
+    )
+
+
+async def _storage_unavailable_handler(request: Request, exc: Exception) -> JSONResponse:
+    log.warning("storage.unavailable", path=request.url.path, error=f"{type(exc).__name__}: {exc}")
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "Storage temporarily unavailable, retry shortly.",
+            "code": "storage_unavailable",
+        },
+        headers={"Retry-After": str(get_settings().db_retry_after_s)},
+    )
+
+
+def install_storage_error_handlers(app: FastAPI) -> None:
+    """``StaleGeneration`` is ``409 log_changed`` (a whole-log write raced another);
+    S3 / persist / cache-full failures are ``503`` + ``Retry-After``, not 500."""
+    app.add_exception_handler(StaleGeneration, _log_changed_handler)
+    for exc_type in (s3.StorageError, StoragePersistError, StorageCacheFull):
+        app.add_exception_handler(exc_type, _storage_unavailable_handler)
+
+
+# --------------------------------------------------------------------------- #
 # Process default + module-level API (04 §4.3)
 # --------------------------------------------------------------------------- #
 
@@ -1120,6 +1423,10 @@ def local_generation(local_dir: Path) -> int | None:
 
 def is_local_clean(local_dir: Path) -> bool:
     return _default.is_local_clean(local_dir)
+
+
+def evictable(local_dir: Path) -> bool:
+    return _default.evictable(local_dir)
 
 
 def tombstone_dir_sync(local_dir: Path) -> None:

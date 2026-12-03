@@ -23,24 +23,34 @@ from pathlib import Path
 import structlog
 
 from mate.api.config import get_settings
-from mate.api.storage import eviction, s3
+from mate.api.storage import eviction, generations, s3
 from mate.api.storage import sync as storage_sync
 from mate.api.storage.config import get_storage_settings, is_s3
 
 log = structlog.get_logger(__name__)
 
 
-def _s3_cache_dirs() -> list[Path]:
-    """Local dir paths that have objects under the bucket's ``users/`` prefix.
+def _users_prefix() -> str:
+    admin_prefix = get_storage_settings().prefix.strip("/")
+    return f"{admin_prefix}/users/" if admin_prefix else "users/"
 
-    Parses each key back to its cache-dir granularity - ``users/{uid}/event_logs/
-    {lid}`` and ``users/{uid}/module_results/{lid}/{mid}`` - so a pull hydrates the
-    same units ``persist``/``hydrate`` move.
+
+def _s3_cache_dirs() -> list[Path]:
+    """Local dir paths that have data under the bucket's ``users/`` prefix.
+
+    Every live ``storage_generations`` key (log dirs, module result dirs and their
+    ``_v_*`` variant keys), plus dirs that only have objects in the pre-generation
+    mirrored layout (no row yet; the pull adopts them). Object keys are parsed back
+    to the cache-dir granularity - ``users/{uid}/event_logs/{lid}`` and
+    ``users/{uid}/module_results/{lid}/{mid}``. Tombstoned keys are skipped.
     """
     data_dir = get_settings().data_dir.resolve()
     admin_prefix = get_storage_settings().prefix.strip("/")
-    base = f"{admin_prefix}/users/" if admin_prefix else "users/"
-    dirs: set[Path] = set()
+    base = _users_prefix()
+    store = generations.default_store()
+    rows = store.keys_under(base)
+    dirs: set[Path] = {store.local_dir_for(k) for k, deleted in rows.items() if not deleted}
+    dead = {store.local_dir_for(k) for k, deleted in rows.items() if deleted}
     for obj in s3.list_objects(base):
         key = obj.key
         rel = key[len(admin_prefix) + 1 :] if admin_prefix else key
@@ -50,7 +60,7 @@ def _s3_cache_dirs() -> list[Path]:
             dirs.add(data_dir.joinpath(*parts[:4]))
         elif len(parts) >= 5 and parts[0] == "users" and parts[2] == "module_results":
             dirs.add(data_dir.joinpath(*parts[:5]))
-    return sorted(dirs)
+    return sorted(dirs - dead)
 
 
 def _push_one(local_dir: Path) -> bool:
@@ -60,9 +70,25 @@ def _push_one(local_dir: Path) -> bool:
 
 
 def _pull_one(local_dir: Path) -> bool:
-    """Force-download a dir from S3 (bypasses the warm-cache hydrate short-circuit)."""
-    s3.download_prefix(storage_sync.rel_key(local_dir), local_dir)
-    return local_dir.exists() and any(local_dir.iterdir())
+    """Bring a dir to its current generation (adopting a legacy-layout dir), with
+    its retained ``original.*``, and verify the local copy against the manifest.
+
+    Runs the generation-checked hydrate (forgetting any short-circuit first), so
+    the dir holds the manifest's files under their real names - not the raw
+    ``o/{rel}~{id}`` objects - and nothing a newer generation dropped.
+    """
+    store = generations.default_store()
+    store.forget(local_dir)
+    store.hydrate(local_dir, include_original=True)
+    if not store.is_local_clean(local_dir):
+        return False
+    key = store.rel_key(local_dir)
+    originals = {
+        o.key[len(key) :]
+        for o in s3.list_objects(key)
+        if "/" not in o.key[len(key) :] and o.key[len(key) :].startswith("original.")
+    }
+    return all((local_dir / name).is_file() for name in originals)
 
 
 def migrate(

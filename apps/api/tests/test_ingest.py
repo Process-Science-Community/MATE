@@ -81,6 +81,50 @@ async def test_csv_round_trip(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
+async def test_import_publishes_data_before_the_log_reads_ready(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The import persists the log dir (S3 mode: publishes the generation other
+    pods read) before the row says ``ready``; a persist that fails fails the import
+    instead of leaving a ``ready`` log whose data no other pod can read."""
+    from sqlalchemy import select
+
+    from mate.api.db.engine import get_sync_engine
+    from mate.api.db.models import EventLog
+    from mate.api.storage import sync as storage_sync
+    from mate.api.storage.generations import StoragePersistError
+
+    seen: list[str] = []
+
+    async def failing_persist(user_id: str, log_id: str, **_kw: object) -> int:
+        with get_sync_engine().connect() as conn:
+            status = conn.execute(select(EventLog.status).where(EventLog.id == log_id))
+            seen.append(str(status.scalar_one()))
+        raise StoragePersistError("bucket unreachable")
+
+    monkeypatch.setattr(storage_sync, "persist_log", failing_persist)
+    with (FIXTURES / "sample.csv").open("rb") as f:
+        resp = await client.post(
+            "/api/v1/event-logs",
+            files={"file": ("sample.csv", f, "text/csv")},
+            data={"name": "Persist fails"},
+        )
+    assert resp.status_code == 202, resp.text
+    job_id, log_id = resp.json()["job_id"], resp.json()["log_id"]
+    deadline = asyncio.get_event_loop().time() + 30.0  # loop exits as soon as the job ends
+    job: dict = {}
+    while asyncio.get_event_loop().time() < deadline:
+        job = (await client.get(f"/api/v1/jobs/{job_id}")).json()
+        if job["status"] in ("completed", "failed", "cancelled"):
+            break
+        await asyncio.sleep(0.05)
+    assert job["status"] == "failed", job
+    assert seen and seen[0] != "ready"
+    detail = (await client.get(f"/api/v1/event-logs/{log_id}")).json()
+    assert detail["status"] != "ready"
+
+
+@pytest.mark.asyncio
 async def test_xml_round_trip_autodetect(client: AsyncClient) -> None:
     fixture = FIXTURES / "sample.xml"
     with fixture.open("rb") as f:

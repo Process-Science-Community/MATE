@@ -240,12 +240,15 @@ class EvictionReport:
 
 
 def _remote_has_copy(local_dir: Path) -> bool:
-    """True iff the dir's S3 prefix holds at least one object (a re-hydratable
-    copy provably exists). Failure is treated as 'no' - never delete on doubt."""
+    """True iff the local copy is exactly a committed generation: a live
+    ``storage_generations`` row whose gen and files equal the dir's stamp (and the
+    same for every nested key under it). Objects under the prefix are not enough:
+    an uncommitted write, a legacy layout without a row or a tombstoned key would
+    pass that check and be lost. Failure is treated as 'no' - never delete on doubt."""
     try:
-        from mate.api.storage import s3, sync
+        from mate.api.storage import generations
 
-        return s3.prefix_nonempty(sync.rel_key(local_dir))
+        return generations.evictable(local_dir)
     except Exception:
         log.warning("storage.eviction.remote_check_failed", dir=str(local_dir), exc_info=True)
         return False

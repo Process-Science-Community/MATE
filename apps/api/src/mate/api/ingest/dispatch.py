@@ -153,6 +153,15 @@ def _parse_ocel_source(original_path: Path, flavor: str) -> OcelParseResult:
 
 
 async def _import_handler(handle: JobHandle) -> None:
+    # S3 mode: the log dir's new files are a write in flight until the persist
+    # publishes them (a hydrate on this pod keeps them meanwhile); if the import
+    # fails they are rolled back. No-op in local mode.
+    root = log_paths(handle.payload["log_id"], handle.user_id).root
+    async with storage_sync.local_write_async(root):
+        await _import_log(handle)
+
+
+async def _import_log(handle: JobHandle) -> None:
     payload = handle.payload
     log_id: str = payload["log_id"]
     source_format: str = payload["source_format"]
@@ -318,6 +327,11 @@ async def _import_handler(handle: JobHandle) -> None:
     }
     paths.write_meta(meta)
 
+    # Publish the log dir (S3 mode; no-op locally) before the row says `ready`, so
+    # no pod can see a ready log whose data is not readable yet. A failure fails
+    # the import.
+    await storage_sync.persist_log(handle.user_id, log_id)
+
     # The log is `ready` the moment it is parsed - module precompute is lazy and
     # never gates it. `data_revision` moves on so results computed against the
     # previous data (a reimport / remap) read as stale.
@@ -358,10 +372,6 @@ async def _import_handler(handle: JobHandle) -> None:
         if plan:
             await _stash_precompute_plan(session, handle.id, plan)
         await session.commit()
-
-    # Persist the freshly-written log dir to the S3 primary store (no-op in
-    # local mode). Best-effort: a failure is logged, the local copy still serves.
-    await storage_sync.persist_log(handle.user_id, log_id)
 
     await handle.progress(
         total_events,
@@ -500,6 +510,9 @@ async def _import_ocel(
     }
     paths.write_meta(meta)
 
+    # Published before the row says `ready` (see the case-centric path).
+    await storage_sync.persist_log(handle.user_id, log_id)
+
     async with handle.sessionmaker() as session:
         _nodes, plan = await _precompute_plan(
             "ocel.imported",
@@ -536,10 +549,6 @@ async def _import_ocel(
         if plan:
             await _stash_precompute_plan(session, handle.id, plan)
         await session.commit()
-
-    # Persist the freshly-written OCEL log dir to the S3 primary store (no-op in
-    # local mode). Best-effort: a failure is logged, the local copy still serves.
-    await storage_sync.persist_log(handle.user_id, log_id)
 
     await handle.progress(
         result.stats["events_count"],

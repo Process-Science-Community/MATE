@@ -80,6 +80,7 @@ from mate.api.storage.db_backup import (
     shutdown_backup_enabled,
 )
 from mate.api.storage.eviction import eviction_loop
+from mate.api.storage.generations import install_storage_error_handlers
 from mate.api.storage.module_archive import restore_missing_modules_sync
 from mate.api.system.metrics import ResourceSampler, set_resource_sampler
 from mate.api.system.pods import PodHeartbeatWriter, prune_stale_heartbeats
@@ -792,6 +793,9 @@ def create_app() -> FastAPI:
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     # A transient DB failure (failover, restart) is 503 + Retry-After, not 500.
     install_db_error_handlers(app)
+    # Storage generations (S3 mode): a raced whole-log write is 409 log_changed,
+    # an S3 / persist failure 503 + Retry-After.
+    install_storage_error_handlers(app)
     app.include_router(v1)
     if settings.dev_tools_enabled:
         from mate.api.routes.dev import router as dev_router
