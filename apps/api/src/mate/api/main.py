@@ -38,7 +38,7 @@ from mate.api.db.models import Job, ModuleInstall, WatchedFolder
 from mate.api.db.resilience import install_db_error_handlers
 from mate.api.db.schema_gate import SchemaGateTimeoutError, wait_for_schema
 from mate.api.duckdb.pool import get_duckdb_pool
-from mate.api.events import EventBus, create_event_bus, set_event_bus
+from mate.api.events import EventBus, create_event_bus, resolve_bus_backend, set_event_bus
 from mate.api.ingest.dispatch import register_import_handler
 from mate.api.ingest.staging import sweep_staging
 from mate.api.ingest.watch import scan_watch
@@ -211,6 +211,11 @@ def _startup_refusals(settings: Settings) -> list[str]:
         reasons.append("STORAGE_MODE=local needs MATE_ROLE=all: local storage is not shared")
     if make_url(settings.database_url).get_backend_name() != "postgresql":
         reasons.append(f"MATE_ROLE={settings.role} needs a PostgreSQL DATABASE_URL")
+    if resolve_bus_backend(settings) != "postgres":
+        reasons.append(
+            f"MATE_ROLE={settings.role} needs BUS_BACKEND=postgres: the in-process bus does"
+            " not reach the other pods (a worker's job events would never reach an api pod)"
+        )
     return reasons
 
 

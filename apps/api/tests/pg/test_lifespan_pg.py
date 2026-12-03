@@ -70,7 +70,12 @@ async def test_worker_role_does_not_start_mcp_or_api_only_ticks(
 ) -> None:
     """A worker pod (no ingress) mounts no MCP server and claims only worker ticks;
     an api pod next to it serves MCP and runs the api ticks, never the worker ones."""
-    mcp_env = {**_TICK_ENV, "MCP_ENABLED": "1", "API_BASE_URL": "http://mate"}
+    mcp_env = {
+        **_TICK_ENV,
+        "MCP_ENABLED": "1",
+        "API_BASE_URL": "http://mate",
+        "BUS_BACKEND": "postgres",  # api/worker pods refuse the in-process bus
+    }
     c = Cluster(pg_db, tmp_path, idp=idp, proxy=pg_proxy, s3=fake_s3)
     try:
         w = await c.start("w", role="worker", env=mcp_env)

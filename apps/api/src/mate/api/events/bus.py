@@ -25,7 +25,7 @@ import asyncio
 import contextlib
 import uuid
 from collections.abc import AsyncIterator, Iterable, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 from pydantic import BaseModel, ValidationError
@@ -300,14 +300,22 @@ class EventBus:
         return ReplayPage(events=[] if reset else events, reset=reset, epoch=epoch, head=head)
 
 
+def resolve_bus_backend(settings: Settings) -> Literal["inprocess", "postgres"]:
+    """The backend `create_event_bus` builds for these settings.
+
+    `auto` still means in-process (03-bus §6 has `auto` = postgres on a PostgreSQL
+    URL; flipping it changes the single-pod VM and is a separate, deliberate step).
+    """
+    return "inprocess" if settings.bus_backend in ("auto", "inprocess") else "postgres"
+
+
 def create_event_bus(settings: Settings) -> EventBus:
     """The bus for this process.
 
     `BUS_BACKEND=postgres` (PostgreSQL `DATABASE_URL` only) selects the Postgres
-    backend; `auto` resolves to the in-process backend until the listener half
-    (03-bus B4) can deliver other instances' events.
+    backend; see `resolve_bus_backend` for `auto`.
     """
-    if settings.bus_backend in ("auto", "inprocess"):
+    if resolve_bus_backend(settings) == "inprocess":
         return EventBus(InProcessBackend())
     from sqlalchemy.engine import make_url
 

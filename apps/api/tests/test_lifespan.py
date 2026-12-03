@@ -259,6 +259,7 @@ async def test_upload_enabled_with_multi_role_refuses_start(env: Callable[..., N
         MATE_ROLE="api",
         MODULE_UPLOAD_ENABLED="true",
         STORAGE_MODE="s3",
+        BUS_BACKEND="postgres",
         DATABASE_URL=_PG_URL,
         SCHEMA_WAIT_S="1",
     )
@@ -274,19 +275,21 @@ async def test_upload_enabled_with_multi_role_refuses_start(env: Callable[..., N
     [
         pytest.param({"STORAGE_MODE": "local"}, "STORAGE_MODE=local", id="local-storage"),
         pytest.param({"DATABASE_URL": "sqlite+aiosqlite:///:memory:"}, "PostgreSQL", id="sqlite"),
+        pytest.param({"BUS_BACKEND": "auto"}, "BUS_BACKEND=postgres", id="inprocess-bus"),
     ],
 )
 async def test_multi_role_refuses_unshared_storage_or_database(
     env: Callable[..., None], overrides: dict[str, str], reason: str
 ) -> None:
-    """Local storage and SQLite cannot be shared between pods: a worker or api role
-    on them would silently split the data."""
+    """Local storage, SQLite and the in-process bus cannot be shared between pods:
+    a worker or api role on them would silently split the data or the events."""
     from mate.api.main import StartupRefusedError
 
     base = {
         "MATE_ROLE": "worker",
         "MODULE_UPLOAD_ENABLED": "false",
         "STORAGE_MODE": "s3",
+        "BUS_BACKEND": "postgres",
         "SCHEMA_WAIT_S": "1",
     }
     env(**{**base, "DATABASE_URL": _PG_URL, **overrides})
