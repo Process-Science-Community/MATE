@@ -45,6 +45,7 @@ from mate.api.middleware import UsageTrackingMiddleware
 from mate.api.modules import CapabilityRegistry, ModuleLoader, set_module_loader
 from mate.api.modules.hot_reload import HotReload, sweep_stale_workdirs
 from mate.api.modules.install_jobs import register_module_install_handlers
+from mate.api.modules.loader import PREBUILT_INDEX_NAME, ModulesRequiredError, check_required
 from mate.api.modules.processing import ModuleProcessingCoordinator, set_coordinator
 from mate.api.routes import v1
 from mate.api.routes.analytics import prune_expired, record_server_event
@@ -358,6 +359,29 @@ async def lifespan(app: FastAPI):
         # unsatisfiable/cyclic requirement, install/import error) are logged +
         # skipped inside discovery and the loader; nothing routine lands here.
         structlog.get_logger("modules.loader").exception("modules.load_all_failed")
+
+    # MODULES_REQUIRED (k8s overlays set `*`): a required module that did not load
+    # aborts startup, so uvicorn exits 1 and a broken image never becomes Ready.
+    # Empty (lite/dev default) checks nothing. Stop what already started first so
+    # an aborted boot leaves no workers or job tasks behind.
+    try:
+        check_required(
+            loader,
+            settings.modules_required_ids,
+            settings.modules_dir.resolve() / PREBUILT_INDEX_NAME
+            if settings.modules_prebuilt
+            else None,
+        )
+    except ModulesRequiredError as exc:
+        structlog.get_logger("modules.loader").error("modules.required_failed", error=str(exc))
+        get_child_supervisor().kill_all()
+        await loader.unload_all()
+        await runtime.stop()
+        set_module_loader(None)
+        set_job_runtime(None)
+        set_event_bus(None)
+        await dispose_engine()
+        raise
 
     # Lazy module processing: a log is `ready` as soon as it is parsed, and this
     # coordinator tracks each module's precompute run per log (`log_module_runs`).

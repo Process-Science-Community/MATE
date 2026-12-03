@@ -30,7 +30,7 @@ import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Any, cast, get_type_hints
+from typing import Annotated, Any, Literal, cast, get_type_hints
 
 import structlog
 from fastapi import APIRouter, FastAPI, Header, HTTPException
@@ -562,6 +562,117 @@ def module_run_version(loaded: Any) -> str:
     makes earlier results stale."""
     fp = getattr(loaded, "dev_fingerprint", None)
     return f"{loaded.manifest.version}+dev.{fp}" if fp else loaded.manifest.version
+
+
+def import_module_class(folder: Path, manifest: Manifest) -> type[Module]:
+    """Import ``<folder>/module.py`` under its in_process namespace and return
+    its `Module` subclass (not instantiated). Shared by the loader and the
+    prebuild import check (`modules/prebuild.py`), so the image build imports a
+    module exactly the way the API does."""
+    ns = module_namespace(manifest.id)
+    py_path = folder / "module.py"
+    if not py_path.exists():
+        raise FileNotFoundError(f"Module {manifest.id!r} is missing module.py at {py_path}.")
+    # Treat the module folder as a package so module.py can use relative
+    # imports (`from .serializers import ...`) for sibling files.
+    spec = importlib.util.spec_from_file_location(
+        ns, py_path, submodule_search_locations=[str(folder)]
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot create import spec for {manifest.id!r} at {py_path}.")
+    # Evict the previous load's package and submodules (`from .compute import
+    # x`) so a hot reload re-executes edited sibling files, not cached ones.
+    for name in [n for n in sys.modules if n == ns or n.startswith(ns + ".")]:
+        del sys.modules[name]
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[ns] = mod
+    spec.loader.exec_module(mod)
+
+    # Find the `Module` subclass declared in this file.
+    for value in mod.__dict__.values():
+        if (
+            inspect.isclass(value)
+            and issubclass(value, Module)
+            and value is not Module
+            and value.__module__ == ns
+        ):
+            if value.id != manifest.id:
+                raise RuntimeError(
+                    f"Module class id {value.id!r} does not match manifest id {manifest.id!r}."
+                )
+            return value
+    raise RuntimeError(f"No Module subclass found in {py_path}.")
+
+
+# Written next to the bundled modules by the image build (`modules/prebuild.py`)
+# and read in prebuilt mode: which modules the image baked, and with what hash.
+PREBUILT_INDEX_NAME = ".prebuilt-index.json"
+
+
+class ModulesRequiredError(RuntimeError):
+    """A module listed in ``MODULES_REQUIRED`` did not load. Raised from the
+    lifespan so uvicorn exits 1 and the pod never becomes Ready."""
+
+
+def read_prebuilt_index(path: Path) -> dict[str, dict[str, Any]]:
+    """The ``modules`` map of a prebuilt index. Raises ValueError when the
+    file is missing, unreadable or not a schema-1 index."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read prebuilt index {path}: {exc}") from exc
+    if not isinstance(data, dict) or cast("dict[str, Any]", data).get("schema") != 1:
+        raise ValueError(f"prebuilt index {path} is not a schema-1 index")
+    modules = cast("dict[str, Any]", data).get("modules")
+    if not isinstance(modules, dict):
+        raise ValueError(f"prebuilt index {path} has no 'modules' map")
+    return cast("dict[str, dict[str, Any]]", modules)
+
+
+def check_required(
+    loader: ModuleLoader, required: set[str] | Literal["*"], index_path: Path | None
+) -> None:
+    """Fail startup when a required module is not loaded (``MODULES_REQUIRED``).
+
+    ``required`` is a set of ids, or ``"*"``: every id in the prebuilt index at
+    *index_path* (prebuilt mode) or every discovered default (otherwise). With
+    ``MODULES_ONLY`` set, ``"*"`` covers only the ids that filter keeps. A
+    required id fails when it is in ``loader.load_errors``, was never
+    discovered (e.g. in the index but its folder or manifest is gone), or was
+    dropped before install (unsatisfiable ``requirements.modules`` or a cycle).
+    An empty set checks nothing (the default: today's behaviour).
+    """
+    if not required:
+        return
+    if required == "*":
+        if index_path is not None:
+            try:
+                ids = set(read_prebuilt_index(index_path))
+            except ValueError as exc:
+                raise ModulesRequiredError(f"MODULES_REQUIRED=*: {exc}") from exc
+            only = get_settings().modules_only_ids
+            if only:
+                ids &= only | loader.default_module_ids
+        else:
+            ids = set(loader.default_module_ids)
+    else:
+        ids = set(required)
+    missing = sorted(ids - loader.loaded.keys())
+    if not missing:
+        log.info("modules.required.ok", required=sorted(ids))
+        return
+    reasons: list[str] = []
+    for mid in missing:
+        if mid in loader.load_errors:
+            why = loader.load_errors[mid][1]
+        elif mid in loader.default_module_ids:
+            why = "dropped before install (unsatisfiable requirements.modules or a cycle)"
+        else:
+            why = "not discovered (no module folder or its manifest does not validate)"
+        reasons.append(f"{mid}: {why}")
+    raise ModulesRequiredError(
+        f"{len(missing)} required module(s) did not load (MODULES_REQUIRED): " + "; ".join(reasons)
+    )
 
 
 class ModuleLoader:
@@ -1195,39 +1306,7 @@ class ModuleLoader:
                 log.exception("modules.events.schema_conflict", module_id=d.id, topic=topic)
 
     def _import_module_class(self, d: DiscoveredModule) -> Module:
-        ns = module_namespace(d.id)
-        py_path = d.folder / "module.py"
-        if not py_path.exists():
-            raise FileNotFoundError(f"Module {d.id!r} is missing module.py at {py_path}.")
-        # Treat the module folder as a package so module.py can use relative
-        # imports (`from .serializers import ...`) for sibling files.
-        spec = importlib.util.spec_from_file_location(
-            ns, py_path, submodule_search_locations=[str(d.folder)]
-        )
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Cannot create import spec for {d.id!r} at {py_path}.")
-        # Evict the previous load's package and submodules (`from .compute import
-        # x`) so a hot reload re-executes edited sibling files, not cached ones.
-        for name in [n for n in sys.modules if n == ns or n.startswith(ns + ".")]:
-            del sys.modules[name]
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[ns] = mod
-        spec.loader.exec_module(mod)
-
-        # Find the `Module` subclass declared in this file.
-        for value in mod.__dict__.values():
-            if (
-                inspect.isclass(value)
-                and issubclass(value, Module)
-                and value is not Module
-                and value.__module__ == ns
-            ):
-                if value.id != d.id:
-                    raise RuntimeError(
-                        f"Module class id {value.id!r} does not match manifest id {d.id!r}."
-                    )
-                return value()
-        raise RuntimeError(f"No Module subclass found in {py_path}.")
+        return import_module_class(d.folder, d.manifest)()
 
     def _bind(self, loaded: LoadedModule) -> None:
         for cap in loaded.manifest.provides:

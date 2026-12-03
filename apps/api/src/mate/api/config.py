@@ -35,6 +35,13 @@ class Settings(BaseSettings):
         default=False,
         description="MODULES_PREBUILT - verify baked venvs under modules_dir; never install.",
     )
+    # Startup gate (`modules/loader.py:check_required`): a required module that
+    # fails to load aborts the lifespan, so a broken image never becomes Ready.
+    # Empty (the default, lite/dev) keeps today's skip-and-boot behaviour.
+    modules_required: str = Field(
+        default="",
+        description="MODULES_REQUIRED - csv of module ids or '*'; startup fails if any is not loaded.",
+    )
     database_url: str = Field(
         default="sqlite+aiosqlite:///data/metadata.db",
         description=(
@@ -501,6 +508,24 @@ class Settings(BaseSettings):
                 "(and DEMO_ADMIN=false) for any hosted deployment."
             )
         return self
+
+    @model_validator(mode="after")
+    def _refuse_mixed_modules_required(self) -> Settings:
+        """``*`` already means every module; ``*,foo`` is a typo or an attempt at
+        an exclusion syntax that does not exist, so refuse it instead of guessing."""
+        ids = {m.strip() for m in self.modules_required.split(",") if m.strip()}
+        if "*" in ids and len(ids) > 1:
+            raise ValueError(
+                f"MODULES_REQUIRED={self.modules_required!r}: use '*' alone or a list of "
+                "module ids; to leave a module out, list the required ids explicitly."
+            )
+        return self
+
+    @property
+    def modules_required_ids(self) -> set[str] | Literal["*"]:
+        """``MODULES_REQUIRED`` parsed: ``"*"`` or a set of ids (empty: no gate)."""
+        ids = {m.strip() for m in self.modules_required.split(",") if m.strip()}
+        return "*" if "*" in ids else ids
 
     @property
     def users_dir(self) -> Path:

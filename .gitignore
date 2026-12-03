@@ -36,6 +36,8 @@ modules/*/.venv/
 modules/*/.dist/
 modules/*/node_modules/
 modules/*/.installed-hash
+# Written by `python -m mate.api.modules.prebuild` (image build).
+modules/.prebuilt-index.json
 # Throwaway module `make e2e` scaffolds and removes.
 modules/e2e_studio/
 modules/e2e_viz/
