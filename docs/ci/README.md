@@ -14,9 +14,10 @@ and [How the Claude Code team thinks about verification](https://claude.dev/blog
 ```
 pull_request ─► plan ──► static ─┐
                  │ ──► api     ─┤
- (scripts/ci/    │ ──► modules ─┼─► CI gate   (the one required check)
-  plan.py)       │ ──► web     ─┤
-                 └ ──► jvm     ─┘
+ (scripts/ci/    │ ──► modules ─┤
+  plan.py)       │ ──► web     ─┼─► CI gate   (the one required check)
+                 │ ──► jvm     ─┤
+                 └ ──► pg      ─┘
 ```
 
 | Lane | `make` target | What it proves | Local time (4 cores) |
@@ -26,6 +27,7 @@ pull_request ─► plan ──► static ─┐
 | `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s for all 16 |
 | `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel | 5-17 s |
 | `jvm` | `ci-jvm` | `make jvm` (incl. SDK unit tests) + cross-runtime conformance, on JDK 21 | see §6 |
+| `pg` | `ci-pg` | Postgres 16: `alembic upgrade head` on PG, `pg` tests, `pg_parity` files on PG | not measured yet (§7) |
 
 CI runs exactly the `make ci-*` targets, so a local run is the same check.
 
@@ -59,6 +61,11 @@ names of the rules that selected it (shown in the job summary).
   the web files it reads (`API_DECLARED_INPUTS`).
 - compose files, `.env.example`, `infra/**`, `scripts/**` -> API suite (tests read
   several of them; there is no dedicated ops lane).
+- `pg` follows every whole-suite API reason (`api-owner`, `sdk-py`, `python-lock`,
+  `ops-input`, `PG_REASONS` in `plan.py`), never the narrow ones (guides, web files
+  read by API tests, module manifests). Postgres-only behaviour (SKIP LOCKED, NOTIFY,
+  advisory locks, `ON CONFLICT`, time zones) is spread over `apps/api`, so a narrower
+  path list would be a recall risk; the lane runs in parallel with `api`.
 - Prose (`docs/**`, top-level `*.md`, `landing/**`, `papers/**`, agent/editor config)
   -> nothing but the plan and the gate.
 
@@ -183,3 +190,41 @@ mainly **feedback time**, and the shared queue when agents push in parallel.
   CI changes are judged on delivery and not only on runner-minutes.
 - Actions on Node 20 (`checkout@v4`, `setup-uv@v6`, `setup-java@v4`,
   `setup-gradle@v4`) emit a deprecation warning; bump them when Node-24 majors are verified.
+
+## 7. Postgres lane (`pg`)
+
+Production runs Postgres; the `api` lane runs SQLite. The `pg` lane closes that gap
+(HA spec `docs/k8s/ha/01-foundation.md` §3.1-3.2).
+
+- **Server:** `scripts/ci/pg_up.sh` starts (or reuses) container `mate-ci-pg`, Postgres 16
+  on `127.0.0.1:55432`, tmpfs data, `fsync=off`, `timezone=UTC`, `max_connections=400`,
+  and prints the DSN. With `MATE_TEST_PG_URL` set it waits for that server instead. With
+  neither docker nor the URL it exits 2: the lane never skips. `--reset` recreates the
+  container, which is also the cleanup for old `mate_tpl_<key>` templates and the clones
+  of killed runs (they are not collected automatically, since another run on the same
+  server may still use them). The image is `postgres:16-alpine`, to be pinned by digest
+  before the lane merges; `MATE_CI_PG_IMAGE` overrides it. CI uses the same script (not a `services:` container, which cannot take
+  server args and would differ from local).
+- **Schema:** a template DB built once per revision set with the real
+  `alembic upgrade head` (`apps/api/tests/pg/_db.py`), then cloned per xdist worker
+  (session DB) and per test (`pg_db`). So every pg run also runs the migration chain on
+  Postgres, as the deploy does.
+- **Markers:** `pg` = needs Postgres (everything under `apps/api/tests/pg/` gets it);
+  `pg_parity` = an existing test file that runs on both backends (`MATE_TEST_DB`).
+  `make ci-pg` runs `-m "pg or pg_parity"` with `MATE_TEST_DB=pg`.
+- **Without a server** (`make test`, `make ci-api`, local `make check-changed`): `pg`
+  items are deselected, not skipped, and the run prints
+  `N Postgres tests deselected; run make ci-pg`. Locally `run_lanes.py` reports the lane
+  as `NOT RUN` when `pg_up.sh --check` finds neither docker nor `MATE_TEST_PG_URL` and
+  prints a closing warning; that is not a pass. `make ci` (`--full`) exits 1 in that case,
+  because a full run that skipped a lane is not a full green. CI (`CI=true`) always runs it.
+- **Parity guard:** `apps/api/tests/test_migrations_parity.py` migrates an empty DB to
+  head and diffs it against `models.py` on both backends (`KNOWN_DRIFT` may only shrink).
+- **Budget:** the `pg` job's wall time must stay at or below the `api` job's (97 s), so the
+  critical path does not change. If it grows past that, trim the `pg_parity` set by
+  `--durations`, never the `pg` tests.
+
+Planner effect (backtest over the 135 non-merge commits up to 2026-12-03): before, the
+lanes ran static 61 %, api 79 %, modules 19 %, web 27 %, jvm 16 %; after, the same plus
+`pg` on 64 commits (47 %). Owner recall 271/271 before and after. The `pg` job's wall time,
+critical path and runner minutes are recorded from the first CI run of the lane.

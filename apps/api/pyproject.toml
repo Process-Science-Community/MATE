@@ -65,6 +65,10 @@ include = ["src/mate"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+markers = [
+    "pg: needs Postgres (MATE_TEST_PG_URL); deselected without it, runs in `make ci-pg`",
+    "pg_parity: runs on the MATE_TEST_DB backend - SQLite in the api lane, Postgres in the pg lane",
+]
 filterwarnings = [
     "ignore::DeprecationWarning:pkg_resources.*",
 ]

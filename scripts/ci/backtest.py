@@ -27,6 +27,10 @@ from plan import LANES, REPO, module_ids_with_tests, plan_for
 
 
 def test_owner(path: str) -> tuple[str, str | None] | None:
+    # Postgres-only tests run in the pg lane alone; `pg_parity` files stay with api,
+    # which runs them too.
+    if path.startswith("apps/api/tests/pg/"):
+        return ("pg", None)
     if path.startswith("apps/api/tests/"):
         return ("api", None)
     parts = path.split("/")

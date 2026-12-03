@@ -30,7 +30,8 @@ make web        # web only
 make test           # uv run --extra dev pytest apps/api/tests -v
 make typecheck      # cd apps/web && pnpm typecheck (tsc --noEmit)
 make check-changed  # run the CI lanes this diff selects (vs origin/main) – do this before pushing
-make ci             # every CI lane (static, api, modules, web, jvm); `make ci-plan` shows the selection
+make ci             # every CI lane (static, api, modules, web, jvm, pg); `make ci-plan` shows the selection
+make ci-pg          # Postgres 16 lane (docker or MATE_TEST_PG_URL): markers `pg` (PG only, deselected without a server) and `pg_parity` (both backends)
 make fmt            # ruff check --fix . && ruff format .
 make codegen        # regenerate apps/web/lib/api-types.ts from the running API's /openapi.json
 make up / up-dev    # docker compose (prod-style / dev overlay with hot reload)

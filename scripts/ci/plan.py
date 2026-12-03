@@ -30,7 +30,14 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
-LANES = ("static", "api", "modules", "web", "jvm")
+LANES = ("static", "api", "modules", "web", "jvm", "pg")
+
+# The pg lane (Postgres 16, `make ci-pg`) follows every whole-suite API reason:
+# SKIP LOCKED, NOTIFY, advisory locks, ON CONFLICT and time zones live all over
+# apps/api, so a narrower path list would be a recall risk. It does not follow the
+# narrow reasons (guides, web files read by API tests, module manifests): none of
+# those can change database behaviour.
+PG_REASONS = frozenset({"api-owner", "sdk-py", "python-lock", "ops-input"})
 
 # ---------------------------------------------------------------------------
 # Inputs that the API test suite reads from *outside* apps/api. The API suite is
@@ -137,6 +144,8 @@ class Plan:
         self.lanes.setdefault(lane, set()).add(reason)
         if lane == "api":
             self.api_all = True
+            if reason in PG_REASONS:
+                self.lanes.setdefault("pg", set()).add(reason)
 
     def add_api_tests(self, tests: Iterable[str], reason: str) -> None:
         self.lanes.setdefault("api", set()).add(reason)

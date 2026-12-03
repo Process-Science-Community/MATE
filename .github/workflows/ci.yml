@@ -1,7 +1,7 @@
 # CI for Mate. Design, rules and measurements: docs/ci/README.md.
 #
 #   plan  -> decides which lanes this change can affect (scripts/ci/plan.py)
-#   lanes -> static | api | modules | web | jvm, each one `make ci-<lane>` (same as local)
+#   lanes -> static | api | modules | web | jvm | pg, each one `make ci-<lane>` (same as local)
 #   gate  -> "CI gate", the single check to mark required in branch protection
 #
 # PRs run the selected lanes. Pushes to main, the weekly schedule and manual runs
@@ -43,6 +43,7 @@ jobs:
       run_modules: ${{ steps.plan.outputs.run_modules }}
       run_web: ${{ steps.plan.outputs.run_web }}
       run_jvm: ${{ steps.plan.outputs.run_jvm }}
+      run_pg: ${{ steps.plan.outputs.run_pg }}
       modules_json: ${{ steps.plan.outputs.modules_json }}
       api_targets: ${{ steps.plan.outputs.api_targets }}
     steps:
@@ -166,12 +167,30 @@ jobs:
       - run: uv sync --extra dev --frozen
       - run: make ci-jvm JDK17_HOME="$JAVA_HOME_17_X64"
 
+  pg:
+    # Postgres 16 in a container started by scripts/ci/pg_up.sh, the same script
+    # `make ci-pg` uses locally. Not a `services:` container: those cannot pass
+    # server args (max_connections, fsync=off) and would make CI differ from local.
+    needs: plan
+    if: needs.plan.outputs.run_pg == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --extra dev --frozen
+      - run: make ci-pg
+
   gate:
     # The one required check. Passes only if the plan ran and every lane the plan
     # selected succeeded; a lane the plan skipped is fine, a lane that was selected
     # but skipped/cancelled is not.
     name: CI gate
-    needs: [plan, static, api, modules, web, jvm]
+    needs: [plan, static, api, modules, web, jvm, pg]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -186,7 +205,7 @@ jobs:
           if plan["result"] != "success":
               print(f"::error::plan job {plan['result']}"); sys.exit(1)
           out, bad = plan["outputs"], []
-          for lane in ("static", "api", "modules", "web", "jvm"):
+          for lane in ("static", "api", "modules", "web", "jvm", "pg"):
               selected = out.get(f"run_{lane}") == "true"
               result = needs[lane]["result"]
               print(f"{lane:8} selected={selected!s:5} result={result}")

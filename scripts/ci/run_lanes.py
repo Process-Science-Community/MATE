@@ -40,6 +40,21 @@ def lane_commands(lane: str, modules: list[str], api_targets: list[str]) -> list
     return [["make", f"ci-{lane}"]]
 
 
+def pg_unavailable_locally() -> bool:
+    """No docker and no MATE_TEST_PG_URL on a developer machine.
+
+    Then the pg lane is reported as NOT RUN instead of failing every local run; its
+    `pg` tests are deselected by the api lane with a printed count. Never in CI: there
+    `make ci-pg` runs and fails (exit 2) when it cannot get a server.
+    """
+    if os.environ.get("CI"):
+        return False
+    check = subprocess.run(
+        ["bash", "scripts/ci/pg_up.sh", "--check"], cwd=REPO, capture_output=True, check=False
+    )
+    return check.returncode == 2
+
+
 def working_tree_changes() -> list[str]:
     out = subprocess.run(
         ["git", "status", "--porcelain", "--untracked-files=all"],
@@ -89,9 +104,13 @@ def main() -> int:
         print(json.dumps(plan.to_json(), indent=2))
         return 0
 
-    results: list[tuple[str, int, float]] = []
+    results: list[tuple[str, int | None, float]] = []
     for lane in LANES:
         if lane not in plan.lanes:
+            continue
+        if lane == "pg" and pg_unavailable_locally():
+            print("\n=== pg: NOT RUN here (needs docker or MATE_TEST_PG_URL); CI runs `make ci-pg`")
+            results.append((lane, None, 0.0))
             continue
         for cmd in lane_commands(lane, sorted(plan.modules), plan.api_targets):
             print(f"\n=== {lane}: {' '.join(cmd)}", flush=True)
@@ -101,10 +120,21 @@ def main() -> int:
 
     print("\n=== summary")
     for lane, rc, secs in results:
-        print(f"  {lane:<8} {'ok  ' if rc == 0 else 'FAIL'} {secs:7.1f}s")
+        status = "NOT RUN" if rc is None else "ok" if rc == 0 else "FAIL"
+        print(f"  {lane:<8} {status:<7} {secs:7.1f}s")
     if not results:
         print("  nothing to run for this change (docs/prose only)")
-    return 1 if any(rc for _, rc, _ in results) else 0
+    failed = any(rc for _, rc, _ in results)
+    not_run = [lane for lane, rc, _ in results if rc is None]
+    if not_run:
+        # Deliberate local-only relaxation (00-overview §7.1: local runs deselect the pg
+        # lane); CI sets CI=true and always runs it. A "full" run that skipped a lane is
+        # not the whole suite, so `make ci` fails instead of looking green.
+        print(f"\nWARNING: not run here: {', '.join(not_run)}. This is not a full green;")
+        print("  start docker or set MATE_TEST_PG_URL, then `make ci-pg`.")
+        if args.full:
+            return 1
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

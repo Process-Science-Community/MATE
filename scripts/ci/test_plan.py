@@ -48,11 +48,32 @@ def test_unknown_path_forces_full() -> None:
     "path", [".github/workflows/ci.yml", "scripts/ci/plan.py", "Makefile", "pyproject.toml"]
 )
 def test_ci_contract_forces_full(path: str) -> None:
-    assert plan_for([path], MODS).full
+    p = plan_for([path], MODS)
+    assert p.full and set(p.lanes) == set(LANES)
 
 
-def test_api_change_runs_static_and_api_only() -> None:
-    assert lanes("apps/api/src/mate/api/routes/admin.py") == {"static", "api"}
+def test_api_source_selects_pg_lane() -> None:
+    # Postgres-only behaviour (SKIP LOCKED, NOTIFY, advisory locks, ON CONFLICT) is
+    # spread over apps/api; an api change that skipped the pg lane would ship untested.
+    assert lanes("apps/api/src/mate/api/routes/admin.py") == {"static", "api", "pg"}
+    assert lanes("apps/api/alembic/versions/0018_hub_datasets.py") == {"static", "api", "pg"}
+    assert "pg" in lanes("packages/module-sdk-py/src/mate/sdk/context.py")
+    assert "pg" in lanes("uv.lock")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "apps/web/components/foo.tsx",  # web only
+        "modules/pcomp/HOW_TO_USE.md",  # api-narrow-input (guide tests)
+        "apps/web/lib/runtime-externals.json",  # api-declared-input
+        "modules/discovery/module.py",  # module-manifest-consumer
+    ],
+)
+def test_web_only_and_guide_only_do_not_select_pg(path: str) -> None:
+    # None of these can change database behaviour; selecting pg here would make
+    # the lane always-on and cost feedback time for nothing.
+    assert "pg" not in lanes(path)
 
 
 def test_sdk_change_runs_every_module_suite() -> None:
@@ -99,9 +120,9 @@ def test_python_outside_owners_gets_lint() -> None:
 
 
 def test_ops_inputs_run_api() -> None:
-    assert lanes("docker-compose.yml") == {"api"}
-    assert lanes(".env.example") == {"api"}
-    assert lanes("infra/keycloak/realm.json") == {"api"}
+    assert lanes("docker-compose.yml") == {"api", "pg"}
+    assert lanes(".env.example") == {"api", "pg"}
+    assert lanes("infra/keycloak/realm.json") == {"api", "pg"}
 
 
 def test_jvm_sdk_runs_jvm_only() -> None:

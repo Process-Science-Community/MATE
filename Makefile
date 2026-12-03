@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: ci check-changed ci-plan ci-static ci-api ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy
+.PHONY: ci check-changed ci-plan ci-static ci-api ci-pg ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy
 
 # Tab indentation is required for Make recipes.
 
@@ -95,7 +95,7 @@ MODULES_TO_TEST ?= $(notdir $(patsubst %/tests,%,$(wildcard modules/*/tests)))
 check-changed: ## Run only the CI lanes this branch's diff selects (vs $(BASE)); run before pushing
 	@python3 scripts/ci/run_lanes.py --base $(BASE)
 
-ci: ## Run every CI lane locally (the full suite)
+ci: ## Run every CI lane locally (the full suite; the pg lane needs docker or MATE_TEST_PG_URL)
 	@python3 scripts/ci/run_lanes.py --full
 
 ci-plan: ## Show which CI lanes the diff vs $(BASE) selects, and why
@@ -112,6 +112,15 @@ ci-static: ## Lane: ruff, format, module manifests + guides, pyright ratchet, pl
 API_TESTS ?= apps/api/tests
 ci-api: ## Lane: API test suite, parallel (-n auto); API_TESTS="file ..." narrows it
 	uv run --extra dev pytest $(API_TESTS) -q -p no:cacheprovider -n auto --durations=10
+
+# Postgres 16 from scripts/ci/pg_up.sh (docker, or the server in MATE_TEST_PG_URL). Runs the
+# `pg` tests and the `pg_parity` files on Postgres; the session DB is cloned from a template
+# built with `alembic upgrade head`, so this also runs the migration chain as prod does.
+PG_TESTS ?= apps/api/tests
+ci-pg: ## Lane: Postgres 16 - migration chain, pg + pg_parity tests (needs docker or MATE_TEST_PG_URL)
+	@url=$$(bash scripts/ci/pg_up.sh) && \
+	MATE_TEST_DB=pg MATE_TEST_PG_URL="$${MATE_TEST_PG_URL:-$$url}" \
+	uv run --extra dev pytest $(PG_TESTS) -q -p no:cacheprovider -n auto -m "pg or pg_parity" --durations=10
 
 ci-modules: ## Lane: module test suites (MODULES_TO_TEST="a b", default all)
 	@fail=0; for m in $(MODULES_TO_TEST); do \

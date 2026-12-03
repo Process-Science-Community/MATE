@@ -2,6 +2,12 @@
 
 The API is run against an isolated DATA_DIR per test session so SQLite, the
 job runtime, and any Parquet output land in a tmp dir.
+
+Backends (01-foundation §3.2): ``MATE_TEST_DB=sqlite`` (default) builds the
+session DB with ``create_all``; ``MATE_TEST_DB=pg`` clones it from a template
+migrated with ``alembic upgrade head`` on the server in ``MATE_TEST_PG_URL``.
+Tests marked ``pg`` need that server and are deselected when the URL is unset;
+``pg_parity`` files run on whichever backend ``MATE_TEST_DB`` selects.
 """
 
 from __future__ import annotations
@@ -28,46 +34,69 @@ def event_loop() -> Iterator[asyncio.AbstractEventLoop]:
 TEST_USER_ID = "00000000-0000-7000-8000-000000000001"
 TEST_USER_EMAIL = "test@mate.local"
 
+# --------------------------------------------------------------------------- #
+# Backend switch and the pg deselection guard.
+# --------------------------------------------------------------------------- #
 
-@pytest.fixture(scope="session")
-def session_data_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    root = tmp_path_factory.mktemp("ff-data")
-    (root / "users" / TEST_USER_ID / "event_logs").mkdir(parents=True)
-    (root / "users" / TEST_USER_ID / "module_results").mkdir(parents=True)
-    yield root
-    shutil.rmtree(root, ignore_errors=True)
+_PG_TESTS_DIR = Path(__file__).parent / "pg"
+_PG_DESELECTED = pytest.StashKey[int]()
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _configure_env(session_data_dir: Path) -> Iterator[None]:
-    os.environ["DATA_DIR"] = str(session_data_dir)
-    os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{session_data_dir}/metadata.db"
-    os.environ["WORKER_CONCURRENCY"] = "1"
-    # Upload is off by default (no sandbox); the upload tests exercise the
-    # feature itself, test_module_upload_toggle covers the off switch.
-    os.environ["MODULE_UPLOAD_ENABLED"] = "true"
-    # Default modules dir: an empty subdir so unrelated tests don't see the fixture mod.
-    empty_modules = session_data_dir / "modules-empty"
-    empty_modules.mkdir(exist_ok=True)
-    os.environ["MODULES_DIR"] = str(empty_modules)
-    # Force the lru_cache'd settings to be re-read.
-    from mate.api import config as cfg
+def _test_db() -> str:
+    return os.environ.get("MATE_TEST_DB", "sqlite")
 
-    cfg.get_settings.cache_clear()
 
-    # Build the schema by running migrations head.
-    from sqlalchemy import create_engine
+def pytest_configure(config: pytest.Config) -> None:
+    backend = _test_db()
+    if backend not in ("sqlite", "pg"):
+        raise pytest.UsageError(f"MATE_TEST_DB must be 'sqlite' or 'pg', got {backend!r}")
+    if backend == "pg" and not os.environ.get("MATE_TEST_PG_URL"):
+        raise pytest.UsageError("MATE_TEST_DB=pg needs MATE_TEST_PG_URL (run `make ci-pg`)")
 
-    from mate.api.db.models import Base, User
 
-    sync_url = os.environ["DATABASE_URL"].replace("+aiosqlite", "")
-    engine = create_engine(sync_url, future=True)
-    Base.metadata.create_all(engine)
-    # Seed the test user so route handlers don't need to JIT-create one (the
-    # JIT path goes through JWT validation, which we stub out below).
+@pytest.hookimpl(tryfirst=True)  # before `-m` selection, so it sees the added marker
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    for item in items:
+        if _PG_TESTS_DIR in item.path.parents:
+            item.add_marker(pytest.mark.pg)
+    if os.environ.get("MATE_TEST_PG_URL"):
+        return
+    # No server: deselect, never skip. A skip would read as "ran and was fine".
+    keep = [i for i in items if i.get_closest_marker("pg") is None]
+    dropped = [i for i in items if i.get_closest_marker("pg") is not None]
+    config.stash[_PG_DESELECTED] = len(dropped)
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = keep
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    # xdist: workers collect, the controller prints; hand the count over.
+    workeroutput = getattr(session.config, "workeroutput", None)
+    if workeroutput is not None:
+        workeroutput["pg_deselected"] = session.config.stash.get(_PG_DESELECTED, 0)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: Any, error: object) -> None:
+    n = int(getattr(node, "workeroutput", {}).get("pg_deselected", 0))
+    config: pytest.Config = node.config
+    config.stash[_PG_DESELECTED] = max(config.stash.get(_PG_DESELECTED, 0), n)
+
+
+def pytest_terminal_summary(terminalreporter: Any, config: pytest.Config) -> None:
+    n = config.stash.get(_PG_DESELECTED, 0)
+    if n:
+        terminalreporter.write_line(f"{n} Postgres tests deselected; run make ci-pg", yellow=True)
+
+
+def seed_test_user(engine: Any) -> None:
+    """Insert the ``TEST_USER_ID`` row route handlers expect (JWT is stubbed out)."""
     from datetime import UTC, datetime
 
     from sqlalchemy.orm import Session
+
+    from mate.api.db.models import User
 
     with Session(engine) as s:
         if s.get(User, TEST_USER_ID) is None:
@@ -82,6 +111,62 @@ def _configure_env(session_data_dir: Path) -> Iterator[None]:
                 )
             )
             s.commit()
+
+
+@pytest.fixture(scope="session")
+def session_data_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    root = tmp_path_factory.mktemp("ff-data")
+    (root / "users" / TEST_USER_ID / "event_logs").mkdir(parents=True)
+    (root / "users" / TEST_USER_ID / "module_results").mkdir(parents=True)
+    yield root
+    shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _configure_env(session_data_dir: Path) -> Iterator[None]:
+    os.environ["DATA_DIR"] = str(session_data_dir)
+    os.environ["WORKER_CONCURRENCY"] = "1"
+    # Upload is off by default (no sandbox); the upload tests exercise the
+    # feature itself, test_module_upload_toggle covers the off switch.
+    os.environ["MODULE_UPLOAD_ENABLED"] = "true"
+    # Default modules dir: an empty subdir so unrelated tests don't see the fixture mod.
+    empty_modules = session_data_dir / "modules-empty"
+    empty_modules.mkdir(exist_ok=True)
+    os.environ["MODULES_DIR"] = str(empty_modules)
+    from mate.api import config as cfg
+
+    if _test_db() == "pg":
+        # The template already holds the migrated schema and the test user.
+        from .pg import _db
+
+        server = _db.server_from_env()
+        template = _db.ensure_template(server, seed=seed_test_user)
+        session_db = _db.clone(server, template, _db.session_db_name())
+        os.environ["DATABASE_URL"] = session_db.url("asyncpg")
+        # Keep each xdist worker inside the lane's connection budget (§3.4).
+        os.environ["DB_POOL_SIZE"] = "3"
+        os.environ["DB_MAX_OVERFLOW"] = "2"
+        cfg.get_settings.cache_clear()
+        try:
+            yield
+        finally:
+            _db.drop(server, session_db.name)
+        return
+
+    os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{session_data_dir}/metadata.db"
+    # Force the lru_cache'd settings to be re-read.
+    cfg.get_settings.cache_clear()
+
+    from sqlalchemy import create_engine
+
+    from mate.api.db.dialect import sync_url
+    from mate.api.db.models import Base
+
+    engine = create_engine(sync_url(os.environ["DATABASE_URL"]), future=True)
+    Base.metadata.create_all(engine)
+    # Seed the test user so route handlers don't need to JIT-create one (the
+    # JIT path goes through JWT validation, which we stub out below).
+    seed_test_user(engine)
     engine.dispose()
 
     yield
@@ -92,7 +177,9 @@ def _sync_engine(_configure_env: None) -> Iterator[Any]:
     """A plain sync engine on the session DB, for fixtures that run outside a loop."""
     from sqlalchemy import create_engine
 
-    engine = create_engine(os.environ["DATABASE_URL"].replace("+aiosqlite", ""), future=True)
+    from mate.api.db.dialect import sync_url
+
+    engine = create_engine(sync_url(os.environ["DATABASE_URL"]), future=True)
     yield engine
     engine.dispose()
 
