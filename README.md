@@ -342,7 +342,7 @@ All settings are read from the root `.env` file. [`.env.example`](./.env.example
 | `DEMO_MODE` | `true` in `.env.example` | Sign in as a local demo user without Keycloak. Local use only |
 | `DEMO_ADMIN` | `false` | Grant the demo user the `admin` role |
 | `AUTH_SECRET` | empty | Encryption key of the session cookie. Required when `DEMO_MODE=false`; generate with `openssl rand -base64 32` |
-| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | API address used by the browser. Compiled into the web image; run `make build` after a change |
+| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` in `.env.example`; unset in production | API address used by the browser. Unset or empty means same-origin (`/api/v1` on the page's own host, routed to the API by the proxy), so one web image serves any hostname. Compiled into the web image; run `make build` after a change |
 | `USER_TRACKING_ONBOARDING` | `force` | Usage tracking: `force` (always on, no opt-out), `on` (opt-out), `off` (opt-in) |
 | `STORAGE_MODE` | `local` | `local` stores event logs under `data/`; `s3` uses an S3-compatible bucket ([`docs/S3_OFFLOAD.md`](./docs/S3_OFFLOAD.md)) |
 | `MCP_ENABLED` | `false` | Enables the MCP endpoint at `/mcp` ([`docs/MCP.md`](./docs/MCP.md)) |

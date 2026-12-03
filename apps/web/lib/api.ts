@@ -1,9 +1,13 @@
 /**
  * Typed-fetch wrapper that auto-attaches the Keycloak access token.
  *
- * - The browser hits the FastAPI backend directly via `NEXT_PUBLIC_API_URL`
- *   (CORS is configured on the API side). It reads the token through Auth.js's
- *   `getSession()` (works in client components and event handlers).
+ * - The browser calls the FastAPI backend same-origin (`/api/v1/...` on the
+ *   host that served the page; the proxy or ingress routes it to the api), so
+ *   one web image runs under any hostname. `NEXT_PUBLIC_API_URL` overrides the
+ *   base for setups where the api sits on another origin (`make dev`, `make
+ *   lite`, local compose: CORS is configured on the API side for those). It
+ *   reads the token through Auth.js's `getSession()` (works in client
+ *   components and event handlers).
  * - Server-side callers (RSCs, route handlers) should use `apiServer()` from
  *   `./api-server` so the token comes from the cookie-backed `auth()` helper.
  *
@@ -26,7 +30,9 @@
 import type { Session } from "next-auth";
 
 const SERVER_BASE = process.env.INTERNAL_API_URL ?? "http://localhost:8000";
-const PUBLIC_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+// Unset (or empty) = same-origin. Inlined at build time, so the image never
+// carries a hostname unless a dev build sets one.
+const PUBLIC_BASE = process.env.NEXT_PUBLIC_API_URL ?? "";
 
 function apiBase() {
   if (typeof window === "undefined") return SERVER_BASE;
@@ -517,8 +523,9 @@ export async function rawFetch(
   return authedFetch(path, init, headers);
 }
 
-/** Build an absolute URL pointing at the backend. Use for `<img src>`, `<a href>`,
- * and any other browser-side reference that bypasses the `api()` helper.
+/** Build a URL pointing at the backend. Use for `<img src>`, `<a href>`,
+ * and any other browser-side reference that bypasses the `api()` helper. In the
+ * browser it is a root-relative path unless `NEXT_PUBLIC_API_URL` is set.
  *
  * Static module assets are served from this URL – the API doesn't require a
  * token for `/api/v1/modules/{id}/assets/*` (they're public bundles).

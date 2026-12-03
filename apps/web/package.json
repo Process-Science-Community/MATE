@@ -6,6 +6,7 @@
     "dev": "concurrently -k -n web,mods -c blue,magenta \"next dev --turbo --port 3000\" \"node scripts/bundle-modules.mjs --watch\"",
     "predev": "node scripts/bundle-modules.mjs",
     "build": "node scripts/bundle-modules.mjs && next build",
+    "build:next": "next build",
     "start": "next start --port 3000",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",

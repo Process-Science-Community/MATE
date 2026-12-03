@@ -348,9 +348,12 @@ KEYCLOAK_ADMIN=admin
 KEYCLOAK_ADMIN_PASSWORD=<fresh – this is your admin console login>
 ```
 
-The URL-derived, non-secret settings (issuer, JWKS, CORS, `NEXT_PUBLIC_API_URL`,
-`AUTH_URL`, Keycloak hostname/relative-path) are all set in
-`docker-compose.prod.yml`, so they don't belong in `.env`.
+The URL-derived, non-secret settings (issuer, JWKS, CORS, `AUTH_URL`, Keycloak
+hostname/relative-path) are all set in `docker-compose.prod.yml`, so they don't
+belong in `.env`. `NEXT_PUBLIC_API_URL` is deliberately empty in production: the
+browser calls the API same-origin (`/api/v1/*`, `/health`, `/mcp` on the public
+host, which Caddy routes to `api:8000`), so the web image carries no hostname and
+the same build serves any host.
 
 ## 4a. Resource limits & multi-tenant fairness (optional)
 
@@ -567,7 +570,7 @@ cd mate && git pull
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-- Changing `NEXT_PUBLIC_API_URL` (or any `NEXT_PUBLIC_*`) requires `--build` – it's inlined into the client bundle.
+- Changing any `NEXT_PUBLIC_*` requires `--build` – it's inlined into the client bundle. Production leaves `NEXT_PUBLIC_API_URL` empty (same-origin); a hostname change needs no web rebuild, only `AUTH_URL`, `KEYCLOAK_ISSUER` and the Keycloak redirect URIs.
 - After editing only `infra/caddy/Caddyfile`: `docker compose -f docker-compose.yml -f docker-compose.prod.yml restart proxy`.
 - The realm JSON is **not** re-imported once the Keycloak DB exists – change realm settings in the admin console, or `docker compose down -v` to wipe the Keycloak volume and re-import (this also drops all Keycloak users).
 
