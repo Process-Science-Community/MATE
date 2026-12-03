@@ -93,17 +93,24 @@ async def local_write_async(
 
 
 def begin_run_sync(
-    local_dir: Path, *, sidecars: bool = False, skip: Callable[[str], bool] | None = None
+    local_dir: Path,
+    *,
+    sidecars_of: str | None = None,
+    module_ids: Iterable[str] = (),
+    skip: Callable[[str], bool] | None = None,
 ) -> int | None:
     """Register a module run writing into ``local_dir`` directly (S3 mode; None
     locally). See ``GenerationStore.begin_run``."""
     if not is_s3():
         return None
-    return generations.default_store().begin_run(local_dir, sidecars=sidecars, skip=skip)
+    return generations.default_store().begin_run(
+        local_dir, sidecars_of=sidecars_of, module_ids=module_ids, skip=skip
+    )
 
 
-def publish_run_sync(token: int, extra: Iterable[str] = ()) -> None:
-    generations.default_store().publish_run(token, extra)
+def publish_run_sync(token: int, extra: Iterable[str] = ()) -> bool:
+    """Publish a run's changes plus ``extra``; False once the run has ended."""
+    return generations.default_store().publish_run(token, extra)
 
 
 def end_run_sync(token: int, *, publish: bool) -> None:

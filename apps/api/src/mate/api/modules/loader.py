@@ -1657,7 +1657,7 @@ class ModuleLoader:
                     async with self.runtime.offload_slot():
                         return await worker.run(bound_method.__name__, ctx, args, kwargs)
             # In-process handler (or a bridge shim): the module may write into
-            # ctx.cache.dir and its log's sidecar dirs directly while it runs (S3 mode).
+            # ctx.cache.dir and its own log sidecar dirs directly while it runs (S3 mode).
             async with module_run_storage(ctx):
                 if inspect.iscoroutinefunction(bound_method):
                     return await bound_method(ctx, *args, **kwargs)
@@ -2180,6 +2180,11 @@ def get_module_loader() -> ModuleLoader:
             detail="Module loader not initialised - startup did not run.",
         )
     return _loader
+
+
+def loaded_module_ids() -> frozenset[str]:
+    """Ids of the modules loaded in this process (empty before startup)."""
+    return frozenset() if _loader is None else frozenset(_loader.loaded)
 
 
 def set_module_loader(loader: ModuleLoader | None) -> None:

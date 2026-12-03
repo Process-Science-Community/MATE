@@ -17,7 +17,7 @@ import asyncio
 import contextlib
 import math
 import os
-from collections.abc import AsyncGenerator, Awaitable, Iterable
+from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -34,6 +34,7 @@ from mate.api.db.models import EventEdit, EventLog
 from mate.api.db.resilience import with_db_retry
 from mate.api.ingest.aggregation import compute_cases
 from mate.api.ingest.storage import log_paths
+from mate.api.modules.cache import to_completion
 from mate.api.modules.processing import get_coordinator
 from mate.api.schemas.common import utc_isoformat
 from mate.api.schemas.event_log_data import ColumnSpec, EventsHeader
@@ -69,24 +70,6 @@ async def _log_data_lock(log_id: str) -> AsyncGenerator[LockHandle | None]:
         yield handle
 
 
-async def _to_completion[T](aw: Awaitable[T]) -> T:
-    """Await ``aw`` even through a cancel of the caller (a client disconnect, a
-    ``LockLost`` of ``LOG_DATA``); the cancel is re-raised once it finished."""
-    task = asyncio.ensure_future(aw)
-    cancelled = False
-    while True:
-        try:
-            result = await asyncio.shield(task)
-            break
-        except asyncio.CancelledError:
-            if task.done():
-                raise
-            cancelled = True
-    if cancelled:
-        raise asyncio.CancelledError
-    return result
-
-
 async def _edit(
     log_id: str,
     user_id: str,
@@ -114,7 +97,7 @@ async def _edit(
             outcome = await asyncio.to_thread(_rewrite_with_edits, log_id, user_id, edits)
             if data_lock is not None:
                 data_lock.check()  # raises LockLost: nothing published yet
-            await _to_completion(_persist_after_write(log_id, outcome, session, user_id, base_gen))
+            await to_completion(_persist_after_write(log_id, outcome, session, user_id, base_gen))
     # Refresh the modules already used on this log - but once the edits go quiet, not
     # after every cell: edits come in bursts and each refresh recomputes real work.
     coordinator = get_coordinator()
@@ -304,11 +287,13 @@ async def _persist_after_write(
     # Publish the edited parquet first (S3 mode; no-op locally): the row's counters,
     # data_revision and audit only commit once the data is there. (Before this
     # session writes: on SQLite its open write would lock the generation CAS out.)
-    await storage_sync.persist_log(log_id=log_id, user_id=user_id, base_gen=base_gen)
+    published = await storage_sync.persist_log(log_id=log_id, user_id=user_id, base_gen=base_gen)
     now = datetime.now(UTC).replace(tzinfo=None)
     try:
         await _record_edit(session, log_id, user_id, outcome, now)
     except Exception as exc:
+        if not published:
+            raise  # local mode: nothing was published that the DB must follow
         # The data is published: the record must follow it. The request's session
         # is broken (a failover between the persist and the commit); retry on fresh
         # sessions. `now` keys the audit rows, so a retry after a commit whose
@@ -319,7 +304,7 @@ async def _persist_after_write(
 
         async def fresh() -> None:
             async with get_sessionmaker()() as retry:
-                await _record_edit(retry, log_id, user_id, outcome, now)
+                await _record_edit(retry, log_id, user_id, outcome, now, retry=True)
 
         await with_db_retry(fresh, op="event_edit.record")
 
@@ -330,11 +315,18 @@ async def _record_edit(
     user_id: str,
     outcome: CellEditOutcome,
     now: datetime,
+    *,
+    retry: bool = False,
 ) -> None:
-    if outcome.audit:
+    if retry and outcome.audit:
+        # On the (user_id, log_id, edited_at) index.
         done = await session.execute(
             select(EventEdit.id)
-            .where(EventEdit.log_id == log_id, EventEdit.edited_at == now)
+            .where(
+                EventEdit.user_id == user_id,
+                EventEdit.log_id == log_id,
+                EventEdit.edited_at == now,
+            )
             .limit(1)
         )
         if done.first() is not None:

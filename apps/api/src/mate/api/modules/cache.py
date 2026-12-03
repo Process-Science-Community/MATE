@@ -13,7 +13,7 @@ import contextlib
 import inspect
 import json
 import shutil
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,24 @@ from mate.api.storage import sync as storage_sync
 from mate.api.storage.config import is_s3
 
 _EXTS = ("json", "parquet", "bin")
+
+
+async def to_completion[T](aw: Awaitable[T]) -> T:
+    """Await ``aw`` even through a cancel of the caller (a client disconnect, a
+    lost lock); the cancel is re-raised once it finished."""
+    task = asyncio.ensure_future(aw)
+    cancelled = False
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError:
+            if task.done():
+                raise
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
 
 
 def _is_variant(rel: str) -> bool:
@@ -101,8 +119,8 @@ class ResultCache:
         # the dir directly (PROTOCOL.md §7) - never another run's.
         with eviction.LeaseDir(self.dir), storage_sync.local_write(self.dir, self._names(key)):
             name = self._set_sync(key, value)
-            if self.run_token is not None:
-                storage_sync.publish_run_sync(self.run_token, [name])
+            token = self.run_token  # read once: the run may end meanwhile
+            if token is not None and storage_sync.publish_run_sync(token, [name]):
                 return
             # Outside a run: files no write in flight covers (leftovers of a run
             # whose publish failed). ``_v_*`` filter variants are keys of their own.
@@ -204,46 +222,66 @@ def _end_runs(runs: list[tuple[int, Path | None]], ok: bool) -> None:
         raise error
 
 
+def _module_ids() -> frozenset[str]:
+    from mate.api.modules.loader import loaded_module_ids  # the loader imports this module
+
+    return loaded_module_ids()
+
+
 @contextlib.asynccontextmanager
 async def module_run_storage(ctx: object) -> AsyncGenerator[None]:
     """Hold what a module run may write directly as writes in flight (S3 mode).
 
     Every path that runs module code with a context (in-process handlers via the
     loader, the subprocess / JVM bridge and the job worker, ``guidance_payload``
-    calls) runs inside this. A module may write files into ``ctx.cache.dir``
-    (PROTOCOL.md §7) and into sidecar subdirs of its log dir (next to
-    ``events_path``, e.g. conformance's reference models). While the run lasts a
-    hydrate on this pod keeps them; ``cache.set`` publishes the run's direct
-    writes with its key; when the run succeeds the rest is published (sidecars
-    as keys of their own). A run publishes only files that changed while it ran
-    and that no other open run may be writing. A failed run publishes nothing of
-    its own and leaves its files. No-op in local mode.
+    calls) runs inside this. A module may write files into ``ctx.cache.dir`` and
+    into its own sidecar subdirs of its log dir (``{module_id}`` / ``{module_id}_*``
+    next to ``events_path``, e.g. conformance's reference models; PROTOCOL.md §7).
+    While the run lasts a hydrate on this pod keeps them; ``cache.set`` publishes
+    the run's direct writes into the cache dir with its key; when the run succeeds
+    the rest is published (sidecars as keys of their own). A run publishes only
+    files of its scope that changed while it ran, never one another open run of
+    the same scope changed too (the last of them publishes it). A failed run
+    publishes nothing of its own and leaves its files. No-op in local mode.
     """
     cache = getattr(ctx, "cache", None)
     if isinstance(cache, ResultCache) and cache.run_token is not None:
         yield  # already held by an outer call of this run (loader + bridge shim)
         return
-    targets: list[tuple[Path, bool, Path | None]] = []
-    if isinstance(cache, ResultCache):
-        targets.append((cache.dir, False, cache.dir))
-    log_root = _log_root_of(ctx)
-    if log_root is not None:
-        targets.append((log_root, True, None))
-    if not is_s3() or not targets:
+    module_id = getattr(ctx, "module_id", None)
+    log_root = _log_root_of(ctx) if isinstance(module_id, str) else None
+    if not is_s3() or (not isinstance(cache, ResultCache) and log_root is None):
         yield
         return
 
     def begin() -> list[tuple[int, Path | None]]:
         runs: list[tuple[int, Path | None]] = []
-        for d, sidecars, lease in targets:
-            token = storage_sync.begin_run_sync(
-                d, sidecars=sidecars, skip=None if sidecars else _is_variant
-            )
-            if token is not None:
-                runs.append((token, lease))
+        try:
+            if isinstance(cache, ResultCache):
+                token = storage_sync.begin_run_sync(cache.dir, skip=_is_variant)
+                if token is not None:
+                    runs.append((token, cache.dir))
+            if log_root is not None:
+                token = storage_sync.begin_run_sync(
+                    log_root, sidecars_of=module_id, module_ids=_module_ids()
+                )
+                if token is not None:
+                    runs.append((token, None))
+        except BaseException:
+            _end_runs(runs, False)
+            raise
         return runs
 
-    runs = await asyncio.to_thread(begin)
+    # Registration is not cancellable half-way: a cancel while it runs waits for it
+    # and ends what it registered (else the scope stays a write in flight forever).
+    registering = asyncio.ensure_future(asyncio.to_thread(begin))
+    try:
+        runs = await to_completion(registering)
+    except asyncio.CancelledError:
+        if registering.done() and not registering.cancelled() and not registering.exception():
+            with contextlib.suppress(Exception):
+                await to_completion(asyncio.to_thread(_end_runs, registering.result(), False))
+        raise
     if isinstance(cache, ResultCache) and runs and runs[0][1] is not None:
         cache.run_token = runs[0][0]
     ok = False
@@ -253,4 +291,4 @@ async def module_run_storage(ctx: object) -> AsyncGenerator[None]:
     finally:
         if isinstance(cache, ResultCache):
             cache.run_token = None
-        await asyncio.to_thread(_end_runs, runs, ok)
+        await to_completion(asyncio.to_thread(_end_runs, runs, ok))

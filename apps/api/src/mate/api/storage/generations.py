@@ -38,13 +38,18 @@ which are local writes not yet persisted (never touched by a hydrate).
 - log sidecars: a log dir's own data is its root files plus ``ocel/``
   (``LOG_DATA_SUBDIRS``). Any other subdir of a log root belongs to a module (e.g.
   conformance's ``conformance_models/``) and is a key of its own: never part of
-  the log's manifest, its hydrate or its rollback. A module run publishes what it
-  wrote there (``begin_run(sidecars=True)``); ``hydrate_sidecars`` brings them in.
+  the log's manifest, its hydrate or its rollback. A sidecar belongs to the module
+  it is named after (``{module_id}`` or ``{module_id}_*``, ``sidecar_owner``); a
+  run of that module publishes what it wrote there; ``hydrate_sidecars`` brings
+  them in.
 - module runs (``begin_run`` .. ``end_run``): a module may write into its result
-  dir (and log sidecars) directly (PROTOCOL.md §7). The run is a write in flight
-  for the whole dir; it publishes only files that changed during the run and
-  that no other open run on the same dir may be writing (those pass to the run
-  still open, which publishes them when it ends).
+  dir and its own log sidecars directly (PROTOCOL.md §7). A run's scope is that
+  dir (or the log root's sidecars of that module); while it is open the scope is a
+  write in flight. It publishes only files of its scope that changed while it
+  ran, never one another open run of the same scope changed too: the last of
+  them to end publishes that one. The end-of-run publish of a scope is
+  serialised (one lock per scope), so two runs never decide on the same file at
+  once.
 - ``tombstone_*``: delete = new generation with an empty manifest and
   ``deleted_at``; persist never resurrects it. GC drops the row after
   ``STORAGE_TOMBSTONE_TTL_S``.
@@ -269,6 +274,16 @@ def _is_sidecar_name(name: str) -> bool:
     return name not in LOG_DATA_SUBDIRS and not name.startswith(_EXCLUDED_PREFIX)
 
 
+def sidecar_owner(name: str, module_ids: Iterable[str]) -> str | None:
+    """The module a log sidecar subdir belongs to: the longest ``module_ids`` entry
+    ``m`` with ``name == m`` or ``name`` starting with ``m + "_"`` (PROTOCOL.md §7)."""
+    best: str | None = None
+    for m in module_ids:
+        if (name == m or name.startswith(f"{m}_")) and (best is None or len(m) > len(best)):
+            best = m
+    return best
+
+
 def _local_originals(local_dir: Path) -> list[Path]:
     if not local_dir.is_dir():
         return []
@@ -343,15 +358,21 @@ class _Row:
     deleted: bool
 
 
+# A write registered on this pod: (resolved dir, relpaths or None = the whole dir,
+# sidecars: the log root's sidecar subdir names it covers, or None = not a sidecar
+# registration).
+_Pending = tuple[Path, frozenset[str] | None, Callable[[str], bool] | None]
+
+
 @dataclass
 class _Run:
     """A module run that may write into ``root`` directly (see ``begin_run``)."""
 
     root: Path
-    sidecars: bool  # root is a log root; the run covers its sidecar subdirs
+    sidecars: Callable[[str], bool] | None  # root is a log root: the subdirs it owns
     skip: Callable[[str], bool] | None
-    snap: dict[str, tuple[int, int]]  # rel -> identity when the run started
-    inherited: set[str] = field(default_factory=lambda: set[str]())
+    scope: tuple[Path, str | None]  # runs of one scope may write the same files
+    snap: dict[str, tuple[int, int]] = field(default_factory=lambda: dict[str, tuple[int, int]]())
 
 
 class GenerationStore:
@@ -388,13 +409,17 @@ class GenerationStore:
         self._validated: dict[str, tuple[int, float]] = {}
         self._dir_locks: dict[str, threading.RLock] = {}
         self._state_lock = threading.Lock()
-        # Local writes in flight on this pod: token -> (resolved dir, relpaths or
-        # None = the whole dir, sidecars: the log root's sidecar subdirs only). A
-        # hydrate keeps an unstamped local file only while one of these covers it;
-        # anything else is replaced / removed per manifest.
-        self._pending: dict[int, tuple[Path, frozenset[str] | None, bool]] = {}
+        # Local writes in flight on this pod (``_Pending``). A hydrate keeps an
+        # unstamped local file only while one of these covers it; anything else is
+        # replaced / removed per manifest.
+        self._pending: dict[int, _Pending] = {}
         self._pending_seq = itertools.count()
         self._runs: dict[int, _Run] = {}
+        # Per run scope: files a successful run changed but left to a run of the
+        # same scope still open (it may be writing them too); the last one to end
+        # publishes them. The scope lock serialises a scope's run publishes.
+        self._deferred: dict[tuple[Path, str | None], set[str]] = {}
+        self._scope_locks: dict[tuple[Path, str | None], threading.Lock] = {}
         # Persists in progress per key: a rollback waits for them (a cancelled
         # writer's persist thread may still publish the files it would remove).
         self._inflight: dict[str, int] = {}
@@ -489,7 +514,7 @@ class GenerationStore:
         scope = None if rels is None else frozenset(_check_rel(r) for r in rels)
         with self._state_lock:
             token = next(self._pending_seq)
-            self._pending[token] = (local_dir.resolve(), scope, False)
+            self._pending[token] = (local_dir.resolve(), scope, None)
         return token
 
     def end_write(self, token: int, *, ok: bool) -> None:
@@ -550,8 +575,8 @@ class GenerationStore:
             if d != path and d not in path.parents:
                 continue
             parts = path.relative_to(d).parts
-            if sidecars:
-                if len(parts) >= 2 and _is_sidecar_name(parts[0]):
+            if sidecars is not None:
+                if len(parts) >= 2 and _is_sidecar_name(parts[0]) and sidecars(parts[0]):
                     return True
                 continue
             if scope is None or "/".join(parts) in scope:
@@ -560,55 +585,66 @@ class GenerationStore:
 
     # -- module runs -----------------------------------------------------------
 
+    @contextlib.contextmanager
+    def _scope_lock(self, scope: tuple[Path, str | None]) -> Generator[None]:
+        with self._state_lock:
+            lock = self._scope_locks.setdefault(scope, threading.Lock())
+        with lock:
+            yield
+
     def begin_run(
         self,
         local_dir: Path,
         *,
-        sidecars: bool = False,
+        sidecars_of: str | None = None,
+        module_ids: Iterable[str] = (),
         skip: Callable[[str], bool] | None = None,
     ) -> int:
         """Register a module run that may write into ``local_dir`` directly.
 
-        Until :meth:`end_run` the dir is a write in flight on this pod (a hydrate
-        keeps its unpublished files). ``sidecars``: ``local_dir`` is a log root and
-        the run covers its module sidecar subdirs, each published as its own key.
-        ``skip``: relpaths the run never publishes (a result dir's ``_v_*``
-        variants, keys of their own). The run remembers the identity of every file
-        at its start, so it publishes only what changed while it ran.
+        Until :meth:`end_run` the run's scope is a write in flight on this pod (a
+        hydrate keeps its unpublished files). The scope is ``local_dir`` (a result
+        dir; ``skip``: relpaths it never publishes, e.g. ``_v_*`` variants, keys of
+        their own) or, with ``sidecars_of``, the sidecar subdirs of the log root
+        ``local_dir`` that module owns (``sidecar_owner`` over ``module_ids``), each
+        published as its own key. The run remembers the identity of every file of
+        its scope at its start, so it publishes only what changed while it ran.
         """
         root = local_dir.resolve()
+        owns: Callable[[str], bool] | None = None
+        if sidecars_of is not None:
+            ids = frozenset({sidecars_of, *module_ids})
+            owner = sidecars_of
+            owns = lambda name: sidecar_owner(name, ids) == owner  # noqa: E731
         with self._state_lock:
             token = next(self._pending_seq)
-            self._pending[token] = (root, None, sidecars)
-        run = _Run(root, sidecars, skip, {})
-        run.snap = self._run_idents(run)
+            self._pending[token] = (root, None, owns)
+        run = _Run(root, owns, skip, (root, sidecars_of))
+        run.snap = self._run_idents(run)  # after the registration: no hydrate between
         with self._state_lock:
             self._runs[token] = run
         return token
 
-    def publish_run(self, token: int, extra: Iterable[str] = ()) -> None:
-        """Publish the run's changes so far (merge) plus ``extra`` (a ``cache.set``
-        key), each to its own key. Raises when the persist fails."""
-        self._publish_run(token, extra=frozenset(extra), own=True, end=False)
+    def publish_run(self, token: int, extra: Iterable[str] = ()) -> bool:
+        """Publish the run's changes so far plus ``extra`` (a ``cache.set`` key)
+        with one merge per key. Raises when the persist fails. False: the run has
+        ended (the caller publishes ``extra`` itself)."""
+        return self._publish_run(token, extra=frozenset(extra), end=False, ok=True)
 
     def end_run(self, token: int, *, publish: bool) -> None:
-        """End a run. ``publish`` (the run succeeded): publish its changes; a
-        failed persist of a file the run changed raises. Files only handed to it
-        by an earlier run are published best effort (a read that wrote nothing
-        never fails here). A failed run publishes nothing of its own and leaves its
-        files (no rollback: another run may share the dir)."""
-        try:
-            self._publish_run(token, extra=frozenset(), own=publish, end=True)
-        finally:
-            with self._state_lock:
-                self._runs.pop(token, None)
-                self._pending.pop(token, None)
+        """End a run. ``publish`` (the run succeeded): publish its changes; a failed
+        persist of a file the run changed raises. A failed run publishes nothing of
+        its own and leaves its files. Files an earlier run of the scope left to the
+        open ones are published by the last to end, best effort (logged, never
+        raised: a read that wrote nothing never fails here)."""
+        self._publish_run(token, extra=frozenset(), end=True, ok=publish)
 
     def _run_idents(self, run: _Run) -> dict[str, tuple[int, int]]:
-        if run.sidecars:
+        if run.sidecars is not None:
             files = {
                 f"{sub.name}/{rel}": p
                 for sub in self.sidecar_dirs(run.root)
+                if run.sidecars(sub.name)
                 for rel, p in _local_files(sub).items()
             }
         else:
@@ -625,34 +661,42 @@ class GenerationStore:
     @staticmethod
     def _run_key(run: _Run, rel: str) -> tuple[Path, str]:
         """The key dir a run relpath belongs to, and the relpath within it."""
-        if run.sidecars:
+        if run.sidecars is not None:
             seg, rest = rel.split("/", 1)
             return run.root / seg, rest
         return run.root, rel
 
-    def _publish_run(self, token: int, *, extra: frozenset[str], own: bool, end: bool) -> None:
+    def _publish_run(self, token: int, *, extra: frozenset[str], end: bool, ok: bool) -> bool:
         with self._state_lock:
             run = self._runs.get(token)
-            if run is None:
-                return
-            others = [
-                r
-                for t, r in self._runs.items()
-                if t != token and r.root == run.root and r.sidecars == run.sidecars
-            ]
+        if run is None:
+            return False
+        with self._scope_lock(run.scope):
+            try:
+                self._publish_run_locked(token, run, extra=extra, end=end, ok=ok)
+            finally:
+                if end:
+                    with self._state_lock:
+                        self._runs.pop(token, None)
+                        self._pending.pop(token, None)
+        return True
+
+    def _publish_run_locked(
+        self, token: int, run: _Run, *, extra: frozenset[str], end: bool, ok: bool
+    ) -> None:
+        with self._state_lock:
+            others = [r for t, r in self._runs.items() if t != token and r.scope == run.scope]
+            deferred = set(self._deferred.get(run.scope, ()))
         cur = self._run_idents(run)
         stamps: dict[Path, dict[str, _StampFile]] = {}
 
-        def published(rel: str) -> _StampFile | None:
+        def dirty(rel: str) -> bool:
+            """Differs from what is published (a hydrate's clean copy does not)."""
             kd, sub = self._run_key(run, rel)
             if kd not in stamps:
                 st = _read_stamp(kd, self.rel_key(kd))
                 stamps[kd] = st.files if st else {}
-            return stamps[kd].get(sub)
-
-        def dirty(rel: str) -> bool:
-            """Differs from what is published (a hydrate's clean copy does not)."""
-            k = published(rel)
+            k = stamps[kd].get(sub)
             ident = cur.get(rel)
             if ident is None:
                 return k is not None  # a published file removed locally
@@ -663,41 +707,41 @@ class GenerationStore:
 
         busy: set[str] = set()
         for o in others:
-            busy |= changed(o)  # files another open run may be writing
-        mine = {rel for rel in changed(run) - run.inherited if dirty(rel)}
-        inherited = {rel for rel in run.inherited if dirty(rel)}
-        mine_now = (mine - busy) if own else set[str]()
-        if end and (mine | inherited) & busy:
-            # Another run may be writing these: whichever of them ends last
-            # publishes them (it cannot tell its own writes from this run's).
-            hand = ((mine if own else set[str]()) | inherited) & busy
-            with self._state_lock:
-                for o in others:
-                    o.inherited |= hand
-        todo = mine_now | (inherited - busy)
+            busy |= changed(o)  # another open run of the scope may be writing these
+        mine = {rel for rel in changed(run) - deferred if dirty(rel)} if ok else set[str]()
+        todo = mine - busy
+        left = {rel for rel in deferred - busy if dirty(rel)} if end else set[str]()
         groups: dict[Path, tuple[list[str], list[str], list[str]]] = {}
-        for rel in sorted(todo | extra):
+        for rel in sorted(todo | left | extra):
             kd, sub = self._run_key(run, rel)
             ch, de, rels = groups.setdefault(kd, ([], [], []))
             (ch if rel in cur or rel in extra else de).append(sub)
             rels.append(rel)
         first_error: BaseException | None = None
+        done: set[str] = set()
         for kd, (ch, de, rels) in groups.items():
             try:
                 self.persist(kd, mode="merge", changed=ch, deleted=de)
             except Exception as exc:
-                if any(r in mine_now or r in extra for r in rels):
+                if any(r in todo or r in extra for r in rels):
                     first_error = first_error or exc
                 else:
                     log.warning("storage.run_publish_failed", key=self.rel_key(kd), exc_info=True)
                 continue
-            with self._state_lock:
-                for rel in rels:
-                    if rel in cur:
-                        run.snap[rel] = cur[rel]
-                    else:
-                        run.snap.pop(rel, None)
-                    run.inherited.discard(rel)
+            done.update(rels)
+            for rel in rels:
+                if rel in cur:
+                    run.snap[rel] = cur[rel]
+                else:
+                    run.snap.pop(rel, None)
+        with self._state_lock:
+            d = self._deferred.setdefault(run.scope, set())
+            d -= done
+            if end:
+                d -= left  # published, or its best-effort publish failed (logged)
+                d |= mine & busy
+            if not d:
+                del self._deferred[run.scope]
         if first_error is not None:
             raise first_error
 
@@ -1215,13 +1259,34 @@ class GenerationStore:
                     raise
                 row = self._read_row(key)
 
+    def _sidecar_rows(self, log_root: Path) -> dict[str, _Row]:
+        """The generation rows of a log root's sidecar keys, by subdir name: one
+        query on the ``log_id`` index (a log's keys: its dir, sidecars, results)."""
+        key = self.rel_key(log_root)
+        _user, log_id = self._owner_of(log_root)
+        q = select(_T.c.key, _T.c.gen, _T.c.manifest, _T.c.deleted_at).where(
+            _T.c.key.startswith(key, autoescape=True), _T.c.key != key
+        )
+        if log_id is not None:
+            q = q.where(_T.c.log_id == log_id)
+        with self.engine.connect() as conn:
+            rows = conn.execute(q).all()
+        out: dict[str, _Row] = {}
+        for r in rows:
+            rest = str(r.key)[len(key) :].rstrip("/")
+            if rest and "/" not in rest and _is_sidecar_name(rest):
+                deleted = r.deleted_at is not None
+                gen = int(r.gen)
+                out[rest] = _Row(gen, _parse_manifest(gen, r.manifest, deleted), deleted)
+        return out
+
     def hydrate_sidecars(self, log_root: Path) -> None:
         """Bring every published module sidecar of a log root to its current
-        generation (one listing query, then one hydrate per sidecar key)."""
+        generation (one indexed query brings every sidecar row)."""
         key = self.rel_key(log_root)
         try:
-            keys = with_db_retry_sync(
-                lambda: self.keys_under(key),
+            rows = with_db_retry_sync(
+                lambda: self._sidecar_rows(log_root),
                 op="storage.hydrate_sidecars",
                 deadline_s=self.hydrate_db_deadline_s,
             )
@@ -1230,14 +1295,14 @@ class GenerationStore:
                 raise
             log.warning("storage.hydrate_sidecars_skipped", key=key, error=type(exc).__name__)
             return  # warm sidecars are served as they are
-        published: set[str] = set()
-        for k in sorted(keys):
-            rest = k[len(key) :].rstrip("/")
-            if rest and "/" not in rest and _is_sidecar_name(rest):
-                published.add(rest)
-                self.hydrate(log_root / rest)
+        for name, row in sorted(rows.items()):
+            sub = log_root / name
+            try:
+                self._apply(sub, self.rel_key(sub), row)
+            except s3.StorageError:
+                self.hydrate(sub)  # an object GC'd under us: the retrying path
         for sub in self.sidecar_dirs(log_root):
-            if sub.name in published:
+            if sub.name in rows:
                 continue
             # A sidecar only this pod has (written before sidecars were published,
             # or a run whose publish failed) and no write in flight covers: publish
@@ -1297,11 +1362,12 @@ class GenerationStore:
         """Make ``local_dir`` the row's generation.
 
         A local file that is not a clean copy (not in the stamp, or changed since) is
-        kept only while a write on this pod covers it (:meth:`begin_write`); then the
-        stamp keeps its old generation, so a replace persist built on that write is
-        still checked against the generation the write started from. Without a
-        pending write such a file is a leftover (a failed or crashed persist) and is
-        replaced or removed like any stale copy.
+        kept only while a write on this pod covers it (:meth:`begin_write`); so is a
+        published file such a write deleted. The stamp then keeps its old
+        generation, so a replace persist built on that write is still checked
+        against the generation the write started from. Without a pending write such
+        a file is a leftover (a failed or crashed persist) and is replaced, removed
+        or fetched again like any stale copy.
         """
         known = stamp.files if stamp else {}
         base = stamp.gen if stamp else 0
@@ -1314,6 +1380,13 @@ class GenerationStore:
             ident = _identity(path)
             k = known.get(rel)
             if ident is None:
+                if k is not None and self._is_pending(path):
+                    # Deleted by a write in flight (a module's delete during its
+                    # run): keep the deletion and its stamp entry, so the run's
+                    # publish still sees a published file removed locally.
+                    pending = True
+                    keep[rel] = k
+                    continue
                 fetch.append((rel, ref))
             elif k is None or (k.size, k.mtime_ns) != ident:
                 if self._is_pending(path):

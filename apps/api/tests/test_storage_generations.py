@@ -1390,6 +1390,297 @@ async def test_concurrent_module_runs_publish_only_their_own_finished_writes(
     assert await r == "read"
 
 
+class _LogAccess:
+    """A context's ``event_log`` as ``module_run_storage`` reads it: the log dir."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    @property
+    def log_root(self) -> Path:
+        return self._root
+
+
+async def _run_module(module_id: str, log_id: str, root: Path, tmp_path: Path, handler: Any) -> Any:
+    """``handler`` as the loader runs an in-process module handler (``_invoke_handler``)."""
+    import types
+
+    from mate.api.modules.cache import ResultCache
+    from mate.api.modules.loader import ModuleLoader
+
+    workdir = tmp_path / f"w-{uuid.uuid4().hex}"
+    workdir.mkdir()
+    ctx = types.SimpleNamespace(
+        cache=ResultCache(log_id, module_id, TEST_USER_ID),
+        event_log=_LogAccess(root),
+        workdir=workdir,
+        module_id=module_id,
+    )
+    loader = object.__new__(ModuleLoader)
+    return await loader._invoke_handler(handler, ctx)  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+
+
+def test_runs_of_one_scope_ending_at_once_never_lose_a_finished_write(
+    s3_mode: StorageSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer and a failing run of one module on one result dir end at the same
+    time, on two threads: the writer's finished file is published (the end-of-run
+    publish of a scope is serialised, so neither decides while the other is half
+    way through its own decision)."""
+    import threading
+
+    from mate.api.config import get_settings
+    from mate.api.modules.cache import ResultCache
+
+    store = gens.default_store()
+    d = ResultCache(_make_log(), "perf", TEST_USER_ID).dir
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    od = other.data_dir / d.relative_to(get_settings().data_dir)
+    failing = store.begin_run(d)
+    writing = store.begin_run(d)
+    (d / "model.bin").write_bytes(b"finished")
+
+    paused, resume, progress = threading.Event(), threading.Event(), threading.Event()
+    threads: dict[str, threading.Thread] = {}
+    idents = store._run_idents  # pyright: ignore[reportPrivateUsage]
+
+    def hooked(run: Any) -> Any:
+        out = idents(run)
+        if threading.current_thread() is threads["failing"]:
+            paused.set()  # the failing run is deciding what to publish ...
+            assert resume.wait(timeout=30)
+        return out
+
+    class _Lock:
+        """The scope lock; signals when the writer's end starts waiting for it."""
+
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+
+        def __enter__(self) -> None:
+            if threading.current_thread() is threads["writing"]:
+                progress.set()
+            self._lock.acquire()
+
+        def __exit__(self, *exc: object) -> None:
+            self._lock.release()
+
+    monkeypatch.setattr(store, "_run_idents", hooked)
+    store._scope_locks[(d.resolve(), None)] = _Lock()  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+
+    def end_writing() -> None:
+        store.end_run(writing, publish=True)
+        progress.set()
+
+    threads["failing"] = threading.Thread(target=lambda: store.end_run(failing, publish=False))
+    threads["writing"] = threading.Thread(target=end_writing)
+    threads["failing"].start()
+    assert paused.wait(timeout=30)
+    threads["writing"].start()  # ... while the writer ends
+    assert progress.wait(timeout=30)
+    resume.set()
+    for t in threads.values():
+        t.join(timeout=30)
+        assert not t.is_alive()
+    other.hydrate(od)
+    assert (od / "model.bin").read_bytes() == b"finished"
+
+
+async def test_a_sidecar_file_deleted_during_a_run_stays_deleted_through_a_read(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """A module deletes a published file of its log sidecar (conformance's
+    ``delete_model``) and, before its run ends, another request on this pod reads
+    the log: the read does not fetch the file back, and the run publishes the
+    deletion, so other pods see it gone."""
+    import asyncio
+
+    from mate.api.storage import sync as storage_sync
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    store = gens.default_store()
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    od = other.data_dir / root.relative_to(store.data_dir)
+    write(od, "conformance_models/reference.bpmn", b"<bpmn/>")
+    other.persist(od / "conformance_models", mode="merge", changed=["reference.bpmn"])
+    storage_sync.hydrate_log_sync(root)
+    model = root / "conformance_models" / "reference.bpmn"
+    assert model.read_bytes() == b"<bpmn/>"
+
+    async def delete_model(ctx: Any) -> bool:
+        model.unlink()
+        await asyncio.to_thread(storage_sync.hydrate_log_sync, root)  # a concurrent read
+        return model.exists()
+
+    assert await _run_module("conformance", log_id, root, tmp_path, delete_model) is False
+    other.hydrate_sidecars(od)
+    assert not (od / "conformance_models" / "reference.bpmn").exists()
+    storage_sync.hydrate_log_sync(root)
+    assert not model.exists()
+
+
+async def test_a_run_cancelled_while_it_registers_leaves_no_write_in_flight(
+    s3_mode: StorageSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A module call cancelled (client gone) while ``module_run_storage`` registers
+    its run in a worker thread: once the cancel surfaces, the registration is
+    undone, so the result dir is not held as a write in flight forever (a file
+    left there is a leftover again, not a write some run will publish)."""
+    import asyncio
+    import threading
+    import types
+
+    from mate.api.modules.cache import ResultCache, module_run_storage
+
+    store = gens.default_store()
+    cache = ResultCache(_make_log(), "perf", TEST_USER_ID)
+    entered, release = threading.Event(), threading.Event()
+    begin = store.begin_run
+
+    def slow_begin(*args: Any, **kwargs: Any) -> int:
+        token = begin(*args, **kwargs)
+        entered.set()
+        assert release.wait(timeout=30)
+        return token
+
+    monkeypatch.setattr(store, "begin_run", slow_begin)
+
+    async def call() -> None:
+        async with module_run_storage(types.SimpleNamespace(cache=cache, module_id="perf")):
+            raise AssertionError("the call body never runs")
+
+    task = asyncio.create_task(call())
+    assert await asyncio.to_thread(entered.wait, 30)
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    (cache.dir / "stray.bin").write_bytes(b"left by a crashed write")
+    assert store.unpublished(cache.dir) == ["stray.bin"]
+
+
+async def test_runs_of_different_modules_on_one_log_never_hold_each_others_sidecars(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """Every module call holds its own log sidecars only: a concept_drift_explainer
+    doc is published when its run ends although a conformance run on the same log
+    is still open; ``complexity_v2_*`` belongs to ``complexity_v2``, not to
+    ``complexity``. A log read then brings every sidecar in with one indexed query."""
+    import asyncio
+
+    from sqlalchemy import event
+
+    from mate.api.storage import sync as storage_sync
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    store = gens.default_store()
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    od = other.data_dir / root.relative_to(store.data_dir)
+    opened, close = asyncio.Event(), asyncio.Event()
+
+    async def long_conformance(ctx: Any) -> str:
+        opened.set()
+        await close.wait()
+        return "checked"
+
+    async def upload_doc(ctx: Any) -> str:
+        write(root, "concept_drift_explainer_docs/2024-01-01_notes.txt", b"notes")
+        return "uploaded"
+
+    held = asyncio.create_task(_run_module("conformance", log_id, root, tmp_path, long_conformance))
+    await opened.wait()
+    assert await _run_module("concept_drift_explainer", log_id, root, tmp_path, upload_doc) == (
+        "uploaded"
+    )
+    other.hydrate_sidecars(od)
+    assert (od / "concept_drift_explainer_docs" / "2024-01-01_notes.txt").read_bytes() == b"notes"
+    close.set()
+    assert await held == "checked"
+
+    ids = {"complexity", "complexity_v2"}
+    short = store.begin_run(root, sidecars_of="complexity", module_ids=ids)
+    longer = store.begin_run(root, sidecars_of="complexity_v2", module_ids=ids)
+    write(root, "complexity_v2_cache/grid.json", b"{}")
+    store.end_run(longer, publish=True)
+    other.hydrate_sidecars(od)
+    assert (od / "complexity_v2_cache" / "grid.json").read_bytes() == b"{}"
+    store.end_run(short, publish=True)
+
+    statements: list[str] = []
+
+    def seen(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        statements.append(statement)
+
+    engine = store.engine
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        storage_sync.hydrate_log_sync(root)
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+    sidecar_reads = [s for s in statements if "storage_generations" in s]
+    # The log's own row, then every sidecar row at once (on the log_id index).
+    assert len(sidecar_reads) == 2, statements
+    assert "log_id" in sidecar_reads[1]
+
+
+async def test_a_run_that_ended_before_its_cache_set_still_publishes_the_key(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """A ``cache.set`` that took its run's token just before the run ended (a task
+    the handler left running) publishes its key all the same."""
+    from mate.api.config import get_settings
+    from mate.api.modules.cache import ResultCache
+
+    store = gens.default_store()
+    cache = ResultCache(_make_log(), "perf", TEST_USER_ID)
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    od = other.data_dir / cache.dir.relative_to(get_settings().data_dir)
+    token = store.begin_run(cache.dir)
+    cache.run_token = token
+    store.end_run(token, publish=True)
+    await cache.set("late", {"after": "the run"})
+    other.hydrate(od)
+    assert (od / "late.json").exists()
+
+
+async def test_local_mode_cell_edit_does_no_db_work_beyond_its_record() -> None:
+    """Local mode: a cell edit runs the record it always did (counters + audit rows)
+    and nothing else - no idempotency lookup on ``event_edits`` (unpruned, it grows
+    with every edit), no storage generation reads."""
+    from sqlalchemy import event
+
+    from mate.api.db.engine import get_engine, get_sessionmaker
+    from mate.api.modules import event_editing
+    from mate.api.storage import sync as storage_sync
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    statements: list[str] = []
+
+    def seen(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        statements.append(" ".join(statement.split()).lower())
+
+    engine = get_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        async with get_sessionmaker()() as session:
+            await event_editing.apply_cell_edit(
+                log_id, 0, "activity", "edited", _edit_specs(), session, TEST_USER_ID
+            )
+        storage_sync.hydrate_log_sync(root)
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+    assert _activities(root)[0] == "edited"
+    assert not [s for s in statements if s.startswith("select") and "event_edits" in s]
+    # Exactly what a1cd269 ran: the counters, then the audit row.
+    assert [" ".join(s.split()[:3]) for s in statements] == [
+        "update process_logs set",
+        "insert into event_edits",
+    ], statements
+
+
 async def test_log_callers_persist_hydrate_original_and_delete_in_s3_mode(
     s3_mode: StorageSettings,
 ) -> None:
