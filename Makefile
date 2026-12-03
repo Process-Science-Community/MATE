@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: image-api image-smoke ci check-changed ci-plan ci-static ci-api ci-pg ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy
+.PHONY: image-api image-web image-smoke ci check-changed ci-plan ci-static ci-api ci-pg ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy
 
 # Tab indentation is required for Make recipes.
 
@@ -84,6 +84,9 @@ IMAGE_TAG ?= local
 
 image-api: ## Build the k8s api image (apps/api/Dockerfile, target runtime) as mate/api:$(IMAGE_TAG)
 	docker build -f apps/api/Dockerfile --build-arg GIT_SHA=$$(git rev-parse HEAD) -t mate/api:$(IMAGE_TAG) .
+
+image-web: ## Build the web image (apps/web/Dockerfile, target runner) as mate/web:$(IMAGE_TAG)
+	docker build -f apps/web/Dockerfile --build-arg GIT_SHA=$$(git rev-parse HEAD) -t mate/web:$(IMAGE_TAG) .
 
 image-smoke: ## Run an image read-only as the cluster does: make image-smoke KIND=api [IMAGE=mate/api:local]
 	python3 scripts/ci/image_smoke.py --kind $(KIND) --image $(or $(IMAGE),mate/$(KIND):$(IMAGE_TAG))

@@ -57,6 +57,20 @@ IMAGE_INPUTS: dict[str, tuple[str, ...]] = {
         "apps/web/scripts/bundler/**",
     ),
     "landing": ("landing/Dockerfile", "landing/Dockerfile.dockerignore", "landing/nginx.conf"),
+    # The web image: its Dockerfile, what decides the installed dependency closure
+    # (frozen lockfile, workspace, package.json files) and the Next config that makes
+    # the standalone output. App code is covered by the web lane.
+    "web": (
+        "apps/web/Dockerfile",
+        ".dockerignore",
+        "apps/web/next.config.ts",
+        "apps/web/package.json",
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        "packages/module-sdk-ts/package.json",
+        "packages/shared-types/package.json",
+    ),
 }
 
 # The pg lane (Postgres 16, `make ci-pg`) follows every whole-suite API reason:

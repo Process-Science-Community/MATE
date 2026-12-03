@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run a built image the way the cluster does and check that it serves.
 
-    python3 scripts/ci/image_smoke.py --image REF --kind {api,landing}
+    python3 scripts/ci/image_smoke.py --image REF --kind {api,landing,web}
     python3 scripts/ci/image_smoke.py --build --kind landing   # build from this checkout first
 
 Every container runs with the cluster's constraints (Gatekeeper hardened_default):
@@ -9,8 +9,8 @@ Every container runs with the cluster's constraints (Gatekeeper hardened_default
 tmpfs only where the manifests mount an emptyDir. A write anywhere else fails here
 before it fails in a pod. Spec: docs/k8s/ha/06-images-ci.md §3.7.
 
-Kinds implemented so far: api (HA I4), landing (HA I11). The others land with their
-image steps.
+Kinds implemented so far: api (HA I4), web (HA I7), landing (HA I11). The others land
+with their image steps.
 Stdlib only; exit 0 = every assertion held, 1 = a failure (printed), 2 = usage/docker error.
 """
 
@@ -47,6 +47,7 @@ class Kind:
     port: int
     tmpfs: tuple[str, ...]
     check: Callable[[Runner], None]
+    env: dict[str, str] = field(default_factory=dict)
     # A kind that needs more than "start one container, probe it" (fixtures, one-off
     # containers, restarts) runs its whole smoke itself; `check` is then unused.
     smoke: Callable[[str], int] | None = None
@@ -303,6 +304,27 @@ def wait_http(r: Runner, path: str, deadline_s: float) -> float:
     raise RuntimeError(f"{path} not 200 within {deadline_s:.0f}s ({last})")
 
 
+def sigterm_exits_zero(r: Runner, deadline_s: float) -> None:
+    """`docker kill -s TERM` (what the kubelet sends): the container must exit 0 within
+    *deadline_s*. A PID 1 that does not forward the signal never exits on its own; k8s
+    would SIGKILL it at the end of the grace period."""
+    start = time.monotonic()
+    docker("kill", "--signal", "TERM", r.container)
+    try:
+        waited = subprocess.run(
+            ["docker", "wait", r.container], capture_output=True, text=True, timeout=deadline_s
+        )
+        code = waited.stdout.strip()
+    except subprocess.TimeoutExpired:
+        code = "none (still running)"
+    stop_s = time.monotonic() - start
+    r.metrics["sigterm_exit_s"] = round(stop_s, 1)
+    r.expect(
+        code == "0",
+        f"SIGTERM: exit {code} after {stop_s:.1f}s (want 0 within {deadline_s:.0f}s)",
+    )
+
+
 def json_call(r: Runner, method: str, path: str, payload: object = None) -> tuple[int, Any]:
     body = None if payload is None else json.dumps(payload).encode()
     headers = {**API_TOKEN, "Content-Type": "application/json"}
@@ -489,21 +511,7 @@ def smoke_api(image: str) -> int:
         r.metrics["peak_mem"] = sampler.peak_mem[0]
 
         # (4) SIGTERM reaches uvicorn through tini (no -g) and the lifespan drains.
-        start = time.monotonic()
-        docker("kill", "--signal", "TERM", r.container)
-        waited = subprocess.run(
-            ["docker", "wait", r.container],
-            capture_output=True,
-            text=True,
-            timeout=API_STOP_DEADLINE_S + 5,
-        )
-        stop_s = time.monotonic() - start
-        code = waited.stdout.strip()
-        r.metrics["sigterm_exit_s"] = round(stop_s, 1)
-        r.expect(
-            code == "0" and stop_s <= API_STOP_DEADLINE_S,
-            f"SIGTERM: exit {code} after {stop_s:.1f}s (want 0 within {API_STOP_DEADLINE_S:.0f}s)",
-        )
+        sigterm_exits_zero(r, API_STOP_DEADLINE_S)
         log_text = collect_logs(r)
         r.expect("Application shutdown complete" in log_text, "the lifespan shutdown ran")
 
@@ -558,6 +566,73 @@ def smoke_api(image: str) -> int:
     return 1 if r.failures else 0
 
 
+# --- web -----------------------------------------------------------------------
+# docs/k8s/ha/05-web.md §3.7 and 06-images-ci.md §4.2: uid 10001, emptyDirs at /tmp and
+# /app/apps/web/.next/cache, nothing else writable.
+
+WEB_UID = "10001:10001"
+WEB_TMPFS = ("/tmp", "/app/apps/web/.next/cache:uid=10001,gid=10001")
+# What the web Deployment sets that the server needs to boot and to answer an
+# unauthenticated request (cookie session mode: no store, no Postgres). The values are
+# placeholders; nothing here talks to a Keycloak.
+WEB_ENV = {
+    "AUTH_SECRET": "image-smoke-only-not-a-secret-0123456789abcdef",
+    "AUTH_URL": "http://localhost:3000",
+    "AUTH_TRUST_HOST": "true",
+    "KEYCLOAK_ISSUER": "http://keycloak.invalid/auth/realms/flows-funds",
+    "KEYCLOAK_CLIENT_ID": "flows-funds-web",
+    "KEYCLOAK_CLIENT_SECRET": "image-smoke",
+    "INTERNAL_API_URL": "http://api.invalid:8000",
+    # The drain window before exit on SIGTERM (lib/lifecycle.ts); short here, 10 s in k8s.
+    "WEB_SHUTDOWN_DELAY_S": "1",
+}
+WEB_STOP_DEADLINE_S = 1 + 5.0  # WEB_SHUTDOWN_DELAY_S + 5 (05-web.md W6)
+# Node reports a write to the read-only rootfs as EROFS (EACCES where a-w); Python as
+# Errno 30/13. Code that swallows the error still logs it.
+NODE_STRAY_WRITE = re.compile(r"EROFS|EACCES|read-only file system", re.IGNORECASE)
+
+
+def check_web(r: Runner) -> None:
+    revision = docker(
+        "inspect", "-f", '{{index .Config.Labels "org.opencontainers.image.revision"}}', r.image
+    ).stdout.strip()
+    status, _, body = r.request("GET", "/healthz")
+    build = json.loads(body).get("build") if status == 200 else None
+    r.expect(status == 200, f"/healthz -> 200 (got {status})")
+    # The build SHA the image was made from reaches the probe (MATE_BUILD_SHA <- GIT_SHA).
+    r.expect(build == (revision or "dev"), f"/healthz build is {revision or 'dev'!r} ({build!r})")
+
+    status, h = r.get("/")
+    r.expect(200 <= status < 400, f"/ -> 200 or 3xx (got {status})")
+    location = h.get("location", "")
+    # Behind the gateway the pod's host:port means nothing to a browser.
+    r.expect(
+        not location.startswith("http://0.0.0.0") and ":3000" not in location,
+        f"/ redirect does not leak the pod address ({location!r})",
+    )
+
+    manifest = json.loads(r.exec("cat", "/app/apps/web/.next/build-manifest.json"))
+    chunk = next(iter(manifest.get("rootMainFiles") or manifest["pages"]["/_app"]), None)
+    r.expect(chunk is not None, "the build manifest names a root chunk")
+    if chunk:
+        status, h = r.get(f"/_next/{chunk}")
+        r.expect(status == 200, f"/_next/{chunk} -> 200 (got {status})")
+        r.expect(
+            "immutable" in h.get("cache-control", ""),
+            f"/_next/static is cached immutable ({h.get('cache-control')!r})",
+        )
+
+    # PID 1 is tini and Next leaves SIGTERM to lib/lifecycle.ts: drain, then exit 0
+    # (an `sh -c` PID 1 never forwards the signal; k8s then SIGKILLs at the grace end).
+    sigterm_exits_zero(r, WEB_STOP_DEADLINE_S)
+    logs = docker("logs", r.container, check=False)
+    hits = [
+        line for line in (logs.stdout + logs.stderr).splitlines() if NODE_STRAY_WRITE.search(line)
+    ]
+    shown = "".join(f"\n         {h[:200]}" for h in hits[:10])
+    r.expect(not hits, f"no write outside /tmp and .next/cache ({len(hits)} log lines){shown}")
+
+
 KINDS: dict[str, Kind] = {
     "api": Kind(
         dockerfile="apps/api/Dockerfile",
@@ -574,14 +649,25 @@ KINDS: dict[str, Kind] = {
         tmpfs=("/tmp",),
         check=check_landing,
     ),
+    "web": Kind(
+        dockerfile="apps/web/Dockerfile",
+        uid=WEB_UID,
+        port=3000,
+        tmpfs=WEB_TMPFS,
+        check=check_web,
+        env=WEB_ENV,
+    ),
 }
 
 
 def build(kind: str, tag: str) -> None:
     spec = KINDS[kind]
     print(f"--- build {spec.dockerfile} -> {tag}", flush=True)
+    sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True, check=False
+    ).stdout.strip()
     rc = subprocess.call(
-        ["docker", "build", "-f", spec.dockerfile, "-t", tag, "."],
+        ["docker", "build", "-f", spec.dockerfile, "--build-arg", f"GIT_SHA={sha}", "-t", tag, "."],
         cwd=REPO,
         env={**os.environ, "DOCKER_BUILDKIT": "1"},
     )
@@ -641,6 +727,7 @@ def smoke(image: str, kind: str) -> int:
         ]
         for path in spec.tmpfs:
             cmd += ["--tmpfs", path]
+        cmd += env_flags(spec.env)
         r.container = docker(*cmd, image).stdout.strip()
         print(f"--- smoke {kind}: {image} (read-only, uid {spec.uid})", flush=True)
         try:
@@ -660,6 +747,8 @@ def smoke(image: str, kind: str) -> int:
         if r.container:
             docker("rm", "-f", r.container, check=False)
         docker("network", "rm", network, check=False)
+    for key, value in r.metrics.items():
+        print(f"  metric {key}={value}")
     print(
         f"--- {kind}: {'FAILED: ' + '; '.join(r.failures) if r.failures else 'all checks passed'}"
     )

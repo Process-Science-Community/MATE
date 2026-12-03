@@ -35,11 +35,12 @@ services:
       target: deps
     command: ["pnpm", "--filter", "@mate/web", "dev", "--port", "3000"]
     environment:
-      # The module bundler defaults to <repo-root>/modules, which isn't mounted
-      # into the dev container; the modules live at /app/modules (base compose
-      # bind-mount). Point the watcher there so panels get rebuilt on change.
+      # `pnpm dev` also runs the module bundler in watch mode (panels rebuilt on
+      # change). It defaults to <repo-root>/modules, which isn't mounted into the dev
+      # container; point it at the bind-mount below (the api's ./modules too).
       FF_MODULES_DIR: /app/modules
     volumes:
+      - ./modules:/app/modules
       - ./apps/web:/repo/apps/web
       - /repo/apps/web/node_modules
       - /repo/apps/web/.next

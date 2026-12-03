@@ -573,6 +573,22 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 - Changing any `NEXT_PUBLIC_*` requires `--build` – it's inlined into the client bundle. Production leaves `NEXT_PUBLIC_API_URL` empty (same-origin); a hostname change needs no web rebuild, only `AUTH_URL`, `KEYCLOAK_ISSUER` and the Keycloak redirect URIs.
 - After editing only `infra/caddy/Caddyfile`: `docker compose -f docker-compose.yml -f docker-compose.prod.yml restart proxy`.
 - The realm JSON is **not** re-imported once the Keycloak DB exists – change realm settings in the admin console, or `docker compose down -v` to wipe the Keycloak volume and re-import (this also drops all Keycloak users).
+- Module panels are bundled by the one-shot `module-bundler` service (it writes `modules/<id>/.dist/`,
+  which the api serves); the web container no longer does it. A panel that fails to bundle shows in
+  `$DC logs module-bundler`.
+
+### One-time step: the web image runs as uid 10001
+
+From the release whose `apps/web/Dockerfile` sets `USER 10001:10001`, the web container can no
+longer write a root-owned session store. Before the first `up` of that release:
+
+```bash
+sudo chown -R 10001:10001 data/web-sessions
+```
+
+Without it every login fails to persist its session (`EACCES` under `/app/sessions` in
+`$DC logs web`). The api keeps running as root on the VM (Dockerfile target `compose`) until it
+moves to the prebuilt image.
 
 ## Landing page auto-sync
 

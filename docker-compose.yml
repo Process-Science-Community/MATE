@@ -259,11 +259,6 @@ services:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     container_name: mate-web
     env_file: .env
-    volumes:
-      # Same modules/ bind-mount as the api container so the entrypoint can
-      # esbuild each module's panel into modules/<id>/.dist/ at container
-      # start – the API serves those bundles at /api/v1/modules/{id}/assets/.
-      - ./modules:/app/modules
     environment:
       # Next.js standalone (`node server.js`) binds to $HOSTNAME, which Docker
       # sets to the container id - so it listens on eth0 only and the loopback
@@ -296,21 +291,35 @@ services:
     healthcheck:
       # IPv4 loopback explicitly - node may resolve localhost to ::1 while the
       # standalone server binds 0.0.0.0 (v4) via the HOSTNAME override above.
-      # Any response < 500 counts (the login page answers 200 unauthenticated).
+      # /healthz is the liveness route (200 with the build SHA, no DB, no api).
       # Runs on the standalone runner's own node binary, no curl/wget needed.
       test:
         [
           "CMD",
           "node",
           "-e",
-          "require('http').get('http://127.0.0.1:3000/login', (r) => process.exit(r.statusCode < 500 ? 0 : 1)).on('error', () => process.exit(1))",
+          "require('http').get('http://127.0.0.1:3000/healthz', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))",
         ]
       interval: 30s
       timeout: 5s
       retries: 5
-      # First boot esbuilds every module panel before next starts.
-      start_period: 120s
+      start_period: 30s
     restart: unless-stopped
+
+  # One-shot: esbuilds each bind-mounted module's panel into modules/<id>/.dist/,
+  # which the api (target `compose`, same ./modules mount) serves at
+  # /api/v1/modules/{id}/assets/. The web image no longer bundles; the k8s api image
+  # bakes the bundles. A panel that fails to bundle fails this service only (its
+  # module page shows no panel); web and api start regardless.
+  module-bundler:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: bundler
+    container_name: mate-module-bundler
+    volumes:
+      - ./modules:/app/modules
+    restart: "no"
 
 volumes:
   app-db-data:

@@ -175,7 +175,6 @@ def test_landing_image_definition_runs_its_smoke(path: str) -> None:
     [
         # Each also keeps the lanes it selected before it was an image input.
         ("apps/api/Dockerfile", {"api"}),
-        (".dockerignore", set()),
         ("modules/discovery/manifest.yaml", {"api", "modules"}),
         ("modules/pcomp/pyproject.toml", {"api", "modules"}),
         ("apps/api/src/mate/api/modules/installer.py", {"api", "static"}),
@@ -192,6 +191,37 @@ def test_api_image_definition_runs_its_smoke(path: str, also: set[str]) -> None:
     p = plan_for([path], MODS)
     assert set(p.images) == {"api"}
     assert {"image", *also} <= set(p.lanes)
+
+
+def test_dockerignore_rebuilds_every_image_built_from_the_repo_root() -> None:
+    # It filters the build context of both root-context images (landing has its own).
+    p = plan_for([".dockerignore"], MODS)
+    assert set(p.images) == {"api", "web"} and set(p.lanes) == {"image"}
+
+
+@pytest.mark.parametrize(
+    ("path", "also"),
+    [
+        ("apps/web/Dockerfile", {"web"}),
+        ("pnpm-lock.yaml", {"web", "pg"}),
+        ("package.json", {"web"}),
+        ("apps/web/next.config.ts", {"web"}),
+        ("apps/web/package.json", {"web", "pg"}),
+    ],
+)
+def test_web_image_definition_runs_its_smoke(path: str, also: set[str]) -> None:
+    # The web image runs read-only as uid 10001 behind tini: a lockfile that no
+    # longer matches (the image resolved other versions and `next build` failed its
+    # typecheck), a config that drops the standalone output or a Dockerfile whose
+    # PID 1 swallows SIGTERM only fails when the image is built and run.
+    p = plan_for([path], MODS)
+    assert "web" in p.images
+    assert {"image", *also} <= set(p.lanes)
+
+
+def test_web_app_code_does_not_rebuild_the_web_image() -> None:
+    p = plan_for(["apps/web/app/page.tsx"], MODS)
+    assert "image" not in p.lanes and not p.images
 
 
 def test_module_code_does_not_rebuild_the_api_image() -> None:

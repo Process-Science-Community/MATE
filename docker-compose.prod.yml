@@ -80,14 +80,11 @@ services:
     mem_limit: 768m
     memswap_limit: 768m
     logging: *log
+    # No NEXT_PUBLIC_API_URL build arg: apps/web/Dockerfile defaults it to empty, so
+    # the browser calls the API same-origin (/api/v1 on whatever host served the
+    # page; Caddy routes it to api) and the image is not tied to a hostname.
     build:
-      args:
-        # Empty = the browser calls the API same-origin (/api/v1 on whatever
-        # host served the page; Caddy routes it to api), so the image is not
-        # tied to a hostname. Explicitly empty because apps/web/Dockerfile still
-        # defaults this ARG to http://localhost:8000; drop the line once the
-        # Dockerfile no longer declares it (docs/k8s/ha/05-web.md §3.7).
-        NEXT_PUBLIC_API_URL: ""
+      args: !reset {}
     environment:
       AUTH_URL: https://mate.uni-muenster.de
       KEYCLOAK_ISSUER: https://mate.uni-muenster.de/auth/realms/flows-funds
@@ -126,8 +123,8 @@ services:
       # DO NOT unset again without re-testing login in Safari.
       SESSION_STORE_DIR: /app/sessions
     volumes:
-      # Backs SESSION_STORE_DIR above — one JSON file per session. Merges with
-      # the base web service's ./modules mount (compose concatenates volume lists).
+      # Backs SESSION_STORE_DIR above — one JSON file per session. The web image
+      # runs as uid 10001: the host dir must be owned by it (docs/DEPLOY.md).
       - ./data/web-sessions:/app/sessions
     ports: !reset []
 
