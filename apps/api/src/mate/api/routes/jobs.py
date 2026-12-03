@@ -27,6 +27,7 @@ from mate.api.auth import (
     CurrentUserDep,
     get_owned_job,
 )
+from mate.api.config import get_settings
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import Job
 from mate.api.db.session import SessionDep
@@ -35,7 +36,7 @@ from mate.api.events.policy import TERMINAL_JOB_TOPICS
 from mate.api.events.wire import wire_json
 from mate.api.jobs.runtime import get_job_runtime
 from mate.api.schemas.jobs import JobDetail
-from mate.api.shutdown import is_shutting_down
+from mate.api.shutdown import DRAIN_FRAME, StreamDrain
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/jobs", tags=["jobs"])
@@ -174,6 +175,7 @@ async def stream_job(job_id: str, session: SessionDep, user: CurrentUserDep) -> 
     snapshot once the job is terminal.
     """
     bus = get_event_bus()
+    drain = StreamDrain(get_settings().sse_drain_spread_s)
 
     row = await session.get(Job, job_id)
     if row is None or row.user_id != user.id:
@@ -193,12 +195,14 @@ async def stream_job(job_id: str, session: SessionDep, user: CurrentUserDep) -> 
             last_ping = last_seen = loop.time()
             try:
                 while True:
-                    # Poll the shutdown flag so the stream exits during uvicorn's
+                    # Poll the shutdown flag so the stream ends during uvicorn's
                     # connection drain instead of being force-cancelled at the
-                    # grace deadline (which prints a CancelledError ASGI traceback).
-                    if is_shutting_down():
+                    # grace deadline (which prints a CancelledError ASGI traceback);
+                    # `drain` makes the client reconnect to another pod at once.
+                    if drain.due():
+                        yield DRAIN_FRAME
                         return
-                    done, _ = await asyncio.wait({nxt}, timeout=_SHUTDOWN_POLL_S)
+                    done, _ = await asyncio.wait({nxt}, timeout=drain.wait_s(_SHUTDOWN_POLL_S))
                     now = loop.time()
                     if not done:
                         if now - last_seen >= _RECHECK_IDLE_S:

@@ -9,6 +9,7 @@ the real network is never touched.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
@@ -59,6 +60,7 @@ async def _seed_victim() -> str:
     from mate.api.db.models import (
         AnalyticsSession,
         ApiToken,
+        BusEvent,
         Dashboard,
         DashboardShare,
         EventLog,
@@ -118,6 +120,18 @@ async def _seed_victim() -> str:
             )
         )
         s.add(UserSetting(user_id=vid, key="k", value_json={"v": 1}))
+        # Bus history (no FK to users): the victim's row goes, another's stays.
+        for owner in (vid, TEST_USER_ID):
+            s.add(
+                BusEvent(
+                    uid=uuid.uuid4(),
+                    topic="log.imported",
+                    user_id=owner,
+                    payload={"user_id": owner},
+                    origin="test",
+                    created_at=_now(),
+                )
+            )
         s.add(
             AnalyticsSession(
                 id=uuid7_str(),
@@ -142,6 +156,7 @@ async def _victim_row_counts(vid: str) -> dict[str, int]:
     from mate.api.db.models import (
         AnalyticsSession,
         ApiToken,
+        BusEvent,
         Dashboard,
         DashboardShare,
         EventLog,
@@ -175,6 +190,7 @@ async def _victim_row_counts(vid: str) -> dict[str, int]:
             "settings": await count(UserSetting, UserSetting.user_id),
             "analytics": await count(AnalyticsSession, AnalyticsSession.user_id),
             "team_members": await count(TeamMember, TeamMember.user_id),
+            "bus_events": await count(BusEvent, BusEvent.user_id),
         }
 
 
@@ -183,8 +199,10 @@ async def test_delete_purges_db_cascade_and_disk(admin_client: AsyncClient) -> N
     from mate.api.config import get_settings
 
     vid = await _seed_victim()
+    bystander_before = (await _victim_row_counts(TEST_USER_ID))["bus_events"]
     before = await _victim_row_counts(vid)
     assert before["user"] == 1 and before["logs"] == 1 and before["shares_created"] == 1
+    assert before["bus_events"] == 1
     user_dir = get_settings().users_dir / vid
     assert user_dir.exists()
 
@@ -195,6 +213,7 @@ async def test_delete_purges_db_cascade_and_disk(admin_client: AsyncClient) -> N
     after = await _victim_row_counts(vid)
     assert after == {k: 0 for k in after}, after
     assert not user_dir.exists()
+    assert (await _victim_row_counts(TEST_USER_ID))["bus_events"] == bystander_before
 
 
 @pytest.mark.asyncio

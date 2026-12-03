@@ -28,11 +28,11 @@ def _isolate_flag_state():
     other test's app lifespan sets it on teardown, so it must be cleared going
     IN as well as restored coming out, or these assertions depend on test order.
     """
-    original = (sd._probe, sd._signalled)
+    original = (sd._probe, sd._signalled, sd._since)
     prior = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
-    sd._probe, sd._signalled = sd._never, False
+    sd._probe, sd._signalled, sd._since = sd._never, False, None
     yield
-    sd._probe, sd._signalled = original
+    sd._probe, sd._signalled, sd._since = original
     for sig, handler in prior.items():
         signal.signal(sig, handler)
 

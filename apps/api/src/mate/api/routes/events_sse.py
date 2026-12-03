@@ -29,7 +29,9 @@ Replay (03-bus §3.6): durable frames carry ``id: <epoch>:<n>``. A client that
 reconnects with ``Last-Event-ID`` (or ``?last_event_id=``) gets the events it
 missed; when that is impossible (other epoch, cursor outside the retained
 window, too many rows) it gets ``event: reset`` and re-hydrates. A fresh
-connection gets ``event: hello`` carrying the current cursor.
+connection gets ``event: hello`` carrying the current cursor. On shutdown each
+stream ends with ``event: drain`` at a staggered moment (03-bus §3.9); the
+client reconnects at once, to another pod, with its cursor.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ from mate.api.config import get_settings
 from mate.api.events import Cursor, EventEnvelope, Scope, get_event_bus
 from mate.api.events.policy import RESET_TOPIC, is_internal
 from mate.api.events.wire import wire_json
-from mate.api.shutdown import is_shutting_down
+from mate.api.shutdown import DRAIN_FRAME, StreamDrain
 
 router = APIRouter(tags=["events"])
 log = structlog.get_logger(__name__)
@@ -59,7 +61,8 @@ log = structlog.get_logger(__name__)
 _HEARTBEAT_S = 15.0
 
 # Re-check the shutdown flag this often so a `while True` stream self-closes
-# within ~one interval of SIGTERM, ahead of uvicorn's graceful-shutdown timeout.
+# (with `event: drain`, within SSE_DRAIN_SPREAD_S of SIGTERM) ahead of uvicorn's
+# graceful-shutdown timeout.
 _SHUTDOWN_POLL_S = 2.0
 
 # A replay can be large; the live queue must absorb what arrives meanwhile.
@@ -100,7 +103,9 @@ async def stream_events(
     bus = get_event_bus()
     topics = topic or ["*"]
     cursor = Cursor.parse(last_event_id_header or last_event_id)
-    replay_limit = get_settings().bus_replay_max_rows
+    settings = get_settings()
+    replay_limit = settings.bus_replay_max_rows
+    drain = StreamDrain(settings.sse_drain_spread_s)
 
     async def _gen() -> AsyncIterator[str]:
         # `async with` lives inside the generator so the bus subscription is torn
@@ -129,19 +134,21 @@ async def stream_events(
             # Keep ONE pending pull alive across idle ticks. `asyncio.wait` with a
             # timeout does NOT cancel the task when it fires (unlike `wait_for`).
             nxt = asyncio.ensure_future(anext(stream))
-            idle = 0.0
+            loop = asyncio.get_running_loop()
+            last_write = loop.time()
             try:
                 while True:
-                    # Poll the shutdown flag so the stream exits during uvicorn's
+                    # Poll the shutdown flag so the stream ends during uvicorn's
                     # connection drain instead of being force-cancelled at the
-                    # grace deadline (which prints a CancelledError ASGI traceback).
-                    if is_shutting_down():
+                    # grace deadline (which prints a CancelledError ASGI traceback),
+                    # and tells the client to reconnect elsewhere right away.
+                    if drain.due():
+                        yield DRAIN_FRAME
                         return
-                    done, _ = await asyncio.wait({nxt}, timeout=_SHUTDOWN_POLL_S)
+                    done, _ = await asyncio.wait({nxt}, timeout=drain.wait_s(_SHUTDOWN_POLL_S))
                     if not done:
-                        idle += _SHUTDOWN_POLL_S
-                        if idle >= _HEARTBEAT_S:
-                            idle = 0.0
+                        if loop.time() - last_write >= _HEARTBEAT_S:
+                            last_write = loop.time()
                             yield ": ping\n\n"
                         continue
                     try:
@@ -156,9 +163,9 @@ async def stream_events(
                         return
                     # Re-arm the pull before yielding so no event is missed.
                     nxt = asyncio.ensure_future(anext(stream))
-                    idle = 0.0
                     if env.topic == RESET_TOPIC:
                         log.info("event_bus.sse_reset", reason="epoch", user_id=user.id)
+                        last_write = loop.time()
                         yield _control_frame(
                             "reset", str(env.payload["epoch"]), int(env.payload["head"])
                         )
@@ -170,6 +177,7 @@ async def stream_events(
                         if env.id <= max_sent:
                             continue  # already replayed
                         max_sent = env.id
+                    last_write = loop.time()
                     yield _frame(env)
             finally:
                 # Cancel the orphaned pull on client disconnect / shutdown so the

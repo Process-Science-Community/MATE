@@ -34,12 +34,13 @@ from dataclasses import dataclass, field
 
 import structlog
 from fastapi import HTTPException
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.auth.dependencies import evict_user_from_jit_cache
 from mate.api.auth.keycloak_admin import KeycloakAdmin, KeycloakAdminError
 from mate.api.config import get_settings
-from mate.api.db.models import User
+from mate.api.db.models import BusEvent, User
 from mate.api.jobs.runtime import JobRuntime
 from mate.api.modules.defaults import get_admin_default_ids
 from mate.api.modules.installs import user_module_ids
@@ -110,9 +111,11 @@ async def delete_user_and_all_data(
     # 4. DB hard-delete - the atomic tombstone. FK cascade clears the child
     #    tables (incl. dashboard_shares where the user is created_by OR target).
     #    Re-fetch: uninstall_for_user commits internally, expiring the instance.
+    #    Bus history (03-bus §3.8) has no FK to users: delete it in the same tx.
     user = await session.get(User, target_user_id)
     if user is not None:
         await session.delete(user)
+        await session.execute(delete(BusEvent).where(BusEvent.user_id == target_user_id))
         await session.commit()
     report.deleted = True
 

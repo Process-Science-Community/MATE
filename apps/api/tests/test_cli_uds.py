@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import httpx
+import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -55,3 +56,33 @@ def test_cli_uds_serves_health(tmp_path: Path) -> None:
     finally:
         proc.terminate()
         proc.wait(20)
+
+
+def test_cli_passes_graceful_shutdown_setting_to_uvicorn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """k8s gives in-flight streams 60 s (API_GRACEFUL_SHUTDOWN_S, 03-bus §3.9);
+    a hard-coded uvicorn timeout would cut them at 10 s."""
+    from mate.api import cli
+    from mate.api.config import get_settings
+
+    seen: dict[str, object] = {}
+
+    class _Server:
+        should_exit = False
+
+        def __init__(self, config: object) -> None:
+            pass
+
+        def run(self) -> None:
+            pass
+
+    def _config(*args: object, **kwargs: object) -> object:
+        seen.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(get_settings(), "api_graceful_shutdown_s", 60)
+    monkeypatch.setattr(cli.uvicorn, "Config", _config)
+    monkeypatch.setattr(cli.uvicorn, "Server", _Server)
+    monkeypatch.setattr(cli, "set_shutdown_probe", lambda probe: None)  # process-global
+    monkeypatch.setattr(sys, "argv", ["mate-api", "--uds", "/tmp/never.sock"])
+    cli.main()
+    assert seen["timeout_graceful_shutdown"] == 60

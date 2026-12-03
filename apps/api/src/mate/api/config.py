@@ -90,6 +90,22 @@ class Settings(BaseSettings):
         le=100_000,
         description="BUS_REPLAY_MAX_ROWS - SSE replay above this many rows resets instead.",
     )
+    bus_retention_minutes: int = Field(
+        default=60, ge=5, le=1440, description="BUS_RETENTION_MINUTES - durable event retention."
+    )
+    # Drain-aware streaming (03-bus §3.9). Each SSE stream closes with
+    # `event: drain` at a random moment within this spread after shutdown began,
+    # so reconnects to the remaining pods are staggered. Keep it well below
+    # API_GRACEFUL_SHUTDOWN_S.
+    sse_drain_spread_s: float = Field(
+        default=5.0, ge=0, le=120, description="SSE_DRAIN_SPREAD_S - stagger of drain frames."
+    )
+    api_graceful_shutdown_s: int = Field(
+        default=10,
+        ge=1,
+        le=600,
+        description="API_GRACEFUL_SHUTDOWN_S - uvicorn timeout_graceful_shutdown (k8s: 60).",
+    )
 
     log_level: Literal["debug", "info", "warning", "error"] = "info"
 

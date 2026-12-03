@@ -101,6 +101,18 @@ _WINDOW_SQL = text(
     f"SELECT {_ROW_COLUMNS} FROM bus_events WHERE created_at >= "
     "timezone('UTC', statement_timestamp()) - make_interval(secs => :window_s) ORDER BY id"
 )
+# Retention (03-bus B5): every instance runs it; SKIP LOCKED keeps concurrent
+# runs disjoint and GREATEST keeps the watermark monotonic, so no leader is needed.
+_RETENTION_BATCH = 5000
+_RETENTION_SQL = text(
+    "WITH doomed AS (SELECT id FROM bus_events WHERE created_at < "
+    "timezone('UTC', statement_timestamp()) - make_interval(mins => :minutes) "
+    "ORDER BY id LIMIT :batch FOR UPDATE SKIP LOCKED) "
+    "DELETE FROM bus_events WHERE id IN (SELECT id FROM doomed) RETURNING id"
+)
+_RAISE_WATERMARK_SQL = text(
+    "UPDATE bus_meta SET low_watermark = GREATEST(low_watermark, :upto) WHERE id = 1"
+)
 _BACKFILL_PAGE = 5000
 _RECENT_UIDS = 20_000
 _WINDOW_MARGIN_S = 10.0
@@ -143,6 +155,8 @@ class PgBusConfig:
     outbox_batch: int = 100
     outbox_flush_ms: int = 20
     progress_min_interval_ms: int = 250
+    retention_minutes: int = 60
+    retention_every_s: float = 60.0
 
 
 def _kind(topic: str) -> str:
@@ -399,6 +413,8 @@ class PostgresBackend:
         self._sub: Subscription | None = None
         self._dispatcher: asyncio.Task[None] | None = None
         self._alive: asyncio.Task[None] | None = None
+        self._retention: asyncio.Task[None] | None = None
+        self.retention_deleted = 0
         self._recv_lock = asyncio.Lock()
         self._last_seen: int | None = None  # None until the first LISTEN + head read
         self._alive_at = time.monotonic()
@@ -458,6 +474,8 @@ class PostgresBackend:
             log.warning("event_bus.epoch_unavailable", error=repr(exc))
         if self._writer is None:
             self._writer = asyncio.create_task(self._run_writer(), name="bus-outbox-writer")
+        if self._retention is None and self._cfg.retention_every_s > 0:
+            self._retention = asyncio.create_task(self._run_retention(), name="bus-retention")
         if self._listener is not None and self._sub is None:
             self._sub = self._listener.subscribe(Channel.BUS)
             self._listener.on_reconnect(self._on_reconnect)
@@ -465,12 +483,12 @@ class PostgresBackend:
             self._alive = asyncio.create_task(self._watch_alive(), name="bus-listener-alive")
 
     async def stop(self, *, drain_s: float) -> None:
-        for task in (self._dispatcher, self._alive):
+        for task in (self._dispatcher, self._alive, self._retention):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
-        self._dispatcher = self._alive = None
+        self._dispatcher = self._alive = self._retention = None
         if self._sub is not None:
             self._sub.close()
             self._sub = None
@@ -608,6 +626,44 @@ class PostgresBackend:
                     return  # stop() accounts for what is left
                 await asyncio.sleep(delay)
 
+    # ------------------------------------------------------------ retention
+
+    async def run_retention(self) -> int:
+        """Delete durable events older than the retention window and raise the
+        low watermark past them (one transaction per batch, so a replay never
+        sees rows gone without the watermark that makes it reset). Returns the
+        number of rows deleted."""
+        total = 0
+        while True:
+            async with self._engine.begin() as conn:
+                ids = (
+                    (
+                        await conn.execute(
+                            _RETENTION_SQL,
+                            {"minutes": self._cfg.retention_minutes, "batch": _RETENTION_BATCH},
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if ids:
+                    await conn.execute(_RAISE_WATERMARK_SQL, {"upto": max(int(i) for i in ids)})
+            total += len(ids)
+            if len(ids) < _RETENTION_BATCH:
+                break
+        self.retention_deleted += total
+        if total:
+            log.info("event_bus.retention", deleted=total)
+        return total
+
+    async def _run_retention(self) -> None:
+        while True:
+            await asyncio.sleep(self._cfg.retention_every_s * random.uniform(0.5, 1.0))
+            try:
+                await self.run_retention()
+            except Exception as exc:  # DB down: the next round catches up
+                log.warning("event_bus.retention_failed", error=repr(exc))
+
     # --------------------------------------------------------------- replay
 
     async def replay(
@@ -617,15 +673,18 @@ class PostgresBackend:
             head = int((await conn.execute(_HEAD_SQL)).scalar_one())
             if after is None:
                 return [], False, head
-            low = int((await conn.execute(_LOW_WATERMARK_SQL)).scalar_one_or_none() or 0)
-            if after.id < low or after.id > head:
+            if after.id > head:
                 return [], True, head
             rows = (
                 await conn.execute(
                     _REPLAY_SQL, {"user_id": user_id, "after": after.id, "limit": limit + 1}
                 )
             ).all()
-        if len(rows) > limit:
+            # The watermark is read AFTER the rows (each statement has its own
+            # snapshot): retention deleting rows the read above missed has then
+            # committed its watermark too, and the cursor below it resets.
+            low = int((await conn.execute(_LOW_WATERMARK_SQL)).scalar_one_or_none() or 0)
+        if after.id < low or len(rows) > limit:
             return [], True, head
         events = [
             EventEnvelope(

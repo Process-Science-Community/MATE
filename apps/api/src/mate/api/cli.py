@@ -11,6 +11,7 @@ import argparse
 
 import uvicorn
 
+from mate.api.config import get_settings
 from mate.api.shutdown import set_shutdown_probe
 
 
@@ -27,6 +28,9 @@ def main() -> None:
     args = parser.parse_args()
     if args.uds and args.reload:
         parser.error("--uds cannot be combined with --reload")
+    # API_GRACEFUL_SHUTDOWN_S (03-bus §3.9): k8s sets 60, inside the pod's
+    # terminationGracePeriodSeconds; SSE drain frames go out well before it.
+    grace_s = get_settings().api_graceful_shutdown_s
 
     # Reload mode runs the app inside a reloader-managed subprocess, so a Server
     # built here isn't the one serving requests - keep the string form and leave
@@ -37,7 +41,7 @@ def main() -> None:
             host=args.host,
             port=args.port,
             reload=True,
-            timeout_graceful_shutdown=10,
+            timeout_graceful_shutdown=grace_s,
         )
         return
 
@@ -49,7 +53,7 @@ def main() -> None:
         host=args.host,
         port=args.port,
         uds=args.uds,
-        timeout_graceful_shutdown=10,
+        timeout_graceful_shutdown=grace_s,
     )
     server = uvicorn.Server(config)
     set_shutdown_probe(lambda: server.should_exit)

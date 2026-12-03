@@ -313,6 +313,7 @@ def create_event_bus(settings: Settings) -> EventBus:
         outbox_batch=settings.bus_outbox_batch,
         outbox_flush_ms=settings.bus_outbox_flush_ms,
         progress_min_interval_ms=settings.bus_progress_min_interval_ms,
+        retention_minutes=settings.bus_retention_minutes,
     )
     return EventBus(PostgresBackend(get_engine(), cfg, listener=get_pg_listener()))
 

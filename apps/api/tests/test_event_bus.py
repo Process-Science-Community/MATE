@@ -78,6 +78,7 @@ def bus(monkeypatch: pytest.MonkeyPatch) -> Iterator[EventBus]:
     # A previous test's lifespan teardown leaves the process-wide flag set (the
     # next lifespan start clears it); these tests run no lifespan.
     monkeypatch.setattr(shutdown, "_signalled", False)
+    monkeypatch.setattr(shutdown, "_since", None)
     monkeypatch.setattr(shutdown, "_probe", lambda: False)
     b = EventBus(InProcessBackend())
     set_event_bus(b)
@@ -289,6 +290,88 @@ async def test_sse_closes_stream_on_durable_overflow(
         for n in range(5):
             await bus.publish("job.queued", {"user_id": ME, "n": n})
         assert await frames.ended()
+    finally:
+        await frames.close()
+
+
+async def test_live_duplicate_of_replayed_event_suppressed(
+    bus: EventBus, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An event committed after the stream subscribed but before its replay
+    query is in both the replay page and the live queue: sent once."""
+    await bus.publish("job.queued", {"user_id": ME, "n": 1})
+    real_replay = bus.replay
+
+    async def replay_after_a_race(**kw: Any) -> Any:
+        await bus.publish("job.started", {"user_id": ME, "n": 2})  # lands in the queue
+        return await real_replay(**kw)
+
+    monkeypatch.setattr(bus, "replay", replay_after_a_race)
+    frames = await _open_events(["*"], last_event_id=f"{bus.epoch}:1")
+    try:
+        replayed = await frames.next_message()
+        assert '"n":2' in replayed["data"] and replayed["id"] == f"{bus.epoch}:2"
+        await bus.publish("job.completed", {"user_id": ME, "n": 3})
+        nxt = await frames.next_message()
+        assert '"n":3' in nxt["data"]  # not the live copy of n=2
+    finally:
+        await frames.close()
+
+
+async def test_sse_emits_drain_frame_on_shutdown(
+    bus: EventBus, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On shutdown a stream keeps delivering until its own drain moment (a
+    random offset within SSE_DRAIN_SPREAD_S), then sends `event: drain` and
+    ends, so clients reconnect to other pods spread out instead of at once."""
+    from mate.api import shutdown
+    from mate.api.config import get_settings
+    from mate.api.routes import events_sse
+
+    monkeypatch.setattr(events_sse, "_SHUTDOWN_POLL_S", 0.05)
+    monkeypatch.setattr(get_settings(), "sse_drain_spread_s", 2.0)
+    offsets: list[tuple[float, float]] = []
+
+    def uniform(a: float, b: float) -> float:
+        offsets.append((a, b))
+        return 0.4
+
+    monkeypatch.setattr(shutdown.random, "uniform", uniform)
+    frames = await _open_events(["*"])
+    try:
+        assert (await frames.next_message())["event"] == "hello"
+        assert offsets == [(0.0, 2.0)]
+        loop = asyncio.get_running_loop()
+        shutdown.mark_shutting_down()
+        started = loop.time()
+        await bus.publish("job.queued", {"user_id": ME, "n": 1})
+        assert '"n":1' in (await frames.next_message())["data"]  # still live
+        drain = await frames.next_message()
+        assert drain["event"] == "drain"
+        assert loop.time() - started >= 0.35
+        assert await frames.ended(timeout=1)
+    finally:
+        await frames.close()
+
+
+async def test_job_stream_emits_drain_frame_on_shutdown(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mate.api import shutdown
+    from mate.api.config import get_settings
+    from mate.api.routes import jobs as jobs_routes
+
+    monkeypatch.setattr(shutdown, "_signalled", False)
+    monkeypatch.setattr(shutdown, "_since", None)
+    monkeypatch.setattr(shutdown, "_probe", lambda: False)
+    monkeypatch.setattr(jobs_routes, "_SHUTDOWN_POLL_S", 0.05)
+    monkeypatch.setattr(get_settings(), "sse_drain_spread_s", 0.0)
+    frames = await _open_job(await _add_job("running"))
+    try:
+        assert '"running"' in (await frames.next_message())["data"]
+        shutdown.mark_shutting_down()
+        assert (await frames.next_message())["event"] == "drain"
+        assert await frames.ended(timeout=1)
     finally:
         await frames.close()
 

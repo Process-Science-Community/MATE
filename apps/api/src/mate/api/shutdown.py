@@ -21,14 +21,19 @@ launcher:
   `should_exit` flag. Covers a shutdown that begins without a signal.
 
 SSE loops poll `is_shutting_down()` and bow out within one poll interval, so
-the drain completes cleanly and no force-cancel happens.
+the drain completes cleanly and no force-cancel happens. Behind a load balancer
+(03-bus §3.9) they close with `event: drain` at a per-stream random moment
+within `SSE_DRAIN_SPREAD_S` of `shutting_down_since()` (`StreamDrain`), so the
+clients' reconnects to the remaining pods are staggered rather than a burst.
 """
 
 from __future__ import annotations
 
 import contextlib
+import random
 import signal
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -42,6 +47,10 @@ def _never() -> bool:
 
 _probe: Callable[[], bool] = _never
 _signalled = False
+_since: float | None = None  # time.monotonic() when shutdown was first seen
+
+# The SSE frame that tells a client to reconnect elsewhere now (03-bus §4.5).
+DRAIN_FRAME = "event: drain\ndata: {}\n\n"
 
 
 def set_shutdown_probe(probe: Callable[[], bool]) -> None:
@@ -52,13 +61,47 @@ def set_shutdown_probe(probe: Callable[[], bool]) -> None:
 
 def mark_shutting_down() -> None:
     """Flip the flag directly (signal observer, lifespan teardown, tests)."""
-    global _signalled
+    global _signalled, _since
     _signalled = True
+    if _since is None:
+        _since = time.monotonic()
 
 
 def is_shutting_down() -> bool:
     """True once the server has begun graceful shutdown; drives SSE self-close."""
-    return _signalled or _probe()
+    if _signalled:
+        return True
+    if _probe():
+        mark_shutting_down()  # remember when, for shutting_down_since()
+        return True
+    return False
+
+
+def shutting_down_since() -> float | None:
+    """`time.monotonic()` at which shutdown was first observed, or None.
+
+    A probe-driven shutdown is observed at the first `is_shutting_down()` call
+    after it began (streams poll every few seconds)."""
+    return _since if is_shutting_down() else None
+
+
+class StreamDrain:
+    """When one stream should send its drain frame: shutdown start plus a random
+    offset in [0, spread_s], fixed per stream."""
+
+    def __init__(self, spread_s: float) -> None:
+        self._offset = random.uniform(0.0, max(0.0, spread_s))
+
+    def due(self) -> bool:
+        since = shutting_down_since()
+        return since is not None and time.monotonic() >= since + self._offset
+
+    def wait_s(self, poll_s: float) -> float:
+        """How long the stream may block before it must look again."""
+        since = shutting_down_since()
+        if since is None:
+            return poll_s
+        return max(0.0, min(poll_s, since + self._offset - time.monotonic()))
 
 
 def install_signal_observer() -> Callable[[], None]:
@@ -72,8 +115,9 @@ def install_signal_observer() -> Callable[[], None]:
     touched from the main thread; off it (a test harness driving the lifespan on
     a worker thread) this is a no-op and the flag stays probe-driven.
     """
-    global _signalled
+    global _signalled, _since
     _signalled = False  # fresh process / app start - never inherit a stale flag
+    _since = None
 
     if threading.current_thread() is not threading.main_thread():
         return lambda: None
