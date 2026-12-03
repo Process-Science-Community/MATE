@@ -19,7 +19,7 @@ from mate.api.events import Cursor, EventBus, EventEnvelope, Scope, set_event_bu
 from mate.api.events.inprocess_backend import InProcessBackend
 from mate.api.events.policy import topic_matches
 
-from .conftest import TEST_USER_EMAIL, TEST_USER_ID
+from .conftest import TEST_USER_EMAIL, TEST_USER_ID, live_job_owner
 
 ME = TEST_USER_ID
 OTHER = "00000000-0000-7000-8000-0000000000ff"
@@ -448,7 +448,16 @@ async def _add_job(status: str) -> str:
 
     job_id = uuid7_str()
     async with get_sessionmaker()() as s:
-        s.add(Job(id=job_id, user_id=ME, type="test", title="J", status=status))
+        s.add(
+            Job(
+                id=job_id,
+                user_id=ME,
+                type="test",
+                title="J",
+                status=status,
+                worker_id=live_job_owner() if status == "running" else None,
+            )
+        )
         await s.commit()
     return job_id
 

@@ -90,6 +90,23 @@ def pytest_terminal_summary(terminalreporter: Any, config: pytest.Config) -> Non
         terminalreporter.write_line(f"{n} Postgres tests deselected; run make ci-pg", yellow=True)
 
 
+def live_job_owner() -> str | None:
+    """``worker_id`` for a ``running`` job row a test inserts by hand: the app's own
+    job runtime when one runs, else None.
+
+    Under the J3 claim queue a ``running`` row owned by no live worker is a dead
+    owner's job, and the app's ``jobs.dead_owner_sweep`` tick (every few seconds)
+    settles it - mid-test, if the tick falls there. Owned by the app's live
+    worker it stays ``running`` (the owner's heartbeat only touches jobs it runs).
+    """
+    from mate.api.jobs.runtime import get_job_runtime
+
+    try:
+        return get_job_runtime().worker_id
+    except RuntimeError:
+        return None
+
+
 def seed_test_user(engine: Any) -> None:
     """Insert the ``TEST_USER_ID`` row route handlers expect (JWT is stubbed out)."""
     from datetime import UTC, datetime

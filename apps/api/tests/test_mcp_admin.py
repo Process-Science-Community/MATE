@@ -24,7 +24,7 @@ from mate.api.mcp.scopes import READ_SCOPES, SCOPE_ADMIN
 from mate.api.mcp.toolsets import admin as admin_tools
 from mate.api.uuid7 import uuid7_str
 
-from .conftest import TEST_USER_EMAIL, TEST_USER_ID
+from .conftest import TEST_USER_EMAIL, TEST_USER_ID, live_job_owner
 
 USER_B_ID = "00000000-0000-7000-8000-0000000000b4"
 USER_B_EMAIL = "b4@mate.local"
@@ -117,6 +117,7 @@ async def _seed_job(
                 created_at=now,
                 started_at=None if status == "queued" else now,
                 finished_at=now if status in ("completed", "failed", "cancelled") else None,
+                worker_id=live_job_owner() if status == "running" else None,
             )
         )
         await session.commit()

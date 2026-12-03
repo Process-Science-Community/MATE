@@ -27,7 +27,7 @@ from mate.api.mcp.scopes import ALL_SCOPES, SCOPE_JOBS_READ
 from mate.api.mcp.toolsets import jobs as jobs_tools
 from mate.api.uuid7 import uuid7_str
 
-from .conftest import TEST_USER_ID
+from .conftest import TEST_USER_ID, live_job_owner
 
 pytestmark = pytest.mark.pg_parity
 
@@ -111,6 +111,7 @@ async def _seed_job(
                 created_at=now,
                 started_at=None if status == "queued" else now,
                 finished_at=now if status in ("completed", "failed", "cancelled") else None,
+                worker_id=live_job_owner() if status == "running" else None,
             )
         )
         await session.commit()

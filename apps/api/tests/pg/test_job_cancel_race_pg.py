@@ -77,7 +77,12 @@ async def _sweep(eng: AsyncEngine) -> queue.SweepResult:
 
 
 async def _wait_blocked(eng: AsyncEngine, app: str, task: asyncio.Task[object]) -> None:
-    """Until a session named ``app`` (``task``'s) waits on a lock."""
+    """Until a session named ``app`` (``task``'s) waits on a lock.
+
+    Each poll is its own transaction: ``pg_stat_activity`` is a snapshot taken at a
+    transaction's first read of it, so one long transaction never sees a backend
+    that connected after its first poll (only that backend's wait state is read
+    live)."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + 30
     async with eng.connect() as conn:
@@ -89,6 +94,7 @@ async def _wait_blocked(eng: AsyncEngine, app: str, task: asyncio.Task[object]) 
                 ),
                 {"a": app},
             )
+            await conn.rollback()
             if n:
                 return
             if task.done():
@@ -105,13 +111,6 @@ async def _wait_blocked(eng: AsyncEngine, app: str, task: asyncio.Task[object]) 
                 ).all()
                 raise AssertionError(f"{app} never blocked on the row lock: {rows}")
             await asyncio.sleep(0.01)
-
-
-async def _warm(eng: AsyncEngine) -> None:
-    """Open (and pool) the engine's first connection before the test takes locks:
-    the dialect's first-connect setup must not be what waits."""
-    async with async_sessionmaker(eng)() as session:
-        await session.execute(select(Job.id).limit(1))
 
 
 async def _status(eng: AsyncEngine, job_id: str) -> str:
@@ -138,7 +137,6 @@ async def test_cancel_committed_while_the_sweep_runs_settles_the_job_cancelled(
     next to the run that superseded it - and no worker claims it."""
     test, sweeper = engines("test"), engines("sweeper")
     job_id = await _running_job_of_a_dead_owner(test)
-    await _warm(sweeper)
 
     async with test.begin() as conn:
         await conn.execute(text("SELECT 1 FROM jobs WHERE id = :id FOR UPDATE"), {"id": job_id})
@@ -172,7 +170,6 @@ async def test_cancel_blocked_behind_a_sweep_that_requeues_the_job_still_cancels
 
     test, sweeper, canceller = engines("test"), engines("sweeper"), engines("canceller")
     job_id = await _running_job_of_a_dead_owner(test)
-    await _warm(canceller)
     rt = JobRuntime(
         get_settings().model_copy(update={"role": "api"}),
         bus=EventBus(),

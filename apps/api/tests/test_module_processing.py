@@ -953,6 +953,95 @@ async def test_parked_run_fails_when_its_stop_check_keeps_failing(
 
 
 @pytest.mark.asyncio
+async def test_a_run_whose_release_gives_up_fails_the_runs_parked_behind_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`precompute_mod` is parked behind its old job (another live worker, slow to
+    stop) and `chained_mod` behind `precompute_mod`. When the release gives up
+    (budget spent, old job still running), `precompute_mod` fails - and so does
+    `chained_mod`, without another `ensure`: a parked run has no job of its own
+    whose settle would fail its waiters."""
+    import uuid
+
+    from mate.api.modules.processing import _STOPPED_ERROR
+
+    async with mods_client(tmp_path, "precompute_mod", "chained_mod") as c:
+        log_id = await import_sample(c)
+        coordinator = coordinator_or_fail()
+        monkeypatch.setattr(coordinator, "_release_budget_s", lambda: 1.0)
+        other = _OtherWorker(f"test.slow.{uuid.uuid4().hex[:8]}")
+        try:
+            old = await other.start_job(log_id, "precompute_mod")
+            await set_run(log_id, "precompute_mod", status="running", job_id=old, data_revision=-1)
+
+            states = await coordinator.ensure(TEST_USER_ID, log_id, "chained_mod")
+            assert [(s.module_id, s.status, s.job_id) for s in states] == [
+                ("precompute_mod", "queued", None),
+                ("chained_mod", "queued", None),
+            ]
+
+            async def _chained_failed() -> bool:
+                return await state(log_id, "chained_mod") == "failed"
+
+            await wait_until(_chained_failed, what="chained_mod to fail with its prerequisite")
+            assert (await run_row(log_id, "precompute_mod")).error == _STOPPED_ERROR
+            assert _STOPPED_ERROR in (await run_row(log_id, "chained_mod")).error
+        finally:
+            await other.close()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_prerequisite_still_stops_the_dependents_old_job(tmp_path: Path) -> None:
+    """`chained_mod` runs J1 on another live worker; the log's data moves on and
+    `precompute_mod` fails for it. Re-running `chained_mod` fails it (its
+    prerequisite failed) - and cancels J1 and records it, so the later forced
+    re-run does not clear the cache and submit J2 while J1 still writes: J2 waits
+    until J1 has stopped."""
+    import uuid
+
+    async with mods_client(tmp_path, "precompute_mod", "chained_mod") as c:
+        log_id = await import_sample(c)
+        other = _OtherWorker(f"test.slow.{uuid.uuid4().hex[:8]}")
+        try:
+            j1 = await other.start_job(log_id, "chained_mod")
+            await set_run(log_id, "chained_mod", status="running", job_id=j1, data_revision=-1)
+            await set_run(log_id, "precompute_mod", status="failed", error="boom")
+            marker = _cache_marker(log_id, "chained_mod")
+
+            states = await coordinator_or_fail().ensure(TEST_USER_ID, log_id, "chained_mod")
+            assert states[-1].status == "failed"
+            row = await run_row(log_id, "chained_mod")
+            assert (row.job_id, row.superseded_job_id) == (None, j1)
+            assert (await _job_row(j1)).cancel_requested_at is not None
+
+            await coordinator_or_fail().ensure(TEST_USER_ID, log_id, "chained_mod", force=True)
+
+            async def _parked_behind_j1() -> bool:
+                # precompute_mod re-ran; chained_mod's release gave J1 its budget
+                # and escalated to kill (J1 still runs: the gate is shut).
+                return (
+                    await state(log_id, "precompute_mod") == "ready"
+                    and (await _job_row(j1)).cancel_mode == "kill"
+                )
+
+            await wait_until(_parked_behind_j1, what="chained_mod to wait for J1")
+            row = await run_row(log_id, "chained_mod")
+            assert (row.status, row.job_id) == ("queued", None)
+            assert marker.exists(), "the cache was cleared while J1 still ran"
+
+            other.gate.set()
+
+            async def _ready() -> bool:
+                return await state(log_id, "chained_mod") == "ready"
+
+            await wait_until(_ready, what="chained_mod to run once J1 stopped")
+            assert not marker.exists()
+            assert (await run_row(log_id, "chained_mod")).job_id not in (None, j1)
+        finally:
+            await other.close()
+
+
+@pytest.mark.asyncio
 async def test_run_parked_behind_a_prerequisite_waits_for_its_old_job_on_release(
     tmp_path: Path,
 ) -> None:

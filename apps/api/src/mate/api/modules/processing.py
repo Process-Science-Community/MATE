@@ -478,8 +478,19 @@ class ModuleProcessingCoordinator:
                 if dep_status == "ready":
                     continue
                 if dep_status in ("failed", "cancelled"):
+                    # The run's old job is superseded as on the pending path below:
+                    # cancel it and record it, so whatever re-runs this module later
+                    # waits for it before clearing the cache.
+                    if old_job_id:
+                        await self._loader.runtime.cancel(old_job_id)
                     return await self._park_failed(
-                        user_id, log_id, module_id, read, f"{dep} did not complete ({dep_status})."
+                        user_id,
+                        log_id,
+                        module_id,
+                        read,
+                        f"{dep} did not complete ({dep_status}).",
+                        superseded_job_id=old_job_id
+                        or (row.superseded_job_id if row is not None else None),
                     )
                 pending.append(dep)
             if pending:
@@ -666,8 +677,13 @@ class ModuleProcessingCoordinator:
                 )
                 async with self._locked(log_id, module_id):
                     read = await self._read(user_id, log_id, module_id)
-                    if read.row is not None and read.row.waiting:
+                    failed = read.row is not None and read.row.waiting
+                    if failed:
                         await self._park_failed(user_id, log_id, module_id, read, _STOPPED_ERROR)
+                # Modules parked behind this one can never run now either. (A run's
+                # own job settling does this in `_settle`; a parked run has none.)
+                if failed:
+                    await self._fail_waiters(user_id, log_id, module_id, _STOPPED_ERROR)
             except Exception:
                 log.exception("modules.processing.release_failed", log_id=log_id, module=module_id)
 
@@ -728,7 +744,14 @@ class ModuleProcessingCoordinator:
         return chained[0], {"user_id": user_id, "log_id": read.log_row.id, **extra}
 
     async def _park_failed(
-        self, user_id: str, log_id: str, module_id: str, read: _Read, error: str
+        self,
+        user_id: str,
+        log_id: str,
+        module_id: str,
+        read: _Read,
+        error: str,
+        *,
+        superseded_job_id: str | None | _Keep = _KEEP,
     ) -> RunState:
         await self._write_row(
             user_id,
@@ -740,6 +763,7 @@ class ModuleProcessingCoordinator:
             version=self._version(module_id),
             error=error,
             finished_at=_utcnow(),
+            superseded_job_id=superseded_job_id,
         )
         await self._publish_run(user_id, log_id, module_id, "failed", None)
         return RunState(module_id=module_id, status="failed", precompute=read.mode, error=error)
