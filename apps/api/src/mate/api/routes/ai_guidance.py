@@ -44,7 +44,7 @@ from mate.api.db.models import ModuleConfig
 from mate.api.db.session import SessionDep
 from mate.api.hub.gate import ensure_external_ai_allowed
 from mate.api.modules import get_module_loader
-from mate.api.modules.cache import ResultCache
+from mate.api.modules.cache import ResultCache, cache_dir_in_use
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/ai/guidance", tags=["ai"])
@@ -134,9 +134,12 @@ async def build_payload(
         module_id, log_id, user_id, restrict_event_log=restrict_event_log
     )
     try:
-        payload = (
-            await fn(ctx) if asyncio.iscoroutinefunction(fn) else await asyncio.to_thread(fn, ctx)
-        )
+        async with cache_dir_in_use(ctx.cache):
+            payload = (
+                await fn(ctx)
+                if asyncio.iscoroutinefunction(fn)
+                else await asyncio.to_thread(fn, ctx)
+            )
     finally:
         shutil.rmtree(ctx.workdir, ignore_errors=True)
 

@@ -29,6 +29,7 @@ import structlog
 
 from mate.api.config import get_settings
 from mate.api.jobs.supervisor import ChildHandle, get_child_supervisor
+from mate.api.modules.cache import cache_dir_in_use
 from mate.api.modules.ctx_rpc import (
     CANCEL_RPC_MSG,
     build_ctx_meta,
@@ -600,16 +601,19 @@ class SubprocessBridge:
         if job_id is not None:
             self._token_job[token] = job_id
         try:
-            return await self._conn.send_request(
-                "call",
-                {
-                    "handler": attr,
-                    "ctx_token": token,
-                    "ctx": build_ctx_meta(ctx),
-                    "args": [jsonify(a) for a in args],
-                    "kwargs": {k: jsonify(v) for k, v in kwargs.items()},
-                },
-            )
+            # The worker gets the result-cache dir in its ctx meta and may write
+            # there directly: hold it as a write in flight for the call.
+            async with cache_dir_in_use(getattr(ctx, "cache", None)):
+                return await self._conn.send_request(
+                    "call",
+                    {
+                        "handler": attr,
+                        "ctx_token": token,
+                        "ctx": build_ctx_meta(ctx),
+                        "args": [jsonify(a) for a in args],
+                        "kwargs": {k: jsonify(v) for k, v in kwargs.items()},
+                    },
+                )
         except Exception as exc:
             report_worker_error(exc, ctx, self.manifest.id, attr)
             raise

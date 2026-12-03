@@ -21,6 +21,13 @@ from mate.api.jobs.supervisor import get_child_supervisor
 from mate.api.modules.job_worker import JobWorker
 from mate.sdk import Cancelled as SdkCancelled
 
+from .test_storage_generations import (  # noqa: F401 - S3-mode fixtures (moto bucket)
+    _make_log,  # pyright: ignore[reportPrivateUsage]
+    bucket,
+    moto_endpoint,
+    s3_mode,
+)
+
 pytestmark = pytest.mark.skipif(
     sys.platform not in ("linux", "darwin"), reason="POSIX process-group semantics only"
 )
@@ -48,6 +55,19 @@ class WTest(Module):
         await ctx.cache.set("blob", blob)
         got = await ctx.cache.get("blob")
         return {"len": len(got), "match": got == blob}
+
+    @job()
+    async def cache_dir_write(self, ctx):
+        # PROTOCOL.md §7: an artefact written into cache.dir directly, a cache read
+        # in between (the host hydrates the dir), then metadata pointing at it.
+        from pathlib import Path
+
+        artefact = Path(ctx.cache.dir) / "artifact.bin"
+        artefact.write_bytes(b"artifact")
+        seed = await ctx.cache.get("seed")
+        survived = artefact.exists()
+        await ctx.cache.set("meta", {"artifact": "artifact.bin"})
+        return {"seed": seed, "survived": survived}
 
     @job()
     def spin(self, ctx):
@@ -153,6 +173,42 @@ async def test_job_worker_caches_bytes_round_trip(tmp_path: Path) -> None:
     assert result == {"len": 1024, "match": True}
     # The host stored the real bytes (unenveloped), not the envelope dict.
     assert ctx.cache.store["blob"] == bytes(range(256)) * 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("s3_mode")
+async def test_job_worker_cache_dir_write_survives_a_same_pod_hydrate(tmp_path: Path) -> None:
+    """S3 mode, real ResultCache + GenerationStore: the child writes into the
+    ``cache_dir`` it got in its ctx meta, then reads the cache (the host hydrates the
+    dir on this pod). The run holds the dir as a write in flight, so the artefact
+    survives and the set publishes it for another pod."""
+    from mate.api.config import get_settings
+    from mate.api.modules.cache import ResultCache
+    from mate.api.storage.config import get_storage_settings
+    from mate.api.storage.generations import GenerationStore
+
+    from .conftest import TEST_USER_ID
+
+    log_id = _make_log()
+    ctx = _FakeCtx(tmp_path / "ctx")
+    cache = ResultCache(log_id, "wtest", TEST_USER_ID)
+    ctx.cache = cache  # type: ignore[assignment]
+    other = GenerationStore(
+        data_dir=tmp_path / "other", storage=get_storage_settings(), pod="pod-other"
+    )
+    od = other.data_dir / cache.dir.relative_to(get_settings().data_dir)
+    od.mkdir(parents=True)
+    (od / "seed.json").write_text('{"seeded": true}')
+    other.persist(od, mode="merge", changed=["seed.json"])
+
+    worker = JobWorker(
+        module_id="wtest", folder=str(_module_dir(tmp_path)), site_packages="", job_id="J4"
+    )
+    result = await worker.run("cache_dir_write", ctx, (), {})
+    assert result == {"seed": {"seeded": True}, "survived": True}
+    other.hydrate(od)
+    assert (od / "artifact.bin").read_bytes() == b"artifact"
+    assert (od / "meta.json").exists()
 
 
 @pytest.mark.asyncio

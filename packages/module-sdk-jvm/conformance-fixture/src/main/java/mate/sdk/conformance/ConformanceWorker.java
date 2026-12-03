@@ -26,6 +26,7 @@ public final class ConformanceWorker {
                 .route("snapshot", RouteSpec.get("/snapshot"), ConformanceWorker::snapshot)
                 .route("cache_roundtrip", RouteSpec.post("/cache"), ConformanceWorker::cacheRoundtrip)
                 .route("cache_pickle", RouteSpec.get("/cache-pickle"), ConformanceWorker::cachePickle)
+                .route("cache_dir_write", RouteSpec.post("/cache-dir"), ConformanceWorker::cacheDirWrite)
                 .route("bus_emit", RouteSpec.post("/bus"), ConformanceWorker::busEmit)
                 .route("progress_ticks", RouteSpec.post("/progress"), ConformanceWorker::progressTicks)
                 .route("log_lines", RouteSpec.post("/log"), ConformanceWorker::logLines)
@@ -89,6 +90,24 @@ public final class ConformanceWorker {
         out.put("got", got);
         out.put("exists_after_set", existsAfterSet);
         out.put("exists_after_delete", existsAfterDelete);
+        return out;
+    }
+
+    /** PROTOCOL.md section 7: a binary artefact written into cache.dir directly, a cache
+     *  read in between (the host hydrates the dir), then JSON metadata pointing at it. */
+    private static Object cacheDirWrite(ModuleContext ctx, CallArgs args) {
+        java.nio.file.Path artefact = ctx.cache().dir().resolve("artifact.bin");
+        try {
+            Files.write(artefact, "artifact".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        Object seed = ctx.cache().getJson("seed").orElse(null);
+        boolean survived = Files.exists(artefact);
+        ctx.cache().setJson("meta", Map.of("artifact", "artifact.bin"));
+        Map<String, Object> out = new HashMap<>();
+        out.put("seed", seed);
+        out.put("artifact_survived_read", survived);
         return out;
     }
 

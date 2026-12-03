@@ -447,19 +447,27 @@ class GenerationStore:
                 self._rollback(local_dir, key, scope)
 
     @contextlib.contextmanager
-    def writing(self, local_dir: Path, rels: Iterable[str] | None = None) -> Generator[None]:
+    def writing(
+        self, local_dir: Path, rels: Iterable[str] | None = None, *, rollback: bool = True
+    ) -> Generator[None]:
+        """:meth:`begin_write` .. :meth:`end_write` around the block; ``rollback=False``
+        never removes files when the block raises (a module run: its direct writes
+        stay for the next run to publish, or for a hydrate to replace)."""
         token = self.begin_write(local_dir, rels)
         ok = False
         try:
             yield
             ok = True
         finally:
-            self.end_write(token, ok=ok)
+            self.end_write(token, ok=ok or not rollback)
 
-    def unpublished(self, local_dir: Path) -> list[str]:
+    def unpublished(self, local_dir: Path, *, include_dir_writes: bool = False) -> list[str]:
         """Local files of ``local_dir`` that are not clean copies of a generation
         and that no write in flight on this pod covers (files a writer put there
-        directly, to be published by its next persist)."""
+        directly, to be published by its next persist). ``include_dir_writes``:
+        only writes registered for named files count as in flight; files covered
+        by a whole-dir registration (a module run that may write there directly)
+        are reported, so a persist can publish them."""
         key = self.rel_key(local_dir)
         with self._dir_lock(key):
             stamp = _read_stamp(local_dir, key)
@@ -469,16 +477,18 @@ class GenerationStore:
                 k = known.get(rel)
                 if k is not None and _identity(path) == (k.size, k.mtime_ns):
                     continue
-                if not self._is_pending(path):
+                if not self._is_pending(path, named_only=include_dir_writes):
                     out.append(rel)
             return sorted(out)
 
-    def _is_pending(self, path: Path) -> bool:
+    def _is_pending(self, path: Path, *, named_only: bool = False) -> bool:
         path = path.resolve()
         with self._state_lock:
             entries = list(self._pending.values())
         for d, scope in entries:
             if d != path and d not in path.parents:
+                continue
+            if named_only and scope is None:
                 continue
             if scope is None or path.relative_to(d).as_posix() in scope:
                 return True
@@ -1381,6 +1391,24 @@ async def _log_changed_handler(request: Request, exc: Exception) -> JSONResponse
     )
 
 
+async def _key_deleted_handler(request: Request, exc: Exception) -> JSONResponse:
+    # 04 §3.14: a writer of a deleted log/user ("log deleted"); the resource is gone.
+    log.info("storage.key_deleted", path=request.url.path, error=str(exc))
+    return JSONResponse(
+        status_code=404,
+        content={"detail": "The log was deleted.", "code": "log_deleted"},
+    )
+
+
+async def _cache_full_handler(request: Request, exc: Exception) -> JSONResponse:
+    log.warning("storage.cache_full", path=request.url.path, error=str(exc))
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Local cache is full, retry shortly.", "code": "cache_full"},
+        headers={"Retry-After": "10"},  # 04 §4.6
+    )
+
+
 async def _storage_unavailable_handler(request: Request, exc: Exception) -> JSONResponse:
     log.warning("storage.unavailable", path=request.url.path, error=f"{type(exc).__name__}: {exc}")
     return JSONResponse(
@@ -1394,10 +1422,14 @@ async def _storage_unavailable_handler(request: Request, exc: Exception) -> JSON
 
 
 def install_storage_error_handlers(app: FastAPI) -> None:
-    """``StaleGeneration`` is ``409 log_changed`` (a whole-log write raced another);
-    S3 / persist / cache-full failures are ``503`` + ``Retry-After``, not 500."""
+    """04 §4.6: ``StaleGeneration`` is ``409 log_changed`` (a whole-log write raced
+    another); ``StorageCacheFull`` is ``503 cache_full`` + ``Retry-After: 10``; S3 and
+    persist failures are ``503 storage_unavailable`` + ``Retry-After``;
+    ``StorageKeyDeleted`` (the log or user is gone) is ``404 log_deleted``."""
     app.add_exception_handler(StaleGeneration, _log_changed_handler)
-    for exc_type in (s3.StorageError, StoragePersistError, StorageCacheFull):
+    app.add_exception_handler(StorageKeyDeleted, _key_deleted_handler)
+    app.add_exception_handler(StorageCacheFull, _cache_full_handler)
+    for exc_type in (s3.StorageError, StoragePersistError):
         app.add_exception_handler(exc_type, _storage_unavailable_handler)
 
 

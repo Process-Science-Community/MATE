@@ -48,7 +48,7 @@ from mate.api.hub.gate import ensure_external_ai_allowed, ensure_log_usable
 from mate.api.jobs.runtime import JobHandle, JobRuntime
 from mate.api.modules.availability import Availability
 from mate.api.modules.availability import evaluate as evaluate_availability
-from mate.api.modules.cache import ResultCache
+from mate.api.modules.cache import ResultCache, cache_dir_in_use
 from mate.api.modules.content_hash import module_content_hash
 from mate.api.modules.discovery import DiscoveredModule, discover, keep_only, topo_sort
 from mate.api.modules.event_filters import FILTER_OPS
@@ -1656,9 +1656,12 @@ class ModuleLoader:
                     # ctx RPCs cannot start a nested offload, so this can't deadlock.
                     async with self.runtime.offload_slot():
                         return await worker.run(bound_method.__name__, ctx, args, kwargs)
-            if inspect.iscoroutinefunction(bound_method):
-                return await bound_method(ctx, *args, **kwargs)
-            return await asyncio.to_thread(bound_method, ctx, *args, **kwargs)
+            # In-process handler (or a bridge shim, which holds it again): the module
+            # may write into ctx.cache.dir directly while it runs (S3 mode).
+            async with cache_dir_in_use(ctx.cache):
+                if inspect.iscoroutinefunction(bound_method):
+                    return await bound_method(ctx, *args, **kwargs)
+                return await asyncio.to_thread(bound_method, ctx, *args, **kwargs)
         finally:
             shutil.rmtree(ctx.workdir, ignore_errors=True)
 

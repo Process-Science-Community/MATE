@@ -905,6 +905,51 @@ async def test_cell_edit_racing_an_unlocked_writer_is_refused_and_rolled_back(
     assert _activities(root) == ["edited", "b", "raced"]
 
 
+async def test_module_run_direct_writes_survive_same_pod_hydrates_and_are_published(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """PROTOCOL.md §7 for in-process handlers: while a module run (the loader's
+    ``_invoke_handler``) holds its ``ctx.cache.dir``, files it writes there directly
+    survive a hydrate of that dir by another request on this pod; a ``cache.set``
+    publishes them with its key, and what is still unpublished when the run ends
+    is published then."""
+    import types
+
+    from mate.api.config import get_settings
+    from mate.api.modules.cache import ResultCache
+    from mate.api.modules.loader import ModuleLoader
+
+    log_id = _make_log()
+    cache = ResultCache(log_id, "perf", TEST_USER_ID)
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    od = other.data_dir / cache.dir.relative_to(get_settings().data_dir)
+    write(od, "seed.json", b'{"seeded": true}')
+    other.persist(od, mode="merge", changed=["seed.json"])
+
+    async def handler(ctx: Any) -> bool:
+        (ctx.cache.dir / "model.bin").write_bytes(b"model")
+        # Another request on this pod reads the same module's cache meanwhile.
+        assert await ResultCache(log_id, "perf", TEST_USER_ID).get("seed") == {"seeded": True}
+        survived = (ctx.cache.dir / "model.bin").read_bytes() == b"model"
+        await ctx.cache.set("meta", {"artifact": "model.bin"})
+        # The set published the direct write with its key (not only the run's end).
+        other.hydrate(od)
+        assert (od / "model.bin").read_bytes() == b"model"
+        (ctx.cache.dir / "late.bin").write_bytes(b"after the set")
+        await ResultCache(log_id, "perf", TEST_USER_ID).get("seed")
+        return survived and (ctx.cache.dir / "late.bin").exists()
+
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    ctx = types.SimpleNamespace(cache=cache, workdir=workdir, module_id="perf")
+    loader = object.__new__(ModuleLoader)
+    assert await loader._invoke_handler(handler, ctx) is True  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    other.hydrate(od)
+    assert (od / "model.bin").read_bytes() == b"model"
+    assert (od / "meta.json").exists()
+    assert (od / "late.bin").read_bytes() == b"after the set"
+
+
 async def test_log_callers_persist_hydrate_original_and_delete_in_s3_mode(
     s3_mode: StorageSettings,
 ) -> None:
@@ -987,9 +1032,10 @@ def test_local_mode_is_a_no_op(tmp_path: Path) -> None:
         (StaleGeneration("k/", 1, 2), 409, "log_changed"),
         (s3.StorageError("bucket unreachable"), 503, "storage_unavailable"),
         (gens.StoragePersistError("k/: LockTimeout"), 503, "storage_unavailable"),
-        (gens.StorageCacheFull("no room"), 503, "storage_unavailable"),
+        (gens.StorageCacheFull("no room"), 503, "cache_full"),
+        (StorageKeyDeleted("k/"), 404, "log_deleted"),
     ],
-    ids=["stale", "s3", "persist", "cache-full"],
+    ids=["stale", "s3", "persist", "cache-full", "key-deleted"],
 )
 async def test_storage_errors_map_to_http_status(error: Exception, status: int, code: str) -> None:
     """The app ``create_app`` builds answers a raced whole-log write with 409

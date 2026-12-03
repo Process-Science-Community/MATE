@@ -72,9 +72,10 @@ def local_write(local_dir: Path, rels: Iterable[str] | None = None) -> Generator
 
 @contextlib.asynccontextmanager
 async def local_write_async(
-    local_dir: Path, rels: Iterable[str] | None = None
+    local_dir: Path, rels: Iterable[str] | None = None, *, rollback: bool = True
 ) -> AsyncGenerator[None]:
-    """:func:`local_write` for async writers (the exit runs off the event loop)."""
+    """:func:`local_write` for async writers (the exit runs off the event loop).
+    ``rollback=False`` leaves the files in place when the block raises."""
     if not is_s3():
         yield
         return
@@ -85,7 +86,7 @@ async def local_write_async(
         yield
         ok = True
     finally:
-        await asyncio.to_thread(lambda: store.end_write(token, ok=ok))
+        await asyncio.to_thread(lambda: store.end_write(token, ok=ok or not rollback))
 
 
 def local_generation(local_dir: Path) -> int | None:
@@ -97,12 +98,12 @@ def local_generation(local_dir: Path) -> int | None:
     return generations.default_store().local_generation(local_dir)
 
 
-def unpublished_sync(local_dir: Path) -> list[str]:
+def unpublished_sync(local_dir: Path, *, include_dir_writes: bool = False) -> list[str]:
     """Files a writer put into ``local_dir`` directly that no persist published
-    yet (S3 mode; ``[]`` in local mode)."""
+    yet (S3 mode; ``[]`` in local mode). See ``GenerationStore.unpublished``."""
     if not is_s3():
         return []
-    return generations.default_store().unpublished(local_dir)
+    return generations.default_store().unpublished(local_dir, include_dir_writes=include_dir_writes)
 
 
 def clear_dir_sync(local_dir: Path, *, keep: Callable[[str], bool] | None = None) -> None:

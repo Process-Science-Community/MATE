@@ -59,6 +59,17 @@ class ConformanceModule(Module):
             "exists_after_delete": exists_after_delete,
         }
 
+    @route.post("/cache-dir")
+    async def cache_dir_write(self, ctx: ModuleContext) -> dict[str, Any]:
+        # PROTOCOL.md §7: a binary artefact written into cache.dir directly, a cache
+        # read in between (the host hydrates the dir), then JSON metadata for it.
+        artefact = Path(ctx.cache.dir) / "artifact.bin"  # type: ignore[attr-defined]
+        artefact.write_bytes(b"artifact")
+        seed = await ctx.cache.get("seed")
+        survived = artefact.exists()
+        await ctx.cache.set("meta", {"artifact": "artifact.bin"})
+        return {"seed": seed, "artifact_survived_read": survived}
+
     @route.get("/cache-pickle")
     async def cache_pickle(self, ctx: ModuleContext) -> Any:
         # Python CAN read pickled cache values - the suite asserts the type

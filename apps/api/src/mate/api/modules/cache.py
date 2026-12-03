@@ -9,8 +9,10 @@ filesystem layout.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import shutil
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
@@ -91,10 +93,24 @@ class ResultCache:
         # pods all land; a failed persist rolls the local write back.
         with eviction.LeaseDir(self.dir), storage_sync.local_write(self.dir, self._names(key)):
             name = self._set_sync(key, value)
-            # ``_v_*`` filter variants are keys of their own (they persist themselves).
-            direct = [r for r in storage_sync.unpublished_sync(self.dir) if not r.startswith("_v_")]
-            changed = [name, *direct]
+            changed = [name, *self._direct_writes()]
             storage_sync.persist_dir_sync(self.dir, mode="merge", changed=changed)
+
+    def _direct_writes(self) -> list[str]:
+        """Files a module wrote into ``self.dir`` itself (PROTOCOL.md §7) that are not
+        published yet. ``_v_*`` filter variants are keys of their own."""
+        return [
+            r
+            for r in storage_sync.unpublished_sync(self.dir, include_dir_writes=True)
+            if not r.startswith("_v_")
+        ]
+
+    def publish_direct_writes(self) -> None:
+        """Publish what a module run wrote into the dir directly (S3 mode, merge)."""
+        with eviction.LeaseDir(self.dir):
+            direct = self._direct_writes()
+            if direct:
+                storage_sync.persist_dir_sync(self.dir, mode="merge", changed=direct)
 
     def _set_sync(self, key: str, value: Any) -> str:
         """Write ``value`` locally; returns the file name it went to."""
@@ -160,3 +176,24 @@ class ResultCache:
         # and every filter variant key below is emptied. Keys stay writable, so
         # the recompute that follows can set again.
         storage_sync.clear_dir_sync(self.dir, keep=_is_reserved if keep_reserved else None)
+
+
+@contextlib.asynccontextmanager
+async def cache_dir_in_use(cache: object) -> AsyncGenerator[None]:
+    """Hold a module run's result-cache dir as a write in flight (S3 mode).
+
+    Every path that hands a module ``ctx.cache.dir`` (in-process handlers via the
+    loader, the subprocess / JVM bridge and the job worker via ``build_ctx_meta``,
+    ``guidance_payload`` calls) runs inside this. A module may write files there
+    directly (PROTOCOL.md §7); while the run lasts a hydrate of the dir on this pod
+    keeps them, its ``cache.set`` publishes them with its key, and whatever is still
+    unpublished when the run succeeds is published at its end. A failed run's
+    files are left as they are (no rollback: another run may be writing there).
+    No-op in local mode or for a ctx without a ``ResultCache``.
+    """
+    if not isinstance(cache, ResultCache) or not is_s3():
+        yield
+        return
+    async with storage_sync.local_write_async(cache.dir, rollback=False):
+        yield
+        await asyncio.to_thread(cache.publish_direct_writes)

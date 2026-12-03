@@ -28,6 +28,13 @@ from mate.api.modules.subprocess_host import SubprocessBridge, SubprocessHostErr
 from mate.sdk.errors import Cancelled
 from mate.sdk.manifest import Manifest
 
+from .test_storage_generations import (  # noqa: F401 - S3-mode fixtures (moto bucket)
+    _make_log,  # pyright: ignore[reportPrivateUsage]
+    bucket,
+    moto_endpoint,
+    s3_mode,
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PY_FIXTURE = Path(__file__).parent / "fixtures" / "conformance_worker"
 JVM_JAR = (
@@ -309,6 +316,43 @@ async def test_cache_roundtrip(bridge, ctx) -> None:
     assert result["exists_after_set"] is True
     assert result["exists_after_delete"] is False
     assert "conf_key" not in ctx.cache.store
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("s3_mode")
+async def test_cache_dir_write_survives_a_same_pod_hydrate_and_is_published(
+    bridge, tmp_path: Path
+) -> None:
+    """PROTOCOL.md §7 through the real bridge, S3 mode, real ResultCache: the worker
+    writes an artefact into ``cache_dir`` directly, then reads the cache (the host
+    hydrates that dir on this pod), then sets metadata. The artefact survives the
+    hydrate (the call holds the dir as a write in flight) and is published with the
+    set, so another pod reads both."""
+    from mate.api.config import get_settings
+    from mate.api.modules.cache import ResultCache
+    from mate.api.storage.config import get_storage_settings
+    from mate.api.storage.generations import GenerationStore
+
+    from .conftest import TEST_USER_ID
+
+    b, _ = bridge
+    log_id = _make_log()
+    ctx = StubCtx(tmp_path / "ctx")
+    cache = ResultCache(log_id, "conformance_worker", TEST_USER_ID)
+    ctx.cache = cache  # type: ignore[assignment]
+    other = GenerationStore(
+        data_dir=tmp_path / "other", storage=get_storage_settings(), pod="pod-other"
+    )
+    od = other.data_dir / cache.dir.relative_to(get_settings().data_dir)
+    od.mkdir(parents=True)
+    (od / "seed.json").write_text('{"seeded": true}')
+    other.persist(od, mode="merge", changed=["seed.json"])
+
+    result = await b.call_handler("cache_dir_write", ctx, (), {})
+    assert result == {"seed": {"seeded": True}, "artifact_survived_read": True}
+    other.hydrate(od)
+    assert (od / "artifact.bin").read_bytes() == b"artifact"
+    assert (od / "meta.json").exists()
 
 
 @pytest.mark.asyncio

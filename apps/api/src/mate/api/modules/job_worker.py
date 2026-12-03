@@ -32,6 +32,7 @@ from typing import Any
 import structlog
 
 from mate.api.jobs.supervisor import ChildHandle, get_child_supervisor
+from mate.api.modules.cache import cache_dir_in_use
 from mate.api.modules.ctx_rpc import (
     build_ctx_meta,
     jsonify,
@@ -189,16 +190,19 @@ class JobWorker:
             if self._conn is None:
                 raise JobWorkerError("Job worker connected but no RPC channel.")
             try:
-                return await self._conn.send_request(
-                    "call",
-                    {
-                        "handler": attr,
-                        "ctx_token": _CALL_TOKEN,
-                        "ctx": build_ctx_meta(ctx),
-                        "args": [jsonify(a) for a in args],
-                        "kwargs": {k: jsonify(v) for k, v in kwargs.items()},
-                    },
-                )
+                # The child gets the result-cache dir in its ctx meta and may write
+                # there directly: hold it as a write in flight for the call.
+                async with cache_dir_in_use(getattr(ctx, "cache", None)):
+                    return await self._conn.send_request(
+                        "call",
+                        {
+                            "handler": attr,
+                            "ctx_token": _CALL_TOKEN,
+                            "ctx": build_ctx_meta(ctx),
+                            "args": [jsonify(a) for a in args],
+                            "kwargs": {k: jsonify(v) for k, v in kwargs.items()},
+                        },
+                    )
             except Exception as exc:
                 # The worker died mid-call. If a cancel was requested, that's the
                 # expected hard stop - surface it as the SDK cancel so the runtime
