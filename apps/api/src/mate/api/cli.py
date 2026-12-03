@@ -8,8 +8,10 @@ sync, etc.) land alongside the relevant phases.
 from __future__ import annotations
 
 import argparse
+import sys
 
 import uvicorn
+from uvicorn.main import STARTUP_FAILURE
 
 from mate.api.config import get_settings
 from mate.api.shutdown import set_shutdown_probe
@@ -58,6 +60,12 @@ def main() -> None:
     server = uvicorn.Server(config)
     set_shutdown_probe(lambda: server.should_exit)
     server.run()
+    # `Server.run()` returns normally when the lifespan startup fails (DB down,
+    # MODULES_REQUIRED unmet): the exit code must say so, or a supervisor (k8s,
+    # the compose restart policy, the migrate-then-serve CMD) sees a clean exit.
+    # uvicorn.run() does the same check; owning the Server means doing it here.
+    if not server.started:
+        sys.exit(STARTUP_FAILURE)
 
 
 if __name__ == "__main__":

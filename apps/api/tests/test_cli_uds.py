@@ -15,8 +15,8 @@ import pytest
 REPO = Path(__file__).resolve().parents[3]
 
 
-def test_cli_uds_serves_health(tmp_path: Path) -> None:
-    sock = tmp_path / "api.sock"
+def _migrated_env(tmp_path: Path, **extra: str) -> dict[str, str]:
+    """A fresh SQLite DB and an empty modules dir, migrated as `make lite` does."""
     modules = tmp_path / "modules"
     modules.mkdir()
     env = {
@@ -24,8 +24,8 @@ def test_cli_uds_serves_health(tmp_path: Path) -> None:
         "DATA_DIR": str(tmp_path / "data"),
         "DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path / 'meta.db'}",
         "MODULES_DIR": str(modules),
+        **extra,
     }
-    # Boot as `make lite` does: migrate, then serve.
     subprocess.run(
         [sys.executable, "-m", "alembic", "-c", "apps/api/alembic.ini", "upgrade", "head"],
         cwd=REPO,
@@ -33,6 +33,12 @@ def test_cli_uds_serves_health(tmp_path: Path) -> None:
         check=True,
         capture_output=True,
     )
+    return env
+
+
+def test_cli_uds_serves_health(tmp_path: Path) -> None:
+    sock = tmp_path / "api.sock"
+    env = _migrated_env(tmp_path)
     proc = subprocess.Popen(
         [sys.executable, "-m", "mate.api.cli", "--uds", str(sock)],
         cwd=REPO,
@@ -68,6 +74,7 @@ def test_cli_passes_graceful_shutdown_setting_to_uvicorn(monkeypatch: pytest.Mon
 
     class _Server:
         should_exit = False
+        started = True
 
         def __init__(self, config: object) -> None:
             pass
@@ -86,3 +93,24 @@ def test_cli_passes_graceful_shutdown_setting_to_uvicorn(monkeypatch: pytest.Mon
     monkeypatch.setattr(sys, "argv", ["mate-api", "--uds", "/tmp/never.sock"])
     cli.main()
     assert seen["timeout_graceful_shutdown"] == 60
+
+
+def test_cli_exits_nonzero_when_startup_fails(tmp_path: Path) -> None:
+    """A failed lifespan startup must not look like a clean exit: k8s, compose
+    `restart: on-failure` and `alembic ... && exec mate-api` all read the exit code.
+    `uvicorn.Server.run()` returns normally after "Application startup failed", so
+    the CLI has to turn that into uvicorn's STARTUP_FAILURE (3) itself."""
+    # MODULES_REQUIRED names a module that does not exist: the lifespan raises
+    # ModulesRequiredError after the DB and the bus are up (a real startup abort).
+    env = _migrated_env(tmp_path, MODULES_REQUIRED="no_such_module")
+    proc = subprocess.run(
+        [sys.executable, "-m", "mate.api.cli", "--uds", str(tmp_path / "api.sock")],
+        cwd=REPO,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    out = proc.stdout + proc.stderr
+    assert "modules.required_failed" in out, out
+    assert proc.returncode == 3, (proc.returncode, out[-2000:])
