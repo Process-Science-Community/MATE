@@ -750,3 +750,26 @@ async def test_worker_execution_jobs_share_the_offload_caps(tmp_path: Path) -> N
         results = await asyncio.gather(*tasks)
         loader_mod.JobWorker = original  # type: ignore[misc]
     assert results == ["ok"] * 10
+
+
+def test_compose_api_keeps_its_pod_name_and_has_time_to_deregister() -> None:
+    """The compose deploy is one `MATE_ROLE=all` api process. A restarted process
+    retires its predecessor's job-worker row by pod name (02-jobs §6), so the name
+    must survive `docker compose up -d` recreating the container (HOSTNAME, the
+    fallback, is the container id), and the stop grace must cover the uvicorn
+    drain plus the lifespan phases so a normal recreate deregisters cleanly."""
+    import yaml
+
+    from mate.api.config import Settings
+
+    repo = Path(__file__).resolve().parents[3]
+    api = yaml.safe_load((repo / "docker-compose.yml").read_text(encoding="utf-8"))["services"][
+        "api"
+    ]
+    pod = api["environment"]["POD_NAME"]
+    assert isinstance(pod, str) and pod and "$" not in pod, pod
+    grace = api["stop_grace_period"]
+    assert isinstance(grace, str) and grace.endswith("s"), grace
+    graceful = Settings.model_fields["api_graceful_shutdown_s"].default
+    # uvicorn drain + scheduler/usage/unload/runtime phases (6 + 3 + 6 + 6 s boxes).
+    assert int(grace[:-1]) >= graceful + 21 + 10, grace

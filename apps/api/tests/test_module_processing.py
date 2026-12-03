@@ -14,6 +14,7 @@ import contextlib
 import os
 import shutil
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -614,68 +615,262 @@ async def test_reconcile_boot_takes_the_outcome_of_a_job_that_finished_while_dow
         assert len(await module_jobs(log_id, "precompute_mod")) == 1  # nothing resubmitted
 
 
-@pytest.mark.asyncio
-async def test_stale_run_on_another_worker_is_stopped_before_its_cache_is_cleared(
-    tmp_path: Path,
-) -> None:
-    """Re-running a stale run cancels its old job, clears the module's result cache
-    and submits a new one. When the old job runs on another worker the cancel only
-    flags it (applied on that worker's next heartbeat), so `ensure` must wait for it
-    to stop first, or the old handler could still write into the cleared cache."""
-    import uuid
+class _OtherWorker:
+    """A second worker process's runtime (own engine, worker id, 2 s heartbeat) whose
+    job of ``typ`` runs until cancelled and then takes until ``gate`` opens to
+    stop - a live owner that is slow to stop. Its job is tagged with (log, module)
+    as a precompute job of that module would be."""
 
-    from sqlalchemy import delete
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    def __init__(self, typ: str) -> None:
+        import uuid
 
-    from mate.api.config import get_settings
-    from mate.api.db.engine import get_sessionmaker
-    from mate.api.db.models import Job
-    from mate.api.events.bus import EventBus
-    from mate.api.jobs.runtime import JobHandle, JobRuntime
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    async with mods_client(tmp_path, "precompute_mod") as c:
-        log_id = await import_sample(c)
-        typ = f"test.stale.{uuid.uuid4().hex[:8]}"
-        started = asyncio.Event()
-        exited = asyncio.Event()
+        from mate.api.config import get_settings
+        from mate.api.events.bus import EventBus
+        from mate.api.jobs.runtime import JobRuntime
 
-        async def old_handler(handle: JobHandle) -> None:
-            started.set()
-            try:
-                while True:
-                    await handle.progress(1)  # the cooperative cancel point
-                    await asyncio.sleep(0.02)
-            finally:
-                exited.set()
-
-        engine = create_async_engine(get_settings().database_url)
-        other = JobRuntime(
+        self.typ = typ
+        self.started = asyncio.Event()
+        self.gate = asyncio.Event()
+        self.exited = asyncio.Event()
+        self.engine = create_async_engine(get_settings().database_url)
+        self.rt = JobRuntime(
             get_settings().model_copy(update={"role": "worker", "job_heartbeat_seconds": 2}),
             bus=EventBus(),
             worker_id=f"other-{uuid.uuid4().hex[:8]}",
-            sessionmaker=async_sessionmaker(engine, expire_on_commit=False),
+            sessionmaker=async_sessionmaker(self.engine, expire_on_commit=False),
         )
-        other.register(typ, old_handler)
+        self.rt.register(typ, self._run)
+
+    async def _run(self, handle: Any) -> None:
+        self.started.set()
         try:
-            await other.start()
-            old = await other.submit(type_=typ, user_id=TEST_USER_ID, title="old", payload={})
-            await asyncio.wait_for(started.wait(), timeout=30)
-            # The run points at that job and is stale (computed for older data).
+            while True:
+                await handle.progress(1)  # the cooperative cancel point
+                await asyncio.sleep(0.02)
+        except asyncio.CancelledError:
+            while not self.gate.is_set():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self.gate.wait()
+            raise
+        finally:
+            self.exited.set()
+
+    async def start_job(self, log_id: str, module_id: str) -> str:
+        from sqlalchemy import update
+
+        from mate.api.db.engine import get_sessionmaker
+        from mate.api.db.models import Job
+
+        await self.rt.start()
+        job_id = await self.rt.submit(
+            type_=self.typ, user_id=TEST_USER_ID, title="old run", payload={"log_id": log_id}
+        )
+        await asyncio.wait_for(self.started.wait(), timeout=30)
+        async with get_sessionmaker()() as session:
+            await session.execute(update(Job).where(Job.id == job_id).values(module_id=module_id))
+            await session.commit()
+        return job_id
+
+    async def close(self) -> None:
+        from sqlalchemy import delete
+
+        from mate.api.db.engine import get_sessionmaker
+        from mate.api.db.models import Job
+
+        self.gate.set()
+        await self.rt.stop()
+        await self.engine.dispose()
+        async with get_sessionmaker()() as session:
+            await session.execute(delete(Job).where(Job.type == self.typ))
+            await session.commit()
+
+
+async def _job_row(job_id: str) -> Any:
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import Job
+
+    async with get_sessionmaker()() as session:
+        return await session.get(Job, job_id)
+
+
+def _cache_marker(log_id: str, module_id: str) -> Path:
+    from mate.api.modules.cache import ResultCache
+
+    marker = ResultCache(log_id, module_id, TEST_USER_ID).dir / "old-output.json"
+    marker.write_text("{}")
+    return marker
+
+
+@pytest.mark.asyncio
+async def test_rerun_over_a_dead_owners_job_does_not_wait(tmp_path: Path) -> None:
+    """The old job's worker was SIGKILLed: its row still says `running` and its
+    heartbeat is younger than the lease TTL (not swept yet), but older than three
+    heartbeats. Nothing can still write its output, so re-running the stale run
+    neither waits for it nor parks: a new job is submitted at once and finishes."""
+    import time
+    import uuid
+
+    from sqlalchemy import delete, select
+
+    from mate.api.db.dialect import db_utcnow
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import Job, JobWorker
+    from mate.api.jobs.runtime import get_job_runtime
+    from mate.api.modules.processing import STOP_WAIT_S
+
+    async with mods_client(tmp_path, "precompute_mod") as c:
+        log_id = await import_sample(c)
+        rt = get_job_runtime()
+        age = rt.owner_dead_after_s() + 5
+        assert age < rt.settings.job_lease_ttl_seconds  # the sweep has not run for it
+        dead, old = f"dead-{uuid.uuid4().hex[:8]}", str(uuid.uuid4())
+        async with get_sessionmaker()() as session:
+            now = await session.scalar(select(db_utcnow(session)))
+            assert now is not None
+            seen = now - timedelta(seconds=age)
+            session.add(
+                JobWorker(
+                    id=dead,
+                    pod="gone",
+                    role="worker",
+                    started_at=seen,
+                    heartbeat_at=seen,
+                    concurrency=1,
+                    offload_slots=1,
+                    job_types=[],
+                    running_json=[],
+                )
+            )
+            session.add(
+                Job(
+                    id=old,
+                    user_id=TEST_USER_ID,
+                    type="module.precompute_mod.event.log_imported",
+                    title="killed with its worker",
+                    module_id="precompute_mod",
+                    log_id=log_id,
+                    payload_json={"log_id": log_id},
+                    status="running",
+                    worker_id=dead,
+                    attempt=1,
+                )
+            )
+            await session.commit()
+        try:
             await set_run(log_id, "precompute_mod", status="running", job_id=old, data_revision=-1)
 
+            t0 = time.monotonic()
             [result] = await coordinator_or_fail().ensure(TEST_USER_ID, log_id, "precompute_mod")
+            took = time.monotonic() - t0
 
-            assert exited.is_set(), "ensure returned while the old job still ran"
-            async with get_sessionmaker()() as session:
-                old_row = await session.get(Job, old)
-            assert old_row is not None and old_row.status == "cancelled"
             assert result.status == "queued" and result.job_id not in (None, old)
+            assert took < STOP_WAIT_S, f"ensure waited {took:.1f}s for a dead owner's job"
+
+            async def _ready() -> bool:
+                return await state(log_id, "precompute_mod") == "ready"
+
+            await wait_until(_ready, what="the new run to finish")
         finally:
-            await other.stop()
-            await engine.dispose()
             async with get_sessionmaker()() as session:
-                await session.execute(delete(Job).where(Job.type == typ))
+                await session.execute(delete(Job).where(Job.id == old))
+                await session.execute(delete(JobWorker).where(JobWorker.id == dead))
                 await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_rerun_over_a_slow_live_owner_parks_then_runs_once_it_stopped(
+    tmp_path: Path,
+) -> None:
+    """The old job runs on another live worker that takes long to stop. `ensure`
+    gives it one short budget (cancel and kill together), then parks the run
+    (`queued`, no job) and returns, leaving the cache alone; once the old job has
+    stopped, the run is cleared, submitted and finishes."""
+    import time
+    import uuid
+
+    from mate.api.modules.processing import STOP_WAIT_S
+
+    async with mods_client(tmp_path, "precompute_mod") as c:
+        log_id = await import_sample(c)
+        other = _OtherWorker(f"test.slow.{uuid.uuid4().hex[:8]}")
+        try:
+            old = await other.start_job(log_id, "precompute_mod")
+            await set_run(log_id, "precompute_mod", status="running", job_id=old, data_revision=-1)
+            marker = _cache_marker(log_id, "precompute_mod")
+
+            t0 = time.monotonic()
+            [result] = await coordinator_or_fail().ensure(TEST_USER_ID, log_id, "precompute_mod")
+            took = time.monotonic() - t0
+
+            assert took < STOP_WAIT_S + 2, f"ensure held the request {took:.1f}s"
+            assert (result.status, result.job_id) == ("queued", None)
+            row = await run_row(log_id, "precompute_mod")
+            assert (row.status, row.job_id) == ("queued", None)
+            assert marker.exists(), "the cache was cleared while the old job still ran"
+            assert (await _job_row(old)).status == "running"
+
+            other.gate.set()
+
+            async def _ready() -> bool:
+                return await state(log_id, "precompute_mod") == "ready"
+
+            await wait_until(_ready, what="the parked run to be released and finish")
+            assert other.exited.is_set()
+            assert (await _job_row(old)).status == "cancelled"
+            assert not marker.exists()
+            assert (await run_row(log_id, "precompute_mod")).job_id not in (None, old)
+        finally:
+            await other.close()
+
+
+@pytest.mark.asyncio
+async def test_run_parked_behind_a_prerequisite_waits_for_its_old_job_on_release(
+    tmp_path: Path,
+) -> None:
+    """A stale `chained_mod` run whose old job runs on another live worker is parked
+    behind `precompute_mod` (its old job cancelled, not waited for). When
+    `precompute_mod` finishes, the release must not clear `chained_mod`'s cache while
+    that old job still runs: it parks again and submits once the job stopped."""
+    import uuid
+
+    async with mods_client(tmp_path, "precompute_mod", "chained_mod") as c:
+        log_id = await import_sample(c)
+        other = _OtherWorker(f"test.slow.{uuid.uuid4().hex[:8]}")
+        try:
+            old = await other.start_job(log_id, "chained_mod")
+            await set_run(log_id, "chained_mod", status="running", job_id=old, data_revision=-1)
+            marker = _cache_marker(log_id, "chained_mod")
+
+            states = await coordinator_or_fail().ensure(TEST_USER_ID, log_id, "chained_mod")
+            assert [(s.module_id, s.status) for s in states] == [
+                ("precompute_mod", "queued"),
+                ("chained_mod", "queued"),
+            ]
+
+            async def _released_and_killed() -> bool:
+                # The release ran the submit path, gave the old job its budget and
+                # escalated to kill: it is still running (the gate is shut).
+                job = await _job_row(old)
+                return (
+                    await state(log_id, "precompute_mod") == "ready" and job.cancel_mode == "kill"
+                )
+
+            await wait_until(_released_and_killed, what="the release to give up waiting")
+            row = await run_row(log_id, "chained_mod")
+            assert (row.status, row.job_id) == ("queued", None)
+            assert marker.exists(), "the release cleared the cache while the old job ran"
+
+            other.gate.set()
+
+            async def _ready() -> bool:
+                return await state(log_id, "chained_mod") == "ready"
+
+            await wait_until(_ready, what="chained_mod to run once the old job stopped")
+            assert not marker.exists()
+        finally:
+            await other.close()
 
 
 # --------------------------------------------------------------------------- #

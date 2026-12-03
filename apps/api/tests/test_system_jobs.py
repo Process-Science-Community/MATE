@@ -31,11 +31,15 @@ async def _settle(predicate, *, tries: int = 100, delay: float = 0.01) -> None:
 @pytest.mark.asyncio
 async def test_set_concurrency_scales_pool() -> None:
     from mate.api.config import Settings
+    from mate.api.events.bus import EventBus
     from mate.api.jobs.runtime import JobRuntime
 
     # Own Settings instance - keeps the global get_settings() singleton (and any
-    # other test) untouched by the live mutation set_concurrency performs.
-    rt = JobRuntime(Settings())
+    # other test) untouched by the live mutation set_concurrency performs. Own bus:
+    # its boot sweep may settle rows an earlier test in this session DB left
+    # `running` (they are finished tests' leftovers; xdist workers each have their
+    # own DB) and announces them here, not on a global bus that may not exist.
+    rt = JobRuntime(Settings(), bus=EventBus())
     try:
         await rt.start()
         # The boot count comes from WORKER_CONCURRENCY (1 in the test env); don't

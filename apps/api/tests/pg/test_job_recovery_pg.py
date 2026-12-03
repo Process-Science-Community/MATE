@@ -138,9 +138,12 @@ async def test_all_role_restarted_after_sigkill_settles_its_predecessors_jobs_at
     job running and back within the lease TTL (90 s). Its predecessor's heartbeat
     is still fresh, but the same pod cannot run two processes: the new one retires
     that row at boot, the job fails as worker-lost, and the boot reconcile re-runs
-    the module run, which now completes (the marker is gone)."""
+    the module run, which now completes (the marker is gone). The container id
+    changed with the restart; the pod name did not."""
     marker = tmp_path / "block-precompute"
-    env = {"BLOCK_MARKER": str(marker)}
+    # A recreated container: a new HOSTNAME (container id), the same POD_NAME
+    # (docker-compose.yml pins it; the harness keeps it per instance name).
+    env = {"BLOCK_MARKER": str(marker), "HOSTNAME": "container-1"}
     c = Cluster(pg_db, tmp_path, idp=idp, proxy=pg_proxy)
     _install_module(c)
     try:
@@ -155,7 +158,7 @@ async def test_all_role_restarted_after_sigkill_settles_its_predecessors_jobs_at
         a.sigkill()
         await a.wait_exit(10)
         marker.unlink()
-        await c.restart(a, keep_data=True, env=env)
+        await c.restart(a, keep_data=True, env={**env, "HOSTNAME": "container-2"})
 
         async def settled() -> bool:
             return (await _run(pg_db, log_id))["status"] == "ready"

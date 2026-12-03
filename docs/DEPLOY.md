@@ -386,6 +386,18 @@ single user can hold every offload slot, and cap `DUCKDB_THREADS` / `DUCKDB_MEMO
 so one query can't monopolise cores or RAM. Leaving them unset keeps single-tenant
 behaviour (no per-user throttling).
 
+**Job recovery after a crash or restart.** `docker-compose.yml` gives the api
+service a fixed `POD_NAME: mate-api` and `stop_grace_period: 60s`; keep both.
+The api is a single `MATE_ROLE=all` process. When it boots, it fails (or re-queues)
+the jobs its killed predecessor left running, recognising that predecessor by
+pod name, and re-runs the module runs they belonged to. Without `POD_NAME` the
+name falls back to `HOSTNAME`, the container id, which `docker compose up -d`
+changes on every recreate; those jobs would then wait out the lease TTL
+(`JOB_LEASE_TTL_SECONDS`, 90 s) and fail instead of being re-run. The 60 s stop
+grace covers the 10 s request drain (`API_GRACEFUL_SHUTDOWN_S`) plus the
+shutdown phases, so a normal stop deregisters cleanly. Raise it if you raise
+`API_GRACEFUL_SHUTDOWN_S`.
+
 ## 4b. Graph sidecar (Neo4j, optional)
 
 The `actor_performance` module (Event-Knowledge-Graph performance decomposition) needs a

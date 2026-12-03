@@ -681,6 +681,11 @@ class JobRuntime:
         """
         if self._running:
             return
+        # Resolve the bus now: the lifespan always passes one, and a runtime built
+        # without one (and with no global bus) must fail here, every time - not on
+        # the first swept row it happens to announce, which depends on what an
+        # earlier process left in the database.
+        self._ensure_bus()
         self._running = True
         self._target_concurrency = _clamp_workers(self.settings.worker_concurrency)
         await self._refresh_paused_cache()
@@ -1307,15 +1312,31 @@ class JobRuntime:
         """
         return await self._cancel(job_id, "kill")
 
-    async def wait_stopped(self, job_id: str, timeout_s: float | None = None) -> bool:
-        """Wait until ``job_id`` is no longer ``running`` anywhere; True once it is.
+    def owner_dead_after_s(self) -> float:
+        """How long a ``job_workers`` heartbeat may be silent before its owner counts
+        as gone for ``wait_stopped``: three heartbeat intervals.
 
-        After ``cancel`` a job owned by another process keeps running until its
-        owner applies the request (next heartbeat) and its handler unwinds; a
-        caller about to reuse what the job writes (``ResultCache``) waits here
-        first. Wakes on the job's terminal event (cluster bus) and re-reads the
-        row at least every second, so a lost event only costs a poll. Defaults to
-        one heartbeat plus the stop grace.
+        A live owner rewrites its row every 0.9-1.1 x JOB_HEARTBEAT_SECONDS from a
+        loop that only awaits (handlers run off it: offload children, threads,
+        subprocess workers), so three intervals tolerate two consecutive failed
+        heartbeats (a DB blip) before a live owner could read as dead. Far below
+        the lease TTL (>= 6 x heartbeat), which the sweep still uses before it
+        takes a job over: this only decides whether its output can still change.
+        """
+        return 3.0 * float(self.settings.job_heartbeat_seconds)
+
+    async def wait_stopped(self, job_id: str, timeout_s: float | None = None) -> bool:
+        """Wait until ``job_id`` can no longer write anything; True once it cannot.
+
+        That is: not ``running``; or running for an owner that is gone (no worker
+        row, or a heartbeat older than ``owner_dead_after_s`` - SIGKILLed or OOM,
+        its row not yet swept); or running "here" without a local handler (its
+        terminal write was lost). After ``cancel``, a job owned by another live
+        process keeps running until its owner applies the request (next heartbeat)
+        and its handler unwinds; a caller about to reuse what the job writes
+        (``ResultCache``) checks here first. Wakes on the job's terminal event
+        (cluster bus) and re-reads the row at least every second. ``timeout_s=0``
+        checks once. Defaults to one heartbeat plus the stop grace.
         """
         if timeout_s is None:
             timeout_s = float(
@@ -1323,19 +1344,17 @@ class JobRuntime:
             )
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
+        dead_after = self.owner_dead_after_s()
 
         async def _stopped() -> bool:
             async with self._sm()() as session:
-                row = (
-                    await session.execute(select(Job.status, Job.worker_id).where(Job.id == job_id))
-                ).first()
-            if row is None or row.status != "running":
+                row = await queue.job_owner_state(session, job_id, dead_after_s=dead_after)
+            if row is None or row.status != "running" or not row.owner_alive:
                 return True
             # Ours on paper but no handler here (its terminal write was lost): nothing
             # runs it, so nothing can still write its output.
             return (
-                row.worker_id is not None
-                and row.worker_id == self.worker_id
+                row.worker_id == self.worker_id
                 and job_id not in self._running_tasks
                 and job_id not in self._running_handles
             )

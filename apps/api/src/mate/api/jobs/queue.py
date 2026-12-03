@@ -456,6 +456,31 @@ async def sweep_dead_owners(
     )
 
 
+@dataclass(frozen=True)
+class JobOwnerState:
+    status: str
+    worker_id: str | None
+    owner_alive: bool
+
+
+async def job_owner_state(
+    session: AsyncSession, job_id: str, *, dead_after_s: float
+) -> JobOwnerState | None:
+    """A job's status and whether its owner still heartbeats (within
+    ``dead_after_s`` on the DB clock; no owner or no worker row: not alive)."""
+    alive = JobWorker.heartbeat_at >= db_utcnow_plus(session, -dead_after_s)
+    row = (
+        await session.execute(
+            select(Job.status, Job.worker_id, alive.label("alive"))
+            .outerjoin(JobWorker, JobWorker.id == Job.worker_id)
+            .where(Job.id == job_id)
+        )
+    ).first()
+    if row is None:
+        return None
+    return JobOwnerState(status=row.status, worker_id=row.worker_id, owner_alive=bool(row.alive))
+
+
 async def cancel_queued(session: AsyncSession, job_id: str) -> CancelledQueued | None:
     """``queued`` -> ``cancelled`` in one statement (no race with a claim). Caller commits."""
     row = (

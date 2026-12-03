@@ -68,6 +68,14 @@ REFRESH_DELAY_S = 30.0
 _WORKER_LOST = "Worker terminated before job completed."
 _ERROR_MAX = 2000
 
+# How long a request (or the processing loop) waits for the jobs a re-run
+# supersedes to stop before it clears their cache. In one process a cancel is
+# applied at once; one owned by another live worker is applied on that worker's
+# next heartbeat, so past this budget the run is parked (`queued`, no job) and a
+# background task submits it once they stopped - the caller never waits longer.
+STOP_WAIT_S = 3.0
+_STOPPED_ERROR = "The previous run of this module did not stop; run it again."
+
 
 def _utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
@@ -224,6 +232,8 @@ class ModuleProcessingCoordinator:
         # pairs ever touched, a few hundred bytes each.
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._refresh_tasks: dict[str, asyncio.Task[Any]] = {}
+        # (log, module) runs parked until the jobs they supersede have stopped.
+        self._release_tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
 
     # -- plumbing -----------------------------------------------------------
 
@@ -464,18 +474,10 @@ class ModuleProcessingCoordinator:
                 if row is not None and row.waiting and row.data_revision == read.revision:
                     return self._state(module_id, read)
                 if old_job_id:
+                    # No wait here: the release below goes through the submit path,
+                    # which waits for (or parks behind) every job still running.
                     await self._loader.runtime.cancel(old_job_id)
-                await self._write_row(
-                    user_id,
-                    log_id,
-                    module_id,
-                    status="queued",
-                    job_id=None,
-                    revision=read.revision,
-                    version=version,
-                )
-                await self._publish_run(user_id, log_id, module_id, "queued", None)
-                return RunState(module_id=module_id, status="queued", precompute=read.mode)
+                return await self._park(user_id, log_id, module_id, read, version)
 
             declared, payload = self._submission(read, module_id, user_id, parent_job_id)
             if declared is None:
@@ -486,16 +488,18 @@ class ModuleProcessingCoordinator:
                     error="This module cannot precompute for this kind of log.",
                 )
 
-            # Cancel and wait for the old job to stop before clearing: a job running
-            # on another process only stops on its owner's next heartbeat, and
-            # until then it could land stale output in the cache the new run
-            # starts from. One that ignores the cancel past the grace is killed.
-            if old_job_id:
-                runtime = self._loader.runtime
-                if await runtime.cancel(old_job_id) and not await runtime.wait_stopped(old_job_id):
-                    log.warning("modules.processing.old_run_still_running", job_id=old_job_id)
-                    await runtime.kill(old_job_id)
-                    await runtime.wait_stopped(old_job_id)
+            # Every job that could still write this (log, module)'s cache must have
+            # stopped before it is cleared: the run's own old job, and one an
+            # earlier re-run cancelled while parked behind a prerequisite. A job on
+            # another live worker stops only on that worker's next heartbeat, so
+            # past a short budget the run is parked and released in the background.
+            if (log_id, module_id) in self._release_tasks:
+                return await self._park(user_id, log_id, module_id, read, version)
+            running = await self._stop_superseded(log_id, module_id, old_job_id)
+            if running:
+                state = await self._park(user_id, log_id, module_id, read, version)
+                self._release_when_stopped(user_id, log_id, module_id, running)
+                return state
             await asyncio.to_thread(
                 ResultCache(log_id, module_id, user_id).clear, keep_reserved=True
             )
@@ -521,6 +525,98 @@ class ModuleProcessingCoordinator:
             return RunState(
                 module_id=module_id, status="queued", job_id=job_id, precompute=read.mode
             )
+
+    async def _park(
+        self, user_id: str, log_id: str, module_id: str, read: _Read, version: str | None
+    ) -> RunState:
+        """Record the run as waiting (``queued``, no job) for the current data."""
+        row = read.row
+        if not (row is not None and row.waiting and row.data_revision == read.revision):
+            await self._write_row(
+                user_id,
+                log_id,
+                module_id,
+                status="queued",
+                job_id=None,
+                revision=read.revision,
+                version=version,
+            )
+            await self._publish_run(user_id, log_id, module_id, "queued", None)
+        return RunState(module_id=module_id, status="queued", precompute=read.mode)
+
+    async def _stop_superseded(
+        self, log_id: str, module_id: str, old_job_id: str | None
+    ) -> list[str]:
+        """Cancel the jobs a new run of (log, module) replaces; the ids still running
+        after ``STOP_WAIT_S`` (those are killed, and the caller parks the run).
+
+        One shared budget for all of them, cancel and kill together; a job whose
+        owner is gone counts as stopped at once (``JobRuntime.wait_stopped``).
+        """
+        async with self._sessionmaker() as session:
+            ids = set(
+                (
+                    await session.execute(
+                        select(Job.id).where(
+                            Job.module_id == module_id,
+                            Job.log_id == log_id,
+                            Job.status == "running",
+                        )
+                    )
+                ).scalars()
+            )
+        if old_job_id:
+            ids.add(old_job_id)
+        if not ids:
+            return []
+        runtime = self._loader.runtime
+        for job_id in sorted(ids):
+            await runtime.cancel(job_id)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + STOP_WAIT_S
+        running: list[str] = []
+        for job_id in sorted(ids):
+            if not await runtime.wait_stopped(job_id, timeout_s=max(0.0, deadline - loop.time())):
+                running.append(job_id)
+        for job_id in running:
+            log.warning("modules.processing.superseded_job_still_running", job_id=job_id)
+            await runtime.kill(job_id)
+        return running
+
+    def _release_when_stopped(
+        self, user_id: str, log_id: str, module_id: str, job_ids: list[str]
+    ) -> None:
+        """Submit a parked run once ``job_ids`` stopped (a kill was already sent).
+
+        Bounded by the lease TTL: by then the sweep has taken over a dead owner's
+        job. A job that is still running after that fails the run, rather than
+        clearing a cache it may still write to.
+        """
+        key = (log_id, module_id)
+        runtime = self._loader.runtime
+        timeout = float(
+            runtime.settings.job_lease_ttl_seconds + 2 * runtime.settings.job_heartbeat_seconds
+        )
+
+        async def _release() -> None:
+            try:
+                stopped = True
+                for job_id in job_ids:
+                    stopped = await runtime.wait_stopped(job_id, timeout_s=timeout) and stopped
+            finally:
+                self._release_tasks.pop(key, None)
+            try:
+                if stopped:
+                    await self._ensure_one(user_id, log_id, module_id)
+                    return
+                async with self._locked(log_id, module_id):
+                    read = await self._read(user_id, log_id, module_id)
+                    if read.row is not None and read.row.waiting:
+                        await self._park_failed(user_id, log_id, module_id, read, _STOPPED_ERROR)
+            except Exception:
+                log.exception("modules.processing.release_failed", log_id=log_id, module=module_id)
+
+        self._release_tasks[key] = spawn(_release(), name=f"module-release-{log_id}-{module_id}")
 
     async def _seed_applies(
         self, user_id: str, log_id: str, module_id: str, read: _Read, version: str | None
@@ -722,6 +818,11 @@ class ModuleProcessingCoordinator:
         for task in self._refresh_tasks.values():
             task.cancel()
         self._refresh_tasks.clear()
+        # A parked run outlives this: the next ensure / boot reconcile of its
+        # waiting row re-checks the superseded jobs.
+        for task in self._release_tasks.values():
+            task.cancel()
+        self._release_tasks.clear()
 
     # -- job completion -----------------------------------------------------
 

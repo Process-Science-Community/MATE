@@ -112,6 +112,11 @@ services:
     # The image's `compose` target CMD would migrate first; the `migrate` service
     # above does that, so only the server runs here.
     command: ["mate-api", "--host", "0.0.0.0", "--port", "8000"]
+    # SIGTERM -> SIGKILL window. Shutdown takes API_GRACEFUL_SHUTDOWN_S (10 s) for
+    # open requests plus up to ~35 s of time-boxed lifespan phases, the last of
+    # which deregisters this process's job worker row; Docker's default 10 s
+    # would SIGKILL it before that on every `docker compose up -d` recreate.
+    stop_grace_period: 60s
     env_file: .env
     # PID 1 is the image's tini (forwards SIGTERM to uvicorn, reaps orphaned
     # offload/forkserver grandchildren), so no `init: true` here.
@@ -126,6 +131,12 @@ services:
       # /app/modules/cv4cdd/model – no separate, host-specific mount needed. Set
       # the module's model_path to /app/modules/cv4cdd/model/<model-dir>.
     environment:
+      # Stable identity of this (single) api process across restarts and
+      # container recreation. Without it the pod name falls back to HOSTNAME, the
+      # container id, which a recreate changes; a restarted process then cannot
+      # tell its killed predecessor's jobs apart from another live worker's, and
+      # they wait a lease TTL and fail instead of being re-run at boot.
+      POD_NAME: mate-api
       DATA_DIR: /app/data
       MODULES_DIR: /app/modules
       # ./modules is bind-mounted: build module venvs at boot (hash-skipped), never
