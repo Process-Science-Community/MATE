@@ -45,11 +45,11 @@ which are local writes not yet persisted (never touched by a hydrate).
 - module runs (``begin_run`` .. ``end_run``): a module may write into its result
   dir and its own log sidecars directly (PROTOCOL.md §7). A run's scope is that
   dir (or the log root's sidecars of that module); while it is open the scope is a
-  write in flight. It publishes only files of its scope that changed while it
-  ran, never one another open run of the same scope changed too: the last of
-  them to end publishes that one. The end-of-run publish of a scope is
-  serialised (one lock per scope), so two runs never decide on the same file at
-  once.
+  write in flight. The caller runs at most one run per scope at a time on this
+  pod (``modules.cache.module_run_storage`` holds a lock per scope from begin to
+  end), so what changed in the scope since the run began is the run's own work:
+  a successful run publishes it, a failed one publishes nothing. Pods are fenced
+  by the generation CAS (merge).
 - ``tombstone_*``: delete = new generation with an empty manifest and
   ``deleted_at``; persist never resurrects it. GC drops the row after
   ``STORAGE_TOMBSTONE_TTL_S``.
@@ -81,7 +81,7 @@ from typing import Any, Literal, cast
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import Engine, Table, delete, exists, insert, literal, select, update
+from sqlalchemy import Connection, Engine, Table, delete, exists, insert, literal, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from mate.api.config import get_settings
@@ -371,7 +371,6 @@ class _Run:
     root: Path
     sidecars: Callable[[str], bool] | None  # root is a log root: the subdirs it owns
     skip: Callable[[str], bool] | None
-    scope: tuple[Path, str | None]  # runs of one scope may write the same files
     snap: dict[str, tuple[int, int]] = field(default_factory=lambda: dict[str, tuple[int, int]]())
 
 
@@ -415,11 +414,6 @@ class GenerationStore:
         self._pending: dict[int, _Pending] = {}
         self._pending_seq = itertools.count()
         self._runs: dict[int, _Run] = {}
-        # Per run scope: files a successful run changed but left to a run of the
-        # same scope still open (it may be writing them too); the last one to end
-        # publishes them. The scope lock serialises a scope's run publishes.
-        self._deferred: dict[tuple[Path, str | None], set[str]] = {}
-        self._scope_locks: dict[tuple[Path, str | None], threading.Lock] = {}
         # Persists in progress per key: a rollback waits for them (a cancelled
         # writer's persist thread may still publish the files it would remove).
         self._inflight: dict[str, int] = {}
@@ -585,13 +579,6 @@ class GenerationStore:
 
     # -- module runs -----------------------------------------------------------
 
-    @contextlib.contextmanager
-    def _scope_lock(self, scope: tuple[Path, str | None]) -> Generator[None]:
-        with self._state_lock:
-            lock = self._scope_locks.setdefault(scope, threading.Lock())
-        with lock:
-            yield
-
     def begin_run(
         self,
         local_dir: Path,
@@ -608,7 +595,8 @@ class GenerationStore:
         their own) or, with ``sidecars_of``, the sidecar subdirs of the log root
         ``local_dir`` that module owns (``sidecar_owner`` over ``module_ids``), each
         published as its own key. The run remembers the identity of every file of
-        its scope at its start, so it publishes only what changed while it ran.
+        its scope at its start and publishes what changed since. The caller never
+        overlaps two runs of one scope on this pod (``module_run_storage``).
         """
         root = local_dir.resolve()
         owns: Callable[[str], bool] | None = None
@@ -619,7 +607,7 @@ class GenerationStore:
         with self._state_lock:
             token = next(self._pending_seq)
             self._pending[token] = (root, None, owns)
-        run = _Run(root, owns, skip, (root, sidecars_of))
+        run = _Run(root, owns, skip)
         run.snap = self._run_idents(run)  # after the registration: no hydrate between
         with self._state_lock:
             self._runs[token] = run
@@ -629,15 +617,28 @@ class GenerationStore:
         """Publish the run's changes so far plus ``extra`` (a ``cache.set`` key)
         with one merge per key. Raises when the persist fails. False: the run has
         ended (the caller publishes ``extra`` itself)."""
-        return self._publish_run(token, extra=frozenset(extra), end=False, ok=True)
+        with self._state_lock:
+            run = self._runs.get(token)
+        if run is None:
+            return False
+        self._publish_run(run, frozenset(extra))
+        return True
 
     def end_run(self, token: int, *, publish: bool) -> None:
         """End a run. ``publish`` (the run succeeded): publish its changes; a failed
-        persist of a file the run changed raises. A failed run publishes nothing of
-        its own and leaves its files. Files an earlier run of the scope left to the
-        open ones are published by the last to end, best effort (logged, never
-        raised: a read that wrote nothing never fails here)."""
-        self._publish_run(token, extra=frozenset(), end=True, ok=publish)
+        persist raises. A run that changed nothing persists nothing (a read never
+        fails here). A failed run publishes nothing and leaves its files: no longer
+        covered by a write in flight, the next hydrate replaces them with the
+        current generation."""
+        with self._state_lock:
+            run = self._runs.get(token)
+        try:
+            if run is not None and publish:
+                self._publish_run(run, frozenset())
+        finally:
+            with self._state_lock:
+                self._runs.pop(token, None)
+                self._pending.pop(token, None)
 
     def _run_idents(self, run: _Run) -> dict[str, tuple[int, int]]:
         if run.sidecars is not None:
@@ -666,28 +667,12 @@ class GenerationStore:
             return run.root / seg, rest
         return run.root, rel
 
-    def _publish_run(self, token: int, *, extra: frozenset[str], end: bool, ok: bool) -> bool:
-        with self._state_lock:
-            run = self._runs.get(token)
-        if run is None:
-            return False
-        with self._scope_lock(run.scope):
-            try:
-                self._publish_run_locked(token, run, extra=extra, end=end, ok=ok)
-            finally:
-                if end:
-                    with self._state_lock:
-                        self._runs.pop(token, None)
-                        self._pending.pop(token, None)
-        return True
-
-    def _publish_run_locked(
-        self, token: int, run: _Run, *, extra: frozenset[str], end: bool, ok: bool
-    ) -> None:
-        with self._state_lock:
-            others = [r for t, r in self._runs.items() if t != token and r.scope == run.scope]
-            deferred = set(self._deferred.get(run.scope, ()))
+    def _publish_run(self, run: _Run, extra: frozenset[str]) -> None:
+        """Publish what changed in the run's scope since it began (or since its
+        last publish) and differs from what is published, plus ``extra``."""
         cur = self._run_idents(run)
+        with self._state_lock:
+            snap = dict(run.snap)
         stamps: dict[Path, dict[str, _StampFile]] = {}
 
         def dirty(rel: str) -> bool:
@@ -702,48 +687,22 @@ class GenerationStore:
                 return k is not None  # a published file removed locally
             return k is None or (k.size, k.mtime_ns) != ident
 
-        def changed(r: _Run) -> set[str]:
-            return {rel for rel in set(cur) | set(r.snap) if cur.get(rel) != r.snap.get(rel)}
-
-        busy: set[str] = set()
-        for o in others:
-            busy |= changed(o)  # another open run of the scope may be writing these
-        mine = {rel for rel in changed(run) - deferred if dirty(rel)} if ok else set[str]()
-        todo = mine - busy
-        left = {rel for rel in deferred - busy if dirty(rel)} if end else set[str]()
+        todo = {rel for rel in set(cur) | set(snap) if cur.get(rel) != snap.get(rel)}
+        todo = {rel for rel in todo if dirty(rel)} | extra
         groups: dict[Path, tuple[list[str], list[str], list[str]]] = {}
-        for rel in sorted(todo | left | extra):
+        for rel in sorted(todo):
             kd, sub = self._run_key(run, rel)
             ch, de, rels = groups.setdefault(kd, ([], [], []))
             (ch if rel in cur or rel in extra else de).append(sub)
             rels.append(rel)
-        first_error: BaseException | None = None
-        done: set[str] = set()
         for kd, (ch, de, rels) in groups.items():
-            try:
-                self.persist(kd, mode="merge", changed=ch, deleted=de)
-            except Exception as exc:
-                if any(r in todo or r in extra for r in rels):
-                    first_error = first_error or exc
-                else:
-                    log.warning("storage.run_publish_failed", key=self.rel_key(kd), exc_info=True)
-                continue
-            done.update(rels)
-            for rel in rels:
-                if rel in cur:
-                    run.snap[rel] = cur[rel]
-                else:
-                    run.snap.pop(rel, None)
-        with self._state_lock:
-            d = self._deferred.setdefault(run.scope, set())
-            d -= done
-            if end:
-                d -= left  # published, or its best-effort publish failed (logged)
-                d |= mine & busy
-            if not d:
-                del self._deferred[run.scope]
-        if first_error is not None:
-            raise first_error
+            self.persist(kd, mode="merge", changed=ch, deleted=de)
+            with self._state_lock:
+                for rel in rels:
+                    if rel in cur:
+                        run.snap[rel] = cur[rel]
+                    else:
+                        run.snap.pop(rel, None)
 
     def _rollback(self, local_dir: Path, key: str, scope: frozenset[str] | None) -> None:
         stamp = _read_stamp(local_dir, key)
@@ -815,72 +774,19 @@ class GenerationStore:
         row: _Row | None,
         files: Mapping[str, FileRef],
         owner: tuple[str | None, str | None],
+        record: Callable[[Connection], None] | None = None,
     ) -> int:
-        """Move the row from ``row.gen`` to ``row.gen + 1`` (or insert gen 1)."""
+        """Move the row from ``row.gen`` to ``row.gen + 1`` (or insert gen 1).
+        ``record`` runs in the same transaction once the row moved: it commits with
+        the generation or not at all."""
         manifest = _manifest_json(files)
         try:
             with self.engine.begin() as conn:
-                now = db_utcnow(conn)
-                later = db_utcnow_plus(conn, self.gc_grace_s)
-                if row is None:
-                    user_id, log_id = owner
-                    if log_id is None:
-                        conn.execute(
-                            insert(_T).values(
-                                key=key,
-                                gen=1,
-                                manifest=manifest,
-                                user_id=user_id,
-                                log_id=None,
-                                deleted_at=None,
-                                gc_after=later,
-                                updated_at=now,
-                                updated_by=self.pod,
-                            )
-                        )
-                        return 1
-                    # Only for a live log: a writer of a deleted log never creates its key.
-                    alive = exists().where(EventLog.id == log_id, EventLog.deleted_at.is_(None))
-                    values = select(
-                        literal(key, _T.c.key.type),
-                        literal(1, _T.c.gen.type),
-                        literal(manifest, _T.c.manifest.type),
-                        literal(user_id, _T.c.user_id.type),
-                        literal(log_id, _T.c.log_id.type),
-                        later,
-                        now,
-                        literal(self.pod, _T.c.updated_by.type),
-                    ).where(alive)
-                    cols = [
-                        "key",
-                        "gen",
-                        "manifest",
-                        "user_id",
-                        "log_id",
-                        "gc_after",
-                        "updated_at",
-                        "updated_by",
-                    ]
-                    # RETURNING, not rowcount: psycopg reports -1 for INSERT ... SELECT.
-                    stmt = insert(_T).from_select(cols, values).returning(_T.c.gen)
-                    if conn.execute(stmt).first() is None:
-                        raise StorageKeyDeleted(f"{key}: log {log_id} does not exist")
-                    return 1
-                res = conn.execute(
-                    update(_T)
-                    .where(_T.c.key == key, _T.c.gen == row.gen, _T.c.deleted_at.is_(None))
-                    .values(
-                        gen=row.gen + 1,
-                        manifest=manifest,
-                        gc_after=later,
-                        updated_at=now,
-                        updated_by=self.pod,
-                    )
-                    .returning(_T.c.gen)
-                )
-                moved = res.first()
-                if moved is not None:
-                    return int(moved.gen)
+                gen = self._cas_in(conn, key, row, manifest, owner)
+                if gen is not None and record is not None:
+                    record(conn)
+            if gen is not None:
+                return gen
         except IntegrityError:
             pass  # a concurrent first insert that bypassed the lock
         # Lost the CAS: only a writer that bypassed the lock (or lost it) gets here.
@@ -888,6 +794,76 @@ class GenerationStore:
         if now_row is not None and now_row.deleted:
             raise StorageKeyDeleted(key)
         raise StaleGeneration(key, row.gen if row else 0, now_row.gen if now_row else 0)
+
+    def _cas_in(
+        self,
+        conn: Connection,
+        key: str,
+        row: _Row | None,
+        manifest: dict[str, Any],
+        owner: tuple[str | None, str | None],
+    ) -> int | None:
+        """The CAS statement on ``conn``; the new generation, or None when lost."""
+        now = db_utcnow(conn)
+        later = db_utcnow_plus(conn, self.gc_grace_s)
+        if row is None:
+            user_id, log_id = owner
+            if log_id is None:
+                conn.execute(
+                    insert(_T).values(
+                        key=key,
+                        gen=1,
+                        manifest=manifest,
+                        user_id=user_id,
+                        log_id=None,
+                        deleted_at=None,
+                        gc_after=later,
+                        updated_at=now,
+                        updated_by=self.pod,
+                    )
+                )
+                return 1
+            # Only for a live log: a writer of a deleted log never creates its key.
+            alive = exists().where(EventLog.id == log_id, EventLog.deleted_at.is_(None))
+            values = select(
+                literal(key, _T.c.key.type),
+                literal(1, _T.c.gen.type),
+                literal(manifest, _T.c.manifest.type),
+                literal(user_id, _T.c.user_id.type),
+                literal(log_id, _T.c.log_id.type),
+                later,
+                now,
+                literal(self.pod, _T.c.updated_by.type),
+            ).where(alive)
+            cols = [
+                "key",
+                "gen",
+                "manifest",
+                "user_id",
+                "log_id",
+                "gc_after",
+                "updated_at",
+                "updated_by",
+            ]
+            # RETURNING, not rowcount: psycopg reports -1 for INSERT ... SELECT.
+            stmt = insert(_T).from_select(cols, values).returning(_T.c.gen)
+            if conn.execute(stmt).first() is None:
+                raise StorageKeyDeleted(f"{key}: log {log_id} does not exist")
+            return 1
+        res = conn.execute(
+            update(_T)
+            .where(_T.c.key == key, _T.c.gen == row.gen, _T.c.deleted_at.is_(None))
+            .values(
+                gen=row.gen + 1,
+                manifest=manifest,
+                gc_after=later,
+                updated_at=now,
+                updated_by=self.pod,
+            )
+            .returning(_T.c.gen)
+        )
+        moved = res.first()
+        return None if moved is None else int(moved.gen)
 
     # -- persist -------------------------------------------------------------
 
@@ -901,6 +877,7 @@ class GenerationStore:
         base_gen: int | None = None,
         fence: Callable[[], None] | None = None,
         drop: Callable[[str], bool] | None = None,
+        record: Callable[[Connection], None] | None = None,
     ) -> int:
         """Publish ``local_dir`` (``replace``) or named changes to it (``merge``).
 
@@ -908,6 +885,9 @@ class GenerationStore:
         before the CAS; whatever it raises aborts the persist unchanged. ``drop``
         (merge only) also deletes every file of the current manifest it accepts,
         decided under the lock (a clear that cannot miss a concurrent writer's key).
+        ``record`` runs in the transaction that commits the generation (DB state
+        that must change exactly when the data does, e.g. a cell edit's counters
+        and audit rows); a persist that changes no file commits it on its own.
         """
         if mode not in ("replace", "merge"):
             raise ValueError(f"unknown persist mode {mode!r}")
@@ -920,7 +900,7 @@ class GenerationStore:
             self._inflight[key] = self._inflight.get(key, 0) + 1
         try:
             return self._persist(
-                local_dir, key, mode, changed_set, deleted_set, base_gen, fence, drop
+                local_dir, key, mode, changed_set, deleted_set, base_gen, fence, drop, record
             )
         finally:
             with self._inflight_done:
@@ -941,6 +921,7 @@ class GenerationStore:
         base_gen: int | None,
         fence: Callable[[], None] | None,
         drop: Callable[[str], bool] | None,
+        record: Callable[[Connection], None] | None = None,
     ) -> int:
         try:
             with (
@@ -956,7 +937,15 @@ class GenerationStore:
                     handle.check()
 
                 gen = self._persist_locked(
-                    local_dir, key, mode, changed_set, deleted_set, base_gen, before_commit, drop
+                    local_dir,
+                    key,
+                    mode,
+                    changed_set,
+                    deleted_set,
+                    base_gen,
+                    before_commit,
+                    drop,
+                    record,
                 )
         except (LockTimeout, LockLost) as exc:
             raise StoragePersistError(f"{key}: {type(exc).__name__}: {exc}") from exc
@@ -975,6 +964,7 @@ class GenerationStore:
         base_gen: int | None,
         before_commit: Callable[[], None],
         drop: Callable[[str], bool] | None = None,
+        record: Callable[[Connection], None] | None = None,
     ) -> int:
         row = self._read_row(key)
         if row is None and mode == "merge":
@@ -1048,10 +1038,16 @@ class GenerationStore:
             before_commit()
             if row is not None and dict(remote) == new_files:
                 gen = remote_gen  # nothing changed: no new generation
+                if record is not None:
+                    with self.engine.begin() as conn:
+                        record(conn)
             elif row is None and mode == "merge" and not new_files:
+                if record is not None:
+                    with self.engine.begin() as conn:
+                        record(conn)
                 return 0  # nothing to publish and nothing published before
             else:
-                gen = self._cas(key, row, new_files, self._owner_of(local_dir))
+                gen = self._cas(key, row, new_files, self._owner_of(local_dir), record)
         except (
             StaleGeneration,
             StorageKeyDeleted,

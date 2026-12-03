@@ -1001,6 +1001,63 @@ async def test_cell_edit_record_follows_its_published_generation_through_a_db_fa
     assert pd.read_parquet(od / "events.parquet")["activity"].iloc[0] == "edited"
 
 
+async def test_cell_edit_record_commits_with_its_generation_or_not_at_all(
+    s3_mode: StorageSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The DB connection dies after the edit's record was written and before the
+    commit (Postgres: backend terminated; SQLite: handle closed). The record is in
+    the generation's own transaction, so neither lands: other pods keep reading
+    the old data, data_revision and the audit trail did not move, the edit fails
+    and this pod's rewrite is rolled back. The next edit then lands in full."""
+    import pandas as pd
+    from sqlalchemy import text
+
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.modules import event_editing
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    store = gens.default_store()
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    od = other.data_dir / root.relative_to(store.data_dir)
+    revision = _data_revision(log_id)
+    gen = _row(store.rel_key(root)).gen
+    record = event_editing._record_edit_sync  # pyright: ignore[reportPrivateUsage]
+
+    def dies_before_commit(conn: Any, *args: Any) -> None:
+        record(conn, *args)
+        if conn.dialect.name == "postgresql":
+            pid = conn.execute(text("select pg_backend_pid()")).scalar_one()
+            with get_sync_engine().connect() as admin:
+                admin.execute(text("select pg_terminate_backend(:pid)"), {"pid": pid})
+        else:
+            conn.connection.driver_connection.close()
+
+    monkeypatch.setattr(event_editing, "_record_edit_sync", dies_before_commit)
+    async with get_sessionmaker()() as session:
+        with pytest.raises(Exception):  # noqa: B017 - whatever the dead connection raises
+            await event_editing.apply_cell_edit(
+                log_id, 0, "activity", "edited", _edit_specs(), session, TEST_USER_ID
+            )
+    monkeypatch.undo()
+    assert _row(store.rel_key(root)).gen == gen
+    assert _data_revision(log_id) == revision
+    assert _audit_rows(log_id) == 0
+    other.hydrate(od)
+    assert pd.read_parquet(od / "events.parquet")["activity"].iloc[0] == "a"
+    store.hydrate(root)
+    assert _activities(root)[0] == "a"
+
+    async with get_sessionmaker()() as session:
+        await event_editing.apply_cell_edit(
+            log_id, 0, "activity", "edited", _edit_specs(), session, TEST_USER_ID
+        )
+    assert _data_revision(log_id) == revision + 1
+    assert _audit_rows(log_id) == 1
+    other.hydrate(od)
+    assert pd.read_parquet(od / "events.parquet")["activity"].iloc[0] == "edited"
+
+
 async def test_cancelled_cell_edit_still_records_the_generation_it_published(
     s3_mode: StorageSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1282,114 +1339,6 @@ async def test_conformance_reference_model_is_a_published_log_sidecar(
         assert await listed() == []
 
 
-async def test_concurrent_module_runs_publish_only_their_own_finished_writes(
-    s3_mode: StorageSettings, tmp_path: Path
-) -> None:
-    """Two real runs of one module on one pod (``_invoke_handler``): a read-only
-    run that ends while a writer is half-way through a direct write publishes
-    nothing (no truncated snapshot, no persist error); the writer publishes its
-    finished file. A writer that ends while a read is still open leaves its file
-    to that run, which publishes it at its end - and a failed publish there does
-    not fail the read."""
-    import asyncio
-    import types
-
-    from mate.api.config import get_settings
-    from mate.api.modules.cache import ResultCache
-    from mate.api.modules.loader import ModuleLoader
-
-    log_id = _make_log()
-    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
-    probe = ResultCache(log_id, "perf", TEST_USER_ID)
-    od = other.data_dir / probe.dir.relative_to(get_settings().data_dir)
-    write(od, "seed.json", b'{"seeded": true}')
-    other.persist(od, mode="merge", changed=["seed.json"])
-    loader = object.__new__(ModuleLoader)
-
-    async def run(handler: Any) -> Any:
-        workdir = tmp_path / f"w-{uuid.uuid4().hex}"
-        workdir.mkdir()
-        ctx = types.SimpleNamespace(
-            cache=ResultCache(log_id, "perf", TEST_USER_ID), workdir=workdir, module_id="perf"
-        )
-        return await loader._invoke_handler(handler, ctx)  # pyright: ignore[reportPrivateUsage, reportArgumentType]
-
-    def remote() -> dict[str, bytes]:
-        other.hydrate(od)
-        return {p.name: p.read_bytes() for p in od.iterdir() if p.name.endswith(".bin")}
-
-    opened, close = asyncio.Event(), asyncio.Event()
-
-    async def long_reader(ctx: Any) -> Any:
-        opened.set()
-        await close.wait()
-        return await ctx.cache.get("seed")
-
-    # 1. Read-only runs end while the writer is half-way through big.bin: one that
-    # started before the write began, one that started in the middle of it.
-    half, resume = asyncio.Event(), asyncio.Event()
-
-    async def writer(ctx: Any) -> str:
-        with (ctx.cache.dir / "big.bin").open("wb") as f:
-            f.write(b"first half|")
-            f.flush()
-            half.set()
-            await resume.wait()
-            f.write(b"second half")
-        return "written"
-
-    async def reader(ctx: Any) -> Any:
-        return await ctx.cache.get("seed")
-
-    r = asyncio.create_task(run(long_reader))
-    await opened.wait()
-    w = asyncio.create_task(run(writer))
-    await half.wait()
-    close.set()
-    assert await r == {"seeded": True}
-    assert await run(reader) == {"seeded": True}
-    assert remote() == {}
-    resume.set()
-    assert await w == "written"
-    assert remote() == {"big.bin": b"first half|second half"}
-
-    # 2. The writer ends while a read is still open: the read publishes the file.
-    opened.clear()
-    close.clear()
-
-    async def quick_writer(ctx: Any) -> str:
-        (ctx.cache.dir / "late.bin").write_bytes(b"late")
-        return "written"
-
-    r = asyncio.create_task(run(long_reader))
-    await opened.wait()
-    assert await run(quick_writer) == "written"
-    close.set()
-    assert await r == {"seeded": True}
-    assert remote()["late.bin"] == b"late"
-
-    # 3. Same, but publishing fails at the read's end: the read still succeeds.
-    opened.clear()
-    close.clear()
-
-    async def idle_reader(ctx: Any) -> str:
-        opened.set()
-        await close.wait()
-        return "read"
-
-    r = asyncio.create_task(run(idle_reader))
-    await opened.wait()
-
-    async def doomed_writer(ctx: Any) -> str:
-        (ctx.cache.dir / "doomed.bin").write_bytes(b"never published")
-        return "written"
-
-    assert await run(doomed_writer) == "written"
-    other.tombstone_dir(od)  # the key is gone: any persist to it now fails
-    close.set()
-    assert await r == "read"
-
-
 class _LogAccess:
     """A context's ``event_log`` as ``module_run_storage`` reads it: the log dir."""
 
@@ -1420,70 +1369,222 @@ async def _run_module(module_id: str, log_id: str, root: Path, tmp_path: Path, h
     return await loader._invoke_handler(handler, ctx)  # pyright: ignore[reportPrivateUsage, reportArgumentType]
 
 
-def test_runs_of_one_scope_ending_at_once_never_lose_a_finished_write(
+async def _first(*events: Any) -> None:
+    """Wait until any of ``events`` (asyncio.Event) is set."""
+    import asyncio
+
+    waits = [asyncio.ensure_future(e.wait()) for e in events]
+    try:
+        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for w in waits:
+            w.cancel()
+
+
+async def test_calls_of_one_module_on_one_scope_run_one_at_a_time(
     s3_mode: StorageSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A writer and a failing run of one module on one result dir end at the same
-    time, on two threads: the writer's finished file is published (the end-of-run
-    publish of a scope is serialised, so neither decides while the other is half
-    way through its own decision)."""
-    import threading
+    """Two calls of one module on one log (real ``_invoke_handler``): the second
+    waits until the first ended, so the first - a read that ends while the second
+    would be half-way through a direct write - publishes nothing of it; the
+    second's file is on every pod when it returns (its ack)."""
+    import asyncio
+
+    from mate.api.config import get_settings
+    from mate.api.modules import cache as cache_mod
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    probe = cache_mod.ResultCache(log_id, "perf", TEST_USER_ID)
+    od = other.data_dir / probe.dir.relative_to(get_settings().data_dir)
+    write(od, "seed.json", b'{"seeded": true}')
+    other.persist(od, mode="merge", changed=["seed.json"])
+    opened, close, half, resume, waiting = (asyncio.Event() for _ in range(5))
+    real_lock = cache_mod._scope_lock  # pyright: ignore[reportPrivateUsage]
+
+    def lock(scope: Any) -> Any:
+        if scope in cache_mod._locks().locks:  # pyright: ignore[reportPrivateUsage]
+            waiting.set()  # a second call of the scope queues up
+        return real_lock(scope)
+
+    monkeypatch.setattr(cache_mod, "_scope_lock", lock)
+
+    def remote() -> dict[str, bytes]:
+        other.hydrate(od)
+        return {p.name: p.read_bytes() for p in od.iterdir() if p.name.endswith(".bin")}
+
+    async def reader(ctx: Any) -> Any:
+        opened.set()
+        await close.wait()
+        return await ctx.cache.get("seed")
+
+    async def writer(ctx: Any) -> str:
+        with (ctx.cache.dir / "big.bin").open("wb") as f:
+            f.write(b"first half|")
+            f.flush()
+            half.set()
+            await resume.wait()
+            f.write(b"second half")
+        return "written"
+
+    r = asyncio.create_task(_run_module("perf", log_id, root, tmp_path, reader))
+    await opened.wait()
+    w = asyncio.create_task(_run_module("perf", log_id, root, tmp_path, writer))
+    await _first(waiting, half)
+    close.set()
+    assert await r == {"seeded": True}
+    assert remote() == {}  # the read published no half-written file
+    resume.set()
+    assert await w == "written"
+    assert remote() == {"big.bin": b"first half|second half"}
+
+
+async def test_a_read_never_fails_on_publish_and_a_write_that_cannot_publish_fails(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """A call that wrote nothing persists nothing, so it succeeds even when its
+    key can no longer be written; a call that wrote a file and cannot publish it
+    fails instead of acknowledging data other pods never see."""
+    from mate.api.config import get_settings
+    from mate.api.modules.cache import ResultCache
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    d = ResultCache(log_id, "perf", TEST_USER_ID).dir
+    od = other.data_dir / d.relative_to(get_settings().data_dir)
+    write(od, "seed.json", b"{}")
+    other.persist(od, mode="merge", changed=["seed.json"])
+    other.tombstone_dir(od)  # the key is gone: any persist to it now fails
+
+    async def read(ctx: Any) -> str:
+        return "read"
+
+    async def doomed_writer(ctx: Any) -> str:
+        (ctx.cache.dir / "doomed.bin").write_bytes(b"never published")
+        return "written"
+
+    assert await _run_module("perf", log_id, root, tmp_path, read) == "read"
+    with pytest.raises(gens.StorageKeyDeleted):
+        await _run_module("perf", log_id, root, tmp_path, doomed_writer)
+
+
+async def test_a_failed_call_never_publishes_its_bytes_over_a_good_generation(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """A call writes model.bin and succeeds; the next call of the module rewrites
+    it, then fails: every pod keeps the good bytes, and this pod's next read
+    restores them."""
+    from mate.api.config import get_settings
+    from mate.api.modules.cache import ResultCache
+    from mate.api.storage import sync as storage_sync
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    d = ResultCache(log_id, "perf", TEST_USER_ID).dir
+    od = other.data_dir / d.relative_to(get_settings().data_dir)
+
+    async def good(ctx: Any) -> str:
+        (ctx.cache.dir / "model.bin").write_bytes(b"the trained model")
+        return "trained"
+
+    async def broken(ctx: Any) -> str:
+        (ctx.cache.dir / "model.bin").write_bytes(b"trunc")
+        raise RuntimeError("the retrain crashed half-way")
+
+    assert await _run_module("perf", log_id, root, tmp_path, good) == "trained"
+    with pytest.raises(RuntimeError):
+        await _run_module("perf", log_id, root, tmp_path, broken)
+    other.hydrate(od)
+    assert (od / "model.bin").read_bytes() == b"the trained model"
+    storage_sync.hydrate_dir_sync(d)
+    assert (d / "model.bin").read_bytes() == b"the trained model"
+
+
+async def test_a_call_re_entering_its_own_scope_does_not_wait_for_itself(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """Module code that, inside a call, runs another handler of the same module on
+    the same log (same call chain, fresh context) does not queue behind the call
+    it runs in; what the inner handler writes is published with the outer call."""
+    import asyncio
 
     from mate.api.config import get_settings
     from mate.api.modules.cache import ResultCache
 
-    store = gens.default_store()
-    d = ResultCache(_make_log(), "perf", TEST_USER_ID).dir
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
     other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
-    od = other.data_dir / d.relative_to(get_settings().data_dir)
-    failing = store.begin_run(d)
-    writing = store.begin_run(d)
-    (d / "model.bin").write_bytes(b"finished")
+    od = other.data_dir / ResultCache(log_id, "perf", TEST_USER_ID).dir.relative_to(
+        get_settings().data_dir
+    )
 
-    paused, resume, progress = threading.Event(), threading.Event(), threading.Event()
-    threads: dict[str, threading.Thread] = {}
-    idents = store._run_idents  # pyright: ignore[reportPrivateUsage]
+    async def inner(ctx: Any) -> str:
+        (ctx.cache.dir / "inner.bin").write_bytes(b"inner")
+        return "inner"
 
-    def hooked(run: Any) -> Any:
-        out = idents(run)
-        if threading.current_thread() is threads["failing"]:
-            paused.set()  # the failing run is deciding what to publish ...
-            assert resume.wait(timeout=30)
-        return out
+    async def outer(ctx: Any) -> str:
+        return await _run_module("perf", log_id, root, tmp_path, inner)
 
-    class _Lock:
-        """The scope lock; signals when the writer's end starts waiting for it."""
-
-        def __init__(self) -> None:
-            self._lock = threading.Lock()
-
-        def __enter__(self) -> None:
-            if threading.current_thread() is threads["writing"]:
-                progress.set()
-            self._lock.acquire()
-
-        def __exit__(self, *exc: object) -> None:
-            self._lock.release()
-
-    monkeypatch.setattr(store, "_run_idents", hooked)
-    store._scope_locks[(d.resolve(), None)] = _Lock()  # pyright: ignore[reportPrivateUsage, reportArgumentType]
-
-    def end_writing() -> None:
-        store.end_run(writing, publish=True)
-        progress.set()
-
-    threads["failing"] = threading.Thread(target=lambda: store.end_run(failing, publish=False))
-    threads["writing"] = threading.Thread(target=end_writing)
-    threads["failing"].start()
-    assert paused.wait(timeout=30)
-    threads["writing"].start()  # ... while the writer ends
-    assert progress.wait(timeout=30)
-    resume.set()
-    for t in threads.values():
-        t.join(timeout=30)
-        assert not t.is_alive()
+    run = _run_module("perf", log_id, root, tmp_path, outer)
+    assert await asyncio.wait_for(run, timeout=30) == "inner"  # hang guard only
     other.hydrate(od)
-    assert (od / "model.bin").read_bytes() == b"finished"
+    assert (od / "inner.bin").read_bytes() == b"inner"
+
+
+async def test_ai_guidance_never_waits_behind_a_running_call_of_its_module(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """The AI paths read a module's results through ``guidance_payload`` (real
+    conformance module, real ``build_payload``; for a subprocess module, the
+    bridge's ``module_run_storage``): they are not runs, so a call of conformance
+    on the log that is still running does not hold them up."""
+    import asyncio
+    import types
+
+    from fastapi import HTTPException
+
+    from mate.api.modules.cache import ResultCache, module_run_storage, read_only_module_call
+    from mate.api.routes import ai_guidance
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    opened, close = asyncio.Event(), asyncio.Event()
+
+    async def long_check(ctx: Any) -> str:
+        opened.set()
+        await close.wait()
+        return "checked"
+
+    async with _conformance_client(tmp_path):
+        held = asyncio.create_task(_run_module("conformance", log_id, root, tmp_path, long_check))
+        await opened.wait()
+        try:
+            guidance = ai_guidance.build_payload(
+                "conformance", log_id, TEST_USER_ID, restrict_event_log=True
+            )
+            # 409 (nothing computed yet) or the data wall: what matters is that it returns.
+            with contextlib.suppress(HTTPException, PermissionError):
+                await asyncio.wait_for(guidance, timeout=30)  # hang guard only
+
+            # A subprocess module's guidance goes through the bridge's own
+            # ``module_run_storage`` (``call_handler``): exempt there too.
+            async def bridged() -> str:
+                ctx = types.SimpleNamespace(
+                    cache=ResultCache(log_id, "conformance", TEST_USER_ID),
+                    event_log=_LogAccess(root),
+                    module_id="conformance",
+                )
+                with read_only_module_call():
+                    async with module_run_storage(ctx):
+                        return "payload"
+
+            assert await asyncio.wait_for(bridged(), timeout=30) == "payload"  # hang guard
+        finally:
+            close.set()
+        assert await held == "checked"
 
 
 async def test_a_sidecar_file_deleted_during_a_run_stays_deleted_through_a_read(
@@ -1526,7 +1627,8 @@ async def test_a_run_cancelled_while_it_registers_leaves_no_write_in_flight(
     """A module call cancelled (client gone) while ``module_run_storage`` registers
     its run in a worker thread: once the cancel surfaces, the registration is
     undone, so the result dir is not held as a write in flight forever (a file
-    left there is a leftover again, not a write some run will publish)."""
+    left there is a leftover again, not a write some run will publish) and the
+    next call of the module on that scope gets in."""
     import asyncio
     import threading
     import types
@@ -1556,16 +1658,24 @@ async def test_a_run_cancelled_while_it_registers_leaves_no_write_in_flight(
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
+    monkeypatch.undo()
     (cache.dir / "stray.bin").write_bytes(b"left by a crashed write")
     assert store.unpublished(cache.dir) == ["stray.bin"]
+
+    async def next_call() -> str:
+        async with module_run_storage(types.SimpleNamespace(cache=cache, module_id="perf")):
+            return "in"
+
+    assert await asyncio.wait_for(next_call(), timeout=30) == "in"  # hang guard only
 
 
 async def test_runs_of_different_modules_on_one_log_never_hold_each_others_sidecars(
     s3_mode: StorageSettings, tmp_path: Path
 ) -> None:
-    """Every module call holds its own log sidecars only: a concept_drift_explainer
-    doc is published when its run ends although a conformance run on the same log
-    is still open; ``complexity_v2_*`` belongs to ``complexity_v2``, not to
+    """A module call covers its own log sidecars only: a conformance call that ends
+    while concept_drift_explainer is half-way through writing a doc neither waits
+    for it nor publishes the half doc; the doc is on every pod once its own call
+    returns. ``complexity_v2_*`` belongs to ``complexity_v2``, not to
     ``complexity``. A log read then brings every sidecar in with one indexed query."""
     import asyncio
 
@@ -1578,35 +1688,46 @@ async def test_runs_of_different_modules_on_one_log_never_hold_each_others_sidec
     store = gens.default_store()
     other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
     od = other.data_dir / root.relative_to(store.data_dir)
-    opened, close = asyncio.Event(), asyncio.Event()
-
-    async def long_conformance(ctx: Any) -> str:
-        opened.set()
-        await close.wait()
-        return "checked"
+    half, resume = asyncio.Event(), asyncio.Event()
+    doc = root / "concept_drift_explainer_docs" / "2024-01-01_notes.txt"
 
     async def upload_doc(ctx: Any) -> str:
-        write(root, "concept_drift_explainer_docs/2024-01-01_notes.txt", b"notes")
+        doc.parent.mkdir(parents=True, exist_ok=True)
+        with doc.open("wb") as f:
+            f.write(b"first half|")
+            f.flush()
+            half.set()
+            await resume.wait()
+            f.write(b"second half")
         return "uploaded"
 
-    held = asyncio.create_task(_run_module("conformance", log_id, root, tmp_path, long_conformance))
-    await opened.wait()
-    assert await _run_module("concept_drift_explainer", log_id, root, tmp_path, upload_doc) == (
-        "uploaded"
+    async def check(ctx: Any) -> str:
+        return "checked"
+
+    uploading = asyncio.create_task(
+        _run_module("concept_drift_explainer", log_id, root, tmp_path, upload_doc)
     )
+    await half.wait()
+    run = _run_module("conformance", log_id, root, tmp_path, check)
+    assert await asyncio.wait_for(run, timeout=30) == "checked"  # hang guard only
     other.hydrate_sidecars(od)
-    assert (od / "concept_drift_explainer_docs" / "2024-01-01_notes.txt").read_bytes() == b"notes"
-    close.set()
-    assert await held == "checked"
+    assert not (od / "concept_drift_explainer_docs").exists()
+    resume.set()
+    assert await uploading == "uploaded"
+    other.hydrate_sidecars(od)
+    got = od / "concept_drift_explainer_docs" / "2024-01-01_notes.txt"
+    assert got.read_bytes() == b"first half|second half"
 
     ids = {"complexity", "complexity_v2"}
-    short = store.begin_run(root, sidecars_of="complexity", module_ids=ids)
     longer = store.begin_run(root, sidecars_of="complexity_v2", module_ids=ids)
+    short = store.begin_run(root, sidecars_of="complexity", module_ids=ids)
     write(root, "complexity_v2_cache/grid.json", b"{}")
+    store.end_run(short, publish=True)
+    other.hydrate_sidecars(od)
+    assert not (od / "complexity_v2_cache").exists()
     store.end_run(longer, publish=True)
     other.hydrate_sidecars(od)
     assert (od / "complexity_v2_cache" / "grid.json").read_bytes() == b"{}"
-    store.end_run(short, publish=True)
 
     statements: list[str] = []
 

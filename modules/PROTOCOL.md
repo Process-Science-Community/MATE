@@ -283,10 +283,20 @@ Files written directly - into `cache_dir`, or into a subdir next to
 per-log sidecar such as conformance's `conformance_models/`; never the log's
 own files or `ocel/`) - are shared state in S3 mode: the platform publishes
 those the call changed when the call **succeeds** (a `set` also publishes the
-call's direct writes into `cache_dir`), so other pods see them. A call that
-fails publishes nothing of its own. A sidecar belongs to the module with the
-longest matching id (`complexity_v2_grid/` is `complexity_v2`'s, not
+call's direct writes into `cache_dir`), so other pods see them before the call
+returns. A call that fails publishes nothing. A sidecar belongs to the module
+with the longest matching id (`complexity_v2_grid/` is `complexity_v2`'s, not
 `complexity`'s); a subdir no module's name matches is not published by any call.
+
+To make that attribution exact, in S3 mode the calls of one module on one log
+run **one at a time per pod** (per `cache_dir`, and per log for the sidecars):
+a route of module M on log L waits until a running call of M on L - a long
+precompute job included - has ended, and two quick routes of M on L queue up.
+Calls of other modules, or of M on other logs, never wait; nor does
+`guidance_payload` on the AI paths (it only reads results, and is not a call
+that publishes). Re-entering M on L from inside the call (same call chain)
+does not wait. Pods do not wait for each other: their writes meet in the
+storage generation (merge, per file). Local mode has no such wait.
 
 ## 8. Errors and cancellation
 

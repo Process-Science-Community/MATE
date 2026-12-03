@@ -1635,30 +1635,34 @@ class ModuleLoader:
         # once the handler is done so per-call scratch space doesn't pile up
         # (§5.5 "workdir: scratch space, auto-cleaned on completion").
         try:
-            # A cancellable job (`ctx._ff_job_id` set) on a module that opted into
-            # `execution: worker` runs in a throwaway killable child process, so a
-            # native CPU loop is hard-cancellable - the `to_thread` path below
-            # cannot be (a Python thread can't be killed). @route / non-job
-            # handlers and `thread` modules keep the in-process path.
-            job_id = getattr(ctx, "_ff_job_id", None)
-            if job_id is not None and self._uses_worker_execution(ctx.module_id):
-                meta = self._offload_meta(ctx.module_id)
-                if meta is not None:
-                    folder, site_packages, _module_file = meta
-                    worker = JobWorker(
-                        module_id=ctx.module_id,
-                        folder=folder,
-                        site_packages=site_packages,
-                        job_id=job_id,
-                    )
-                    # A worker child is a heavy process like an offload: it waits
-                    # for a pool slot (MODULE_PROCESS_POOL_SIZE / per user). Its
-                    # ctx RPCs cannot start a nested offload, so this can't deadlock.
-                    async with self.runtime.offload_slot():
-                        return await worker.run(bound_method.__name__, ctx, args, kwargs)
-            # In-process handler (or a bridge shim): the module may write into
-            # ctx.cache.dir and its own log sidecar dirs directly while it runs (S3 mode).
+            # The module may write into ctx.cache.dir and its own log sidecar dirs
+            # directly while it runs (S3 mode): calls of this module on that scope
+            # run one at a time on this pod. Taken before any pool slot, so a call
+            # waiting for the scope never holds a slot its holder may need.
             async with module_run_storage(ctx):
+                # A cancellable job (`ctx._ff_job_id` set) on a module that opted
+                # into `execution: worker` runs in a throwaway killable child
+                # process, so a native CPU loop is hard-cancellable - the
+                # `to_thread` path below cannot be (a Python thread can't be
+                # killed). @route / non-job handlers and `thread` modules keep the
+                # in-process path.
+                job_id = getattr(ctx, "_ff_job_id", None)
+                if job_id is not None and self._uses_worker_execution(ctx.module_id):
+                    meta = self._offload_meta(ctx.module_id)
+                    if meta is not None:
+                        folder, site_packages, _module_file = meta
+                        worker = JobWorker(
+                            module_id=ctx.module_id,
+                            folder=folder,
+                            site_packages=site_packages,
+                            job_id=job_id,
+                        )
+                        # A worker child is a heavy process like an offload: it
+                        # waits for a pool slot (MODULE_PROCESS_POOL_SIZE / per
+                        # user). Its ctx RPCs cannot start a nested offload, so
+                        # this can't deadlock.
+                        async with self.runtime.offload_slot():
+                            return await worker.run(bound_method.__name__, ctx, args, kwargs)
                 if inspect.iscoroutinefunction(bound_method):
                     return await bound_method(ctx, *args, **kwargs)
                 return await asyncio.to_thread(bound_method, ctx, *args, **kwargs)

@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import inspect
 import json
 import shutil
-from collections.abc import AsyncGenerator, Awaitable
+import weakref
+from collections.abc import AsyncGenerator, Awaitable, Generator
 from pathlib import Path
 from typing import Any
 
@@ -228,21 +230,87 @@ def _module_ids() -> frozenset[str]:
     return loaded_module_ids()
 
 
+_Scope = tuple[str, ...]
+# The run scopes the current call chain holds (re-entry from inside a run: no-op).
+_held: contextvars.ContextVar[frozenset[_Scope]] = contextvars.ContextVar(
+    "mate_module_run_scopes", default=frozenset()
+)
+
+
+_read_only: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "mate_module_read_only", default=False
+)
+
+
+@contextlib.contextmanager
+def read_only_module_call() -> Generator[None]:
+    """Run module code that only reads its results (``guidance_payload`` for the
+    AI paths) outside the per-scope serialisation of ``module_run_storage``: it
+    never waits behind a running precompute of the module, and it is not a run
+    (nothing it might write directly is published by it)."""
+    reset = _read_only.set(True)
+    try:
+        yield
+    finally:
+        _read_only.reset(reset)
+
+
+class _ScopeLocks:
+    """One asyncio lock per run scope (per event loop), dropped when unused."""
+
+    def __init__(self) -> None:
+        self.locks: dict[_Scope, tuple[asyncio.Lock, int]] = {}
+
+    @contextlib.asynccontextmanager
+    async def hold(self, scope: _Scope) -> AsyncGenerator[None]:
+        lock, users = self.locks.get(scope, (asyncio.Lock(), 0))
+        self.locks[scope] = (lock, users + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            lock, users = self.locks[scope]
+            if users == 1:
+                del self.locks[scope]
+            else:
+                self.locks[scope] = (lock, users - 1)
+
+
+_scope_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _ScopeLocks] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _locks() -> _ScopeLocks:
+    loop = asyncio.get_running_loop()
+    locks = _scope_locks.get(loop)
+    if locks is None:
+        locks = _scope_locks[loop] = _ScopeLocks()
+    return locks
+
+
+def _scope_lock(scope: _Scope) -> contextlib.AbstractAsyncContextManager[None]:
+    return _locks().hold(scope)
+
+
 @contextlib.asynccontextmanager
 async def module_run_storage(ctx: object) -> AsyncGenerator[None]:
-    """Hold what a module run may write directly as writes in flight (S3 mode).
+    """Hold what a module call may write directly as writes in flight (S3 mode).
 
-    Every path that runs module code with a context (in-process handlers via the
-    loader, the subprocess / JVM bridge and the job worker, ``guidance_payload``
-    calls) runs inside this. A module may write files into ``ctx.cache.dir`` and
-    into its own sidecar subdirs of its log dir (``{module_id}`` / ``{module_id}_*``
-    next to ``events_path``, e.g. conformance's reference models; PROTOCOL.md §7).
-    While the run lasts a hydrate on this pod keeps them; ``cache.set`` publishes
-    the run's direct writes into the cache dir with its key; when the run succeeds
-    the rest is published (sidecars as keys of their own). A run publishes only
-    files of its scope that changed while it ran, never one another open run of
-    the same scope changed too (the last of them publishes it). A failed run
-    publishes nothing of its own and leaves its files. No-op in local mode.
+    Every path that runs module code that may write (in-process handlers and the
+    job worker via the loader, the subprocess / JVM bridge) runs inside this. A
+    module may write files into ``ctx.cache.dir`` and into its own sidecar subdirs
+    of its log dir (``{module_id}`` / ``{module_id}_*`` next to ``events_path``,
+    e.g. conformance's reference models; PROTOCOL.md §7).
+
+    Calls of one module on one scope (its cache dir; its log's sidecars) run one
+    at a time on this pod: a call waits here until the one before it ended, so
+    what changed in the scope during the call is its own work. While it runs a
+    hydrate on this pod keeps those files; ``cache.set`` publishes the call's
+    direct writes into the cache dir with its key; when the call succeeds the rest
+    is published (sidecars as keys of their own) before it returns. A failed call
+    publishes nothing. Re-entry from inside the call (same call chain) holds
+    nothing more. No-op in local mode.
     """
     cache = getattr(ctx, "cache", None)
     if isinstance(cache, ResultCache) and cache.run_token is not None:
@@ -250,45 +318,64 @@ async def module_run_storage(ctx: object) -> AsyncGenerator[None]:
         return
     module_id = getattr(ctx, "module_id", None)
     log_root = _log_root_of(ctx) if isinstance(module_id, str) else None
-    if not is_s3() or (not isinstance(cache, ResultCache) and log_root is None):
+    if not is_s3() or _read_only.get():
+        yield
+        return
+    held = _held.get()
+    scopes: dict[_Scope, Path] = {}
+    if isinstance(cache, ResultCache):
+        scopes[("dir", str(cache.dir.resolve()))] = cache.dir
+    if log_root is not None and isinstance(module_id, str):
+        scopes[("sidecars", str(log_root.resolve()), module_id)] = log_root
+    todo = {k: d for k, d in scopes.items() if k not in held}
+    if not todo:
         yield
         return
 
     def begin() -> list[tuple[int, Path | None]]:
         runs: list[tuple[int, Path | None]] = []
         try:
-            if isinstance(cache, ResultCache):
-                token = storage_sync.begin_run_sync(cache.dir, skip=_is_variant)
+            for scope, d in sorted(todo.items()):
+                if scope[0] == "dir":
+                    token = storage_sync.begin_run_sync(d, skip=_is_variant)
+                    lease: Path | None = d
+                else:
+                    token = storage_sync.begin_run_sync(
+                        d, sidecars_of=scope[2], module_ids=_module_ids()
+                    )
+                    lease = None
                 if token is not None:
-                    runs.append((token, cache.dir))
-            if log_root is not None:
-                token = storage_sync.begin_run_sync(
-                    log_root, sidecars_of=module_id, module_ids=_module_ids()
-                )
-                if token is not None:
-                    runs.append((token, None))
+                    runs.append((token, lease))
         except BaseException:
             _end_runs(runs, False)
             raise
         return runs
 
-    # Registration is not cancellable half-way: a cancel while it runs waits for it
-    # and ends what it registered (else the scope stays a write in flight forever).
-    registering = asyncio.ensure_future(asyncio.to_thread(begin))
-    try:
-        runs = await to_completion(registering)
-    except asyncio.CancelledError:
-        if registering.done() and not registering.cancelled() and not registering.exception():
-            with contextlib.suppress(Exception):
-                await to_completion(asyncio.to_thread(_end_runs, registering.result(), False))
-        raise
-    if isinstance(cache, ResultCache) and runs and runs[0][1] is not None:
-        cache.run_token = runs[0][0]
-    ok = False
-    try:
-        yield
-        ok = True
-    finally:
-        if isinstance(cache, ResultCache):
-            cache.run_token = None
-        await to_completion(asyncio.to_thread(_end_runs, runs, ok))
+    async with contextlib.AsyncExitStack() as stack:
+        for scope in sorted(todo):  # one global order: no lock-order deadlock
+            await stack.enter_async_context(_scope_lock(scope))
+        # Registration is not cancellable half-way: a cancel while it runs waits
+        # for it and ends what it registered (else the scope stays a write in
+        # flight forever).
+        registering = asyncio.ensure_future(asyncio.to_thread(begin))
+        try:
+            runs = await to_completion(registering)
+        except asyncio.CancelledError:
+            if registering.done() and not registering.cancelled() and not registering.exception():
+                with contextlib.suppress(Exception):
+                    await to_completion(asyncio.to_thread(_end_runs, registering.result(), False))
+            raise
+        dir_run = next((token for token, lease in runs if lease is not None), None)
+        run_cache = cache if isinstance(cache, ResultCache) and dir_run is not None else None
+        if run_cache is not None:
+            run_cache.run_token = dir_run
+        reset = _held.set(held | todo.keys())
+        ok = False
+        try:
+            yield
+            ok = True
+        finally:
+            _held.reset(reset)
+            if run_cache is not None:
+                run_cache.run_token = None
+            await to_completion(asyncio.to_thread(_end_runs, runs, ok))

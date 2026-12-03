@@ -23,15 +23,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
-import structlog
-from sqlalchemy import select, update
+from sqlalchemy import Connection, insert, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.coord.locks import LockHandle, advisory_lock
-from mate.api.db.engine import get_sessionmaker
 from mate.api.db.ha_ids import LockNs
 from mate.api.db.models import EventEdit, EventLog
-from mate.api.db.resilience import with_db_retry
 from mate.api.ingest.aggregation import compute_cases
 from mate.api.ingest.storage import log_paths
 from mate.api.modules.cache import to_completion
@@ -40,8 +37,6 @@ from mate.api.schemas.common import utc_isoformat
 from mate.api.schemas.event_log_data import ColumnSpec, EventsHeader
 from mate.api.storage import sync as storage_sync
 from mate.api.storage.config import is_s3
-
-log = structlog.get_logger(__name__)
 
 _locks: dict[str, asyncio.Lock] = {}
 _locks_guard = asyncio.Lock()
@@ -79,13 +74,12 @@ async def _edit(
     """Hydrate, rewrite, persist: one whole-log write, serialised per log.
 
     The persist is a replace based on the generation the hydrate brought (a write
-    that interleaved anyway is refused with ``StaleGeneration``, never lost) and
-    runs before the DB commit, so a failed persist leaves neither the counters nor
-    the audit rows pointing at data that was never published; the local rewrite is
-    then rolled back (``local_write_async``). A lost ``LOG_DATA`` lock stops the
-    edit before the persist. Once the persist starts, the persist and the DB
-    record run to the end as one step (a cancel waits for them): the DB never
-    stays behind a published generation.
+    that interleaved anyway is refused with ``StaleGeneration``, never lost). In S3
+    mode the counters, ``data_revision`` and audit rows are written in the very
+    transaction that commits the new generation: both land or neither does (a
+    failed persist then rolls the local rewrite back, ``local_write_async``). A
+    lost ``LOG_DATA`` lock stops the edit before the persist; once the persist has
+    started, a cancel waits for it (and the refresh scheduling after it).
     """
     paths = log_paths(log_id, user_id)
     lock = await _lock_for(log_id)
@@ -98,11 +92,6 @@ async def _edit(
             if data_lock is not None:
                 data_lock.check()  # raises LockLost: nothing published yet
             await to_completion(_persist_after_write(log_id, outcome, session, user_id, base_gen))
-    # Refresh the modules already used on this log - but once the edits go quiet, not
-    # after every cell: edits come in bursts and each refresh recomputes real work.
-    coordinator = get_coordinator()
-    if coordinator is not None:
-        coordinator.schedule_refresh(user_id, log_id)
     return outcome
 
 
@@ -284,54 +273,27 @@ async def _persist_after_write(
     user_id: str,
     base_gen: int | None = None,
 ) -> None:
-    # Publish the edited parquet first (S3 mode; no-op locally): the row's counters,
-    # data_revision and audit only commit once the data is there. (Before this
-    # session writes: on SQLite its open write would lock the generation CAS out.)
-    published = await storage_sync.persist_log(log_id=log_id, user_id=user_id, base_gen=base_gen)
     now = datetime.now(UTC).replace(tzinfo=None)
-    try:
-        await _record_edit(session, log_id, user_id, outcome, now)
-    except Exception as exc:
-        if not published:
-            raise  # local mode: nothing was published that the DB must follow
-        # The data is published: the record must follow it. The request's session
-        # is broken (a failover between the persist and the commit); retry on fresh
-        # sessions. `now` keys the audit rows, so a retry after a commit whose
-        # acknowledgement was lost finds them and stops.
-        log.warning("event_edit.record_retry", log_id=log_id, error=f"{type(exc).__name__}")
-        with contextlib.suppress(Exception):
-            await session.rollback()
-
-        async def fresh() -> None:
-            async with get_sessionmaker()() as retry:
-                await _record_edit(retry, log_id, user_id, outcome, now, retry=True)
-
-        await with_db_retry(fresh, op="event_edit.record")
-
-
-async def _record_edit(
-    session: AsyncSession,
-    log_id: str,
-    user_id: str,
-    outcome: CellEditOutcome,
-    now: datetime,
-    *,
-    retry: bool = False,
-) -> None:
-    if retry and outcome.audit:
-        # On the (user_id, log_id, edited_at) index.
-        done = await session.execute(
-            select(EventEdit.id)
-            .where(
-                EventEdit.user_id == user_id,
-                EventEdit.log_id == log_id,
-                EventEdit.edited_at == now,
-            )
-            .limit(1)
+    if is_s3():
+        # The record commits in the generation's own transaction (the request's
+        # session writes nothing: on SQLite its open write would lock the CAS out).
+        await storage_sync.persist_log(
+            log_id=log_id,
+            user_id=user_id,
+            base_gen=base_gen,
+            record=lambda conn: _record_edit_sync(conn, log_id, user_id, outcome, now),
         )
-        if done.first() is not None:
-            return  # an earlier attempt committed
-    await session.execute(
+    else:
+        await _record_edit(session, log_id, user_id, outcome, now)
+    # Refresh the modules already used on this log - but once the edits go quiet, not
+    # after every cell: edits come in bursts and each refresh recomputes real work.
+    coordinator = get_coordinator()
+    if coordinator is not None:
+        coordinator.schedule_refresh(user_id, log_id)
+
+
+def _edit_counters(log_id: str, outcome: CellEditOutcome, now: datetime) -> Any:
+    return (
         update(EventLog)
         .where(EventLog.id == log_id)
         .values(
@@ -345,18 +307,46 @@ async def _record_edit(
             data_revision=EventLog.data_revision + 1,
         )
     )
-    for row_index, field, old, new in outcome.audit:
-        session.add(
-            EventEdit(
-                user_id=user_id,
-                log_id=log_id,
-                row_index=row_index,
-                field=field,
-                old_value_json=old,
-                new_value_json=new,
-                edited_at=now,
-            )
-        )
+
+
+def _audit_values(
+    log_id: str, user_id: str, outcome: CellEditOutcome, now: datetime
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "user_id": user_id,
+            "log_id": log_id,
+            "row_index": row_index,
+            "field": field,
+            "old_value_json": old,
+            "new_value_json": new,
+            "edited_at": now,
+        }
+        for row_index, field, old, new in outcome.audit
+    ]
+
+
+def _record_edit_sync(
+    conn: Connection, log_id: str, user_id: str, outcome: CellEditOutcome, now: datetime
+) -> None:
+    """The edit's DB record on the generation's commit transaction (S3 mode)."""
+    conn.execute(_edit_counters(log_id, outcome, now))
+    rows = _audit_values(log_id, user_id, outcome, now)
+    if rows:
+        conn.execute(insert(EventEdit), rows)
+
+
+async def _record_edit(
+    session: AsyncSession,
+    log_id: str,
+    user_id: str,
+    outcome: CellEditOutcome,
+    now: datetime,
+) -> None:
+    """The edit's DB record on the request's session (local mode)."""
+    await session.execute(_edit_counters(log_id, outcome, now))
+    for values in _audit_values(log_id, user_id, outcome, now):
+        session.add(EventEdit(**values))
     await session.commit()
 
 

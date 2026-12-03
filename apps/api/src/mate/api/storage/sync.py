@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Literal
 
 import structlog
+from sqlalchemy import Connection
 
 from mate.api.config import get_settings
 from mate.api.storage import generations
@@ -150,6 +151,7 @@ def persist_dir_sync(
     deleted: Iterable[str] | None = None,
     base_gen: int | None = None,
     fence: Callable[[], None] | None = None,
+    record: Callable[[Connection], None] | None = None,
 ) -> int:
     """Publish ``local_dir`` as a new generation; returns it (0 in local mode).
 
@@ -157,12 +159,19 @@ def persist_dir_sync(
     be based on the current generation (``base_gen``, default: the local stamp).
     A root ``original.*`` is uploaded out of band. ``merge`` applies ``changed`` /
     ``deleted`` relpaths onto the current manifest. ``fence`` runs right before the
-    commit (Jobs-track run fencing).
+    commit (Jobs-track run fencing). ``record`` (S3 mode only; never called in
+    local mode) runs in the transaction that commits the generation.
     """
     if not is_s3():
         return 0
     return generations.default_store().persist(
-        local_dir, mode=mode, changed=changed, deleted=deleted, base_gen=base_gen, fence=fence
+        local_dir,
+        mode=mode,
+        changed=changed,
+        deleted=deleted,
+        base_gen=base_gen,
+        fence=fence,
+        record=record,
     )
 
 
@@ -218,10 +227,17 @@ async def persist_dir(
     deleted: Iterable[str] | None = None,
     base_gen: int | None = None,
     fence: Callable[[], None] | None = None,
+    record: Callable[[Connection], None] | None = None,
 ) -> int:
     return await asyncio.to_thread(
         lambda: persist_dir_sync(
-            local_dir, mode=mode, changed=changed, deleted=deleted, base_gen=base_gen, fence=fence
+            local_dir,
+            mode=mode,
+            changed=changed,
+            deleted=deleted,
+            base_gen=base_gen,
+            fence=fence,
+            record=record,
         )
     )
 
@@ -247,6 +263,7 @@ async def persist_log(
     deleted: Iterable[str] | None = None,
     base_gen: int | None = None,
     fence: Callable[[], None] | None = None,
+    record: Callable[[Connection], None] | None = None,
 ) -> int:
     return await persist_dir(
         _log_dir(user_id, log_id),
@@ -255,6 +272,7 @@ async def persist_log(
         deleted=deleted,
         base_gen=base_gen,
         fence=fence,
+        record=record,
     )
 
 

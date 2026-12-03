@@ -44,7 +44,7 @@ from mate.api.db.models import ModuleConfig
 from mate.api.db.session import SessionDep
 from mate.api.hub.gate import ensure_external_ai_allowed
 from mate.api.modules import get_module_loader
-from mate.api.modules.cache import ResultCache, module_run_storage
+from mate.api.modules.cache import ResultCache, read_only_module_call
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/ai/guidance", tags=["ai"])
@@ -134,7 +134,7 @@ async def build_payload(
         module_id, log_id, user_id, restrict_event_log=restrict_event_log
     )
     try:
-        async with module_run_storage(ctx):
+        with read_only_module_call():  # reads results: no run
             payload = (
                 await fn(ctx)
                 if asyncio.iscoroutinefunction(fn)

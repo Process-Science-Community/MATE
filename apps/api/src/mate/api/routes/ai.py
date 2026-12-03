@@ -344,7 +344,7 @@ async def _build_context_block(context: ChatContext | None, user_id: str) -> str
     # Local imports keep `routes/ai.py` free of module-loader symbols at import
     # time (which would otherwise tie this module to the loader's lifecycle).
     from mate.api.modules import get_module_loader
-    from mate.api.modules.cache import ResultCache, module_run_storage
+    from mate.api.modules.cache import ResultCache, read_only_module_call
 
     try:
         loader = get_module_loader()
@@ -379,7 +379,7 @@ async def _build_context_block(context: ChatContext | None, user_id: str) -> str
         except Exception:
             continue
         try:
-            async with module_run_storage(ctx):
+            with read_only_module_call():  # reads results: no run
                 data = (
                     await fn(ctx)
                     if asyncio.iscoroutinefunction(fn)
