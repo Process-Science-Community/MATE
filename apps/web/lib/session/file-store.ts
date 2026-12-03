@@ -29,6 +29,16 @@ interface LegacyFile {
   exp: number;
 }
 
+async function exists(p: string): Promise<boolean> {
+  try {
+    await fs.access(p);
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw e;
+  }
+}
+
 export interface FileStoreOptions {
   dir: string;
   keys: KeyRing;
@@ -53,7 +63,10 @@ export class FileSessionStore implements SessionStore {
     return path.join(this.dir, `${sid}.json`);
   }
 
-  private async write(sid: string, token: JWT, expMs: number): Promise<void> {
+  /** Seal and atomically write sid's file. `rewrite` (every write but `create`;
+   *  callers hold sid's lock): only replace a file that still exists, so a write
+   *  never resurrects a session deleted meanwhile (logout, sweep, expiry). */
+  private async write(sid: string, token: JWT, expMs: number, rewrite = true): Promise<void> {
     const { keyId, ct } = seal(this.keys, sidHash(sid), token);
     const body: SealedFile = { v: 2, key_id: keyId, ct: ct.toString("base64"), exp: expMs };
     const target = this.file(sid);
@@ -62,6 +75,10 @@ export class FileSessionStore implements SessionStore {
     try {
       await fs.mkdir(this.dir, { recursive: true });
       await fs.writeFile(tmp, JSON.stringify(body), { mode: 0o600 });
+      if (rewrite && !(await exists(target))) {
+        await fs.unlink(tmp).catch(() => {});
+        return;
+      }
       await fs.rename(tmp, target);
     } catch (e) {
       await fs.unlink(tmp).catch(() => {});
@@ -130,7 +147,7 @@ export class FileSessionStore implements SessionStore {
 
   async create(sid: string, token: JWT, ttlSeconds: number): Promise<void> {
     if (!isValidSid(sid)) throw new Error("invalid session id");
-    await this.write(sid, token, Date.now() + ttlSeconds * 1000);
+    await this.write(sid, token, Date.now() + ttlSeconds * 1000, false);
   }
 
   async read(sid: string): Promise<StoredSession | null> {
@@ -182,11 +199,16 @@ export class FileSessionStore implements SessionStore {
     }).catch((e) => console.error("[session] buffered token write failed:", e));
   }
 
+  /** Under sid's lock: a refresh (or touch) that loaded the session before the
+   *  logout finishes its write first, then the file goes; nothing writes it back
+   *  afterwards (rewrites only replace an existing file). */
   async delete(sid: string): Promise<void> {
     if (!isValidSid(sid)) return;
-    await fs.unlink(this.file(sid)).catch((e: NodeJS.ErrnoException) => {
-      if (e.code !== "ENOENT") console.error("[session] delete failed:", e);
-    });
+    await this.locked(sid, () =>
+      fs.unlink(this.file(sid)).catch((e: NodeJS.ErrnoException) => {
+        if (e.code !== "ENOENT") console.error("[session] delete failed:", e);
+      }),
+    );
   }
 
   async sweepExpired(batch: number, maxBatches: number): Promise<number> {

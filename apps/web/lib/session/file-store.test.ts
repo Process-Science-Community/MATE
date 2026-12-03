@@ -103,6 +103,50 @@ test("a touch during a refresh never writes the old token over the new one", asy
   expect((await store.read(SID))?.token).toEqual(refreshed);
 });
 
+test("a logout during a refresh's Keycloak call is not undone by the refresh's commit", async () => {
+  await store.create(SID, TOKEN, DAY);
+  let release!: () => void;
+  const keycloak = new Promise<void>((r) => (release = r));
+  let started!: () => void;
+  const inLock = new Promise<void>((r) => (started = r));
+  const refresh = store.withRefreshLock(SID, async (cur, commit) => {
+    started();
+    await keycloak;
+    await commit({ ...cur!.token, accessToken: "AT-NEW" });
+  });
+  await inLock;
+  const logout = store.delete(SID);
+  release();
+  await Promise.all([refresh, logout]);
+
+  expect(await store.read(SID)).toBeNull();
+  await expect(fs.readdir(dir)).resolves.toEqual([]);
+});
+
+test("a logout between a touch's read and its write is not undone by the touch", async () => {
+  await store.create(SID, TOKEN, 60); // old enough to be touched
+  // Hold the touch right after it has read the file, then log out.
+  let readDone!: () => void;
+  const touchHasRead = new Promise<void>((r) => (readDone = r));
+  let resume!: () => void;
+  const resumeTouch = new Promise<void>((r) => (resume = r));
+  const realRead = fs.readFile.bind(fs);
+  vi.spyOn(fs, "readFile").mockImplementationOnce(async (...args: Parameters<typeof fs.readFile>) => {
+    const out = await realRead(...args);
+    readDone();
+    await resumeTouch;
+    return out;
+  });
+  const touch = store.touch(SID, DAY);
+  await touchHasRead;
+  const logout = store.delete(SID);
+  resume();
+  await Promise.all([touch, logout]);
+
+  expect(await store.read(SID)).toBeNull();
+  await expect(fs.readdir(dir)).resolves.toEqual([]);
+});
+
 test("sweep deletes only sessions expired more than an hour ago", async () => {
   const write = (sid: string, exp: number) =>
     fs.writeFile(path.join(dir, `${sid}.json`), JSON.stringify({ v: 2, key_id: 0, ct: "", exp }));
