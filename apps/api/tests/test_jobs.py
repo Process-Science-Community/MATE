@@ -335,10 +335,21 @@ async def test_jobs_list_filters(client: AsyncClient) -> None:
     for r in rows:
         assert r["type"] == "event_log.import"
 
-    await _wait(client, resp.json()["log_id"], target="ready")
-    finished = await client.get("/api/v1/jobs", params={"status": "completed", "limit": 5})
+    # The log turns `ready` inside the import handler; the job row is marked
+    # completed only after the handler returns, so wait for the job itself.
+    deadline = asyncio.get_event_loop().time() + 30
+    while (await client.get(f"/api/v1/jobs/{job_id}")).json()["status"] != "completed":
+        assert asyncio.get_event_loop().time() < deadline, "import job never completed"
+        await asyncio.sleep(0.05)
+    # Newer completed jobs (precomputes, other tests in this worker) may exist:
+    # combine the filters so the import job is in the page by construction.
+    finished = await client.get(
+        "/api/v1/jobs", params={"status": "completed", "type": "event_log.import", "limit": 100}
+    )
     assert finished.status_code == 200
-    assert any(r["id"] == job_id for r in finished.json())
+    rows = finished.json()
+    assert any(r["id"] == job_id for r in rows)
+    assert all(r["status"] == "completed" and r["type"] == "event_log.import" for r in rows)
 
 
 @pytest.mark.asyncio
