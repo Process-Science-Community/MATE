@@ -1,22 +1,34 @@
-"""Per-module Python-version handling (installer pinning + validation) and the
-subprocess job/event metadata round-trip.
+"""Per-module Python-version handling (installer pinning + validation), the
+prebuilt (immutable image) mode, and the subprocess job/event metadata round-trip.
 
-These are pure unit tests - they mock `installer._run` so no real `uv` runs, and
-exercise `SubprocessModule._install_stubs` directly so no worker is spawned. The
-end-to-end subprocess path (real venv + worker + DataFrame materialise) is left
-to a manual/Docker smoke test since it needs uv and a real event log.
+These are unit tests - they replace `installer._run` (the `uv` process boundary)
+so no package index is needed, and exercise `SubprocessModule._install_stubs`
+directly so no worker is spawned. Only the prebuilt never-writes test creates a
+real venv (`uv venv`, offline). The end-to-end subprocess path (real venv +
+worker + DataFrame materialise) is left to a manual/Docker smoke test since it
+needs a package index and a real event log.
 """
 
 from __future__ import annotations
 
+import os
+import stat
 import sys
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 
 import pytest
 from packaging.specifiers import InvalidSpecifier
 
+from mate.api.config import get_settings
 from mate.api.modules import installer
-from mate.api.modules.installer import ModuleInstallError, _host_satisfies, install_module
+from mate.api.modules.installer import (
+    ModuleInstallError,
+    ModulePrebuiltMismatch,
+    _host_satisfies,
+    install_module,
+    install_module_deps_only,
+)
 from mate.sdk.manifest import Manifest
 
 
@@ -148,6 +160,165 @@ async def test_install_subprocess_uses_spec_and_folds_inherit(tmp_path: Path, mo
     assert any("module-sdk-py" in part for c in calls for part in c)
     # subprocess cache key is not host-salted.
     assert ":" not in (tmp_path / ".installed-hash").read_text().strip()
+
+
+@pytest.mark.asyncio
+async def test_deps_only_then_full_install_keeps_dependency_layer(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Image layer 2 installs only the dependencies (no project, no hash); the
+    layer-3 install on top must keep that venv and add just the project, so a
+    code-only commit never re-resolves TensorFlow and friends."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", _fake_run_factory(calls))
+    m = _manifest(**{"packages": ["foo"], "inherit": ["pandas"], "isolation": "subprocess"})
+    venv = str(tmp_path / ".venv")
+
+    await install_module_deps_only(tmp_path, m)
+
+    assert not (tmp_path / ".installed-hash").exists()
+    installs = [c for c in calls if c[:3] == ["uv", "pip", "install"]]
+    # The dependency list of a full install (inherit folded in), without the project.
+    assert ["uv", "pip", "install", "--python", venv, "foo", "pandas"] in installs
+    assert not any(str(tmp_path) in c for c in installs)
+    assert any("module-sdk-py" in part for c in installs for part in c)
+
+    calls.clear()
+    site = await install_module(tmp_path, m, force=True)
+
+    assert site is not None
+    assert not any(c[:2] == ["uv", "venv"] for c in calls)
+    assert ["uv", "pip", "install", "--no-deps", "--python", venv, str(tmp_path)] in calls
+    assert (tmp_path / ".installed-hash").read_text().strip() == m.dependencies_hash()
+
+
+@pytest.fixture
+def _settings_cache_reset() -> Iterator[None]:
+    """Set up before (so torn down after) `monkeypatch`: the cached Settings are
+    dropped once the env is restored, so no later test sees prebuilt mode."""
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def modules_dir(_settings_cache_reset: None, tmp_path: Path, monkeypatch) -> Path:
+    """A bundled-modules root (``MODULES_DIR``), prebuilt mode still off."""
+    root = tmp_path / "modules"
+    root.mkdir()
+    monkeypatch.setenv("MODULES_DIR", str(root))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("MODULES_PREBUILT", "false")
+    get_settings.cache_clear()
+    return root
+
+
+def _prebuilt_on(monkeypatch) -> None:
+    monkeypatch.setenv("MODULES_PREBUILT", "true")
+    get_settings.cache_clear()
+
+
+def _real_venv_run(
+    calls: list[list[str]],
+) -> Callable[[list[str]], Awaitable[tuple[int, str]]]:
+    """Run `uv venv` for real (offline: the interpreter is a path); record and
+    succeed every `uv pip install` (that step needs a package index)."""
+    real_run = installer._run
+
+    async def run(cmd: list[str]) -> tuple[int, str]:
+        calls.append(cmd)
+        if cmd[:2] == ["uv", "venv"]:
+            return await real_run(cmd)
+        return 0, ""
+
+    return run
+
+
+def _tree_state(root: Path) -> dict[str, tuple[int, int]]:
+    state = {str(root): (root.lstat().st_mtime_ns, 0)}
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            st = (Path(dirpath) / name).lstat()
+            state[str(Path(dirpath) / name)] = (st.st_mtime_ns, st.st_size)
+    return state
+
+
+def _set_writable(root: Path, writable: bool) -> None:
+    """chmod -R a-w (or u+w back). Symlinks are skipped: chmod follows them, and
+    the venv's python3 links to the platform interpreter."""
+    paths = [root] + [Path(d) / n for d, ds, fs in os.walk(root) for n in ds + fs]
+    for p in paths:
+        st = p.lstat()
+        if stat.S_ISLNK(st.st_mode):
+            continue
+        mode = stat.S_IMODE(st.st_mode)
+        p.chmod(mode | stat.S_IWUSR if writable else mode & ~0o222)
+
+
+@pytest.mark.asyncio
+async def test_prebuilt_verify_never_writes(modules_dir: Path, monkeypatch) -> None:
+    """On the image's read-only rootfs, materialising a baked module must only
+    read: any write (or `uv` call) would crash the pod instead of starting it."""
+    folder = modules_dir / "testmod"
+    folder.mkdir()
+    m = _manifest(**{"packages": ["leftpad"], "isolation": "in_process"})
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", _real_venv_run(calls))
+    built = await install_module(folder, m)  # the image build: normal path
+    assert built is not None and built.exists()
+
+    _prebuilt_on(monkeypatch)
+    calls.clear()
+    before = _tree_state(folder)
+    _set_writable(folder, False)
+    try:
+        site = await install_module(folder, m)
+    finally:
+        _set_writable(folder, True)
+
+    assert site == built
+    assert calls == []
+    assert _tree_state(folder) == before
+
+
+@pytest.mark.asyncio
+async def test_prebuilt_hash_mismatch_raises(modules_dir: Path, monkeypatch) -> None:
+    """An image whose baked venv does not match the manifest fails the module
+    (and with MODULES_REQUIRED the pod) instead of silently installing."""
+    folder = modules_dir / "testmod"
+    folder.mkdir()
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", _fake_run_factory(calls))
+    m = _manifest(**{"packages": ["leftpad"], "isolation": "in_process"})
+    await install_module(folder, m)
+
+    _prebuilt_on(monkeypatch)
+    calls.clear()
+    changed = _manifest(**{"packages": ["leftpad", "rightpad"], "isolation": "in_process"})
+    with pytest.raises(ModulePrebuiltMismatch, match="Rebuild the image"):
+        await install_module(folder, changed)
+    with pytest.raises(ModulePrebuiltMismatch, match="force reinstall"):
+        await install_module(folder, m, force=True)
+    with pytest.raises(ModulePrebuiltMismatch):
+        await install_module_deps_only(folder, m)
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_prebuilt_scope_is_modules_dir_only(modules_dir: Path, monkeypatch) -> None:
+    """Uploads live outside the image's modules dir and must still install (lite/VM)."""
+    _prebuilt_on(monkeypatch)
+    folder = get_settings().uploaded_modules_dir / "upmod"
+    folder.mkdir(parents=True)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", _fake_run_factory(calls))
+    m = _manifest(**{"packages": ["leftpad"], "isolation": "in_process"})
+
+    site = await install_module(folder, m)
+
+    assert site is not None
+    assert any(c[:2] == ["uv", "venv"] for c in calls)
+    assert (folder / ".installed-hash").exists()
 
 
 def test_subprocess_stubs_carry_job_event_route_metadata() -> None:

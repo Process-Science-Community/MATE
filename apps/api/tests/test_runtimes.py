@@ -4,11 +4,13 @@ the toolchain probe is monkeypatched; jar validation uses real zip files)."""
 from __future__ import annotations
 
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from mate.api.modules.installer import ModuleInstallError
+from mate.api.config import get_settings
+from mate.api.modules.installer import ModuleInstallError, ModulePrebuiltMismatch
 from mate.api.modules.runtimes import runtime_for
 from mate.api.modules.runtimes.jvm import JvmRuntime, _jar_main_class
 from mate.api.modules.runtimes.python import PythonRuntime
@@ -61,6 +63,14 @@ def test_python_launch_spec_uses_venv_worker(tmp_path: Path) -> None:
 def test_python_launch_spec_requires_venv(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="install must run"):
         PythonRuntime().launch_spec(tmp_path, _py_manifest())
+
+
+@pytest.fixture
+def _settings_cache_reset() -> Iterator[None]:
+    """Set up before (so torn down after) `monkeypatch`: the cached Settings are
+    dropped once the env is restored, so no later test sees prebuilt mode."""
+    yield
+    get_settings.cache_clear()
 
 
 class _ProbedJvm(JvmRuntime):
@@ -119,6 +129,38 @@ async def test_jvm_materialize_writes_hash_and_skips(tmp_path: Path, monkeypatch
 
     # `force=True` re-validates.
     assert await _ProbedJvm(ok=True).materialize(tmp_path, manifest, force=True) is None
+
+
+@pytest.mark.asyncio
+async def test_jvm_prebuilt_validates_without_writing(
+    _settings_cache_reset: None, tmp_path: Path, monkeypatch
+) -> None:
+    """In the immutable image the JVM runtime compares the build's hash stamp
+    instead of writing it, and still validates the JRE and jar, so an image
+    without a usable JRE never becomes ready."""
+    modules_dir = tmp_path / "modules"
+    folder = modules_dir / "jvmmod"
+    _write_jar(folder / "dist" / "mod.jar")
+    manifest = _jvm_manifest(requires=21)
+    hash_file = folder / ".installed-hash"
+    monkeypatch.setenv("MODULES_DIR", str(modules_dir))
+    monkeypatch.setenv("MODULES_PREBUILT", "true")
+    get_settings.cache_clear()
+
+    # No stamp from the image build: a mismatch, and nothing gets written.
+    with pytest.raises(ModulePrebuiltMismatch, match="Rebuild the image"):
+        await _ProbedJvm(ok=True).materialize(folder, manifest)
+    assert not hash_file.exists()
+
+    hash_file.write_text(manifest.dependencies_hash())
+    stamped = hash_file.stat().st_mtime_ns
+    # A matching stamp does not skip the toolchain check.
+    with pytest.raises(ModuleInstallError, match="needs Java >= 21"):
+        await _ProbedJvm(ok=True, feature=17).materialize(folder, manifest)
+    assert await _ProbedJvm(ok=True).materialize(folder, manifest) is None
+    with pytest.raises(ModulePrebuiltMismatch, match="force reinstall"):
+        await _ProbedJvm(ok=True).materialize(folder, manifest, force=True)
+    assert hash_file.stat().st_mtime_ns == stamped
 
 
 @pytest.mark.asyncio

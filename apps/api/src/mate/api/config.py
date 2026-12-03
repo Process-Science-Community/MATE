@@ -29,6 +29,12 @@ class Settings(BaseSettings):
         default=Path("modules"),
         description="Filesystem-discovered module folder (§5.3).",
     )
+    # The api image bakes every bundled module's venv at build time and sets
+    # this; must stay false wherever `./modules` is bind-mounted (dev, lite).
+    modules_prebuilt: bool = Field(
+        default=False,
+        description="MODULES_PREBUILT - verify baked venvs under modules_dir; never install.",
+    )
     database_url: str = Field(
         default="sqlite+aiosqlite:///data/metadata.db",
         description=(

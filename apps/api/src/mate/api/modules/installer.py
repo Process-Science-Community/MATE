@@ -19,6 +19,13 @@ spawns a worker from the module's own venv via
 `mate.api.modules.subprocess_host.SubprocessBridge` (§5.4). The
 installer itself doesn't care about the mode - it just guarantees the
 venv exists; choosing in-process vs. subprocess is the loader's call.
+
+Prebuilt mode (``MODULES_PREBUILT=true``, the api image): bundled modules under
+``settings.modules_dir`` had their venvs built at image build time, so
+`install_module` only verifies them (`verify_prebuilt`) and never writes or runs
+`uv`; a mismatch raises `ModulePrebuiltMismatch`. Uploads keep the normal path.
+The image build splits the install in two (`install_module_deps_only`, then
+`install_module`) so the dependency layer is cached across code-only commits.
 """
 
 from __future__ import annotations
@@ -27,12 +34,16 @@ import asyncio
 import shutil
 import subprocess
 import sys
+import tomllib
+from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import structlog
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import Version
 
+from mate.api.config import get_settings
 from mate.sdk.manifest import Manifest
 
 log = structlog.get_logger(__name__)
@@ -44,6 +55,12 @@ class ModuleInstallError(RuntimeError):
     excludes the platform interpreter. The loader catches this and skips the
     module so it never gets imported in-process (an ABI mismatch would crash
     the host)."""
+
+
+class ModulePrebuiltMismatch(ModuleInstallError):  # noqa: N818 - public name
+    """Prebuilt mode found a baked venv (or jar stamp) that does not match the
+    manifest or interpreter, or was asked to (re)install. Never repaired at
+    runtime: the image must be rebuilt."""
 
 
 def _hash_path(folder: Path) -> Path:
@@ -152,11 +169,23 @@ async def _run(cmd: list[str]) -> tuple[int, str]:
     return proc.returncode or 0, text
 
 
-async def install_module(folder: Path, manifest: Manifest, *, force: bool = False) -> Path | None:
-    """Create an isolated venv and install module deps if needed.
+@dataclass(frozen=True)
+class _VenvPlan:
+    """How a module's venv is built and which ``.installed-hash`` it must carry."""
 
-    Returns the venv site-packages path, or None when no Python deps are
-    declared or installation failed.
+    is_subprocess: bool
+    python_arg: str
+    synth_requires: str
+    synth_packages: list[str]
+    expected: str
+
+
+def _plan_venv(folder: Path, manifest: Manifest) -> _VenvPlan | None:
+    """Resolve interpreter, synthesised metadata and cache key for *manifest*.
+
+    Returns None when the module needs no venv (in_process with no private deps
+    and no authored ``pyproject.toml``). Raises ModuleInstallError when an
+    in_process ``requires-python`` excludes the platform interpreter.
     """
     py = manifest.dependencies.python
     is_subprocess = py.isolation == "subprocess"
@@ -166,7 +195,6 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
     if not is_subprocess and not py.packages and not (folder / "pyproject.toml").exists():
         return None
 
-    # Resolve the interpreter + synthesized metadata per isolation mode.
     # in_process modules are imported into THIS interpreter, so their venv must
     # be ABI-identical to it - pin to sys.executable and treat requires-python
     # as a validation gate. subprocess modules run in their own process, so
@@ -174,6 +202,7 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
     # `inherit` names must be installed into the venv (no shared interpreter to
     # inherit from across a process boundary).
     host_tag = f"{sys.version_info.major}.{sys.version_info.minor}"
+    expected = manifest.dependencies_hash()
     if py.isolation == "in_process":
         try:
             ok, host = _host_satisfies(py.requires_python)
@@ -191,81 +220,276 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
                 f"Either relax requires-python to include {host} (e.g. drop the upper bound), "
                 "or set dependencies.python.isolation: subprocess to run on your own interpreter."
             )
-        python_arg = sys.executable
-        synth_requires = f"=={sys.version_info.major}.{sys.version_info.minor}.*"
-        synth_packages = list(py.packages)
-    else:  # subprocess
-        python_arg = py.requires_python or ">=3.12"
-        synth_requires = py.requires_python or ">=3.12"
-        synth_packages = list(py.packages) + list(py.inherit)
-
-    expected = manifest.dependencies_hash()
-    if py.isolation == "in_process":
         # Fold the host interpreter into the cache key so a venv built under a
         # different platform Python (e.g. a host-mode 3.13 venv bind-mounted
         # into a 3.12 container) rebuilds instead of being wrongly reused.
-        expected = f"{expected}:{host_tag}"
+        return _VenvPlan(
+            is_subprocess=False,
+            python_arg=sys.executable,
+            synth_requires=f"=={sys.version_info.major}.{sys.version_info.minor}.*",
+            synth_packages=list(py.packages),
+            expected=f"{expected}:{host_tag}",
+        )
+    return _VenvPlan(
+        is_subprocess=True,
+        python_arg=py.requires_python or ">=3.12",
+        synth_requires=py.requires_python or ">=3.12",
+        synth_packages=list(py.packages) + list(py.inherit),
+        expected=expected,
+    )
+
+
+def _venv_problem(folder: Path, plan: _VenvPlan) -> str | None:
+    """Why the venv in *folder* is unusable for *plan*, or None when it is usable.
+
+    The hash file alone is not enough: the venv itself must exist and match.
+    """
+    site = _venv_site_packages(folder)
+    if not site.exists():
+        return f"no site-packages at {site}"
+    if not (folder / ".venv" / "bin" / "python3").exists():
+        return "no .venv/bin/python3"
+    # Belt-and-braces: an in_process venv must match the running Python.
+    if not plan.is_subprocess:
+        have = _venv_python_version(folder)
+        if have != (sys.version_info.major, sys.version_info.minor):
+            return (
+                f"venv interpreter {have} differs from the platform "
+                f"{sys.version_info.major}.{sys.version_info.minor}"
+            )
+    # A subprocess venv must also actually carry the SDK: an interrupted prior
+    # build can leave the hash + a venv missing `mate.sdk`, which makes the
+    # worker crash on import and never signal ready.
+    if plan.is_subprocess and not (site / "mate" / "sdk").exists():
+        return "mate.sdk is not installed in the worker venv"
+    return None
+
+
+def prebuilt_applies(folder: Path) -> bool:
+    """True when *folder* is a bundled module baked into an immutable image.
+
+    Prebuilt mode (``MODULES_PREBUILT=true``) covers only folders under
+    ``settings.modules_dir``; uploads (``uploaded_modules_dir``) keep the normal
+    install path so lite and VM uploads still work.
+    """
+    settings = get_settings()
+    if not settings.modules_prebuilt:
+        return False
+    return folder.resolve().is_relative_to(settings.modules_dir.resolve())
+
+
+def verify_prebuilt(folder: Path, manifest: Manifest) -> Path | None:
+    """Check the baked venv of *folder* without writing anything.
+
+    Returns the venv site-packages, or None for a module that needs no venv.
+    Raises ModulePrebuiltMismatch when the image was built for another manifest
+    or interpreter, or the venv is incomplete: prebuilt mode never installs.
+    """
+    plan = _plan_venv(folder, manifest)
+    if plan is None:
+        return None
+    hash_file = _hash_path(folder)
+    have = hash_file.read_text().strip() if hash_file.exists() else None
+    if have != plan.expected:
+        raise ModulePrebuiltMismatch(
+            f"Module {manifest.id!r}: image was built for a different manifest/interpreter "
+            f"(have {have}, need {plan.expected}). Rebuild the image; prebuilt mode never "
+            "installs at runtime."
+        )
+    problem = _venv_problem(folder, plan)
+    if problem is not None:
+        raise ModulePrebuiltMismatch(
+            f"Module {manifest.id!r}: the prebuilt venv is incomplete ({problem}). Rebuild the "
+            "image; prebuilt mode never installs at runtime."
+        )
+    log.debug("modules.installer.prebuilt_ok", module_id=manifest.id)
+    return _venv_site_packages(folder)
+
+
+async def install_module(folder: Path, manifest: Manifest, *, force: bool = False) -> Path | None:
+    """Create an isolated venv and install module deps if needed.
+
+    Returns the venv site-packages path, or None when no Python deps are
+    declared or installation failed. In prebuilt mode (``prebuilt_applies``)
+    it only verifies the baked venv (``verify_prebuilt``) and never writes.
+    """
+    if prebuilt_applies(folder):
+        if force:
+            raise ModulePrebuiltMismatch(
+                f"Module {manifest.id!r}: force reinstall is not allowed in prebuilt mode"
+            )
+        return verify_prebuilt(folder, manifest)
+    try:
+        return await _install(folder, manifest, force=force, deps_only=False)
+    except _UvStepError as exc:
+        log.error(exc.event, module_id=manifest.id, output=exc.output)
+        return None
+
+
+async def install_module_deps_only(folder: Path, manifest: Manifest) -> None:
+    """Build-time only (image layer 2): create the venv and install its
+    dependencies, but not the module project, and write no ``.installed-hash``.
+
+    The result depends only on the manifest (and an authored
+    ``pyproject.toml``), so the heavy dependency layer stays cached across
+    code-only commits. A later ``install_module`` (layer 3) then installs only
+    the project with ``--no-deps``. Never called at runtime.
+    """
+    if prebuilt_applies(folder):
+        raise ModulePrebuiltMismatch(
+            f"Module {manifest.id!r}: a dependency install is not allowed in prebuilt mode"
+        )
+    try:
+        await _install(folder, manifest, force=True, deps_only=True)
+    except _UvStepError as exc:
+        raise ModuleInstallError(
+            f"Module {manifest.id!r}: dependency install failed ({exc.event}):\n{exc.output}"
+        ) from exc
+
+
+class _UvStepError(Exception):
+    def __init__(self, event: str, output: str) -> None:
+        super().__init__(event)
+        self.event = event
+        self.output = output
+
+
+async def _uv(cmd: list[str], event: str) -> None:
+    rc, out = await _run(cmd)
+    if rc != 0:
+        raise _UvStepError(event, out)
+
+
+def _deps_marker(folder: Path) -> Path:
+    """Stamp of a dependency-only install, inside the venv (a build artefact)."""
+    return folder / ".venv" / ".mate-deps-hash"
+
+
+def _project_dependencies(folder: Path) -> list[str]:
+    """``[project].dependencies`` of the module's (authored or synthesised)
+    ``pyproject.toml`` - the same set a full ``uv pip install <folder>`` resolves."""
+    data = tomllib.loads((folder / "pyproject.toml").read_text())
+    project = data.get("project")
+    if not isinstance(project, dict):
+        return []
+    deps = cast("dict[str, object]", project).get("dependencies")
+    if not isinstance(deps, list):
+        return []
+    return [str(d) for d in cast("list[object]", deps)]
+
+
+async def _install(
+    folder: Path, manifest: Manifest, *, force: bool, deps_only: bool
+) -> Path | None:
+    """The installer proper. ``deps_only`` is image layer 2 (venv + dependencies,
+    no project, no hash); otherwise it is today's full install, which skips the
+    venv + dependency steps when a matching dependency-only install is present.
+    Raises _UvStepError when a ``uv`` step fails."""
+    plan = _plan_venv(folder, manifest)
+    if plan is None:
+        return None
+
     hash_file = _hash_path(folder)
     venv_dir = folder / ".venv"
-    if not force and hash_file.exists() and hash_file.read_text().strip() == expected:
-        site = _venv_site_packages(folder)
-        venv_python = venv_dir / "bin" / "python3"
-        # Belt-and-braces: an in_process venv must match the running Python.
-        version_ok = py.isolation != "in_process" or _venv_python_version(folder) == (
-            sys.version_info.major,
-            sys.version_info.minor,
+    if (
+        not deps_only
+        and not force
+        and hash_file.exists()
+        and hash_file.read_text().strip() == plan.expected
+        and _venv_problem(folder, plan) is None
+    ):
+        log.debug("modules.installer.skip_unchanged", module_id=manifest.id)
+        return _venv_site_packages(folder)
+
+    _synthesise_pyproject(
+        folder, manifest, requires_python=plan.synth_requires, packages=plan.synth_packages
+    )
+
+    marker = _deps_marker(folder)
+    deps_ready = not deps_only and marker.exists() and marker.read_text().strip() == plan.expected
+    log.info(
+        "modules.installer.start",
+        module_id=manifest.id,
+        packages=plan.synth_packages,
+        deps_only=deps_only,
+        deps_ready=deps_ready,
+    )
+
+    if deps_ready:
+        # Layer 3 on top of a dependency-only install: the deps are in place,
+        # install just the project (and refresh the SDK, whose code may have
+        # changed since layer 2).
+        await _uv(
+            ["uv", "pip", "install", "--no-deps", "--python", str(venv_dir), str(folder)],
+            "modules.installer.failed",
         )
-        # A subprocess venv must also actually carry the SDK: an interrupted
-        # prior build can leave the hash + a venv missing `mate.sdk`, which makes
-        # the worker crash on import and never signal ready (the loader then
-        # skips the module). Rebuild instead of skipping into a broken worker.
-        sdk_ok = not is_subprocess or (site / "mate" / "sdk").exists()
-        if site.exists() and venv_python.exists() and version_ok and sdk_ok:
-            log.debug("modules.installer.skip_unchanged", module_id=manifest.id)
-            return site
+        if plan.is_subprocess:
+            await _uv(
+                [
+                    "uv",
+                    "pip",
+                    "install",
+                    "--no-deps",
+                    "--reinstall",
+                    "--python",
+                    str(venv_dir),
+                    str(_sdk_project_root()),
+                ],
+                "modules.installer.sdk_install_failed",
+            )
+    else:
+        # Wipe a stale venv so `uv venv` starts clean (broken symlinks from a
+        # previous container won't confuse it).
+        if venv_dir.exists():
+            shutil.rmtree(venv_dir, ignore_errors=True)
 
-    _synthesise_pyproject(folder, manifest, requires_python=synth_requires, packages=synth_packages)
+        # Step 1 - create the venv. in_process pins to the host interpreter
+        # path; subprocess passes the requires-python spec so uv picks it.
+        # `--allow-existing` so a stray file lingering in the target (e.g.
+        # macOS Finder/Spotlight re-creating `.DS_Store` inside a bind-mounted
+        # module dir between the rmtree above and this call) doesn't make
+        # `uv venv` bail with "directory exists, but it's not a virtual
+        # environment".
+        await _uv(
+            ["uv", "venv", str(venv_dir), "--python", plan.python_arg, "--allow-existing"],
+            "modules.installer.venv_failed",
+        )
 
-    # Wipe a stale venv so `uv venv` starts clean (broken symlinks from a
-    # previous container won't confuse it).
-    if venv_dir.exists():
-        shutil.rmtree(venv_dir, ignore_errors=True)
+        # Step 2 - install the dependencies. A full install takes the project
+        # (and all its declared deps) in one `uv pip install <dir>`, which reads
+        # pyproject.toml without creating or requiring a lock file. A
+        # dependency-only install takes the same dependency list, but not the
+        # project.
+        if deps_only:
+            deps = _project_dependencies(folder)
+            if deps:
+                await _uv(
+                    ["uv", "pip", "install", "--python", str(venv_dir), *deps],
+                    "modules.installer.failed",
+                )
+        else:
+            await _uv(
+                ["uv", "pip", "install", "--python", str(venv_dir), str(folder)],
+                "modules.installer.failed",
+            )
 
-    log.info("modules.installer.start", module_id=manifest.id, packages=synth_packages)
+        if plan.is_subprocess:
+            # The worker runs in its own interpreter and imports `mate.sdk` (+
+            # its deps pydantic/pyyaml/structlog), which it can't borrow from
+            # the platform across the process/ABI boundary - install them
+            # natively into the worker venv (the SDK requires-python is >=3.12,
+            # so it installs on any selected interpreter).
+            await _uv(
+                ["uv", "pip", "install", "--python", str(venv_dir), str(_sdk_project_root())],
+                "modules.installer.sdk_install_failed",
+            )
 
-    # Step 1 - create the venv. in_process pins to the host interpreter path;
-    # subprocess passes the requires-python spec so uv picks/auto-downloads it.
-    # `--allow-existing` so a stray file lingering in the target (e.g. macOS
-    # Finder/Spotlight re-creating `.DS_Store` inside a bind-mounted module
-    # dir between the rmtree above and this call) doesn't make `uv venv` bail
-    # with "directory exists, but it's not a virtual environment".
-    rc, out = await _run(["uv", "venv", str(venv_dir), "--python", python_arg, "--allow-existing"])
-    if rc != 0:
-        log.error("modules.installer.venv_failed", module_id=manifest.id, output=out)
+    if deps_only:
+        marker.write_text(plan.expected)
+        log.info("modules.installer.deps_complete", module_id=manifest.id)
         return None
 
-    # Step 2 - install the project (and all its declared deps) into the venv.
-    # `uv pip install <dir>` reads pyproject.toml and installs dependencies
-    # without creating or requiring a lock file.
-    rc, out = await _run(["uv", "pip", "install", "--python", str(venv_dir), str(folder)])
-    if rc != 0:
-        log.error("modules.installer.failed", module_id=manifest.id, output=out)
-        return None
-
-    if is_subprocess:
-        # The worker runs in its own interpreter and imports `mate.sdk` (+ its
-        # deps pydantic/pyyaml/structlog), which it can't borrow from the
-        # platform across the process/ABI boundary - install them natively into
-        # the worker venv (the SDK requires-python is >=3.12, so it installs on
-        # any selected interpreter).
-        rc, out = await _run(
-            ["uv", "pip", "install", "--python", str(venv_dir), str(_sdk_project_root())]
-        )
-        if rc != 0:
-            log.error("modules.installer.sdk_install_failed", module_id=manifest.id, output=out)
-            return None
-
-    hash_file.write_text(expected)
+    hash_file.write_text(plan.expected)
     site = _venv_site_packages(folder)
     if not site.exists():
         log.warning(

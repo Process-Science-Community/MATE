@@ -4,8 +4,10 @@ There is no server-side dependency resolution (no Maven/Gradle): the jar must
 bundle everything but the JRE. ``materialize`` therefore only *validates* -
 JRE present and new enough, jar present inside the folder, jar runnable
 (``Main-Class`` in its manifest) - and stamps ``.installed-hash`` for uniform
-skip semantics. The worker speaks the wire protocol in ``modules/PROTOCOL.md``
-(implemented by the ``mate-sdk-jvm`` library under ``packages/module-sdk-jvm``).
+skip semantics. In prebuilt mode (``installer.prebuilt_applies``) it compares
+that stamp instead of writing it, and still runs every validation. The worker
+speaks the wire protocol in ``modules/PROTOCOL.md`` (implemented by the
+``mate-sdk-jvm`` library under ``packages/module-sdk-jvm``).
 """
 
 from __future__ import annotations
@@ -18,7 +20,11 @@ from pathlib import Path
 import structlog
 
 from mate.api.config import get_settings
-from mate.api.modules.installer import ModuleInstallError
+from mate.api.modules.installer import (
+    ModuleInstallError,
+    ModulePrebuiltMismatch,
+    prebuilt_applies,
+)
 from mate.api.modules.runtimes.base import ModuleRuntime, WorkerLaunchSpec
 from mate.sdk.manifest import Manifest, RuntimeJvm
 
@@ -50,7 +56,22 @@ class JvmRuntime(ModuleRuntime):
         jar_path = (folder / rt.jar).resolve()
         expected = manifest.dependencies_hash()
         hash_file = folder / ".installed-hash"
-        if (
+        # Prebuilt mode (an immutable image): the build stamped the hash; here
+        # we compare it and run every validation below, but never write.
+        prebuilt = prebuilt_applies(folder)
+        if prebuilt:
+            if force:
+                raise ModulePrebuiltMismatch(
+                    f"Module {manifest.id!r}: force reinstall is not allowed in prebuilt mode"
+                )
+            have = hash_file.read_text().strip() if hash_file.exists() else None
+            if have != expected:
+                raise ModulePrebuiltMismatch(
+                    f"Module {manifest.id!r}: image was built for a different manifest/"
+                    f"interpreter (have {have}, need {expected}). Rebuild the image; prebuilt "
+                    "mode never installs at runtime."
+                )
+        elif (
             not force
             and hash_file.exists()
             and hash_file.read_text().strip() == expected
@@ -92,7 +113,8 @@ class JvmRuntime(ModuleRuntime):
                 "mainClass (e.g. Gradle shadowJar with `manifest.attributes['Main-Class']`)."
             )
 
-        hash_file.write_text(expected)
+        if not prebuilt:
+            hash_file.write_text(expected)
         log.info(
             "modules.jvm.materialized",
             module_id=manifest.id,
