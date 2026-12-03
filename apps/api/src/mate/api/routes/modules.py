@@ -672,6 +672,43 @@ async def get_modules_readme(user: CurrentUserDep) -> FileResponse:
     )
 
 
+# Content ETags for module assets, memoised per file stat so an unchanged file
+# is hashed once. The key carries st_ino and st_ctime_ns besides mtime+size:
+# an in-place edit that keeps the size and restores the mtime (`os.utime`,
+# `touch -r`, reproducible-build tooling) still changes ctime, so it misses.
+# FIFO-capped: dicts keep insertion order.
+_ETAG_CACHE_MAX = 512
+_etag_cache: dict[tuple[str, int, int, int, int], str] = {}
+
+
+def _stat_key(path: Path) -> tuple[str, int, int, int, int]:
+    st = path.stat()
+    return (str(path), st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
+def _content_etag(path: Path) -> str:
+    """Strong ETag ``"sha256-<32 hex>"`` from the file's bytes.
+
+    Content, not mtime+size: image builds normalise mtimes, so two releases with
+    the same bundle size would share an mtime-based tag and pin a stale panel;
+    and replicas of one image agree on a content hash, so revalidation is a 304
+    whichever pod answers. The stat only keys the memo.
+    """
+    key = _stat_key(path)
+    cached = _etag_cache.get(key)
+    if cached is not None:
+        return cached
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()[:32]
+    etag = f'"sha256-{digest}"'
+    # Only memoise when the file did not change under the read - otherwise the
+    # key's stat would map to bytes it never described.
+    if _stat_key(path) == key:
+        if len(_etag_cache) >= _ETAG_CACHE_MAX:
+            _etag_cache.pop(next(iter(_etag_cache)), None)
+        _etag_cache[key] = etag
+    return etag
+
+
 @router.get("/{module_id}/assets/{asset_path:path}")
 async def get_module_asset(
     module_id: str, asset_path: str, request: Request, user: CurrentUserDep
@@ -688,7 +725,7 @@ async def get_module_asset(
 
     Bundles are multi-MB, so answer conditional requests: `private, no-cache`
     lets the browser store the body but forces an ETag revalidation per use -
-    a dev watch-rebuild or prod upgrade (new mtime/size) is picked up on the
+    a dev watch-rebuild or prod upgrade (new content) is picked up on the
     next load, while an unchanged bundle costs a ~200B 304 instead of the file.
     """
     loader = get_module_loader()
@@ -705,11 +742,7 @@ async def get_module_asset(
         raise HTTPException(status_code=400, detail="Invalid asset path.") from exc
     if not candidate.is_file():
         raise HTTPException(status_code=404, detail="Asset not found.")
-    # Same mtime-size ETag formula as Starlette's FileResponse (which sets the
-    # header but never answers 304 itself).
-    stat = candidate.stat()
-    etag_base = f"{stat.st_mtime}-{stat.st_size}".encode()
-    etag = f'"{hashlib.md5(etag_base, usedforsecurity=False).hexdigest()}"'
+    etag = _content_etag(candidate)
     cache_headers = {"Cache-Control": "private, no-cache", "ETag": etag}
     if_none_match = request.headers.get("if-none-match")
     if if_none_match is not None:

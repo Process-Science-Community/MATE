@@ -4,6 +4,7 @@ import asyncio
 import base64
 import io
 import json
+import os
 import tempfile
 import time
 import zipfile
@@ -319,6 +320,45 @@ async def test_module_asset_etag_revalidation(client_with_sample_mod: AsyncClien
     )
     assert changed.status_code == 200
     assert changed.headers.get("etag") != etag
+
+
+@pytest.mark.asyncio
+async def test_panel_etag_changes_with_content_not_mtime(
+    client_with_sample_mod: AsyncClient,
+) -> None:
+    """Panel ETags hash the bytes: a rewrite of identical content with a new
+    mtime keeps the tag (replicas and rebuilds agree, revalidation stays 304),
+    and a same-size edit with the old mtime restored still changes it (images
+    normalise mtimes, so an mtime/size tag would pin a stale panel)."""
+    from mate.api.config import get_settings
+
+    url = "/api/v1/modules/sample_mod/assets/panel.js"
+    dist_dir = get_settings().modules_dir / "sample_mod" / ".dist"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    panel = dist_dir / "panel.js"
+    body = b"module.exports = { Panel: () => 1 };\n"
+    panel.write_bytes(body)
+    os.utime(panel, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+    original_ns = panel.stat().st_mtime_ns
+
+    first = await client_with_sample_mod.get(url)
+    assert first.status_code == 200
+    etag = first.headers["etag"]
+    assert etag.startswith('"sha256-')
+
+    panel.write_bytes(body)
+    os.utime(panel, ns=(original_ns + 5_000_000_000, original_ns + 5_000_000_000))
+    same = await client_with_sample_mod.get(url, headers={"If-None-Match": etag})
+    assert same.status_code == 304
+    assert same.headers["etag"] == etag
+
+    panel.write_bytes(body.replace(b"1", b"2"))
+    os.utime(panel, ns=(original_ns, original_ns))
+    assert panel.stat().st_size == len(body)
+    edited = await client_with_sample_mod.get(url, headers={"If-None-Match": etag})
+    assert edited.status_code == 200
+    assert edited.headers["etag"] != etag
+    assert b"() => 2" in edited.content
 
 
 @pytest.mark.asyncio
