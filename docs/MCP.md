@@ -23,7 +23,7 @@ Local dev: `MCP_ENABLED=1` in `.env`, restart the API (`make api`), endpoint `ht
 | | |
 |---|---|
 | Endpoint | `https://<host>/mcp` (prod) · `http://localhost:8000/mcp` (dev) |
-| Transport | MCP streamable HTTP (POST JSON-RPC; SSE-formatted responses). Not stdio, not WebSocket. |
+| Transport | MCP streamable HTTP, **stateless** (POST JSON-RPC; SSE-formatted responses). No `Mcp-Session-Id` is issued and none is needed: every POST stands alone, so any server replica answers any call. `GET /mcp` (server-push stream) returns `405`; progress notifications arrive on the POST that caused them. Not stdio, not WebSocket. |
 | Enablement | Boot flag `MCP_ENABLED` **and** the admin's live toggle (Settings → API & MCP admin card). Disabled → `503`. |
 | Discovery | `GET /.well-known/oauth-protected-resource` (RFC 9728) advertises Keycloak as the authorization server; the `401` `WWW-Authenticate` header points there. |
 | Info API | `GET /api/v1/api-tokens/mcp-info` (browser-authed): endpoint URL, consent state, scopes, toolsets, read-only flag, OAuth client. |
@@ -223,5 +223,5 @@ Cross-user platform control: `admin_list_jobs`, `admin_get_job_logs`, `admin_can
 
 - **Tenant isolation**: a token reads and mutates only its owner's data; foreign ids 404. Dashboard sharing is the single read-only cross-account path.
 - **Audit**: every tool call is logged (`mcp.tool_call` structlog + admin insights), including mutation flag and outcome.
-- **Single instance**: rate limits and sessions are in-process (matches the one-VM deployment).
-- Long-idle GET notification streams may be reaped by the upstream proxy; request/response tool calls are unaffected.
+- **No sessions**: the transport keeps no per-client state, so a call can land on any API replica (and survives a replica restart) without re-initializing. There is no server-push stream to keep alive behind a proxy.
+- **Rate limits** are per process for now (in-memory buckets), so with N API replicas a user's effective limit is up to N times the configured one.

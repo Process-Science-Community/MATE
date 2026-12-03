@@ -12,8 +12,11 @@ curated module outputs only (the MCP data wall).
 
 from __future__ import annotations
 
+import json
+
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mate.api.mcp.core import MCP_SERVER_VERSION
 from mate.api.mcp.registry import register_enabled
@@ -40,10 +43,20 @@ _INSTRUCTIONS = (
 # and would 421. Host/Origin trust is owned by our own layer instead:
 # MCPAuthMiddleware enforces the Origin allowlist + bearer auth on every
 # request, and OAuth discovery URLs never derive from the Host header.
+#
+# ``stateless_http=True`` (HA, docs/k8s/ha/04-state-storage.md §3.7.1): every
+# POST is self-contained - no ``Mcp-Session-Id`` is issued and no per-session
+# state lives in this process, so any api replica serves any call (initialize
+# on one pod, tools/call on another). No tool keeps session state: the
+# principal comes from the bearer on each request, ``wait_for_job`` streams
+# within one request and reads the job row. The server-initiated GET stream is
+# refused with 405 by `_PostOnly` below; spec-compliant clients read that as
+# "no server push".
 mcp = FastMCP(
     "Mate",
     instructions=_INSTRUCTIONS,
     streamable_http_path="/",
+    stateless_http=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
 
@@ -69,9 +82,52 @@ from mate.api.mcp.toolsets.processes import (  # noqa: E402
 )
 
 
-def build_mcp_app():
-    """Build the streamable-HTTP ASGI app (also creates ``mcp.session_manager``)."""
-    return mcp.streamable_http_app()
+class _PostOnly:
+    """Answer the streamable-HTTP GET (server-initiated SSE stream) with 405.
+
+    In stateless mode the SDK (mcp 1.28) still opens that stream but has nothing
+    to ever send on it: no session links it to a later request, and every
+    response and progress notification travels on the POST that caused it. Left
+    open, it pins one idle connection per client on whichever pod answered,
+    until a proxy reaps it. The MCP spec lets a server decline it with 405,
+    which clients treat as "no server push". DELETE (session termination) is
+    already a 405 from the SDK without a session.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] == "GET":
+            body = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": "server-error",
+                    "error": {
+                        "code": -32600,
+                        "message": "Method Not Allowed: stateless server, no GET stream",
+                    },
+                }
+            ).encode()
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 405,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode()),
+                        (b"allow", b"POST, DELETE"),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
+        await self.app(scope, receive, send)
+
+
+def build_mcp_app() -> ASGIApp:
+    """Build the stateless streamable-HTTP ASGI app (also creates ``mcp.session_manager``)."""
+    return _PostOnly(mcp.streamable_http_app())
 
 
 __all__ = [

@@ -2,13 +2,15 @@
 
 Toolsets (registry-gated), scoped PAT/OAuth auth, per-user egress consent,
 read-only mode and confirm-gated destructive tools; raw event rows are never
-exposed. Mounted at ``/mcp`` (streamable HTTP) when ``settings.mcp_enabled``.
+exposed. Mounted at ``/mcp`` (stateless streamable HTTP: no ``Mcp-Session-Id``,
+so any api replica serves any request) when ``settings.mcp_enabled``.
 Two pieces the rest of the app wires up:
 
 * :func:`build_mcp_asgi_app` - the auth-wrapped ASGI app to ``app.mount(...)``.
 * :func:`mcp_session_manager` - an async context manager the API lifespan must
   enter so the streamable-HTTP session manager runs (a mounted sub-app's own
-  lifespan is never triggered by Starlette).
+  lifespan is never triggered by Starlette). Stateless mode tracks no sessions,
+  but the manager still owns the task group each request's server runs in.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ def build_mcp_asgi_app():
 
 @asynccontextmanager
 async def mcp_session_manager():
-    """Run the streamable-HTTP session manager for the app's lifetime.
+    """Run the (stateless) streamable-HTTP session manager for the app's lifetime.
 
     Must be entered by the API lifespan *after* :func:`build_mcp_asgi_app` has
     been called (mounting creates ``mcp.session_manager``).

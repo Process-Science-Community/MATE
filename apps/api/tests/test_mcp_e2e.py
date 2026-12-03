@@ -1,5 +1,6 @@
 """End-to-end MCP transport test: a real SDK client speaking streamable HTTP
-against the mounted app (auth middleware + session manager + tool dispatch).
+against the mounted app (auth middleware + session manager + tool dispatch),
+then bare session-less JSON-RPC posts (the stateless contract, HA S10).
 
 One test function on purpose: ``StreamableHTTPSessionManager.run()`` is
 once-per-instance and the FastMCP server is a process-level singleton, so the
@@ -72,6 +73,66 @@ def _text_payload(result: Any) -> Any:
     return None
 
 
+_RPC_HEADERS = {
+    "Accept": "application/json, text/event-stream",
+    "Content-Type": "application/json",
+}
+
+
+def _rpc_result(resp: httpx.Response) -> Any:
+    """The JSON-RPC ``result`` of a streamable-HTTP response (SSE or JSON body)."""
+    assert resp.status_code == 200, resp.text
+    if resp.headers.get("content-type", "").startswith("text/event-stream"):
+        frames = [
+            json.loads(line.removeprefix("data:").strip())
+            for line in resp.text.splitlines()
+            if line.startswith("data:") and line.removeprefix("data:").strip()
+        ]
+        body = next(f for f in frames if "result" in f or "error" in f)
+    else:
+        body = resp.json()
+    assert "error" not in body, body
+    return body["result"]
+
+
+async def _assert_session_less_requests_served(http: AsyncClient) -> None:
+    """HA S10: a request that reaches a replica which never saw this client's
+    ``initialize`` carries no session the replica knows. Stateless mode must
+    serve it. The bug this catches: a revert to the stateful session manager
+    answers such a request ``400 Missing session ID`` (or ``404 Session not
+    found`` for a foreign id), which is every call after a pod switch."""
+    # No initialize on this "connection", no Mcp-Session-Id header.
+    called = await http.post(
+        "/mcp/",
+        headers=_RPC_HEADERS,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "list_processes", "arguments": {}},
+        },
+    )
+    assert "mcp-session-id" not in called.headers
+    result = _rpc_result(called)
+    assert result["isError"] is False, result
+    page = json.loads(result["content"][0]["text"])
+    assert any(item["id"] == E2E_LOG_ID for item in page["items"])
+
+    # A session id minted by another replica (or a restarted pod) is not a
+    # lookup key either: the request is served, not 404'd.
+    foreign = await http.post(
+        "/mcp/",
+        headers={**_RPC_HEADERS, "Mcp-Session-Id": "minted-by-another-replica"},
+        json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    )
+    assert any(t["name"] == "wait_for_job" for t in _rpc_result(foreign)["tools"])
+
+    # The server-initiated GET stream does not exist without sessions; 405
+    # is what spec-compliant clients read as "no server push".
+    stream = await http.get("/mcp/", headers={"Accept": "text/event-stream"})
+    assert stream.status_code == 405
+
+
 async def test_streamable_http_end_to_end(client: AsyncClient) -> None:
     from mate.api import config as cfg
 
@@ -103,12 +164,15 @@ async def test_streamable_http_end_to_end(client: AsyncClient) -> None:
             streamable_http_client("http://testserver/mcp/", http_client=http_client) as (
                 read,
                 write,
-                _get_session_id,
+                get_session_id,
             ),
             ClientSession(read, write) as session,
         ):
             init = await session.initialize()
             assert init.serverInfo.name == "Mate"
+            # Stateless transport: initialize issues no Mcp-Session-Id, so
+            # nothing ties the client to this process.
+            assert get_session_id() is None
 
             # tools/list: the full v2 surface minus the admin toolset.
             listed = await session.list_tools()
@@ -155,6 +219,8 @@ async def test_streamable_http_end_to_end(client: AsyncClient) -> None:
             )
             assert denied.isError is True
             assert "[scope_missing]" in (_text_payload(denied) or "")
+
+            await _assert_session_less_requests_served(http_client)
     finally:
         for key, value in prev.items():
             if value is None:
