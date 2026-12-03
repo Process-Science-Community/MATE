@@ -9,6 +9,8 @@
     "start": "next start --port 3000",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run --project unit",
+    "test:pg": "vitest run --project pg",
     "codegen": "openapi-typescript http://localhost:8000/openapi.json -o lib/api-types.ts",
     "bundle-modules": "node scripts/bundle-modules.mjs",
     "watch-modules": "node scripts/bundle-modules.mjs --watch"
@@ -81,6 +83,8 @@
     "openapi-typescript": "^7.4.4",
     "tailwindcss": "^4.0.0-beta.7",
     "typescript": "^5.7.2",
+    "vite": "8.3.8",
+    "vitest": "5.1.1",
     "yaml": "^2.6.0"
   }
 }

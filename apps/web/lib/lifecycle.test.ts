@@ -1,18 +1,9 @@
 /**
  * Web probes and graceful shutdown (docs/k8s/ha/05-web.md §3.10, step W4).
- *
- * Runs under plain Node until the web test harness (W0) lands:
- *   node --test --experimental-strip-types apps/web/lib/lifecycle.test.ts
- * Node's type stripping needs the `.ts` extension, which the bundler tsconfig
- * rejects in a static import, hence the typed dynamic import below.
  */
-import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { test } from "node:test";
-
-type LifecycleModule = typeof import("./lifecycle");
-const lifecycleUrl = new URL("./lifecycle.ts", import.meta.url).href;
-const load = (): Promise<LifecycleModule> => import(lifecycleUrl) as Promise<LifecycleModule>;
+import { expect, test } from "vitest";
+import { Lifecycle, healthzResponse, readyzResponse, registerWebLifecycle } from "./lifecycle";
 
 const quiet = { info: () => {}, error: () => {} };
 
@@ -25,7 +16,6 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 test("SIGTERM drops readiness at once, keeps serving through the delay, closes the store, then exits 0", async () => {
-  const { Lifecycle, registerWebLifecycle, readyzResponse, healthzResponse } = await load();
   const lifecycle = new Lifecycle();
   const signals = new EventEmitter();
   const events: string[] = [];
@@ -58,30 +48,30 @@ test("SIGTERM drops readiness at once, keeps serving through the delay, closes t
       log: quiet,
     },
   );
-  assert.equal(readyzResponse(lifecycle).status, 200);
+  expect(readyzResponse(lifecycle).status).toBe(200);
 
   signals.emit("SIGTERM");
 
   const draining = readyzResponse(lifecycle);
-  assert.equal(draining.status, 503);
-  assert.deepEqual(await draining.json(), { status: "draining" });
-  assert.deepEqual(sleptFor, [10_000]);
+  expect(draining.status).toBe(503);
+  expect(await draining.json()).toEqual({ status: "draining" });
+  expect(sleptFor).toEqual([10_000]);
   // Within the delay the process is still up and answering.
   const live = healthzResponse({ MATE_BUILD_SHA: "abc123" });
-  assert.equal(live.status, 200);
-  assert.deepEqual(await live.json(), { status: "ok", build: "abc123" });
+  expect(live.status).toBe(200);
+  expect(await live.json()).toEqual({ status: "ok", build: "abc123" });
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(events, [], "nothing closes or exits before the delay ends");
+  expect(events, "nothing closes or exits before the delay ends").toEqual([]);
 
   delay.resolve();
   await exited.promise;
-  assert.deepEqual(events, ["sweep-stopped", "store-closed", "exit:0"]);
-  assert.equal(budgets.length, 1);
-  assert.ok(budgets[0] > 0 && budgets[0] <= 5000, `store.close budget ${budgets[0]}`);
+  expect(events).toEqual(["sweep-stopped", "store-closed", "exit:0"]);
+  expect(budgets).toHaveLength(1);
+  expect(budgets[0]).toBeGreaterThan(0);
+  expect(budgets[0]).toBeLessThanOrEqual(5000);
 });
 
 test("a hung store.close cannot hold the process past the hook budget", async () => {
-  const { Lifecycle } = await load();
   const lifecycle = new Lifecycle();
   const signals = new EventEmitter();
   const exited = deferred();
@@ -101,11 +91,10 @@ test("a hung store.close cannot hold the process past the hook budget", async ()
 
   signals.emit("SIGTERM");
   await exited.promise;
-  assert.deepEqual(codes, [0]);
+  expect(codes).toEqual([0]);
 });
 
-test("a second signal during the drain exits immediately without running the hooks", async () => {
-  const { Lifecycle } = await load();
+test("a second signal during the drain exits immediately without running the hooks", () => {
   const lifecycle = new Lifecycle();
   const signals = new EventEmitter();
   const codes: number[] = [];
@@ -124,31 +113,28 @@ test("a second signal during the drain exits immediately without running the hoo
 
   signals.emit("SIGTERM");
   signals.emit("SIGINT");
-  assert.deepEqual(codes, [1]);
-  assert.equal(closed, false);
+  expect(codes).toEqual([1]);
+  expect(closed).toBe(false);
 });
 
 test("pg mode without encryption keys makes register throw, so readiness never turns 200", async () => {
-  const { Lifecycle, registerWebLifecycle, readyzResponse } = await load();
   const lifecycle = new Lifecycle();
   const signals = new EventEmitter();
 
-  assert.equal(readyzResponse(lifecycle).status, 503, "not ready before register");
-  assert.throws(
-    () =>
-      registerWebLifecycle(
-        {
-          SESSION_STORE: "pg",
-          WEB_SESSION_DATABASE_URL: "postgres://web@db/mate",
-          NEXT_MANUAL_SIG_HANDLE: "true",
-        },
-        lifecycle,
-        { signals, exit: () => assert.fail("must not exit"), log: quiet },
-      ),
-    /SESSION_ENCRYPTION_KEYS/,
-  );
+  expect(readyzResponse(lifecycle).status, "not ready before register").toBe(503);
+  expect(() =>
+    registerWebLifecycle(
+      {
+        SESSION_STORE: "pg",
+        WEB_SESSION_DATABASE_URL: "postgres://web@db/mate",
+        NEXT_MANUAL_SIG_HANDLE: "true",
+      },
+      lifecycle,
+      { signals, exit: () => expect.fail("must not exit"), log: quiet },
+    ),
+  ).toThrow(/SESSION_ENCRYPTION_KEYS/);
   const response = readyzResponse(lifecycle);
-  assert.equal(response.status, 503);
-  assert.deepEqual(await response.json(), { status: "starting" });
-  assert.equal(signals.listenerCount("SIGTERM"), 0, "no handlers from a failed register");
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ status: "starting" });
+  expect(signals.listenerCount("SIGTERM"), "no handlers from a failed register").toBe(0);
 });

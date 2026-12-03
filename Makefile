@@ -130,8 +130,9 @@ ci-modules: ## Lane: module test suites (MODULES_TO_TEST="a b", default all)
 	  elif [ $$rc -ne 0 ]; then echo "::error title=$$m::module tests failed (rc=$$rc)"; fail=1; fi; \
 	done; exit $$fail
 
-ci-web: ## Lane: web typecheck + module panel bundles
+ci-web: ## Lane: web typecheck + unit tests (vitest) + module panel bundles
 	cd apps/web && pnpm typecheck
+	cd apps/web && pnpm test
 	cd apps/web && node scripts/bundle-modules.mjs
 
 # JDK17_HOME=/path/to/jdk17 also runs the SDK's own tests on the oldest JDK the README
