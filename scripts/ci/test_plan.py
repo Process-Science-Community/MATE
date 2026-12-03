@@ -112,6 +112,34 @@ def test_web_only_change_skips_api() -> None:
     assert lanes("apps/web/components/foo.tsx") == {"web"}
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "apps/web/lib/session/pg-store.ts",
+        "apps/web/lib/session/pg-store.pg.test.ts",
+        "apps/web/auth.ts",
+        "apps/web/package.json",
+        "pnpm-lock.yaml",
+    ],
+)
+def test_web_session_store_runs_the_pg_lane(path: str) -> None:
+    # The pg session store is only exercised by `*.pg.test.ts` in the pg lane; a
+    # store, driver or wiring change that ran only the web lane would ship untested.
+    assert {"web", "pg"} <= lanes(path)
+
+
+def test_every_web_pg_test_is_selected_by_its_own_change() -> None:
+    # A `*.pg.test.ts` outside WEB_PG_INPUTS would never select the lane that runs it.
+    pg_tests = sorted(
+        str(p.relative_to(REPO))
+        for p in (REPO / "apps/web").rglob("*.pg.test.ts")
+        if "node_modules" not in p.parts
+    )
+    assert pg_tests, "the web session stores have Postgres tests"
+    for path in pg_tests:
+        assert "pg" in lanes(path), f"{path} does not select the pg lane"
+
+
 def test_web_file_read_by_api_tests_runs_api() -> None:
     assert lanes("apps/web/lib/runtime-externals.json") == {"web", "api", "static"}
 

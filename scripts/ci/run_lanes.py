@@ -51,6 +51,18 @@ def lane_commands(
         return [["make", "ci-api", f"API_TESTS={' '.join(api_targets)}"]]
     if lane == "modules":
         return [["make", "ci-modules", f"MODULES_TO_TEST={' '.join(modules)}"]] if modules else []
+    if lane == "pg":
+        # The API's pg + pg_parity tests, then the web session stores' `*.pg.test.ts`
+        # against the same server (each test file creates and drops its own database).
+        return [
+            ["make", "ci-pg"],
+            [
+                "bash",
+                "-c",
+                "url=$(bash scripts/ci/pg_up.sh) && cd apps/web && "
+                'MATE_TEST_PG_URL="${MATE_TEST_PG_URL:-$url}" pnpm test:pg',
+            ],
+        ]
     if lane == "image":
         # Build each selected image from this checkout, then run it read-only as the
         # cluster does (scripts/ci/image_smoke.py, docs/k8s/ha/06-images-ci.md §3.7).

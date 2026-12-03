@@ -2,7 +2,7 @@
  * Web unit tests (docs/k8s/ha/05-web.md, step W0).
  *
  *   pnpm test      every `*.test.ts` except the Postgres-backed ones (web CI lane)
- *   pnpm test:pg   only `*.pg.test.ts` (needs MATE_TEST_PG_URL; the pg lane, from W1)
+ *   pnpm test:pg   only `*.pg.test.ts` (needs MATE_TEST_PG_URL; the pg lane, W1)
  *
  * Playwright specs (`e2e/*.spec.ts`) are a different runner and never match.
  */
@@ -34,6 +34,8 @@ export default defineConfig({
         test: {
           name: "pg",
           include: [PG_TESTS],
+          // Migrated template DB per run (fails without MATE_TEST_PG_URL; never skips).
+          globalSetup: ["lib/session/testing/pg-global-setup.ts"],
           exclude: [...configDefaults.exclude, ".next/**"],
         },
       },

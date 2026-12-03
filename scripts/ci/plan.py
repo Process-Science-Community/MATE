@@ -52,6 +52,16 @@ IMAGE_INPUTS: dict[str, tuple[str, ...]] = {
 # those can change database behaviour.
 PG_REASONS = frozenset({"api-owner", "sdk-py", "python-lock", "ops-input"})
 
+# Web files whose tests need Postgres: the session stores (`*.pg.test.ts`, run by the
+# pg lane as `pnpm test:pg`), what wires them into Auth.js, and what pins their driver
+# and test runner. A change here also runs the web lane (typecheck + unit tests).
+WEB_PG_INPUTS: tuple[str, ...] = (
+    "apps/web/lib/session/**",
+    "apps/web/auth.ts",
+    "apps/web/vitest.config.ts",
+    "apps/web/package.json",
+)
+
 # ---------------------------------------------------------------------------
 # Inputs that the API test suite reads from *outside* apps/api. The API suite is
 # otherwise skipped for changes confined to apps/web, landing/, docs and the JVM
@@ -218,6 +228,8 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
     # JS dependency lock / workspace: web lane + the API suite (bundle parity tests).
     if p in ("pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"):
         plan.add("web", "js-lock")
+        # The lock alone can move the session store's `postgres` driver.
+        plan.add("pg", "js-lock")
         return
 
     for kind, inputs in IMAGE_INPUTS.items():
@@ -278,6 +290,8 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
 
     if p.startswith("apps/web/"):
         plan.add("web", "web-owner")
+        if _match(p, WEB_PG_INPUTS):
+            plan.add("pg", "web-session")
         if fnmatch.fnmatchcase(p, "apps/web/lib/runtime-externals*.json"):
             # The static lane runs check_externals_growth.py: the list may only grow
             # (a removal needs a deprecation already deployed to prod).
