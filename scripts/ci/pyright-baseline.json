@@ -3,7 +3,6 @@
  "apps/api/src/mate/api/ai_config.py": 1,
  "apps/api/src/mate/api/ai_guidance.py": 2,
  "apps/api/src/mate/api/auth/dependencies.py": 1,
- "apps/api/src/mate/api/db/engine.py": 4,
  "apps/api/src/mate/api/db/migrate_to_postgres.py": 1,
  "apps/api/src/mate/api/duckdb/pool.py": 5,
  "apps/api/src/mate/api/events/bus.py": 1,
