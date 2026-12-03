@@ -92,7 +92,7 @@ so the per-port CORS and `/etc/hosts` Keycloak hacks from the local setup are go
 
 | File | Purpose |
 | --- | --- |
-| [`docker-compose.prod.yml`](../docker-compose.prod.yml) | Prod overlay – adds the proxy, repoints URLs, drops public ports + the macOS cv4cdd mount. |
+| [`docker-compose.prod.yml`](../docker-compose.prod.yml) | Prod overlay – adds the proxy, repoints URLs, drops public ports, restates the api volumes. |
 | [`infra/caddy/Caddyfile`](../infra/caddy/Caddyfile) | TLS termination on `:443` + path routing. |
 | [`scripts/sync-landing.sh`](../scripts/sync-landing.sh) + [`infra/systemd/`](../infra/systemd) | Keeps the public landing page in step with `origin/main` – see [Landing page auto-sync](#landing-page-auto-sync). |
 | `.env` (you create it on the VM – see §4) | Rotated secrets + Keycloak admin creds. |
@@ -313,19 +313,25 @@ How it is built and how to change it: `infra/keycloak/themes/README.md`.
 
 ## 3. cv4cdd model (optional)
 
-The base compose mounts a macOS-only path for the cv4cdd model; the prod
-overlay drops it. If you want cv4cdd on the VM, copy the model onto the host
-and add a mount under `api.volumes` in `docker-compose.prod.yml`:
+MATE ships no cv4cdd detection model. Upload one (a `.tar.zst` archive holding a
+TensorFlow SavedModel) on the module's settings page, or pin one for everyone
+under **Admin → Controls**. Without a model every detection fails (§5a, item 2),
+so either install one or disable the module.
 
-```yaml
-    volumes: !override
-      - ./data:/app/data
-      - ./modules:/app/modules
-      - /srv/flows-funds/cv4cdd_model:/srv/flows-funds/cv4cdd_model:ro
-```
+Uploaded models are shared by every account and stored in one directory:
 
-Then set its `model_path` under **Settings → Modules → Temporal Dynamics** to
-that absolute path. Otherwise just disable the cv4cdd module in the UI.
+| Deploy | Store | Set by |
+|---|---|---|
+| VM / compose | `modules/cv4cdd/model/` (gitignored), inside the `./modules` mount | default, nothing to set |
+| Kubernetes | `/app/shared/cv4cdd-models`, subPath `cv4cdd-models` of the RWX PVC `mate-shared`, read-write on api and worker | `MATE_CV4CDD_MODEL_DIR` |
+
+`MATE_CV4CDD_MODEL_DIR` moves the store; unset or empty keeps the in-tree default.
+Every replica that serves the module's routes or runs its jobs must see the same
+directory, because uploads land on whichever pod takes the request. Uploads are
+staged inside the store and installed with one `rename`, so a model is either
+complete or absent, and two uploads of the same name get one success and one 409.
+To move an existing VM store, copy `modules/cv4cdd/model/<name>/` folders into
+the new directory before setting the variable.
 
 ## 4. Create `.env` (rotated secrets)
 

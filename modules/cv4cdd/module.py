@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import os
 import re
 import shutil
@@ -57,7 +58,19 @@ from . import cv4cdd_core as _warm_cv4cdd_core  # noqa: F401
 # this directory is automatically available platform-wide - user A uploads a
 # model and user B can select it. Each account records *which* model it uses in
 # its own module config (config_json["model"]); the files are shared.
-MODEL_ROOT = Path(__file__).parent / "model"
+#
+# MATE_CV4CDD_MODEL_DIR moves the store out of the module tree: the k8s image is
+# read-only and runs several replicas, so it points this at a shared RWX volume
+# (/app/shared/cv4cdd-models). Unset or empty keeps the in-tree default, which the
+# compose ./modules mount already covers.
+DEFAULT_MODEL_ROOT = Path(__file__).parent / "model"
+MODEL_DIR_ENV = "MATE_CV4CDD_MODEL_DIR"
+
+
+def _model_root() -> Path:
+    """The model store directory. Read per call so every entry point agrees."""
+    return Path(os.environ.get(MODEL_DIR_ENV) or DEFAULT_MODEL_ROOT)
+
 
 # The snapshot the module historically shipped. Used as the implicit default
 # when a user hasn't picked a model and this folder happens to be present.
@@ -78,11 +91,10 @@ def _is_model_dir(path: Path) -> bool:
 
 def _list_models() -> list[str]:
     """Names of every installed model, sorted. Platform-wide (not per-user)."""
-    if not MODEL_ROOT.is_dir():
+    root = _model_root()
+    if not root.is_dir():
         return []
-    return sorted(
-        p.name for p in MODEL_ROOT.iterdir() if not p.name.startswith(".") and _is_model_dir(p)
-    )
+    return sorted(p.name for p in root.iterdir() if not p.name.startswith(".") and _is_model_dir(p))
 
 
 def _resolve_model_dir(cfg: dict[str, Any]) -> Path | None:
@@ -95,12 +107,13 @@ def _resolve_model_dir(cfg: dict[str, Any]) -> Path | None:
     available = _list_models()
     if not available:
         return None
+    root = _model_root()
     chosen = cfg.get("model")
     if isinstance(chosen, str) and chosen in available:
-        return MODEL_ROOT / chosen
+        return root / chosen
     if _LEGACY_DEFAULT_MODEL in available:
-        return MODEL_ROOT / _LEGACY_DEFAULT_MODEL
-    return MODEL_ROOT / available[0]
+        return root / _LEGACY_DEFAULT_MODEL
+    return root / available[0]
 
 
 def _model_name_from_filename(filename: str) -> str:
@@ -352,7 +365,7 @@ class Cv4cddModule(Module):
 
     # ── Model store (platform-wide) ──────────────────────────────────────────
     #
-    # Models live on shared on-disk storage (MODEL_ROOT), so list/upload/delete
+    # Models live on shared on-disk storage (_model_root()), so list/upload/delete
     # operate platform-wide. Only the *selection* - which model this account
     # uses - is per-user, stored in module config under "model" and saved via
     # the platform's standard PUT /modules/{id}/config from the settings page.
@@ -371,7 +384,7 @@ class Cv4cddModule(Module):
         models = [
             {
                 "name": name,
-                "size_bytes": _dir_size(MODEL_ROOT / name),
+                "size_bytes": _dir_size(_model_root() / name),
                 # The account's explicit choice (may differ from `active` when
                 # the chosen model was deleted or none was ever picked).
                 "selected": name == selected,
@@ -390,25 +403,28 @@ class Cv4cddModule(Module):
                 status_code=400,
                 detail="Could not derive a model name from the uploaded filename.",
             )
-        dest = MODEL_ROOT / name
+        root = _model_root()
+        dest = root / name
+        exists = HTTPException(
+            status_code=409,
+            detail=f"A model named '{name}' already exists. Delete it first to replace it.",
+        )
         if _is_model_dir(dest):
-            raise HTTPException(
-                status_code=409,
-                detail=f"A model named '{name}' already exists. Delete it first to replace it.",
-            )
+            raise exists
 
-        MODEL_ROOT.mkdir(parents=True, exist_ok=True)
+        root.mkdir(parents=True, exist_ok=True)
         archive: Path | None = None
         staging: Path | None = None
         try:
             # Stream the upload to a temp file - never hold ~0.5 GB in memory.
-            fd, archive_path = tempfile.mkstemp(suffix=".tar.zst", dir=MODEL_ROOT)
+            # Staging stays inside the store so the final rename is on one filesystem.
+            fd, archive_path = tempfile.mkstemp(suffix=".tar.zst", dir=root)
             archive = Path(archive_path)
             with os.fdopen(fd, "wb") as out:
                 while chunk := await file.read(1024 * 1024):
                     out.write(chunk)
 
-            staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=MODEL_ROOT))
+            staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=root))
             await asyncio.to_thread(_extract_tar_zst, archive, staging)
 
             model_src = _find_model_root(staging)
@@ -420,7 +436,16 @@ class Cv4cddModule(Module):
                         "(no saved_model.pb found inside)."
                     ),
                 )
-            await asyncio.to_thread(shutil.move, str(model_src), str(dest))
+            # The check above is racy: another replica (the store is shared) or a
+            # concurrent request may install the same name meanwhile. rename(2) of a
+            # directory onto a non-empty one fails atomically, so the loser gets 409
+            # and the winner's files stay intact (shutil.move would nest it inside).
+            try:
+                os.rename(model_src, dest)
+            except OSError as exc:
+                if exc.errno in (errno.EEXIST, errno.ENOTEMPTY):
+                    raise exists from exc
+                raise
         except HTTPException:
             raise
         except Exception as exc:  # surface install failure to the UI
@@ -440,8 +465,9 @@ class Cv4cddModule(Module):
     async def delete_model(self, ctx: ModuleContext, name: str) -> dict[str, Any]:
         if "/" in name or "\\" in name or name.startswith("."):
             raise HTTPException(status_code=400, detail="Invalid model name.")
-        target = MODEL_ROOT / name
-        if not target.is_dir() or target.resolve().parent != MODEL_ROOT.resolve():
+        root = _model_root()
+        target = root / name
+        if not target.is_dir() or target.resolve().parent != root.resolve():
             raise HTTPException(status_code=404, detail=f"Model '{name}' not found.")
         await asyncio.to_thread(shutil.rmtree, target, ignore_errors=True)
         ctx.logger.info("cv4cdd.model_deleted", model=name)

@@ -133,7 +133,8 @@ permissions:
 
 # Large pretrained models are not committed (~0.5 GB each). The settings page
 # renders a "Detection model" card: any user uploads a .tar.zst archive that is
-# extracted into platform-shared storage (modules/cv4cdd/model/), and each
+# extracted into platform-shared storage (modules/cv4cdd/model/, or
+# MATE_CV4CDD_MODEL_DIR when set - k8s mounts a shared RWX volume there), and each
 # account picks which uploaded model it uses. The selected folder name is saved
 # under config_json["model"]. Served by the module's own /models routes.
 model_store:
