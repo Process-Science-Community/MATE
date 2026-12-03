@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -53,7 +53,12 @@ async def _insert_job(
 ) -> str:
     from mate.api.db.engine import get_sessionmaker
     from mate.api.db.models import Job
+    from mate.api.jobs.runtime import get_job_runtime
 
+    # These rows stand still for the test: the app's runtime claims real work from
+    # this table (J3 claim queue). A queued row is not due for a day (`run_after`,
+    # how the queue defers a job), so no claim slot takes it; a running row belongs
+    # to the app's own live worker, so no dead-owner sweep settles it.
     job_id = str(uuid.uuid4())
     sm = get_sessionmaker()
     async with sm() as session:
@@ -66,6 +71,8 @@ async def _insert_job(
                 payload_json=payload or {},
                 status=status,
                 created_at=_naive_now(),
+                run_after=_naive_now() + timedelta(days=1) if status == "queued" else None,
+                worker_id=get_job_runtime().worker_id if status == "running" else None,
             )
         )
         await session.commit()

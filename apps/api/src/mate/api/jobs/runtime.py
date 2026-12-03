@@ -1374,12 +1374,24 @@ class JobRuntime:
                     await asyncio.wait_for(anext(it), timeout=min(1.0, remaining))
 
     async def _cancel(self, job_id: str, mode: CancelMode) -> bool:
-        async with self._sm()() as session:
-            queued = await queue.cancel_queued(session, job_id)
-            requested: queue.CancelRequested | None = None
-            if queued is None:
-                requested = await queue.request_cancel(session, job_id, mode)
-            await session.commit()
+        queued: queue.CancelledQueued | None = None
+        requested: queue.CancelRequested | None = None
+        status: str | None = None
+        for _ in range(3):
+            async with self._sm()() as session:
+                queued = await queue.cancel_queued(session, job_id)
+                if queued is None:
+                    requested = await queue.request_cancel(session, job_id, mode)
+                await session.commit()
+                if queued is not None or requested is not None:
+                    break
+                # Neither matched: the job is terminal or gone - or it moved between
+                # the two statements (a claim started it; a dead-owner sweep put it
+                # back to `queued` while this waited on its row lock). Look again,
+                # or that requeued job would run once more after this cancel.
+                status = await session.scalar(select(Job.status).where(Job.id == job_id))
+            if status not in ("queued", "running"):
+                break
         if queued is not None:
             await self._ensure_bus().publish(
                 "job.cancelled",

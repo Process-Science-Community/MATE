@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from sqlalchemy import delete, exists, func, or_, select, text, update
+from sqlalchemy import and_, delete, exists, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -166,6 +166,9 @@ async def claim_one(
     running = aliased(Job)
     cand = select(Job.id).where(
         Job.status == "queued",
+        # A queued row with a cancel request is never run: the sweep settles it as
+        # cancelled. (Only a requeue can leave one; defence in depth.)
+        Job.cancel_requested_at.is_(None),
         or_(Job.run_after.is_(None), Job.run_after <= now),
         Job.type.in_(sorted(types)),
         ~exists().where(JobQueuePause.user_id == Job.user_id),
@@ -405,16 +408,12 @@ async def sweep_dead_owners(
         "heartbeat_at": None,
         "deadline_at": None,
     }
-    cancelled = (
-        await session.execute(
-            update(Job)
-            .execution_options(synchronize_session=False)
-            .where(*dead, Job.cancel_requested_at.is_not(None))
-            .values(status="cancelled", finished_at=now, **cleared)
-            .returning(*_SWEPT_RETURNING)
-        )
-    ).all()
-    cancelled_jobs = [_swept(r) for r in cancelled]
+    # A cancel request can commit between these statements (READ COMMITTED: each
+    # sees what committed before it ran). So requeue and fail only unflagged rows,
+    # and settle flagged ones last: a row flagged at any point before that last
+    # statement ends `cancelled`, never `queued` (it would run again next to the
+    # run that superseded it) or `failed`.
+    not_cancelled = Job.cancel_requested_at.is_(None)
     parent = aliased(Job)
     import_children = Job.parent_job_id.in_(select(parent.id).where(parent.type == IMPORT_JOB_TYPE))
     requeue = or_(
@@ -425,7 +424,7 @@ async def sweep_dead_owners(
         await session.execute(
             update(Job)
             .execution_options(synchronize_session=False)
-            .where(*dead, requeue)
+            .where(*dead, not_cancelled, requeue)
             .values(
                 status="queued",
                 started_at=None,
@@ -441,8 +440,22 @@ async def sweep_dead_owners(
         await session.execute(
             update(Job)
             .execution_options(synchronize_session=False)
-            .where(*dead)
+            .where(*dead, not_cancelled)
             .values(status="failed", error=WORKER_LOST_ERROR, finished_at=now, **cleared)
+            .returning(*_SWEPT_RETURNING)
+        )
+    ).all()
+    # Flagged rows: a dead owner's, and a `queued` one flagged anyway (claim_one
+    # never claims those; see there).
+    cancelled = (
+        await session.execute(
+            update(Job)
+            .execution_options(synchronize_session=False)
+            .where(
+                or_(and_(*dead), Job.status == "queued"),
+                Job.cancel_requested_at.is_not(None),
+            )
+            .values(status="cancelled", finished_at=now, **cleared)
             .returning(*_SWEPT_RETURNING)
         )
     ).all()
@@ -452,7 +465,7 @@ async def sweep_dead_owners(
     return SweepResult(
         requeued=[_swept(r) for r in requeued],
         failed=[_swept(r) for r in failed],
-        cancelled=cancelled_jobs,
+        cancelled=[_swept(r) for r in cancelled],
     )
 
 
