@@ -48,6 +48,31 @@ def _psycopg(db: PgDatabase, **kw: Any) -> psycopg.Connection[Any]:
     )
 
 
+def _lock_wait_s(db: PgDatabase, proc: subprocess.Popen[str]) -> float:
+    """Seconds the migrator's statement spent waiting on a lock, by the server's
+    clock: from that statement's ``query_start`` until it stops waiting."""
+    started = None
+    with _psycopg(db, autocommit=True) as watcher:
+        deadline = time.monotonic() + 60
+        while proc.poll() is None and time.monotonic() < deadline:
+            row = watcher.execute(
+                "SELECT query_start, clock_timestamp() FROM pg_stat_activity"
+                " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                " AND pid <> pg_backend_pid()"
+            ).fetchone()
+            if row is not None:
+                started = started or row[0]
+            elif started is not None:
+                ended = watcher.execute("SELECT clock_timestamp()").fetchone()
+                assert ended is not None
+                return (ended[0] - started).total_seconds()
+            time.sleep(0.02)
+        ended = watcher.execute("SELECT clock_timestamp()").fetchone()
+    assert started is not None, "the migrator never waited on the held lock"
+    assert ended is not None
+    return (ended[0] - started).total_seconds()
+
+
 def _versions(db: PgDatabase) -> list[str]:
     with _psycopg(db) as conn:
         return [r[0] for r in conn.execute("SELECT version_num FROM alembic_version").fetchall()]
@@ -94,15 +119,14 @@ def test_ddl_fails_fast_behind_long_transaction(pg_empty_db: PgDatabase) -> None
     lock_timeout_s = 1.0
     with _psycopg(pg_empty_db) as holder:  # an old pod's long read transaction
         holder.execute("LOCK TABLE process_logs IN ACCESS SHARE MODE")
-        started = time.monotonic()
-        rc, out = _finish(
-            _alembic(url, MATE_MIGRATION_LOCK_TIMEOUT_MS=str(int(lock_timeout_s * 1000))),
-            60,
-        )
-        elapsed = time.monotonic() - started
+        proc = _alembic(url, MATE_MIGRATION_LOCK_TIMEOUT_MS=str(int(lock_timeout_s * 1000)))
+        waited_s = _lock_wait_s(pg_empty_db, proc)
+        rc, out = _finish(proc, 60)
         assert rc != 0, "0018 altered process_logs while another transaction held it"
         assert "lock timeout" in out, out[-3000:]
-        assert elapsed < lock_timeout_s + 5, elapsed
+        # The configured 1 s, not the 5 s default: measured on the server from the
+        # DDL statement's start, so subprocess start-up under CPU load is excluded.
+        assert waited_s < lock_timeout_s + 2, waited_s
         # Readers are not queued behind a migration that gave up.
         with _psycopg(pg_empty_db, autocommit=True) as reader:
             reader.execute("SET statement_timeout = 2000")
