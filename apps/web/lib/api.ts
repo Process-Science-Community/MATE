@@ -199,6 +199,9 @@ type SessionResult = Session | null | typeof SESSION_FETCH_FAILED;
 
 let sessionCache: { session: SessionResult; validUntil: number } | null = null;
 let sessionInflight: Promise<SessionResult> | null = null;
+// Server clock minus browser clock, from the session response's `Date` header
+// (1 s resolution). 0 until measured.
+let serverClockOffsetMs = 0;
 
 export function invalidateSessionCache(): void {
   sessionCache = null;
@@ -219,6 +222,9 @@ async function fetchSession(): Promise<SessionResult> {
     });
     // A 503 is the session store being briefly unavailable (failover): auth unknown.
     if (!res.ok) return SESSION_FETCH_FAILED;
+    // `expiresAt` is stamped by the server's clock; remember how far ours is off.
+    const serverDate = Date.parse(res.headers.get("Date") ?? "");
+    if (Number.isFinite(serverDate)) serverClockOffsetMs = serverDate - Date.now();
     const data = (await res.json()) as unknown;
     // Defensive twin of the 503: the route maps this marker, but a 200 carrying it
     // (an unwrapped handler, a proxy rewriting statuses) is auth unknown too, never
@@ -415,10 +421,19 @@ async function authedFetch(path: string, init: RequestInit, headers: Headers): P
   return retry;
 }
 
-/** The session's access token is past its expiry: the server-side refresh is
- *  deferred (Keycloak unreachable), so a 401 on it says nothing about the session. */
+// The server's jwt callback refreshes once the token is this close to expiry
+// (REFRESH_MARGIN_S in lib/session/refresh.ts, a server-only module).
+const SERVER_REFRESH_MARGIN_MS = 30_000;
+
+/** The server handed out a token inside its refresh window: it tried to refresh
+ *  and could not (Keycloak unreachable), so a 401 on it says nothing about the
+ *  session. Judged on the SERVER's clock (`expiresAt` is server-stamped): a browser
+ *  clock running behind would otherwise read an expired token as fresh and turn
+ *  a Keycloak outage into a sign-out. */
 function refreshPending(session: Session | null): boolean {
-  return typeof session?.expiresAt === "number" && session.expiresAt * 1000 <= Date.now();
+  if (typeof session?.expiresAt !== "number") return false;
+  const serverNow = Date.now() + serverClockOffsetMs;
+  return session.expiresAt * 1000 - SERVER_REFRESH_MARGIN_MS <= serverNow;
 }
 
 let lastGoneRefresh = 0;

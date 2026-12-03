@@ -63,6 +63,23 @@ test("an expired token the server could not refresh (Keycloak down) is not a log
   expect(assign).not.toHaveBeenCalled();
 });
 
+test("a Keycloak-outage 401 is not a logout when the browser clock runs behind the server's", async () => {
+  // The server's clock is 5 min ahead of the browser's: by the server's clock the
+  // token expired 5 s ago (refresh deferred); by the browser's it has ~5 min left.
+  const serverNow = Date.now() + 5 * 60_000;
+  const expired = { user: { id: "u" }, accessToken: "AT-old", expiresAt: Math.floor(serverNow / 1000) - 5 };
+  serve(
+    () => {
+      const res = json(200, expired);
+      res.headers.set("Date", new Date(serverNow).toUTCString());
+      return res;
+    },
+    () => json(401, AUTH_401),
+  );
+  await expect(api("/api/v1/event-logs")).rejects.toMatchObject({ status: 401 });
+  expect(assign).not.toHaveBeenCalled();
+});
+
 test("a confirmed-dead session still signs out", async () => {
   serve(() => json(200, { user: { id: "u" }, error: "RefreshAccessTokenError" }));
   await api("/api/v1/event-logs").catch(() => undefined);
