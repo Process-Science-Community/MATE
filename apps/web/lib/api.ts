@@ -356,6 +356,24 @@ async function attachAuth(headers: Headers): Promise<void> {
   await logoutToLogin();
 }
 
+// 401 responses after which authedFetch confirmed the session is dead and started
+// the sign-out (`logoutToLogin`). Every other 401 it returns is "auth unknown" (the
+// session store or Keycloak could not answer) or app-level: a caller that retries
+// on its own (the SSE client) keeps retrying and never signs out itself.
+const signedOut401s = new WeakSet<Response>();
+
+function signedOut(res: Response): Response {
+  signedOut401s.add(res);
+  return res;
+}
+
+/** Did `rawFetch` answer this 401 by signing the user out (session confirmed
+ * dead)? false for an "auth unknown" 401 (session store or Keycloak outage) and
+ * for app-level 401s. */
+export function isSignOutResponse(res: Response): boolean {
+  return signedOut401s.has(res);
+}
+
 /** Attach ambient headers + auth, fire the request, and self-heal auth-401s:
  * one forced session re-read (rotating the token server-side), one replay.
  * A second auth-401, or a confirmed-dead session, signs out via
@@ -370,7 +388,7 @@ async function authedFetch(path: string, init: RequestInit, headers: Headers): P
   const doFetch = () => fetch(`${apiBase()}${path}`, { ...init, headers });
   const res = await doFetch();
   if (res.status !== 401 || typeof window === "undefined") return res;
-  if (signingOut) return res; // /logout navigation already underway
+  if (signingOut) return signedOut(res); // /logout navigation already underway
   if (init.body instanceof ReadableStream) return res; // one-shot body – cannot replay
   if (!(await isSessionAuth401(res))) return res; // app-level 401 – not ours
   const session = await sessionAfter401(headers.get("Authorization"));
@@ -379,7 +397,7 @@ async function authedFetch(path: string, init: RequestInit, headers: Headers): P
     session && session.error !== "RefreshAccessTokenError" ? session.accessToken : undefined;
   if (!token) {
     await logoutToLogin(); // confirmed signed out / refresh dead
-    return res;
+    return signedOut(res);
   }
   // Replaying with the same token is fine too: a transient JWKS failure inside
   // the API raises this exact 401 and recovers on replay.
@@ -392,6 +410,7 @@ async function authedFetch(path: string, init: RequestInit, headers: Headers): P
     // unknown, not dead: surface the 401 and let the next call retry the refresh.
     if (refreshPending(session)) return retry;
     await logoutToLogin(); // fresh token still rejected → give up
+    return signedOut(retry);
   }
   return retry;
 }
@@ -471,6 +490,10 @@ export async function apiUpload<T = unknown>(
 ): Promise<T> {
   const token = await browserToken();
   if (!token) {
+    // Session endpoint unreachable or store down (503): auth unknown, never sign out.
+    if (typeof window !== "undefined" && (await cachedSession()) === SESSION_FETCH_FAILED) {
+      throw new ApiError(503, "Session briefly unavailable, try again");
+    }
     // No usable bearer token: sign out + redirect rather than a guaranteed 401.
     await logoutToLogin();
     throw new ApiError(401, "Not authenticated");

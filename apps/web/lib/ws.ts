@@ -17,8 +17,9 @@
  *
  * Auth is the standard `Authorization: Bearer` header (via `rawFetch`), so –
  * unlike the old WS client – the token no longer rides in the URL where it
- * leaked into the API access logs. HTTP `401` means "auth failed – sign back
- * in" rather than reconnecting in a loop. Both reconnect with full-jitter
+ * leaked into the API access logs. A `401` that `rawFetch` answered by signing
+ * the user out (session confirmed dead) ends the stream; any other `401` is
+ * "auth unknown" (store or Keycloak outage) and retries. Both reconnect with full-jitter
  * exponential backoff (capped at 8s) so a transient blip never breaks the
  * pipeline and the clients of a restarting pod don't reconnect in lockstep.
  *
@@ -30,7 +31,7 @@
  * `event: drain` (pod shutting down) reconnects at once, after 0-1 s jitter.
  */
 
-import { logoutToLogin, rawFetch } from "@/lib/api";
+import { isSignOutResponse, rawFetch } from "@/lib/api";
 import type { BusEnvelope } from "@/lib/api-types";
 
 type Listener<T> = (env: BusEnvelope<T>) => void;
@@ -122,7 +123,7 @@ export function resetStreamCursors(): void {
 
 /**
  * Open an SSE stream and dispatch each parsed envelope. Reconnects with backoff
- * unless `closed`, a `401` is seen (→ sign in), or the status is in `stopOn`.
+ * unless `closed`, `rawFetch` signed the user out on a `401`, or the status is in `stopOn`.
  */
 function subscribeSse<T>(
   path: string,
@@ -168,13 +169,12 @@ function subscribeSse<T>(
     }
 
     if (res.status === 401) {
-      // Auth failed – end the session and bounce to /login rather than
-      // reconnecting in a loop. Shares lib/api's logoutToLogin (single-flight,
-      // no-op on /login), which navigates through the server-side /logout
-      // route: a fetch-based signOut() dies under the same interception
-      // (content blocker / stale service worker) that tends to cause this
-      // state, leaving the cookie alive and /login bouncing straight back.
-      await logoutToLogin();
+      // rawFetch has already signed out a confirmed-dead session (through the
+      // server-side /logout route): stop. Any other 401 is "auth unknown" (the
+      // session store or Keycloak is briefly down, docs/k8s/ha/05-web.md §3.5):
+      // keep the session and retry with the usual backoff; never sign out here.
+      if (isSignOutResponse(res)) return;
+      reconnect();
       return;
     }
     if (opts.stopOn?.includes(res.status)) return;

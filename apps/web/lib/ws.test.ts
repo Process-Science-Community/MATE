@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 const rawFetch = vi.fn<(path: string, init?: RequestInit) => Promise<Response>>();
 vi.mock("@/lib/api", () => ({
   rawFetch: (path: string, init?: RequestInit) => rawFetch(path, init),
-  logoutToLogin: vi.fn(async () => {}),
+  isSignOutResponse: () => false,
 }));
 
 const { IdRing, backoffDelay, frameData, parseFrame, resetStreamCursors, subscribeBus } =
