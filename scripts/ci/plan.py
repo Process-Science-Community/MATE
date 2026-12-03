@@ -252,6 +252,10 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
 
     if p.startswith("apps/web/"):
         plan.add("web", "web-owner")
+        if fnmatch.fnmatchcase(p, "apps/web/lib/runtime-externals*.json"):
+            # The static lane runs check_externals_growth.py: the list may only grow
+            # (a removal needs a deprecation already deployed to prod).
+            plan.add("static", "externals-growth")
         if p in ("apps/web/lib/runtime-externals.json", "apps/web/scripts/bundle-modules.mjs"):
             # Panel bundles of every module depend on the externals list.
             plan.add("web", "module-bundle")

@@ -1,4 +1,4 @@
-"""Tests for the CI planner (scripts/ci/plan.py). Run: `make ci-plan-test`.
+"""Tests for the CI planner (scripts/ci/plan.py) and check_externals_growth.py.
 
 The planner decides which checks a PR skips, so it is guarded like product code:
 each rule has a case here, unknown input must widen to the full suite, and the
@@ -9,7 +9,9 @@ a test that reads `apps/web/lib/foo.ts` from disk).
 from __future__ import annotations
 
 import fnmatch
+import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,6 +19,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import check_externals_growth as cx
 from plan import (
     API_DECLARED_INPUTS,
     API_NARROW_INPUTS,
@@ -107,7 +110,7 @@ def test_web_only_change_skips_api() -> None:
 
 
 def test_web_file_read_by_api_tests_runs_api() -> None:
-    assert lanes("apps/web/lib/runtime-externals.json") == {"web", "api"}
+    assert lanes("apps/web/lib/runtime-externals.json") == {"web", "api", "static"}
 
 
 def test_landing_site_read_by_api_tests_runs_api() -> None:
@@ -286,3 +289,90 @@ def test_declared_inputs_exist() -> None:
         base = pat[:-3] if pat.endswith("/**") else pat
         assert (REPO / base).exists(), f"stale declared input: {pat}"
         assert _match(base if not pat.endswith("/**") else base + "/x", [pat])
+
+
+# --- runtime-externals growth (check_externals_growth.py) ------------------------
+
+
+def test_externals_files_run_the_growth_check() -> None:
+    # The check lives in the static lane; a change to either file must reach it.
+    assert "static" in lanes("apps/web/lib/runtime-externals.json")
+    assert lanes("apps/web/lib/runtime-externals.deprecated.json") == {"web", "static"}
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _commit_externals(
+    repo: Path, externals: list[str], deprecated: dict[str, str] | None = None
+) -> str:
+    lib = repo / Path(cx.EXTERNALS).parent
+    lib.mkdir(parents=True, exist_ok=True)
+    (repo / cx.EXTERNALS).write_text(json.dumps(externals))
+    (repo / cx.DEPRECATED).write_text(json.dumps(deprecated or {}))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "externals")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def ext_repo(tmp_path: Path) -> Path:
+    _git(tmp_path, "init", "-q", "-b", "main")
+    return tmp_path
+
+
+def test_externals_removal_requires_prior_deprecation(ext_repo: Path) -> None:
+    # A web pod still serves panels bundled against the deployed list: dropping a
+    # specifier those bundles import makes them throw at mount. Removal is allowed
+    # only once the *deployed* version already deprecated it.
+    base = _commit_externals(ext_repo, ["react", "d3-hierarchy"])
+
+    _commit_externals(ext_repo, ["react"])
+    assert cx.check(ext_repo, base) == [
+        f"'d3-hierarchy' was removed but is not in {cx.DEPRECATED} at the baseline"
+    ]
+
+    # Deprecating in the same change as the removal is not a prior deprecation.
+    _commit_externals(ext_repo, ["react"], {"d3-hierarchy": "panels moved to elk"})
+    assert len(cx.check(ext_repo, base)) == 1
+
+    deployed = _commit_externals(
+        ext_repo, ["react", "d3-hierarchy"], {"d3-hierarchy": "panels moved to elk"}
+    )
+    _commit_externals(ext_repo, ["react", "recharts"])  # remove + grow
+    assert cx.check(ext_repo, deployed) == []
+
+
+def test_externals_baseline_is_the_prod_release(ext_repo: Path) -> None:
+    released = _commit_externals(ext_repo, ["react", "sonner"])
+    main_tip = _commit_externals(ext_repo, ["react"], {"sonner": "unused"})
+
+    # No prod release yet: the fallback ref (its merge base with HEAD).
+    sha, _ = cx.resolve_baseline(ext_repo, prod_ref="deploy/prod", fallback_ref="main")
+    assert sha == main_tip
+
+    # Prod runs an older commit: that is what the change must stay compatible with,
+    # so main's later deprecation does not count yet.
+    _git(ext_repo, "branch", "deploy/prod", released)
+    _git(ext_repo, "checkout", "-q", "deploy/prod")
+    (ext_repo / cx.RELEASE).parent.mkdir(parents=True)
+    (ext_repo / cx.RELEASE).write_text(f"source_sha={released}\napi_inputs=0\n")
+    _git(ext_repo, "add", "-A")
+    _git(ext_repo, "commit", "-qm", "deploy")
+    _git(ext_repo, "checkout", "-q", "main")
+    _commit_externals(ext_repo, [])  # drops sonner and react
+
+    sha, _ = cx.resolve_baseline(ext_repo, prod_ref="deploy/prod", fallback_ref="main")
+    assert sha == released
+    assert len(cx.check(ext_repo, sha)) == 2
+
+    # An unresolvable baseline is an error, never a silent pass.
+    with pytest.raises(cx.BaselineError):
+        cx.resolve_baseline(ext_repo, prod_ref="nope", fallback_ref="nope")

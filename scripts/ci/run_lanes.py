@@ -32,7 +32,16 @@ from plan import (
 )
 
 
-def lane_commands(lane: str, modules: list[str], api_targets: list[str]) -> list[list[str]]:
+def lane_commands(
+    lane: str, modules: list[str], api_targets: list[str], base: str = "origin/main"
+) -> list[list[str]]:
+    if lane == "static":
+        # Same two steps as the workflow's static job. The externals check compares with
+        # prod's release, else with `base` (CI: HEAD^1 plus --fetch).
+        return [
+            ["make", "ci-static"],
+            ["python3", "scripts/ci/check_externals_growth.py", "--fallback-ref", base],
+        ]
     if lane == "api" and api_targets:
         return [["make", "ci-api", f"API_TESTS={' '.join(api_targets)}"]]
     if lane == "modules":
@@ -112,7 +121,7 @@ def main() -> int:
             print("\n=== pg: NOT RUN here (needs docker or MATE_TEST_PG_URL); CI runs `make ci-pg`")
             results.append((lane, None, 0.0))
             continue
-        for cmd in lane_commands(lane, sorted(plan.modules), plan.api_targets):
+        for cmd in lane_commands(lane, sorted(plan.modules), plan.api_targets, args.base):
             print(f"\n=== {lane}: {' '.join(cmd)}", flush=True)
             start = time.monotonic()
             rc = subprocess.call(cmd, cwd=REPO)

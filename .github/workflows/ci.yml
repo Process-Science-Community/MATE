@@ -1,7 +1,8 @@
 # CI for Mate. Design, rules and measurements: docs/ci/README.md.
 #
 #   plan  -> decides which lanes this change can affect (scripts/ci/plan.py)
-#   lanes -> static | api | modules | web | jvm | pg, each one `make ci-<lane>` (same as local)
+#   lanes -> static | api | modules | web | jvm | pg, each one `make ci-<lane>` (same as local);
+#            static also runs check_externals_growth.py (run_lanes.py runs the same two steps)
 #   gate  -> "CI gate", the single check to mark required in branch protection
 #
 # PRs run the selected lanes. Pushes to main, the weekly schedule and manual runs
@@ -76,6 +77,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          # HEAD^1 (the base tip a PR merges onto, or the previous main commit) is the
+          # externals baseline until prod has a release.
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@v6
         with:
           version: ${{ env.UV_VERSION }}
@@ -83,6 +88,9 @@ jobs:
           cache-dependency-glob: uv.lock
       - run: uv sync --extra dev --frozen
       - run: make ci-static
+      # runtime-externals.json may only grow vs what prod runs (deploy/prod RELEASE,
+      # fetched here), so web and api images can roll out in either order.
+      - run: python3 scripts/ci/check_externals_growth.py --fetch --fallback-ref HEAD^1
 
   api:
     needs: plan
