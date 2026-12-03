@@ -10,6 +10,8 @@ and compose's one-shot ``migrate`` service run this instead:
    transaction (``MATE_MIGRATION_LOCK_TIMEOUT_MS``); this wrapper adds nothing there.
 2. A transient failure (``lock_timeout`` hit, a connection lost or never made after
    env.py's own retry, a serialization failure or deadlock) retries the whole upgrade,
+   while a rejected connect (wrong password, unknown role/database, pg_hba; see
+   ``connect_rejected``, which env.py's connect retry uses too) fails at once,
    up to ``MATE_MIGRATION_RETRIES`` (10) more times with full-jitter backoff capped at
    2 s doubling to 30 s. Applied revisions are skipped on the next attempt.
 3. Success means what the readiness gate means: afterwards ``schema_status()`` must be
@@ -67,6 +69,20 @@ BACKOFF_MAX_S = 30.0
 # admin/crash shutdown and "starting up" of a failing-over primary, too many connections.
 # Class 08 (connection exception) is transient too; see ``is_transient``.
 _TRANSIENT_SQLSTATES = frozenset({"55P03", "40001", "40P01", "57P01", "57P02", "57P03", "53300"})
+
+# The server refused *us*, not "not now": wrong password, unknown role or database,
+# pg_hba reject. psycopg 3 reports these connect-time FATALs with ``sqlstate None``
+# (there is no result object yet), so the server's message is all there is. Matched
+# against libpq/server English messages; a localised server falls back to "transient".
+_REJECTION_MARKERS = (
+    "authentication failed",
+    "no pg_hba.conf entry",
+    "pg_hba.conf rejects connection",
+    "does not exist",  # database "x" / role "x"
+    "is not permitted to log in",
+    "permission denied for database",
+    "no password supplied",
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -143,9 +159,24 @@ def _say(msg: str) -> None:
     print(f"mate-api-migrate: {msg}", file=sys.stderr, flush=True)
 
 
+def connect_rejected(exc: BaseException) -> bool:
+    """The server rejected the connection's credentials or target (a config error no
+    retry fixes), as opposed to being unreachable, restarting or overloaded."""
+    orig = exc.orig if isinstance(exc, DBAPIError) else exc
+    code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    if isinstance(code, str) and code:
+        return code.startswith("28") or code == "3D000"
+    if isinstance(orig, sqlite3.Error):
+        return False
+    msg = str(orig).lower()
+    return any(marker in msg for marker in _REJECTION_MARKERS)
+
+
 def is_transient(exc: BaseException) -> bool:
     """A failure a later attempt can get past without anyone changing anything."""
     if not isinstance(exc, DBAPIError):
+        return False
+    if connect_rejected(exc):
         return False
     if exc.connection_invalidated:
         return True

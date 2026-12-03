@@ -18,9 +18,10 @@ so the two formats can never be mistaken for one another.
 refuses to dump a newer server. The api image installs ``postgresql-client-16``
 from PGDG for exactly this.
 
-**Restore is operator-invoked, NOT automatic.** ``alembic upgrade head`` runs in
-the entrypoint before the app starts, so by the time the lifespan could restore,
-a fresh (empty) schema DB already exists. Recovery on a new VM is a pre-boot
+**Restore is operator-invoked, NOT automatic.** ``alembic upgrade head`` runs
+before the app starts (``mate-api-migrate``: compose's ``migrate`` service, the
+k8s migrate Job; ``make api``/lite run alembic first), so by the time the lifespan
+could restore, a fresh (empty) schema DB already exists. Recovery on a new VM is a pre-boot
 step, before alembic::
 
     STORAGE_MODE=s3 STORAGE_S3_BUCKET=... STORAGE_S3_ENDPOINT=... \\

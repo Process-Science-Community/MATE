@@ -16,10 +16,13 @@ import os
 import subprocess
 import sys
 import time
+import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import psycopg
+import pytest
 
 from mate.api.db import migrate
 from mate.api.db.ha_ids import LockNs
@@ -122,6 +125,23 @@ def test_gives_up_with_tempfail_after_the_retry_budget(
     assert rc == migrate.EXIT_TEMPFAIL, out[-3000:]
     assert out.count("mate-api-migrate: attempt ") == 2, out[-3000:]
     assert "giving up after 2 attempts" in out
+
+
+@pytest.mark.parametrize("broken", ["password", "database"])
+def test_rejected_connect_fails_at_once(pg_empty_db: PgDatabase, broken: str) -> None:
+    """A wrong password (APP_DB_PASSWORD changed after the volume was initialised) or a
+    missing database is a config error: exit 1 after one attempt, without env.py's
+    connect retry either, instead of ~25 min of retries that keep a compose deploy
+    hanging with the api down and end in EX_TEMPFAIL."""
+    if broken == "password":
+        db = replace(pg_empty_db, password=pg_empty_db.password + "-wrong")
+    else:
+        db = replace(pg_empty_db, name=f"mate_missing_{uuid.uuid4().hex[:12]}")
+    rc, out = _finish(_start(db.url("asyncpg")))  # default 120 s connect budget, 10 retries
+    assert rc == migrate.EXIT_FAILED, out[-3000:]
+    assert out.count("mate-api-migrate: attempt ") == 1, out[-3000:]
+    assert "retrying" not in out, out[-3000:]  # neither the CLI's nor env.py's retry
+    assert ("authentication failed" if broken == "password" else "does not exist") in out
 
 
 def test_two_migrators_one_migrates_the_other_noops(pg_empty_db: PgDatabase) -> None:

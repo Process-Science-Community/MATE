@@ -8,7 +8,8 @@ On PostgreSQL the online path is made safe for several replicas and for a
 migrate Job that starts during a failover (01-foundation §3.5):
 
 1. connect with full-jitter retries until ``MATE_MIGRATION_CONNECT_TIMEOUT_S``
-   (default 120) - a Patroni failover takes ~30 s;
+   (default 120) - a Patroni failover takes ~30 s; a rejected connect (wrong
+   password, unknown role or database, pg_hba) is raised at once;
 2. ``application_name = alembic:<instance id>``;
 3. ``pg_advisory_lock(LockNs.MIGRATIONS, 0)`` on the session: a second migrator
    waits, then finds the DB at head and does nothing;
@@ -34,6 +35,7 @@ from sqlalchemy.exc import OperationalError
 from mate.api.config import get_settings
 from mate.api.db.dialect import is_postgres, sync_url
 from mate.api.db.ha_ids import LockNs, lock_args
+from mate.api.db.migrate import connect_rejected
 from mate.api.db.models import Base
 from mate.api.instance import application_name
 
@@ -77,7 +79,9 @@ def _connect_with_retry(connectable: Engine) -> Connection:
             return connectable.connect()
         except OperationalError as exc:
             left = deadline - time.monotonic()
-            if left <= 0:
+            # A wrong password / unknown database is a config error, not a failover:
+            # fail now instead of retrying it for the whole connect budget.
+            if left <= 0 or connect_rejected(exc):
                 raise
             cap = min(_BACKOFF_MAX_S, _BACKOFF_FIRST_S * 2**attempt)
             delay = min(left, random.uniform(0, cap))
