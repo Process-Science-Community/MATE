@@ -30,15 +30,15 @@ from sqlalchemy import Engine, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
+from mate.api.config import get_settings
 from mate.api.db.dialect import is_postgres
 from mate.api.db.engine import get_coord_engine, get_sync_engine
 from mate.api.db.ha_ids import LockNs, lock_args
 
 log = logging.getLogger(__name__)
 
-# Watchdog ping interval and per-ping timeout (COORD_LOCK_PING_S, 04 §4.5). A module
-# constant until the setting lands in `config.py`.
-COORD_LOCK_PING_S = 5.0
+# Per-ping watchdog timeout; the ping interval is `settings.coord_lock_ping_s`
+# (COORD_LOCK_PING_S, 04 §4.5).
 _PING_TIMEOUT_S = 3.0
 _UNLOCK_TIMEOUT_S = 3.0
 _BACKOFF_START_S = 0.05
@@ -228,7 +228,7 @@ async def advisory_lock(
     *,
     timeout: float | None = 30.0,
     engine: AsyncEngine | None = None,
-    ping_s: float = COORD_LOCK_PING_S,
+    ping_s: float | None = None,
 ) -> AsyncGenerator[LockHandle]:
     """Hold ``(ns, hashtext(key))`` across processes for the block.
 
@@ -237,6 +237,7 @@ async def advisory_lock(
     body is cancelled at its next await). ``engine`` defaults to the coord pool.
     """
     eng = engine if engine is not None else get_coord_engine()
+    ping = ping_s if ping_s is not None else get_settings().coord_lock_ping_s
     pg = is_postgres(eng)
     loop = asyncio.get_running_loop()
     deadline = None if timeout is None else loop.time() + timeout
@@ -267,7 +268,7 @@ async def advisory_lock(
             task = asyncio.current_task()
             assert task is not None
             handle = _AsyncHandle(ns, key)
-            watchdog = asyncio.create_task(_watchdog(conn, handle, task, ping_s))
+            watchdog = asyncio.create_task(_watchdog(conn, handle, task, ping))
             delivered = False
             remaining = 0
             try:
@@ -384,7 +385,7 @@ def advisory_lock_sync(
     *,
     timeout: float | None = 30.0,
     engine: Engine | None = None,
-    ping_s: float = COORD_LOCK_PING_S,
+    ping_s: float | None = None,
 ) -> Generator[SyncLockHandle]:
     """``advisory_lock`` for threads, on the sync pool.
 
@@ -392,6 +393,7 @@ def advisory_lock_sync(
     calls ``handle.check()`` right before its commit step.
     """
     eng = engine if engine is not None else get_sync_engine()
+    ping = ping_s if ping_s is not None else get_settings().coord_lock_ping_s
     pg = is_postgres(eng)
     deadline = None if timeout is None else time.monotonic() + timeout
     what = _describe(ns, key)
@@ -411,7 +413,7 @@ def advisory_lock_sync(
             handle = _SyncHandle(ns, key)
             stop = threading.Event()
             dog = threading.Thread(
-                target=_sync_watchdog(conn, handle, stop, ping_s),
+                target=_sync_watchdog(conn, handle, stop, ping),
                 name=f"coord-lock-{what}"[:60],
                 daemon=True,
             )

@@ -34,6 +34,7 @@ from mate.api.config import get_settings
 from mate.api.db.engine import dispose_engine, get_sessionmaker
 from mate.api.db.listen import get_pg_listener, reset_pg_listener
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
+from mate.api.db.resilience import install_db_error_handlers
 from mate.api.duckdb.pool import get_duckdb_pool
 from mate.api.events import EventBus, create_event_bus, set_event_bus
 from mate.api.ingest.dispatch import register_import_handler
@@ -53,6 +54,7 @@ from mate.api.routes.analytics import prune_expired, record_server_event
 from mate.api.schemas.common import HealthResponse
 from mate.api.services.analytics_objects import ObjectRef
 from mate.api.services.sample_content import seed_from_settings as seed_sample_content
+from mate.api.services.usage_recorder import flush_all as flush_usage_events
 from mate.api.services.usage_recorder import server_event_writer_loop
 from mate.api.shutdown import install_signal_observer, mark_shutting_down
 from mate.api.storage import get_storage_settings
@@ -286,6 +288,7 @@ def _purge_legacy_storage_once(settings) -> None:
 # shutdown can't wedge the `finally` - uvicorn waits on it, and a wedged finally
 # is what stalled `--reload` restarts and `docker stop` (see `JobRuntime.stop`).
 _SHUTDOWN_PHASE_TIMEOUT_S = 6.0
+_USAGE_FLUSH_TIMEOUT_S = 3.0
 
 
 def _start_debugpy(port: int) -> None:
@@ -517,6 +520,8 @@ async def lifespan(app: FastAPI):
             task.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 await task
+        # The writer is stopped: write what it still held (bounded; 04 §3.8.4).
+        await flush_usage_events(timeout=_USAGE_FLUSH_TIMEOUT_S)
         if hot_reload is not None:
             hot_reload.stop()
         await sampler.stop()
@@ -582,6 +587,8 @@ def create_app() -> FastAPI:
     # `text/event-stream` by default, so the SSE endpoints (/events,
     # /jobs/{id}/stream, AI chat) keep flushing live and unbuffered.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
+    # A transient DB failure (failover, restart) is 503 + Retry-After, not 500.
+    install_db_error_handlers(app)
     app.include_router(v1)
     if settings.dev_tools_enabled:
         from mate.api.routes.dev import router as dev_router

@@ -47,6 +47,24 @@ def pg_empty_db(pg_server: PgServer) -> Iterator[PgDatabase]:
 
 
 @pytest.fixture
+async def app_db_is_pg_db(
+    pg_db: PgDatabase, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[None]:
+    """Point this process's ``DATABASE_URL`` (the real app, coord and sync engines) at
+    ``pg_db``, whatever MATE_TEST_DB says."""
+    from mate.api import config
+    from mate.api.db.engine import dispose_engine
+
+    await dispose_engine()
+    monkeypatch.setenv("DATABASE_URL", pg_db.url())
+    config.get_settings.cache_clear()
+    yield
+    await dispose_engine()
+    monkeypatch.undo()
+    config.get_settings.cache_clear()
+
+
+@pytest.fixture
 def pg_proxy(pg_server: PgServer) -> Iterator[FlakyProxy]:
     """A ``FlakyProxy`` in front of the server: ``cut()``/``restore()`` simulate a failover."""
     proxy = FlakyProxy(pg_server.host, pg_server.port)

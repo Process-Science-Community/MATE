@@ -34,7 +34,6 @@ from mate.api.coord import (
 from mate.api.db.engine import (
     create_coord_engine,
     create_sync_engine,
-    dispose_engine,
     get_coord_engine,
     get_engine,
     get_sync_engine,
@@ -276,38 +275,31 @@ async def test_leader_fence_rejects_write_from_old_epoch(instance_engine: MakeEn
     assert new.epoch == old.epoch + 1
 
 
-@pytest.fixture
-async def app_db_is_pg_db(
-    pg_db: PgDatabase, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[None]:
-    """Point this process's ``DATABASE_URL`` at ``pg_db`` (whatever MATE_TEST_DB says)."""
-    from mate.api import config
-
-    await dispose_engine()
-    monkeypatch.setenv("DATABASE_URL", pg_db.url())
-    config.get_settings.cache_clear()
-    yield
-    await dispose_engine()
-    monkeypatch.undo()
-    config.get_settings.cache_clear()
-
-
 @pytest.mark.usefixtures("app_db_is_pg_db")
-async def test_coord_and_sync_pools_are_separate_and_named_by_instance() -> None:
-    """Lock holders must not occupy app connections, and the harness/ops must be able
-    to find each pool by ``kind:<instance_id>`` (01 §4.6)."""
+async def test_pools_are_separate_named_by_instance_and_failover_ready() -> None:
+    """Lock holders must not occupy app connections; the harness/ops find each pool by
+    ``kind:<instance_id>`` (01 §4.6); and every pool carries the failover settings
+    (04 §3.3.1): UTC, idle-in-transaction cap, server TCP keepalives."""
     coord = get_coord_engine()
     assert coord is not get_engine()
-    async with coord.connect() as c:
-        name = (await c.execute(text("SHOW application_name"))).scalar_one()
-        tz = (await c.execute(text("SHOW timezone"))).scalar_one()
-    assert (name, tz) == (f"coord:{instance_id()}"[:63], "UTC")
+    show = (
+        "SELECT current_setting('application_name'), current_setting('TimeZone'),"
+        " current_setting('idle_in_transaction_session_timeout'),"
+        " current_setting('tcp_keepalives_idle')"
+    )
+    expected = ("UTC", "1min", "10")
 
-    def sync_settings() -> tuple[str, str]:
+    for kind, eng in (("app", get_engine()), ("coord", coord)):
+        async with eng.connect() as c:
+            row = tuple((await c.execute(text(show))).one())
+        assert row == (f"{kind}:{instance_id()}"[:63], *expected), kind
+
+    def sync_settings() -> tuple[str, ...]:
         with get_sync_engine().connect() as c:
-            return (
-                c.execute(text("SHOW application_name")).scalar_one(),
-                c.execute(text("SHOW timezone")).scalar_one(),
-            )
+            return tuple(c.execute(text(show)).one())
 
-    assert await asyncio.to_thread(sync_settings) == (f"sync:{instance_id()}"[:63], "UTC")
+    # libpq keepalives are client-side; the server sees its own default there.
+    assert (await asyncio.to_thread(sync_settings))[:3] == (
+        f"sync:{instance_id()}"[:63],
+        *expected[:2],
+    )

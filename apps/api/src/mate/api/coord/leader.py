@@ -27,6 +27,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from sqlalchemy.sql.elements import ColumnElement
 
+from mate.api.config import get_settings
 from mate.api.db.dialect import db_utcnow, is_postgres
 from mate.api.db.engine import get_coord_engine
 from mate.api.db.ha_ids import LockNs, lock_args
@@ -35,10 +36,6 @@ from mate.api.instance import instance_id
 
 log = logging.getLogger(__name__)
 
-# LEADER_HEARTBEAT_S / LEADER_RETRY_S (04 §4.5); module constants until the settings
-# land in `config.py`.
-LEADER_HEARTBEAT_S = 5.0
-LEADER_RETRY_S = 5.0
 _HEARTBEAT_TIMEOUT_S = 3.0
 _JITTER = 0.2
 
@@ -70,14 +67,16 @@ class LeaderElection:
         self,
         name: str,
         *,
-        heartbeat_s: float = LEADER_HEARTBEAT_S,
-        retry_s: float = LEADER_RETRY_S,
+        heartbeat_s: float | None = None,
+        retry_s: float | None = None,
         engine: AsyncEngine | None = None,
         owner: str | None = None,
     ) -> None:
         self.name = name
-        self.heartbeat_s = heartbeat_s
-        self.retry_s = retry_s
+        # Defaults: LEADER_HEARTBEAT_S / LEADER_RETRY_S (04 §4.5).
+        settings = get_settings()
+        self.heartbeat_s = heartbeat_s if heartbeat_s is not None else settings.leader_heartbeat_s
+        self.retry_s = retry_s if retry_s is not None else settings.leader_retry_s
         self._engine = engine
         self.owner = owner or instance_id()
 

@@ -30,9 +30,7 @@ from mate.api.instance import instance_id
 
 log = logging.getLogger(__name__)
 
-# Scheduler poll interval (TICK_POLL_S, 04 §4.5), ±20 % jitter. A module constant
-# until the setting lands in `config.py`.
-TICK_POLL_S = 15.0
+# Jitter on the poll interval (`settings.tick_poll_s`, TICK_POLL_S, 04 §4.5).
 _JITTER = 0.2
 _ERROR_MAX = 500  # scheduler_ticks.last_error is VARCHAR(500)
 ALL_ROLES = frozenset({"all", "api", "worker"})
@@ -174,7 +172,7 @@ class TickScheduler:
     """
 
     role: str | None = None
-    poll_s: float = TICK_POLL_S
+    poll_s: float | None = None  # None: settings.tick_poll_s
     engine: AsyncEngine | None = None
     owner: str | None = None
     _entries: dict[str, _Entry] = field(default_factory=dict[str, _Entry], init=False)
@@ -261,7 +259,8 @@ class TickScheduler:
                 await self.poll_once()
             except Exception:  # pragma: no cover - poll_once already isolates ticks
                 log.exception("tick.poll_failed")
-            await asyncio.sleep(self.poll_s * random.uniform(1 - _JITTER, 1 + _JITTER))
+            poll_s = self.poll_s if self.poll_s is not None else get_settings().tick_poll_s
+            await asyncio.sleep(poll_s * random.uniform(1 - _JITTER, 1 + _JITTER))
 
 
 _scheduler: TickScheduler | None = None

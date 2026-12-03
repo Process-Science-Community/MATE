@@ -391,6 +391,13 @@ Read-only invalidation: `event.listen(engine.sync_engine, "handle_error", _mark_
 `AdminShutdownError` (57P01), `CannotConnectNowError` (57P03) or `ConnectionDoesNotExistError`, so the pool
 discards that connection (and with `pool_pre_ping` everything else stale) instead of reusing it.
 
+Two more hooks per Postgres engine (S2, found while testing it): `do_connect` raises a refused / reset /
+timed-out connect (asyncpg raises those as a bare `OSError` or a raw driver error that SQLAlchemy does not
+wrap) as `DatabaseUnavailable`, so the 503 handler needs no handler on `OSError`; and the pre-ping treats a
+raw driver error as "reconnect" (after `pg_terminate_backend`, asyncpg fails most pings with a raw
+`InternalClientError`, which SQLAlchemy's pre-ping re-raised: one 500 per pooled connection).
+`pool_timeout` applies to the app pool only; coord/sync waiters are bounded by their lock timeout.
+
 #### 3.3.2 Error classification and HTTP mapping (`db/resilience.py`)
 `is_transient_db_error(exc)` is True for: `sqlalchemy.exc.DBAPIError` with `connection_invalidated`;
 `sqlalchemy.exc.TimeoutError` (pool checkout); `sqlalchemy.exc.OperationalError`/`InterfaceError` whose

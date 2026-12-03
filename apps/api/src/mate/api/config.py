@@ -55,6 +55,53 @@ class Settings(BaseSettings):
     # (pool_size + max_overflow) under the server's max_connections.
     db_pool_size: int = Field(default=5, ge=1, le=50)
     db_max_overflow: int = Field(default=5, ge=0, le=50)
+    # DB resilience for a Patroni failover (04-state-storage §3.3, PostgreSQL only):
+    # fail fast instead of hanging, and answer 503 + Retry-After instead of 500.
+    db_connect_timeout_s: float = Field(
+        default=5.0, gt=0, le=120, description="DB_CONNECT_TIMEOUT_S - connect timeout."
+    )
+    db_command_timeout_s: float = Field(
+        default=120.0, gt=0, le=3600, description="DB_COMMAND_TIMEOUT_S - asyncpg per statement."
+    )
+    db_pool_timeout_s: float = Field(
+        default=10.0, gt=0, le=300, description="DB_POOL_TIMEOUT_S - app pool checkout wait."
+    )
+    db_target_session_attrs: Literal[
+        "any", "read-write", "read-only", "primary", "standby", "prefer-standby"
+    ] = Field(
+        default="read-write",
+        description="DB_TARGET_SESSION_ATTRS - 'read-write' refuses a demoted node.",
+    )
+    db_idle_in_tx_timeout_ms: int = Field(
+        default=60_000,
+        ge=0,
+        le=3_600_000,
+        description="DB_IDLE_IN_TX_TIMEOUT_MS - idle_in_transaction_session_timeout (0 = off).",
+    )
+    db_retry_after_s: int = Field(
+        default=5, ge=1, le=300, description="DB_RETRY_AFTER_S - Retry-After on a DB 503."
+    )
+    db_retry_deadline_s: float = Field(
+        default=45.0, gt=0, le=600, description="DB_RETRY_DEADLINE_S - with_db_retry deadline."
+    )
+    # Coordination pools and timings (04 §3.2, §4.5). Per pod at most
+    # app (pool+overflow) + coord + sync + 1 LISTEN connections.
+    coord_pool_size: int = Field(default=2, ge=1, le=50, description="COORD_POOL_SIZE")
+    coord_max_overflow: int = Field(default=4, ge=0, le=50, description="COORD_MAX_OVERFLOW")
+    sync_pool_size: int = Field(default=2, ge=1, le=50, description="SYNC_POOL_SIZE")
+    sync_max_overflow: int = Field(default=4, ge=0, le=50, description="SYNC_MAX_OVERFLOW")
+    coord_lock_ping_s: float = Field(
+        default=5.0, gt=0, le=300, description="COORD_LOCK_PING_S - advisory lock watchdog."
+    )
+    tick_poll_s: float = Field(
+        default=15.0, gt=0, le=3600, description="TICK_POLL_S - tick scheduler poll interval."
+    )
+    leader_heartbeat_s: float = Field(
+        default=5.0, gt=0, le=300, description="LEADER_HEARTBEAT_S - leader liveness check."
+    )
+    leader_retry_s: float = Field(
+        default=5.0, gt=0, le=300, description="LEADER_RETRY_S - follower retry interval."
+    )
     # The process-wide LISTEN connection (03-bus §3.4, db/listen.py). Must reach
     # the primary directly (session-level; never through transaction pooling).
     bus_listen_database_url: str | None = Field(

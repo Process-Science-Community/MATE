@@ -5,14 +5,17 @@ one write transaction per API call if it recorded synchronously. Instead it
 enqueues a draft here (pure in-memory, nothing on the request path) and a
 single background task drains the queue every couple of seconds in one
 transaction - mirroring ``main._job_event_recorder_loop``'s
-fire-and-forget posture: tracking failures are logged and dropped, never
-surfaced to the request they describe.
+fire-and-forget posture: tracking failures are logged, never surfaced to the
+request they describe. A batch that failed for a transient DB reason (failover,
+restart) goes back to the front of the queue for the next drain; any other
+failure drops it, so one bad draft cannot wedge the writer.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -22,6 +25,7 @@ import structlog
 
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import AnalyticsEvent
+from mate.api.db.resilience import is_transient_db_error
 from mate.api.services.analytics_objects import (
     ObjectRef,
     derive_server_objects,
@@ -59,16 +63,28 @@ def enqueue_server_event(draft: ServerEventDraft) -> None:
 
 
 async def _drain_once() -> int:
-    """Write up to ``_DRAIN_BATCH`` queued drafts in one transaction."""
-    # Imported here (not at module top) to avoid a routes<->services cycle:
-    # routes.analytics already imports services.analytics_objects.
-    from mate.api.routes.analytics import cached_config
+    """Write up to ``_DRAIN_BATCH`` queued drafts in one transaction.
 
+    On a transient DB error the batch is put back at the front of the queue (in
+    order; ``maxlen`` still bounds it) and the error re-raised.
+    """
     batch: list[ServerEventDraft] = []
     while _pending and len(batch) < _DRAIN_BATCH:
         batch.append(_pending.popleft())
     if not batch:
         return 0
+    try:
+        return await _write_batch(batch)
+    except Exception as exc:
+        if is_transient_db_error(exc):
+            _pending.extendleft(reversed(batch))
+        raise
+
+
+async def _write_batch(batch: list[ServerEventDraft]) -> int:
+    # Imported here (not at module top) to avoid a routes<->services cycle:
+    # routes.analytics already imports services.analytics_objects.
+    from mate.api.routes.analytics import cached_config
 
     sm = get_sessionmaker()
     written = 0
@@ -125,7 +141,37 @@ async def server_event_writer_loop() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.warning("usage.recorder.drain_failed", error=str(exc))
+            if is_transient_db_error(exc):
+                log.warning("db.transient", op="usage.drain", pending=len(_pending), error=str(exc))
+                # A re-queued full batch keeps the size wake-up set: wait out one
+                # interval so an outage is one attempt per interval, not per request.
+                await asyncio.sleep(_DRAIN_INTERVAL_SECONDS)
+            else:
+                log.warning("usage.recorder.drain_failed", error=str(exc))
+
+
+async def flush_all(timeout: float) -> int:
+    """Drain the queue until it is empty or ``timeout`` s passed; never raises.
+
+    The final flush at shutdown (04 §3.8.4), after the writer loop was cancelled.
+    Returns the number of events written.
+    """
+    deadline = time.monotonic() + timeout
+    written = 0
+    while _pending:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            written += await asyncio.wait_for(_drain_once(), remaining)
+        except TimeoutError:
+            break
+        except Exception as exc:
+            log.warning("usage.recorder.flush_failed", pending=len(_pending), error=str(exc))
+            break
+    if _pending:
+        log.warning("usage.recorder.flush_incomplete", left=len(_pending))
+    return written
 
 
 async def flush_pending_for_tests() -> None:
