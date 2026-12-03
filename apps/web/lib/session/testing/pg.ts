@@ -49,6 +49,12 @@ export class CuttableProxy {
   private readonly server: net.Server;
   private readonly sockets = new Set<net.Socket>();
   private cutOff = false;
+  /** Black hole: forward nothing in either direction, close nothing (a primary that
+   *  vanished without a RST: the client's socket stays open, its requests unanswered). */
+  private silent = false;
+  private triggers: Array<{ pattern: string; action: "blackhole" | "reset" }> = [];
+  /** Connections reset by a `resetOn` trigger. */
+  resets = 0;
 
   private constructor(private readonly target: { host: string; port: number }) {
     this.server = net.createServer((client) => {
@@ -62,10 +68,42 @@ export class CuttableProxy {
         s.on("close", () => this.sockets.delete(s));
         s.on("error", () => {});
       }
-      client.pipe(upstream).pipe(client);
+      client.on("data", (chunk: Buffer) => {
+        const hit = this.triggers.findIndex((t) => chunk.includes(t.pattern));
+        if (hit !== -1) {
+          const [{ action }] = this.triggers.splice(hit, 1);
+          if (action === "reset") {
+            this.resets++;
+            client.resetAndDestroy(); // the client reads ECONNRESET
+            upstream.destroy();
+            return;
+          }
+          this.silent = true;
+        }
+        if (!this.silent) upstream.write(chunk);
+      });
+      upstream.on("data", (chunk: Buffer) => {
+        if (!this.silent) client.write(chunk);
+      });
       client.on("close", () => upstream.destroy());
       upstream.on("close", () => client.destroy());
     });
+  }
+
+  /** From now on forward nothing and close nothing. */
+  blackhole(): void {
+    this.silent = true;
+  }
+
+  /** Black-hole (once) as soon as the client sends a message containing `pattern`;
+   *  that message is swallowed too. */
+  blackholeOn(pattern: string): void {
+    this.triggers.push({ pattern, action: "blackhole" });
+  }
+
+  /** Reset (once) the connection whose client sends a message containing `pattern`. */
+  resetOn(pattern: string): void {
+    this.triggers.push({ pattern, action: "reset" });
   }
 
   static async start(dbUrl: string): Promise<{ proxy: CuttableProxy; url: string }> {
@@ -83,8 +121,13 @@ export class CuttableProxy {
     for (const s of this.sockets) s.destroy();
   }
 
+  /** Heal: accept connections again. A black-holed connection stays dead (as after a
+   *  real failover); new ones work. */
   restore(): void {
     this.cutOff = false;
+    this.silent = false;
+    this.triggers = [];
+    for (const s of this.sockets) s.destroy();
   }
 
   async close(): Promise<void> {

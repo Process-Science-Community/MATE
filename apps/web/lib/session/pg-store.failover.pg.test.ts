@@ -150,6 +150,26 @@ test("a buffered delete wins over a buffered touch", async () => {
   expect(await row(sid)).toBeNull();
 });
 
+test("a connection reset while the pool is still connecting is no unhandled rejection", async () => {
+  // A failover that resets a connection during its connect-time setup (postgres.js'
+  // pg_type lookup when fetch_types is on). In the web server process an unhandled
+  // rejection is a crash.
+  const sid = randomSid();
+  await direct.create(sid, token(sid), DAY);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    proxy.resetOn("pg_catalog.pg_type");
+    expect((await store.read(sid))?.token).toEqual(token(sid)); // first read opens the pool
+    // Let a rejection from the reset connection surface (it fires on a later turn).
+    await new Promise<void>((r) => setImmediate(r));
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+  expect(unhandled).toEqual([]);
+});
+
 test("a refresh whose commit fails hands back the new token instead of losing it", async () => {
   const sid = randomSid();
   await direct.create(sid, token(sid), DAY);

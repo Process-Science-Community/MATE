@@ -152,6 +152,11 @@ export class PgSessionStore implements SessionStore {
       connect_timeout: opts.connectTimeoutS ?? 2,
       max_lifetime: 1800,
       prepare: true,
+      // No array types are used. With the default (true) every new connection first
+      // runs a pg_type lookup whose promise postgres.js 3.4 never handles: a
+      // connection reset during it (failover) is an unhandled rejection, which
+      // crashes the Node process.
+      fetch_types: false,
       onnotice: () => {},
       // Reconnect delay after failed attempts, seconds. The driver default grows to
       // 20 s, which would keep every replica on "auth unknown" for up to 20 s after
