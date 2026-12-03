@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { NextConfig } from "next";
+import { buildIdentity } from "./lib/build-identity";
 
 const webDir = __dirname;
 const modulesDir = path.resolve(__dirname, "../../modules");
@@ -13,15 +14,8 @@ const CSP_REPORT_ONLY =
 
 const config: NextConfig = {
   reactStrictMode: true,
-  // Build identity = the git SHA the image is built from, passed in by the
-  // image build as NEXT_DEPLOYMENT_ID (wired up by the Dockerfile/CI change,
-  // HA spec 06 step I7; until then it is unset and this is a no-op). A fixed
-  // build id makes rebuilding one commit produce byte-identical .next/static;
-  // deploymentId tags asset URLs (?dpl=<sha>) and RSC fetches so a client on
-  // an older release can be told apart during a rolling update. Unset
-  // (locally, or before I7): Next's defaults apply.
-  deploymentId: process.env.NEXT_DEPLOYMENT_ID,
-  generateBuildId: () => process.env.NEXT_DEPLOYMENT_ID ?? null,
+  // Build identity = the git SHA of the image (lib/build-identity.ts).
+  ...buildIdentity(process.env),
   // Security and cache headers live here, not in a reverse proxy, so every
   // ingress in front of web (the VM's Caddy, the cluster's Istio Gateway)
   // serves the same set. HSTS and compression stay at the edge. The VM's
