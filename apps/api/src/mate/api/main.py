@@ -164,7 +164,18 @@ def _register_ticks(
     if in_app_backup_enabled():
         # Metadata DB snapshot to S3 (no-op in local mode), so losing the VM
         # doesn't orphan the bucket's objects. k8s: DB_BACKUP_IN_APP=false.
-        scheduler.register(Tick("db_backup.in_app", BACKUP_INTERVAL, backup_tick, _API))
+        # First run one interval after the row is created, as the old loop did: on
+        # a fresh or recreated DB an immediate run would overwrite the only good
+        # snapshot in S3 with an empty schema before the operator can restore it.
+        scheduler.register(
+            Tick(
+                "db_backup.in_app",
+                BACKUP_INTERVAL,
+                backup_tick,
+                _API,
+                first_run_after=BACKUP_INTERVAL,
+            )
+        )
     if settings.sample_content_manifest.strip():
         # Sample content for the accounts in SAMPLE_CONTENT_MANIFEST (the
         # conference-reviewer accounts): imports + starter dashboard through the

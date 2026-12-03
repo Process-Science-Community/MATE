@@ -69,6 +69,17 @@ async def test_tick_claim_once_per_interval_single_process() -> None:
     assert (await _tick_row(name)).run_count == 2
 
 
+async def test_ensure_tick_first_run_after_delays_only_a_new_row() -> None:
+    """A tick with ``first_run_after`` is not due on a fresh row until that delay
+    has passed; a later ensure (another pod, a restart) never moves it back."""
+    name = _name("t.first")
+    await ensure_tick(name, HOUR, first_run_after=HOUR)
+    await ensure_tick(name, HOUR)  # a pod without the delay must not make it due now
+    assert await claim_tick(name, HOUR) is False
+    later = datetime.now(UTC).replace(tzinfo=None) + HOUR + timedelta(seconds=5)
+    assert await claim_tick(name, HOUR, now=later) is True
+
+
 async def test_ensure_tick_updates_interval_without_moving_due_time() -> None:
     name = _name("t.interval")
     await ensure_tick(name, HOUR)

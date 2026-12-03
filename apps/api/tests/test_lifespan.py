@@ -323,6 +323,36 @@ async def test_no_pg_dump_on_shutdown_when_in_app_backup_off(
     assert db_backup.shutdown_backup_enabled() is False
 
 
+async def test_in_app_backup_does_not_run_at_boot_on_a_fresh_database(
+    env: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A VM booted on a fresh or recreated metadata DB (before `db_backup restore`)
+    must not upload that empty schema over the only S3 snapshot: the first backup
+    is one interval after boot, as with the hourly loop it replaced."""
+    from mate.api import main
+    from mate.api.coord.ticks import get_tick_scheduler
+    from mate.api.db.models import SchedulerTick
+
+    env(DB_BACKUP_IN_APP="true")
+    runs: list[str] = []
+
+    async def _backup() -> None:
+        runs.append("backup")
+
+    monkeypatch.setattr(main, "backup_tick", _backup)
+    app = _app()
+    async with app.router.lifespan_context(app):
+        await get_tick_scheduler().poll_once()
+        async with get_sessionmaker()() as s:
+            row = (
+                await s.execute(
+                    select(SchedulerTick).where(SchedulerTick.name == "db_backup.in_app")
+                )
+            ).scalar_one()
+        assert row.run_count == 0
+        assert runs == []
+
+
 async def test_heartbeat_row_lives_while_running_and_is_deleted_on_shutdown() -> None:
     """Admin → System lists pods from pod_heartbeats: a running pod has its row from
     startup on, a cleanly stopped one is gone at once (not after the 1 h retention)."""

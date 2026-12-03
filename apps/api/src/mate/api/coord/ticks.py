@@ -46,6 +46,10 @@ class Tick:
     fn: Callable[[], Awaitable[None]]
     roles: frozenset[str] = ALL_ROLES  # matched against the process role (MATE_ROLE)
     timeout: float = 300.0
+    # Delay of the very first run after the row is created (fresh database). Zero
+    # runs it at once; a periodic job that must not fire on an empty boot (the
+    # metadata backup) waits one interval, like the loop it replaced.
+    first_run_after: timedelta = timedelta(0)
 
 
 def _sessions(engine: AsyncEngine | None) -> async_sessionmaker[AsyncSession]:
@@ -71,13 +75,22 @@ def _now_plus(session: AsyncSession, now: datetime | None, s: int) -> ColumnElem
     return literal(now + timedelta(seconds=s), DateTime())
 
 
-async def ensure_tick(name: str, interval: timedelta, *, engine: AsyncEngine | None = None) -> None:
-    """Create the tick row (due now) if missing; keep ``interval_s`` current."""
+async def ensure_tick(
+    name: str,
+    interval: timedelta,
+    *,
+    first_run_after: timedelta = timedelta(0),
+    engine: AsyncEngine | None = None,
+) -> None:
+    """Create the tick row if missing (due after ``first_run_after``, default now);
+    keep ``interval_s`` current. An existing row's due time is never moved."""
     s = _seconds(interval)
+    delay = int(first_run_after.total_seconds())
     async with _sessions(engine)() as session:
+        due = db_utcnow_plus(session, delay) if delay > 0 else db_utcnow(session)
         ins = (
             upsert_insert(session, SchedulerTick.__table__)
-            .values(name=name, interval_s=s, next_due_at=db_utcnow(session), run_count=0)
+            .values(name=name, interval_s=s, next_due_at=due, run_count=0)
             .on_conflict_do_nothing(index_elements=["name"])
         )
         await session.execute(ins)
@@ -238,7 +251,11 @@ class TickScheduler:
                 if not entry.ensured:
                     await with_db_retry(
                         functools.partial(
-                            ensure_tick, tick.name, tick.interval, engine=self.engine
+                            ensure_tick,
+                            tick.name,
+                            tick.interval,
+                            first_run_after=tick.first_run_after,
+                            engine=self.engine,
                         ),
                         op=f"tick.ensure:{tick.name}",
                     )
