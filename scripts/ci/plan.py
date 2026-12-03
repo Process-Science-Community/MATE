@@ -30,7 +30,20 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
-LANES = ("static", "api", "modules", "web", "jvm", "pg")
+LANES = ("static", "api", "modules", "web", "jvm", "pg", "image")
+
+# Lanes `make check-changed` runs but the GitHub workflow has no job for yet; the
+# summary says so instead of implying CI ran them. `image` gets its GitHub job and
+# its place in the gate with HA I15 (docs/k8s/ha/06-images-ci.md §3.6).
+LOCAL_ONLY_LANES = frozenset({"image"})
+
+# Container images whose build + read-only smoke (scripts/ci/image_smoke.py) the
+# `image` lane runs, keyed by image_smoke.py kind, with the files that select them.
+# Only the image's own build definition: the landing *content* (landing/**) is
+# static files with no build step and stays NO_LANE.
+IMAGE_INPUTS: dict[str, tuple[str, ...]] = {
+    "landing": ("landing/Dockerfile", "landing/Dockerfile.dockerignore", "landing/nginx.conf"),
+}
 
 # The pg lane (Postgres 16, `make ci-pg`) follows every whole-suite API reason:
 # SKIP LOCKED, NOTIFY, advisory locks, ON CONFLICT and time zones live all over
@@ -139,6 +152,7 @@ class Plan:
     files: list[str] = field(default_factory=list)
     api_all: bool = False  # the API lane runs the whole suite
     api_tests: set[str] = field(default_factory=set)  # else: only these files
+    images: dict[str, set[str]] = field(default_factory=dict)  # image kind -> reasons
 
     def add(self, lane: str, reason: str) -> None:
         self.lanes.setdefault(lane, set()).add(reason)
@@ -160,18 +174,25 @@ class Plan:
         self.modules.setdefault(mod, set()).add(reason)
         self.add("modules", reason)
 
+    def add_image(self, kind: str, reason: str) -> None:
+        self.images.setdefault(kind, set()).add(reason)
+        self.add("image", reason)
+
     def make_full(self, reason: str, all_modules: Sequence[str]) -> None:
         self.full = True
         for lane in LANES:
             self.add(lane, reason)
         for m in all_modules:
             self.add_module(m, reason)
+        for kind in IMAGE_INPUTS:
+            self.add_image(kind, reason)
 
     def to_json(self) -> dict[str, object]:
         return {
             "full": self.full,
             "lanes": {k: sorted(v) for k, v in sorted(self.lanes.items())},
             "modules": {k: sorted(v) for k, v in sorted(self.modules.items())},
+            "images": {k: sorted(v) for k, v in sorted(self.images.items())},
             "api_targets": self.api_targets or "all",
             "unknown_paths": self.unknown,
             "changed_files": len(self.files),
@@ -198,6 +219,11 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
     if p in ("pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"):
         plan.add("web", "js-lock")
         return
+
+    for kind, inputs in IMAGE_INPUTS.items():
+        if p in inputs:
+            plan.add_image(kind, "image-input")
+            return
 
     hit = False
 
@@ -323,6 +349,7 @@ def write_github_output(plan: Plan, dest: str) -> None:
         for lane in LANES:
             fh.write(f"run_{lane}={'true' if lane in plan.lanes else 'false'}\n")
         fh.write(f"modules_json={json.dumps(sorted(plan.modules))}\n")
+        fh.write(f"images_json={json.dumps(sorted(plan.images))}\n")
         fh.write(f"api_targets={' '.join(plan.api_targets)}\n")
         fh.write(f"plan_json={json.dumps(plan.to_json(), separators=(',', ':'))}\n")
 
@@ -331,14 +358,19 @@ def summary_markdown(plan: Plan) -> str:
     rows = ["| lane | runs | reasons |", "|---|---|---|"]
     for lane in LANES:
         reasons = plan.lanes.get(lane)
+        runs = "yes" if reasons else "skip"
+        if reasons and lane in LOCAL_ONLY_LANES:
+            runs = "yes (local only, no CI job yet)"
         rows.append(
-            f"| `{lane}` | {'yes' if reasons else 'skip'} | "
+            f"| `{lane}` | {runs} | "
             f"{', '.join(sorted(reasons)[:6]) + (' …' if reasons and len(reasons) > 6 else '') if reasons else '-'} |"
         )
     head = (
         f"### CI plan ({'FULL' if plan.full else 'selected'}, {len(plan.files)} changed files)\n\n"
     )
     mods = ", ".join(f"`{m}`" for m in sorted(plan.modules)) or "-"
+    if plan.images:
+        mods += "\n\nImages (build + smoke): " + ", ".join(f"`{i}`" for i in sorted(plan.images))
     if "api" in plan.lanes and plan.api_targets:
         mods += "\n\nAPI tests (narrowed): " + ", ".join(f"`{t}`" for t in plan.api_targets)
     unknown = (

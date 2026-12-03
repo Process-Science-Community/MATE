@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from plan import (
+    IMAGE_INPUTS,
     LANES,
     REPO,
     Plan,
@@ -33,7 +34,11 @@ from plan import (
 
 
 def lane_commands(
-    lane: str, modules: list[str], api_targets: list[str], base: str = "origin/main"
+    lane: str,
+    modules: list[str],
+    api_targets: list[str],
+    base: str = "origin/main",
+    images: list[str] | None = None,
 ) -> list[list[str]]:
     if lane == "static":
         # Same two steps as the workflow's static job. The externals check compares with
@@ -46,6 +51,13 @@ def lane_commands(
         return [["make", "ci-api", f"API_TESTS={' '.join(api_targets)}"]]
     if lane == "modules":
         return [["make", "ci-modules", f"MODULES_TO_TEST={' '.join(modules)}"]] if modules else []
+    if lane == "image":
+        # Build each selected image from this checkout, then run it read-only as the
+        # cluster does (scripts/ci/image_smoke.py, docs/k8s/ha/06-images-ci.md §3.7).
+        return [
+            ["python3", "scripts/ci/image_smoke.py", "--build", "--kind", kind]
+            for kind in images or []
+        ]
     return [["make", f"ci-{lane}"]]
 
 
@@ -62,6 +74,17 @@ def pg_unavailable_locally() -> bool:
         ["bash", "scripts/ci/pg_up.sh", "--check"], cwd=REPO, capture_output=True, check=False
     )
     return check.returncode == 2
+
+
+def docker_unavailable_locally() -> bool:
+    """No docker daemon on a developer machine: the image lane is NOT RUN, like pg."""
+    if os.environ.get("CI"):
+        return False
+    try:
+        probe = subprocess.run(["docker", "info"], capture_output=True, check=False)
+    except OSError:
+        return True
+    return probe.returncode != 0
 
 
 def working_tree_changes() -> list[str]:
@@ -98,6 +121,9 @@ def main() -> int:
         if "modules" in plan.lanes:
             for m in mods:
                 plan.add_module(m, "explicit")
+        if "image" in plan.lanes:
+            for kind in IMAGE_INPUTS:
+                plan.add_image(kind, "explicit")
     else:
         try:
             files = sorted(set(changed_files(args.base, "HEAD")) | set(working_tree_changes()))
@@ -121,7 +147,14 @@ def main() -> int:
             print("\n=== pg: NOT RUN here (needs docker or MATE_TEST_PG_URL); CI runs `make ci-pg`")
             results.append((lane, None, 0.0))
             continue
-        for cmd in lane_commands(lane, sorted(plan.modules), plan.api_targets, args.base):
+        if lane == "image" and docker_unavailable_locally():
+            print("\n=== image: NOT RUN here (needs a docker daemon)")
+            results.append((lane, None, 0.0))
+            continue
+        cmds = lane_commands(
+            lane, sorted(plan.modules), plan.api_targets, args.base, sorted(plan.images)
+        )
+        for cmd in cmds:
             print(f"\n=== {lane}: {' '.join(cmd)}", flush=True)
             start = time.monotonic()
             rc = subprocess.call(cmd, cwd=REPO)
@@ -140,7 +173,7 @@ def main() -> int:
         # lane); CI sets CI=true and always runs it. A "full" run that skipped a lane is
         # not the whole suite, so `make ci` fails instead of looking green.
         print(f"\nWARNING: not run here: {', '.join(not_run)}. This is not a full green;")
-        print("  start docker or set MATE_TEST_PG_URL, then `make ci-pg`.")
+        print("  start docker (or set MATE_TEST_PG_URL for pg) and run it again.")
         if args.full:
             return 1
     return 1 if failed else 0

@@ -1,0 +1,12 @@
+# Build context of landing/Dockerfile (BuildKit uses this file instead of the root
+# .dockerignore, which is for the api/web images and will exclude landing/).
+# Allow-list: only the served site and the nginx config reach the image.
+*
+!landing/
+landing/README.md
+landing/Dockerfile
+landing/Dockerfile.dockerignore
+landing/docs/README.md
+landing/docs/content
+landing/docs/build.mjs
+landing/docs/gen-endpoints.py

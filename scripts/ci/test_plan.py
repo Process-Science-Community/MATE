@@ -20,10 +20,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_externals_growth as cx
+import image_smoke
 from plan import (
     API_DECLARED_INPUTS,
     API_NARROW_INPUTS,
     BRIDGE_HOST_PATHS,
+    IMAGE_INPUTS,
     LANES,
     REPO,
     _match,
@@ -44,6 +46,7 @@ def test_docs_only_runs_nothing() -> None:
 def test_unknown_path_forces_full() -> None:
     p = plan_for(["some/new/thing.toml"], MODS)
     assert p.full and set(p.lanes) == set(LANES) and set(p.modules) == set(MODS)
+    assert set(p.images) == set(IMAGE_INPUTS)  # a full run builds and smokes every image
     assert p.unknown == ["some/new/thing.toml"]
 
 
@@ -126,6 +129,26 @@ def test_ops_inputs_run_api() -> None:
     assert lanes("docker-compose.yml") == {"api", "pg"}
     assert lanes(".env.example") == {"api", "pg"}
     assert lanes("infra/keycloak/realm.json") == {"api", "pg"}
+
+
+@pytest.mark.parametrize(
+    "path", ["landing/Dockerfile", "landing/nginx.conf", "landing/Dockerfile.dockerignore"]
+)
+def test_landing_image_definition_runs_its_smoke(path: str) -> None:
+    # landing/** is otherwise NO_LANE: without this rule an nginx.conf that writes
+    # outside /tmp (dies on the read-only rootfs) or emits absolute redirects
+    # (Location: http://<pod>:8080/...) merges without ever being run.
+    p = plan_for([path], MODS)
+    assert set(p.lanes) == {"image"} and set(p.images) == {"landing"}
+
+
+def test_image_inputs_name_real_files_and_smoke_kinds() -> None:
+    # A renamed Dockerfile would otherwise silently stop selecting its smoke.
+    for kind, inputs in IMAGE_INPUTS.items():
+        assert kind in image_smoke.KINDS, f"no image_smoke.py kind for planner image {kind!r}"
+        assert image_smoke.KINDS[kind].dockerfile in inputs
+        for path in inputs:
+            assert (REPO / path).is_file(), f"stale image input: {path}"
 
 
 def test_jvm_sdk_runs_jvm_only() -> None:
