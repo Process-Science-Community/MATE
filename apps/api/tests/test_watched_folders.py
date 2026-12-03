@@ -12,6 +12,8 @@ from httpx import ASGITransport, AsyncClient
 
 from .conftest import TEST_USER_EMAIL, TEST_USER_ID
 
+pytestmark = pytest.mark.pg_parity
+
 FIXTURES = Path(__file__).parent / "fixtures"
 
 

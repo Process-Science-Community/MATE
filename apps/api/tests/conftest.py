@@ -172,6 +172,24 @@ def _configure_env(session_data_dir: Path) -> Iterator[None]:
     yield
 
 
+if _test_db() == "pg":
+
+    @pytest.fixture(autouse=True)
+    async def _dispose_engine_in_test_loop() -> AsyncIterator[None]:
+        """Close the app engine's pool inside the loop that opened it.
+
+        pytest-asyncio gives every test its own event loop. asyncpg connections are
+        bound to the loop they were opened in, so a pooled connection left over from
+        an earlier test fails with "attached to a different loop" (aiosqlite runs in
+        a thread and never noticed). The ``client`` fixture's lifespan already
+        disposes; this covers tests that use ``get_sessionmaker()`` directly.
+        """
+        yield
+        from mate.api.db.engine import dispose_engine
+
+        await dispose_engine()
+
+
 @pytest.fixture(scope="session")
 def _sync_engine(_configure_env: None) -> Iterator[Any]:
     """A plain sync engine on the session DB, for fixtures that run outside a loop."""

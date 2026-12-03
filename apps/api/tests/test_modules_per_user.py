@@ -21,6 +21,8 @@ from sqlalchemy import delete
 from tests.conftest import TEST_USER_ID
 from tests.guide_text import GUIDE_FILENAME, minimal_guide
 
+pytestmark = pytest.mark.pg_parity
+
 _DEFAULTS_SEEDED_KEY = "modules_defaults_seeded"
 OTHER_USER_ID = "00000000-0000-7000-8000-0000000000ff"
 

@@ -16,6 +16,8 @@ from httpx import ASGITransport, AsyncClient
 
 from .conftest import TEST_USER_EMAIL, TEST_USER_ID
 
+pytestmark = pytest.mark.pg_parity
+
 
 @pytest.fixture
 async def admin_client() -> AsyncIterator[AsyncClient]:

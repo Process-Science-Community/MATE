@@ -27,7 +27,7 @@ pull_request ─► plan ──► static ─┐
 | `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s for all 16 |
 | `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel | 5-17 s |
 | `jvm` | `ci-jvm` | `make jvm` (incl. SDK unit tests) + cross-runtime conformance, on JDK 21 | see §6 |
-| `pg` | `ci-pg` | Postgres 16: `alembic upgrade head` on PG, `pg` tests, `pg_parity` files on PG | not measured yet (§7) |
+| `pg` | `ci-pg` | Postgres 16: `alembic upgrade head` on PG, `pg` tests, `pg_parity` files on PG | 38 s incl. container start (image cached); `api` 64 s on the same box |
 
 CI runs exactly the `make ci-*` targets, so a local run is the same check.
 
@@ -202,8 +202,8 @@ Production runs Postgres; the `api` lane runs SQLite. The `pg` lane closes that 
   neither docker nor the URL it exits 2: the lane never skips. `--reset` recreates the
   container, which is also the cleanup for old `mate_tpl_<key>` templates and the clones
   of killed runs (they are not collected automatically, since another run on the same
-  server may still use them). The image is `postgres:16-alpine`, to be pinned by digest
-  before the lane merges; `MATE_CI_PG_IMAGE` overrides it. CI uses the same script (not a `services:` container, which cannot take
+  server may still use them). The image is `postgres:16-alpine` pinned by its multi-arch index
+  digest in `pg_up.sh`; `MATE_CI_PG_IMAGE` overrides it. CI uses the same script (not a `services:` container, which cannot take
   server args and would differ from local).
 - **Schema:** a template DB built once per revision set with the real
   `alembic upgrade head` (`apps/api/tests/pg/_db.py`), then cloned per xdist worker
@@ -226,5 +226,7 @@ Production runs Postgres; the `api` lane runs SQLite. The `pg` lane closes that 
 
 Planner effect (backtest over the 135 non-merge commits up to 2026-12-03): before, the
 lanes ran static 61 %, api 79 %, modules 19 %, web 27 %, jvm 16 %; after, the same plus
-`pg` on 64 commits (47 %). Owner recall 271/271 before and after. The `pg` job's wall time,
-critical path and runner minutes are recorded from the first CI run of the lane.
+`pg` on 64 commits (47 %). Owner recall 271/271 before and after. First run on a real Postgres 16 (local, 4 cores,
+fresh container): 148 tests (the `pg` tests plus the ten §3.2 `pg_parity` files) in 38 s
+wall, under the `api` lane's 64 s on the same machine, so the critical path is unchanged.
+CI wall time and runner minutes are recorded from the first CI run of the lane.

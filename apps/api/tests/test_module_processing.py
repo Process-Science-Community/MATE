@@ -27,6 +27,8 @@ from .conftest import (
     _seed_module_installs_for_test_user,
 )
 
+pytestmark = pytest.mark.pg_parity
+
 FIXTURES = Path(__file__).parent / "fixtures"
 IMPORT_JOB_TYPE = "event_log.import"
 

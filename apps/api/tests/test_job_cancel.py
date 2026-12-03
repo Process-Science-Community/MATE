@@ -13,6 +13,8 @@ import time
 
 import pytest
 
+pytestmark = pytest.mark.pg_parity
+
 
 @pytest.mark.asyncio
 async def test_progress_raises_when_cancel_token_set() -> None:

@@ -32,6 +32,8 @@ from .test_module_processing import (
     wait_until,
 )
 
+pytestmark = pytest.mark.pg_parity
+
 # --------------------------------------------------------------------------- #
 # Plan ordering - the jobs UI renders the plan verbatim, so it must read as the
 # execution order, not alphabetically.

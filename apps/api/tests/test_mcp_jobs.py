@@ -29,6 +29,8 @@ from mate.api.uuid7 import uuid7_str
 
 from .conftest import TEST_USER_ID
 
+pytestmark = pytest.mark.pg_parity
+
 USER_B_ID = "00000000-0000-7000-8000-0000000000b3"
 
 

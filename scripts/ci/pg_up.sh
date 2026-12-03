@@ -16,9 +16,10 @@ set -euo pipefail
 
 NAME=mate-ci-pg
 PORT=55432
-# Same major as the Patroni image (16). TODO(F1 follow-up): pin by digest
-# (postgres:16-alpine@sha256:...); resolving the digest needs registry access.
-IMAGE="${MATE_CI_PG_IMAGE:-postgres:16-alpine}"
+# Same major as the Patroni image (16), pinned by the multi-arch index digest so CI and
+# local runs use the same server build. Bump deliberately (docker pull postgres:16-alpine,
+# take the "Digest:" line); the weekly full run catches drift against the Patroni image.
+IMAGE="${MATE_CI_PG_IMAGE:-postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d}"
 URL="postgresql://postgres:mate@127.0.0.1:${PORT}/postgres"
 
 mode=up

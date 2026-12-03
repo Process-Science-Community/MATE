@@ -35,7 +35,7 @@ from .hub_support import (
     warm,
 )
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.pg_parity]
 
 
 def _readable(vis: str, lic: str, viewer: str) -> bool:

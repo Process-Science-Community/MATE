@@ -17,6 +17,8 @@ from httpx import AsyncClient
 
 from .conftest import TEST_USER_ID
 
+pytestmark = pytest.mark.pg_parity
+
 UUID_A = "123e4567-e89b-12d3-a456-426614174000"
 UUID_B = "9f0e8d7c-6b5a-4321-8765-4321fedcba98"
 
