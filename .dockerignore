@@ -35,3 +35,19 @@ data
 .vscode
 .idea
 *.log
+
+# Not part of any image built from the repo root (api: apps/api/Dockerfile; the
+# landing image filters its own context with landing/Dockerfile.dockerignore).
+.claude
+FandFPMIF/
+papers/
+simulated_data/
+landing/
+apps/web/.next/
+# Module tests and scratch never ship. The CV4CDD model store is a shared volume in
+# k8s (MATE_CV4CDD_MODEL_DIR), never baked into the image.
+modules/*/tests/
+modules/*/.e2e_tmp/
+modules/*/original/
+modules/cv4cdd/model/
+modules/.prebuilt-index.json

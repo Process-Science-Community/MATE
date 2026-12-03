@@ -85,11 +85,15 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+      # Platform only, run as root, `alembic upgrade head` on start: the modules
+      # below are bind-mounted and installed at boot (MODULES_PREBUILT=false). The
+      # default `runtime` target is the immutable k8s image (prebuilt modules,
+      # uid 10001, read-only, no migration in CMD).
+      target: compose
     container_name: mate-api
     env_file: .env
-    # PID-1 init (tini) so SIGTERM is forwarded to uvicorn and orphaned
-    # grandchildren (offload/forkserver workers) are reaped instead of zombied.
-    init: true
+    # PID 1 is the image's tini (forwards SIGTERM to uvicorn, reaps orphaned
+    # offload/forkserver grandchildren), so no `init: true` here.
     volumes:
       # Persistent state. Back up by copying ./data.
       - ./data:/app/data
@@ -103,6 +107,9 @@ services:
     environment:
       DATA_DIR: /app/data
       MODULES_DIR: /app/modules
+      # ./modules is bind-mounted: build module venvs at boot (hash-skipped), never
+      # verify-only. Must stay false wherever ./modules is mounted.
+      MODULES_PREBUILT: "false"
       DATABASE_URL: postgresql+asyncpg://mate:${APP_DB_PASSWORD:-mate}@app-db:5432/mate
       LOG_LEVEL: info
       # Usage-tracking default/policy: force | on | off. `force` keeps tracking
