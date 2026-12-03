@@ -212,22 +212,33 @@ def _drop_crashed_builds(conn: psycopg.Connection[Any]) -> None:
         _drop(conn, name)
 
 
-def alembic_upgrade_head(database_url: str) -> None:
-    """``alembic upgrade head`` in a subprocess, exactly as the migrate Job runs it."""
-    env = {**os.environ, "DATABASE_URL": database_url}
-    proc = subprocess.run(
-        [sys.executable, "-m", "alembic", "-c", str(_ALEMBIC_INI), "upgrade", "head"],
+def alembic(
+    database_url: str, *args: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run ``alembic <args>`` in a subprocess against ``database_url`` (any backend)."""
+    return subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", str(_ALEMBIC_INI), *args],
         cwd=REPO,
-        env=env,
+        env={**os.environ, "DATABASE_URL": database_url, **(env or {})},
         capture_output=True,
         text=True,
         timeout=300,
         check=False,
     )
+
+
+def alembic_ok(database_url: str, *args: str, env: dict[str, str] | None = None) -> None:
+    """``alembic <args>`` that must succeed."""
+    proc = alembic(database_url, *args, env=env)
     if proc.returncode != 0:
         raise RuntimeError(
-            f"alembic upgrade head failed (exit {proc.returncode}):\n{proc.stderr[-4000:]}"
+            f"alembic {' '.join(args)} failed (exit {proc.returncode}):\n{proc.stderr[-4000:]}"
         )
+
+
+def alembic_upgrade_head(database_url: str) -> None:
+    """``alembic upgrade head`` in a subprocess, exactly as the migrate Job runs it."""
+    alembic_ok(database_url, "upgrade", "head")
 
 
 def ensure_template(server: PgServer, seed: Callable[[Engine], None]) -> str:

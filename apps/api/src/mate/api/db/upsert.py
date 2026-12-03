@@ -17,10 +17,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mate.api.db.dialect import is_postgres
+
 
 def upsert_insert(session: AsyncSession, table: Any) -> Any:
     """Return an ``INSERT`` for *table* that supports ``ON CONFLICT`` on the
     session's database (PostgreSQL in prod, SQLite in dev/tests)."""
-    if session.get_bind().dialect.name == "postgresql":
+    if is_postgres(session):
         return pg_insert(table)
     return sqlite_insert(table)

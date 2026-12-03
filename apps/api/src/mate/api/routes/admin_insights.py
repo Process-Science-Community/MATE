@@ -35,6 +35,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 
 from mate.api.auth import AdminUserDep
 from mate.api.config import get_settings
+from mate.api.db.dialect import is_postgres
 from mate.api.db.models import (
     AnalyticsEvent,
     AnalyticsSession,
@@ -139,19 +140,13 @@ def _labels(rows: Sequence[Row[Any]], *, unknown: str = "unknown") -> list[Label
 _SqlTime = ColumnElement[Any] | InstrumentedAttribute[Any]
 
 
-def _is_postgres(session: AsyncSession) -> bool:
-    # Typed as always bound, but an unbound session must not crash the probe.
-    dialect = getattr(session.bind, "dialect", None)
-    return dialect is not None and dialect.name == "postgresql"
-
-
 def _seconds_between(
     session: AsyncSession,
     end: _SqlTime,
     start: _SqlTime,
 ) -> ColumnElement[Any]:
     """``end - start`` in (fractional) seconds."""
-    if _is_postgres(session):
+    if is_postgres(session):
         return func.extract("epoch", end - start)
     # SQLite stores timestamps as naive-UTC text; julianday() diff is in days.
     return (func.julianday(end) - func.julianday(start)) * 86400.0
@@ -159,14 +154,14 @@ def _seconds_between(
 
 def _hour_of(session: AsyncSession, ts: _SqlTime) -> ColumnElement[Any]:
     """Hour of day 0..23 (UTC - timestamps are stored naive-UTC)."""
-    if _is_postgres(session):
+    if is_postgres(session):
         return func.extract("hour", ts)
     return func.strftime("%H", ts)
 
 
 def _weekday_of(session: AsyncSession, ts: _SqlTime) -> ColumnElement[Any]:
     """Day of week, 0=Sunday..6=Saturday on both dialects."""
-    if _is_postgres(session):
+    if is_postgres(session):
         return func.extract("dow", ts)
     return func.strftime("%w", ts)
 

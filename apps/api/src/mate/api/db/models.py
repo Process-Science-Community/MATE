@@ -7,6 +7,7 @@ populated by phase 5 - the column shape is fixed in v1.
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, date, datetime
 from typing import Any, ClassVar
 
@@ -14,22 +15,36 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Float,
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
+    Uuid,
+    false,
+    text,
     true,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
 def _utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+# HA schema type shorthands (01-foundation §3.6). JSONX is JSONB on Postgres;
+# BIGID is a bigserial on Postgres and the rowid alias on SQLite (a SQLite
+# BIGINT primary key is not a rowid and would not autoincrement).
+JSONX = JSON().with_variant(JSONB(), "postgresql")
+BIGID = BigInteger().with_variant(Integer(), "sqlite")
 
 
 class Base(DeclarativeBase):
@@ -247,6 +262,11 @@ class WatchedFolder(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
 
+    # Per-watch scan claim across pods (04 §3.10): the instance that owns the
+    # current scan and until when (DB clock). An expired claim can be re-taken.
+    scan_claimed_by: Mapped[str | None] = mapped_column(String(64))
+    scan_claimed_until: Mapped[datetime | None] = mapped_column(DateTime)
+
     __table_args__ = (Index("ix_watched_folders_user_status", "user_id", "status"),)
 
 
@@ -321,12 +341,65 @@ class Job(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
 
+    # --- HA claim queue (02 §3.2, schema 01 §3.6 a). Every timestamp below is
+    # written from the DB clock (`db_utcnow`), never a pod clock.
+    # The log this job works on (no FK: a job outlives its log).
+    log_id: Mapped[str | None] = mapped_column(String(36))
+    # instance_id() of the current/last claimer (= job_workers.id).
+    worker_id: Mapped[str | None] = mapped_column(String(64))
+    # Fencing token: +1 on every claim, never decremented. Every owner write
+    # carries `WHERE worker_id = :me AND attempt = :attempt`.
+    attempt: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, server_default="1", nullable=False)
+    resumable: Mapped[bool] = mapped_column(Boolean, server_default=false(), nullable=False)
+    run_after: Mapped[datetime | None] = mapped_column(DateTime)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime)
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # 'cancel' | 'kill' (kill wins)
+    cancel_mode: Mapped[str | None] = mapped_column(String(8))
+    settle_claimed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime)
+    log_lines_dropped: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+
     __table_args__ = (
         Index("ix_jobs_user_status", "user_id", "status"),
         Index("ix_jobs_user_type", "user_id", "type"),
         Index("ix_jobs_user_module", "user_id", "module_id"),
         Index("ix_jobs_user_created_at", "user_id", "created_at"),
     )
+
+
+# Partial indexes of the claim queue (01 §3.6 a). `lease_expires_at` and
+# `heartbeat_at` are deliberately in no index, so the 10 s heartbeat UPDATE stays HOT.
+_JOB_TERMINAL = ("completed", "failed", "cancelled")
+Index(
+    "ix_jobs_claimable",
+    Job.priority.desc(),
+    Job.created_at,
+    Job.id,
+    postgresql_where=Job.status == "queued",
+    sqlite_where=Job.status == "queued",
+)
+Index(
+    "ix_jobs_worker",
+    Job.worker_id,
+    postgresql_where=Job.status == "running",
+    sqlite_where=Job.status == "running",
+)
+Index(
+    "ix_jobs_log_active",
+    Job.log_id,
+    postgresql_where=Job.status.in_(("queued", "running")),
+    sqlite_where=Job.status.in_(("queued", "running")),
+)
+Index(
+    "ix_jobs_unsettled",
+    Job.finished_at,
+    postgresql_where=(Job.settled_at.is_(None)) & Job.status.in_(_JOB_TERMINAL),
+    sqlite_where=(Job.settled_at.is_(None)) & Job.status.in_(_JOB_TERMINAL),
+)
 
 
 class ModuleConfig(Base):
@@ -419,6 +492,8 @@ class LogModuleRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     requested_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # CAS token: +1 on every write (02 §3.7).
+    row_version: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
 
     __table_args__ = (
         Index("ix_log_module_runs_job_id", "job_id"),
@@ -927,3 +1002,235 @@ class HubDatasetRevision(Base):
     __table_args__ = (
         UniqueConstraint("dataset_id", "number", name="uq_hub_dataset_revisions_number"),
     )
+
+
+# --------------------------------------------------------------------------- #
+# HA foundation tables (migration 0019, 01-foundation §3.6 b). One class per
+# table; feature tracks never add their own model for these. Storage parameters
+# (fillfactor, autovacuum) and the mate_web GRANT live in the migration only.
+# --------------------------------------------------------------------------- #
+
+
+class JobWorker(Base):
+    """Worker registry + heartbeat (02 §3.2). api-only pods do not register."""
+
+    __tablename__ = "job_workers"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # instance_id()
+    pod: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)  # worker | all
+    version: Mapped[str | None] = mapped_column(String(64))
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    heartbeat_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    concurrency: Mapped[int] = mapped_column(Integer, nullable=False)
+    offload_slots: Mapped[int] = mapped_column(Integer, nullable=False)
+    draining: Mapped[bool] = mapped_column(Boolean, server_default=false(), nullable=False)
+    job_types: Mapped[Any] = mapped_column(JSONX, nullable=False)
+    running_json: Mapped[Any] = mapped_column(JSONX, nullable=False)
+
+    __table_args__ = (Index("ix_job_workers_heartbeat_at", "heartbeat_at"),)
+
+
+class JobQueuePause(Base):
+    """Per-user queue pause (02)."""
+
+    __tablename__ = "job_queue_pauses"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    paused_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    paused_by: Mapped[str | None] = mapped_column(String(36))  # admin id, NULL = self
+
+
+class JobOffloadLease(Base):
+    """Cluster-wide per-user offload slot (02 §3.8)."""
+
+    __tablename__ = "job_offload_leases"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    job_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    worker_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    acquired_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    lease_expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        Index("ix_offload_leases_user", "user_id", "lease_expires_at"),
+        Index("ix_offload_leases_worker", "worker_id"),
+    )
+
+
+class JobLogLine(Base):
+    """Cross-pod admin job log (02 §3.13); ``seq`` is assigned by the owning writer."""
+
+    __tablename__ = "job_log_lines"
+
+    job_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True
+    )
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    ts: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    level: Mapped[str] = mapped_column(String(16), nullable=False)
+    event: Mapped[str] = mapped_column(Text, nullable=False)
+    fields: Mapped[Any | None] = mapped_column(JSONX)
+
+
+class PodHeartbeat(Base):
+    """Every pod, api included (04 §3.12)."""
+
+    __tablename__ = "pod_heartbeats"
+
+    pod_id: Mapped[str] = mapped_column(String(64), primary_key=True)  # instance_id()
+    role: Mapped[str] = mapped_column(String(16), nullable=False)  # api | worker | all
+    version: Mapped[str] = mapped_column(String(64), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    stats: Mapped[Any] = mapped_column(JSONX, nullable=False)
+
+    __table_args__ = (Index("ix_pod_heartbeats_last_seen", "last_seen_at"),)
+
+
+class BusEvent(Base):
+    """Durable bus topic, SSE replay (03 §3.2).
+
+    ``id`` is assigned under ``LockNs.BUS_COMMIT`` so id order is commit order.
+    ``user_id`` is the tenant key (no FK: retention deletes rows).
+    """
+
+    __tablename__ = "bus_events"
+
+    id: Mapped[int] = mapped_column(BIGID, primary_key=True, autoincrement=True)
+    uid: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    topic: Mapped[str] = mapped_column(String(255), nullable=False)
+    user_id: Mapped[str | None] = mapped_column(String(36))
+    payload: Mapped[Any] = mapped_column(JSONX, nullable=False)
+    origin: Mapped[str] = mapped_column(String(64), nullable=False)  # instance_id()
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        Index("ix_bus_events_user_id_id", "user_id", "id"),
+        Index("ix_bus_events_created_at", "created_at"),
+    )
+
+
+class BusMeta(Base):
+    """Single row: the retention low watermark (max id ever deleted)."""
+
+    __tablename__ = "bus_meta"
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    low_watermark: Mapped[int] = mapped_column(BigInteger, server_default="0", nullable=False)
+
+    __table_args__ = (CheckConstraint("id = 1", name="ck_bus_meta_single_row"),)
+
+
+class WebSession(Base):
+    """Auth.js session store (05 §3.2), written by node; the only timestamptz table."""
+
+    __tablename__ = "web_sessions"
+
+    sid_hash: Mapped[bytes] = mapped_column(LargeBinary(32), primary_key=True)  # sha256(sid)
+    user_sub: Mapped[str | None] = mapped_column(String(255))  # NULL for demo sessions
+    key_id: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    token_ct: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    version: Mapped[int] = mapped_column(BigInteger, server_default="1", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_web_sessions_expires_at", "expires_at"),
+        Index("ix_web_sessions_user_sub", "user_sub"),
+    )
+
+
+class RateLimitBucket(Base):
+    """Token bucket per (scope, subject) (04 §3.7.2)."""
+
+    __tablename__ = "rate_limit_buckets"
+
+    scope: Mapped[str] = mapped_column(String(32), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tokens: Mapped[float] = mapped_column(Float, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (Index("ix_rate_limit_buckets_updated", "updated_at"),)
+
+
+class RateLimitLease(Base):
+    """Concurrency-cap lease (04 §3.7.3)."""
+
+    __tablename__ = "rate_limit_leases"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False)
+    subject: Mapped[str] = mapped_column(String(64), nullable=False)  # user id or '*'
+    pod_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    acquired_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    __table_args__ = (
+        Index("ix_rate_limit_leases_subject", "scope", "subject", "expires_at"),
+        Index("ix_rate_limit_leases_expires", "expires_at"),
+    )
+
+
+class StorageGeneration(Base):
+    """S3 cache coherence: one generation + manifest per storage dir (04 §3.4)."""
+
+    __tablename__ = "storage_generations"
+
+    key: Mapped[str] = mapped_column(String(1024), primary_key=True)
+    gen: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    manifest: Mapped[Any] = mapped_column(JSONX, nullable=False)
+    user_id: Mapped[str | None] = mapped_column(String(36))
+    log_id: Mapped[str | None] = mapped_column(String(36))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime)  # tombstone
+    gc_after: Mapped[datetime | None] = mapped_column(DateTime)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(64), nullable=False)  # instance_id()
+
+    __table_args__ = (
+        Index("ix_storage_generations_user", "user_id"),
+        Index("ix_storage_generations_log", "log_id"),
+        Index(
+            "ix_storage_generations_gc",
+            "gc_after",
+            postgresql_where=text("gc_after IS NOT NULL"),
+            sqlite_where=text("gc_after IS NOT NULL"),
+        ),
+    )
+
+
+class SchedulerTick(Base):
+    """Exactly-once periodic work claim (04 §3.2.4); rows are created lazily."""
+
+    __tablename__ = "scheduler_ticks"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    interval_s: Mapped[int] = mapped_column(Integer, nullable=False)
+    next_due_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_owner: Mapped[str | None] = mapped_column(String(64))
+    last_started_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_error: Mapped[str | None] = mapped_column(String(500))
+    run_count: Mapped[int] = mapped_column(BigInteger, server_default="0", nullable=False)
+
+
+class CoordLeader(Base):
+    """Leader epoch = fencing token (04 §3.2.5)."""
+
+    __tablename__ = "coord_leaders"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    epoch: Mapped[int] = mapped_column(BigInteger, server_default="0", nullable=False)
+    holder: Mapped[str | None] = mapped_column(String(64))
+    acquired_at: Mapped[datetime | None] = mapped_column(DateTime)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime)
