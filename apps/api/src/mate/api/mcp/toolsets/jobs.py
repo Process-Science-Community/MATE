@@ -21,7 +21,7 @@ from mate.api.auth import get_owned_job
 from mate.api.config import get_settings
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import Job
-from mate.api.events import get_event_bus
+from mate.api.events import Scope, get_event_bus
 from mate.api.jobs.runtime import get_job_runtime
 from mate.api.mcp.core import MCPContext, authz, confirm_preview, guarded
 from mate.api.mcp.errors import CODE_CONFLICT, from_http_exception, tool_error
@@ -150,7 +150,7 @@ async def wait_for_job(
         # idle to the deadline. Subscribing first closes that race - either
         # the initial read already sees the terminal row, or the event lands
         # in our queue.
-        async with get_event_bus().subscribe(["job.*"]) as stream:
+        async with get_event_bus().subscribe(["job.*"], scope=Scope.CLUSTER) as stream:
             detail = await _read_row()
             if detail["status"] in _TERMINAL_STATUSES:
                 return {**detail, "timed_out": False}

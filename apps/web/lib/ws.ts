@@ -33,12 +33,14 @@ interface Subscription {
 
 const BACKOFF_MS = [250, 500, 1000, 2000, 4000, 8000];
 
-/** Pull the `data:` payload out of one SSE frame; `null` for comment-only
- * frames (`: ping` keep-alives) and for events that carry no data lines. */
-function frameData(frame: string): string | null {
+/** Pull the `data:` payload out of one SSE message frame; `null` for
+ * comment-only frames (`: ping` keep-alives), frames without data lines, and
+ * named control events (`event: hello|reset|drain`), which carry no envelope. */
+export function frameData(frame: string): string | null {
   const data: string[] = [];
   for (const line of frame.split("\n")) {
     if (line.startsWith(":")) continue; // comment / keep-alive
+    if (line.startsWith("event:")) return null; // control frame, not an envelope
     if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
   }
   return data.length ? data.join("\n") : null;

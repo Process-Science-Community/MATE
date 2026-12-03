@@ -397,20 +397,28 @@ async def test_sse_events_receives_job_lifecycle(client: AsyncClient) -> None:
     )
     resp = await stream_events(user=user, topic=["job.*"])
     received: list[dict] = []
+    subscribed = asyncio.Event()
 
     async def _collect() -> None:
+        buf = ""
         async for chunk in resp.body_iterator:
-            for line in chunk.splitlines():
-                if not line.startswith("data:"):  # skip `: ping` keep-alives
+            buf += chunk if isinstance(chunk, str) else bytes(chunk).decode()
+            while "\n\n" in buf:
+                frame, buf = buf.split("\n\n", 1)
+                lines = frame.split("\n")
+                if any(line.startswith("event: hello") for line in lines):
+                    subscribed.set()  # the stream is live: publishes from now on arrive
                     continue
-                msg = json.loads(line[5:].lstrip(" "))
-                received.append(msg)
-                if msg["topic"] == "job.completed":
-                    return
+                for line in lines:
+                    if not line.startswith("data:"):  # skip `: ping`, `id:` lines
+                        continue
+                    msg = json.loads(line[5:].lstrip(" "))
+                    received.append(msg)
+                    if msg["topic"] == "job.completed":
+                        return
 
     async def _kick() -> None:
-        # Let the bus subscription register before publishing - no replay.
-        await asyncio.sleep(0.3)
+        await subscribed.wait()
         with (FIXTURES / "sample.xes").open("rb") as f:
             await client.post(
                 "/api/v1/event-logs",

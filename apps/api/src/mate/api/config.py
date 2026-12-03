@@ -64,6 +64,17 @@ class Settings(BaseSettings):
     bus_listen_probe_s: float = Field(
         default=5.0, gt=0, le=60, description="BUS_LISTEN_PROBE_S - SELECT 1 probe interval."
     )
+    # Bus backend (03-bus §4.4). `auto` picks by dialect; until the Postgres backend
+    # lands it resolves to the in-process one.
+    bus_backend: Literal["auto", "inprocess"] = Field(
+        default="auto", description="BUS_BACKEND - auto | inprocess."
+    )
+    bus_replay_max_rows: int = Field(
+        default=2000,
+        ge=1,
+        le=100_000,
+        description="BUS_REPLAY_MAX_ROWS - SSE replay above this many rows resets instead.",
+    )
 
     log_level: Literal["debug", "info", "warning", "error"] = "info"
 

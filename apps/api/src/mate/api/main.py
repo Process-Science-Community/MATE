@@ -34,7 +34,7 @@ from mate.api.config import get_settings
 from mate.api.db.engine import dispose_engine, get_sessionmaker
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
 from mate.api.duckdb.pool import get_duckdb_pool
-from mate.api.events import EventBus, set_event_bus
+from mate.api.events import EventBus, create_event_bus, set_event_bus
 from mate.api.ingest.dispatch import register_import_handler
 from mate.api.ingest.staging import sweep_staging
 from mate.api.ingest.watch import scan_watch
@@ -311,7 +311,8 @@ async def lifespan(app: FastAPI):
     if settings.debugpy_port:
         _start_debugpy(settings.debugpy_port)
 
-    bus = EventBus()
+    bus = create_event_bus(settings)
+    await bus.start()
     set_event_bus(bus)
 
     # Re-apply an admin's persisted worker concurrency over the env default so a
@@ -379,6 +380,7 @@ async def lifespan(app: FastAPI):
         await runtime.stop()
         set_module_loader(None)
         set_job_runtime(None)
+        await bus.stop()
         set_event_bus(None)
         await dispose_engine()
         raise
@@ -530,6 +532,7 @@ async def lifespan(app: FastAPI):
                 structlog.get_logger("api.shutdown").exception("shutdown.phase_failed", phase=label)
         set_module_loader(None)
         set_job_runtime(None)
+        await bus.stop()
         set_event_bus(None)
         # Final metadata.db snapshot to S3 (no-op in local mode) before the engine
         # closes, so a clean shutdown leaves the bucket fully current.

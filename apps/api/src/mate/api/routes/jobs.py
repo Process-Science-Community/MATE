@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -28,11 +27,13 @@ from mate.api.auth import (
     CurrentUserDep,
     get_owned_job,
 )
+from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import Job
 from mate.api.db.session import SessionDep
-from mate.api.events import get_event_bus
+from mate.api.events import Scope, get_event_bus
+from mate.api.events.policy import TERMINAL_JOB_TOPICS
+from mate.api.events.wire import wire_json
 from mate.api.jobs.runtime import get_job_runtime
-from mate.api.schemas.common import utc_isoformat
 from mate.api.schemas.jobs import JobDetail
 from mate.api.shutdown import is_shutting_down
 
@@ -140,48 +141,56 @@ async def resume_queue(user: CurrentUserDep) -> None:
 _HEARTBEAT_S = 15.0
 # Shutdown-flag poll cadence; matches ``events_sse._SHUTDOWN_POLL_S``.
 _SHUTDOWN_POLL_S = 2.0
+# After this long without an event for the job, re-read its row: a terminal
+# event missed (queue overflow, another instance before cluster delivery) must
+# not leave the stream open forever.
+_RECHECK_IDLE_S = 10.0
+_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 _SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 
-def _json_default(value: Any) -> Any:
-    if isinstance(value, datetime):
-        # Naive datetimes are UTC platform-wide; serialize with the offset.
-        return utc_isoformat(value)
-    return str(value)
-
-
 def _sse(envelope: dict[str, Any]) -> str:
-    return f"data: {json.dumps(envelope, default=_json_default)}\n\n"
+    return f"data: {wire_json(envelope)}\n\n"
+
+
+async def _job_snapshot(job_id: str, user_id: str) -> dict[str, Any] | None:
+    """The job's row as a `job.snapshot` payload, read in a fresh session (the
+    request session is gone by the time the stream body runs)."""
+    async with get_sessionmaker()() as session:
+        row = await session.get(Job, job_id)
+        if row is None or row.user_id != user_id:
+            return None
+        return JobDetail.model_validate(row).model_dump(mode="json")
 
 
 @router.get("/{job_id}/stream")
 async def stream_job(job_id: str, session: SessionDep, user: CurrentUserDep) -> StreamingResponse:
     """High-frequency per-job progress (toast inline bar + drawer focused row).
 
-    Subscribes to `job.progress` / `job.started` / `job.completed` / etc. and
-    filters by id. Spec §7.9.5: we send an initial `job.snapshot` of the row so
-    a late subscriber (or a reconnect) paints immediately without missing the
-    early lifecycle events.
+    Subscribes (CLUSTER) to `job.*` filtered by id, *then* sends a `job.snapshot`
+    of the row, so a job that changes between the two is never missed (spec
+    §7.9.5; 03-bus §3.6.3). A job already terminal at snapshot time ends the
+    stream at once; an idle stream re-reads the row and ends with a fresh
+    snapshot once the job is terminal.
     """
     bus = get_event_bus()
 
     row = await session.get(Job, job_id)
     if row is None or row.user_id != user.id:
         raise HTTPException(status_code=404, detail="Job not found")
-    snapshot = {
-        "topic": "job.snapshot",
-        "payload": JobDetail.model_validate(row).model_dump(mode="json"),
-    }
 
     async def _gen() -> AsyncIterator[str]:
-        yield _sse(snapshot)
-        async with bus.subscribe(["job.*"]) as stream:
-            # One pending pull kept alive across idle ticks - see events_sse._gen:
-            # `asyncio.wait(timeout=)` doesn't cancel on timeout, so a quiet
-            # interval no longer closes the bus generator (which used to end the
-            # stream ~2 s after connect and drop events in the reconnect gap).
+        async with bus.subscribe(["job.*"], scope=Scope.CLUSTER) as stream:
+            snapshot = await _job_snapshot(job_id, user.id)
+            if snapshot is None:
+                return
+            yield _sse({"topic": "job.snapshot", "payload": snapshot})
+            if snapshot["status"] in _TERMINAL_STATUSES:
+                return
+            # One pending pull kept alive across idle ticks - see events_sse._gen.
             nxt = asyncio.ensure_future(anext(stream))
-            idle = 0.0
+            loop = asyncio.get_running_loop()
+            last_ping = last_seen = loop.time()
             try:
                 while True:
                     # Poll the shutdown flag so the stream exits during uvicorn's
@@ -190,10 +199,18 @@ async def stream_job(job_id: str, session: SessionDep, user: CurrentUserDep) -> 
                     if is_shutting_down():
                         return
                     done, _ = await asyncio.wait({nxt}, timeout=_SHUTDOWN_POLL_S)
+                    now = loop.time()
                     if not done:
-                        idle += _SHUTDOWN_POLL_S
-                        if idle >= _HEARTBEAT_S:
-                            idle = 0.0
+                        if now - last_seen >= _RECHECK_IDLE_S:
+                            last_seen = now
+                            snapshot = await _job_snapshot(job_id, user.id)
+                            if snapshot is None:
+                                return
+                            if snapshot["status"] in _TERMINAL_STATUSES:
+                                yield _sse({"topic": "job.snapshot", "payload": snapshot})
+                                return
+                        if now - last_ping >= _HEARTBEAT_S:
+                            last_ping = now
                             yield ": ping\n\n"
                         continue
                     try:
@@ -201,14 +218,12 @@ async def stream_job(job_id: str, session: SessionDep, user: CurrentUserDep) -> 
                     except StopAsyncIteration:
                         return
                     nxt = asyncio.ensure_future(anext(stream))
-                    idle = 0.0
                     payload = env.payload
-                    if payload.get("id") != job_id:
+                    if payload.get("id") != job_id or payload.get("user_id") != user.id:
                         continue
-                    if payload.get("user_id") not in (None, user.id):
-                        continue
+                    last_seen = last_ping = now
                     yield _sse(env.to_json())
-                    if env.topic in {"job.completed", "job.failed", "job.cancelled"}:
+                    if env.topic in TERMINAL_JOB_TOPICS:
                         # Terminal event - end the stream cleanly.
                         return
             finally:

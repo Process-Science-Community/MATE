@@ -42,7 +42,8 @@ from mate.api.auth import CurrentUser, CurrentUserDep
 from mate.api.config import get_settings
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import EventLog, ModuleConfig
-from mate.api.events import EventBus
+from mate.api.events import EventBus, Scope
+from mate.api.events.policy import is_internal, topic_matches
 from mate.api.hub.gate import ensure_external_ai_allowed, ensure_log_usable
 from mate.api.jobs.runtime import JobHandle, JobRuntime
 from mate.api.modules.availability import Availability
@@ -91,28 +92,8 @@ def _event_job_type(module_id: str, topic: str) -> str:
     return f"module.{module_id}.event.{topic.replace('.', '_')}"
 
 
-def _topic_matches(pattern: str, topic: str) -> bool:
-    """Whether a subscription `pattern` matches a concrete `topic`.
-
-    Mirrors the bus fan-out logic (`events.bus._topic_matches`, kept private
-    there) so a module that subscribes via a wildcard (`log.*`) is still counted
-    as a subscriber of `log.imported`. Kept in sync deliberately - both decide
-    the same thing for the same patterns.
-    """
-    if pattern in ("*", "**"):
-        return True
-    p_segs = pattern.split(".")
-    t_segs = topic.split(".")
-    for idx, seg in enumerate(p_segs):
-        if seg == "**":
-            return True
-        if idx >= len(t_segs):
-            return False
-        if seg == "*":
-            continue
-        if seg != t_segs[idx]:
-            return False
-    return len(t_segs) >= len(p_segs)
+# The one subscription matcher (shared with the bus fan-out and SSE replay).
+_topic_matches = topic_matches
 
 
 def _match_path_template(template: str, path: str) -> dict[str, Any] | None:
@@ -193,10 +174,16 @@ class _SdkBusAdapter:
     async def subscribe(self, *patterns: str):
         # Module-author-facing subscribe is a syntactic helper around our
         # context-managed bus - return an async iterator. The lifetime of the
-        # subscription matches the iterator's lifetime.
+        # subscription matches the iterator's lifetime. CLUSTER scope (an
+        # observer sees every instance's events), restricted to this user's
+        # tenant and to public topics (03-bus §3.6.5).
+        user_id = self._user_id
+
         async def _iter():
-            async with self._bus.subscribe(patterns or ("*",)) as stream:
+            async with self._bus.subscribe(patterns or ("*",), scope=Scope.CLUSTER) as stream:
                 async for env in stream:
+                    if is_internal(env.topic) or env.payload.get("user_id") != user_id:
+                        continue
                     yield env
 
         return _iter()
@@ -1018,7 +1005,7 @@ class ModuleLoader:
         A subscription is registered under the *pattern* the module declared,
         which may be a wildcard (`log.*`). We match each registered pattern
         against the concrete `topic` with the same segment/wildcard semantics
-        the bus uses (`events.bus._topic_matches`) so the import handler can
+        the bus uses (`events.policy.topic_matches`) so the import handler can
         freeze exactly the set of modules a log must wait on.
         """
         out: set[str] = set()
