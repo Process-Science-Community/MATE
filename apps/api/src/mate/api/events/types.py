@@ -88,6 +88,7 @@ class BusHealth:
     subscribers: int
     listener_up: bool | None = None  # None: the backend has no listener
     outbox_depth: int = 0
+    outbox_dropped: int = 0
 
 
 class EventSubscription(Protocol):

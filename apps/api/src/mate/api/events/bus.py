@@ -290,11 +290,31 @@ class EventBus:
 
 
 def create_event_bus(settings: Settings) -> EventBus:
-    """The bus for this process. `BUS_BACKEND=auto` resolves to the in-process
-    backend until the Postgres backend lands (03-bus B3/B4)."""
+    """The bus for this process.
+
+    `BUS_BACKEND=postgres` (PostgreSQL `DATABASE_URL` only) selects the Postgres
+    backend; `auto` resolves to the in-process backend until the listener half
+    (03-bus B4) can deliver other instances' events.
+    """
     if settings.bus_backend in ("auto", "inprocess"):
         return EventBus(InProcessBackend())
-    raise ValueError(f"unknown BUS_BACKEND {settings.bus_backend!r}")
+    from sqlalchemy.engine import make_url
+
+    if make_url(settings.database_url).get_backend_name() != "postgresql":
+        raise ValueError("BUS_BACKEND=postgres needs a PostgreSQL DATABASE_URL")
+    # Imported lazily: lite installs never load the Postgres-only module.
+    from mate.api.db.engine import get_engine
+    from mate.api.events.pg_backend import PgBusConfig, PostgresBackend
+
+    cfg = PgBusConfig(
+        max_payload_bytes=settings.bus_max_payload_bytes,
+        notify_inline_max_bytes=settings.bus_notify_inline_max_bytes,
+        outbox_max=settings.bus_outbox_max,
+        outbox_batch=settings.bus_outbox_batch,
+        outbox_flush_ms=settings.bus_outbox_flush_ms,
+        progress_min_interval_ms=settings.bus_progress_min_interval_ms,
+    )
+    return EventBus(PostgresBackend(get_engine(), cfg))
 
 
 _bus: EventBus | None = None

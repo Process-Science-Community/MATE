@@ -64,10 +64,25 @@ class Settings(BaseSettings):
     bus_listen_probe_s: float = Field(
         default=5.0, gt=0, le=60, description="BUS_LISTEN_PROBE_S - SELECT 1 probe interval."
     )
-    # Bus backend (03-bus §4.4). `auto` picks by dialect; until the Postgres backend
-    # lands it resolves to the in-process one.
-    bus_backend: Literal["auto", "inprocess"] = Field(
-        default="auto", description="BUS_BACKEND - auto | inprocess."
+    # Bus backend (03-bus §4.4). `postgres` is opt-in until the listener (B4)
+    # lands; `auto` resolves to the in-process backend until then.
+    bus_backend: Literal["auto", "inprocess", "postgres"] = Field(
+        default="auto", description="BUS_BACKEND - auto | inprocess | postgres."
+    )
+    bus_max_payload_bytes: int = Field(
+        default=262_144, ge=1024, description="BUS_MAX_PAYLOAD_BYTES - durable payload cap."
+    )
+    bus_notify_inline_max_bytes: int = Field(
+        default=7_500,
+        ge=512,
+        le=7_900,
+        description="BUS_NOTIFY_INLINE_MAX_BYTES - larger NOTIFY bodies use a row reference.",
+    )
+    bus_outbox_max: int = Field(default=10_000, ge=100, description="BUS_OUTBOX_MAX")
+    bus_outbox_batch: int = Field(default=100, ge=1, le=1000, description="BUS_OUTBOX_BATCH")
+    bus_outbox_flush_ms: int = Field(default=20, ge=1, le=1000, description="BUS_OUTBOX_FLUSH_MS")
+    bus_progress_min_interval_ms: int = Field(
+        default=250, ge=0, le=10_000, description="BUS_PROGRESS_MIN_INTERVAL_MS"
     )
     bus_replay_max_rows: int = Field(
         default=2000,
