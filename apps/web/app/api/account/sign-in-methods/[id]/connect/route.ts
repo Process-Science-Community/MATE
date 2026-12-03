@@ -13,7 +13,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
-import { auth } from "@/auth";
+import { readServerAuth } from "@/lib/server-auth";
 import { brokerLinkUrl, isIdpId, listSignInMethods, sessionIdOf } from "@/lib/sign-in-methods";
 
 export const dynamic = "force-dynamic";
@@ -30,7 +30,11 @@ export async function GET(
   const { id } = await params;
   if (!isIdpId(id)) return back("/profile?link_error=unknown_identity_provider");
 
-  const session = await auth();
+  const state = await readServerAuth();
+  // Session store down: not "signed out" (no /login), and this is a navigation, so
+  // go back to the profile with the error code it already shows, not a bare 503.
+  if (state.kind === "unavailable") return back("/profile?link_error=unavailable");
+  const session = state.kind === "session" ? state.session : null;
   if (!session?.accessToken || session.error || session.provider === "demo") {
     return back(`/login?callbackUrl=${encodeURIComponent("/profile")}`);
   }

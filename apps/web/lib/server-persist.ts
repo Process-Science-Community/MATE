@@ -45,6 +45,34 @@ function clearLegacyState(key: string): void {
   }
 }
 
+/** Whose state the server sync is bound to (see `nextSyncIdentity`). */
+export interface SyncIdentity {
+  enabled: boolean;
+  userKey: string | null;
+}
+
+export const NO_SYNC_IDENTITY: SyncIdentity = { enabled: false, userKey: null };
+
+/**
+ * The sync identity after a session status update. Only a signed-in status may
+ * change it: on the first one sync starts, and a different account re-binds
+ * (re-hydrates) it. A transient "unauthenticated"/"loading" – the session read
+ * answering 503 during a database failover turns into `null` inside next-auth's
+ * client for up to one poll – keeps the current identity, so the same account
+ * coming back does not re-hydrate the stores over local edits made meanwhile.
+ * A real logout is a full-page navigation (/logout), which resets this anyway.
+ */
+export function nextSyncIdentity(
+  prev: SyncIdentity,
+  status: "authenticated" | "loading" | "unauthenticated",
+  userKey: string | null,
+): SyncIdentity {
+  if (status !== "authenticated") return prev;
+  if (!prev.enabled) return { enabled: true, userKey };
+  if (userKey === null || userKey === prev.userKey) return prev;
+  return { enabled: true, userKey };
+}
+
 interface Options<T extends object> {
   store: StoreApi<T>;
   /** Preference key (must be allowlisted server-side). */

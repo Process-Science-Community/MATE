@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 test("a legacy plaintext session is read once and re-sealed on disk", async () => {
-  // The format lib/session-store.ts writes today: Keycloak tokens in clear text.
+  // The format the pre-W2 lib/session-store.ts wrote: Keycloak tokens in clear text.
   const exp = Date.now() + 3600_000;
   await fs.writeFile(path.join(dir, `${SID}.json`), JSON.stringify({ token: TOKEN, exp }));
 

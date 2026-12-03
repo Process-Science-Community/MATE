@@ -1,8 +1,10 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
-import { auth, signIn, DEMO_MODE, KEYCLOAK_IDP_HINT, SOCIAL_IDPS_ENABLED } from "@/auth";
+import { signIn, DEMO_MODE, KEYCLOAK_IDP_HINT, SOCIAL_IDPS_ENABLED } from "@/auth";
 import { SocialIcon } from "@/components/brand-icons";
+import { SessionUnavailable } from "@/components/session-unavailable";
+import { readServerAuth } from "@/lib/server-auth";
 import { ThemeToggleButton } from "@/components/theme-toggle-button";
 import { MateLogo } from "@/components/mate-logo";
 import { BorderBeam } from "@/components/glass/border-beam";
@@ -23,7 +25,12 @@ export default async function LoginPage({
 }: {
   searchParams: Promise<{ callbackUrl?: string; error?: string }>;
 }) {
-  const session = await auth();
+  const state = await readServerAuth();
+  // The session store cannot answer: a session may well exist, so offer no sign-in
+  // (its CTA wipes the session cookies, turning a blip into a real logout) and no
+  // bounce into the app; retry until the store answers.
+  if (state.kind === "unavailable") return <SessionUnavailable fullScreen={false} />;
+  const session = state.kind === "session" ? state.session : null;
   const params = await searchParams;
   // Same-origin paths only: the signed-in redirect below would otherwise follow
   // any /login?callbackUrl=https://elsewhere link (open redirect).

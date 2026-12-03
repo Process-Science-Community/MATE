@@ -7,13 +7,21 @@
  */
 import { NextResponse } from "next/server";
 
-import { SOCIAL_IDPS_ENABLED, auth } from "@/auth";
+import { SOCIAL_IDPS_ENABLED } from "@/auth";
+import { UNAVAILABLE_HEADERS, readServerAuth } from "@/lib/server-auth";
 import { listSignInMethods } from "@/lib/sign-in-methods";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(): Promise<NextResponse> {
-  const session = await auth();
+  const state = await readServerAuth();
+  if (state.kind === "unavailable") {
+    return NextResponse.json(
+      { error: "Sign-in is briefly unavailable." },
+      { status: 503, headers: UNAVAILABLE_HEADERS },
+    );
+  }
+  const session = state.kind === "session" ? state.session : null;
   if (!session?.accessToken || session.error) {
     return NextResponse.json({ error: "Not signed in." }, { status: 401 });
   }

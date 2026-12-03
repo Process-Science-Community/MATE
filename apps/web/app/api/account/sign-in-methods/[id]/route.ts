@@ -5,7 +5,7 @@
  */
 import { NextResponse } from "next/server";
 
-import { auth } from "@/auth";
+import { UNAVAILABLE_HEADERS, readServerAuth } from "@/lib/server-auth";
 import { AccountApiError, disconnectSignInMethod, isIdpId } from "@/lib/sign-in-methods";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +17,14 @@ export async function DELETE(
   const { id } = await params;
   if (!isIdpId(id)) return NextResponse.json({ error: "Unknown sign-in method." }, { status: 404 });
 
-  const session = await auth();
+  const state = await readServerAuth();
+  if (state.kind === "unavailable") {
+    return NextResponse.json(
+      { error: "Sign-in is briefly unavailable." },
+      { status: 503, headers: UNAVAILABLE_HEADERS },
+    );
+  }
+  const session = state.kind === "session" ? state.session : null;
   if (!session?.accessToken || session.error || session.provider === "demo") {
     return NextResponse.json({ error: "Not signed in." }, { status: 401 });
   }

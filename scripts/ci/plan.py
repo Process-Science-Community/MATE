@@ -86,6 +86,13 @@ PG_REASONS = frozenset({"api-owner", "sdk-py", "python-lock", "ops-input"})
 WEB_PG_INPUTS: tuple[str, ...] = (
     "apps/web/lib/session/**",
     "apps/web/auth.ts",
+    # Session callers whose pg-store behaviour the `*.pg.test.ts` drive (W2);
+    # test_plan.py fails if a web pg test imports an `@/` file not listed here.
+    "apps/web/lib/server-auth.ts",
+    "apps/web/lib/api-server.ts",
+    "apps/web/app/api/auth/**",
+    "apps/web/app/logout/**",
+    "apps/web/app/api/account/sign-in-methods/**",
     "apps/web/vitest.config.ts",
     "apps/web/package.json",
 )

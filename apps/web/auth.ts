@@ -1,15 +1,24 @@
 /**
  * Auth.js v5 configuration.
  *
- * - Sessions use the JWT strategy. By default the encrypted cookie holds
- *   Keycloak's access + refresh tokens. When SESSION_STORE_DIR is set
- *   (production), a custom jwt.encode/decode keeps that payload server-side
- *   (see lib/session-store) and the cookie carries only an opaque session id –
- *   so the cookie stays tiny and can't overflow the upstream proxy's buffer.
- * - The `jwt` callback rotates the access token via Keycloak's `/token`
- *   endpoint when it's within 30 s of expiry. On refresh failure we set
- *   `token.error = "RefreshAccessTokenError"`; the api wrapper picks that up
- *   and triggers a fresh sign-in.
+ * - Sessions use the JWT strategy. Where the session lives depends on
+ *   SESSION_STORE (lib/session, docs/k8s/ha/05-web.md §3.1), read on first use:
+ *   `cookie` (dev, lite, e2e) keeps Auth.js's own encrypted cookie; `file`
+ *   (single-host compose) and `pg` (HA replicas) keep the token server-side and
+ *   the cookie carries only an opaque session id, so it stays tiny and can't
+ *   overflow the upstream proxy's buffer (nor trip Safari's chunked-cookie loop).
+ * - Store mode write model: only sign-in (`create`) and the refresh commit write
+ *   the token; every other encode only slides the expiry (`touch`).
+ * - A store that cannot answer never logs anyone out: `decode` returns a marker
+ *   token (`error: "SessionStoreUnavailable"`), which keeps Auth.js on its
+ *   success path (no cookie clearing; pinned by lib/session/authjs-contract.test.ts).
+ *   /api/auth/session maps it to 503 (app/api/auth/[...nextauth]/route.ts) and
+ *   server components to a retry page (lib/server-auth.ts).
+ * - The `jwt` callback rotates the access token through Keycloak when it is
+ *   within 30 s of expiry, via the cross-replica refresh coordinator
+ *   (lib/session/refresh.ts). Only a Keycloak rejection (invalid_grant & co.)
+ *   sets `token.error = "RefreshAccessTokenError"`; the api wrapper then
+ *   triggers a fresh sign-in. A Keycloak outage or timeout keeps the old token.
  * - Logout (GET /logout) ends the Keycloak SSO session too: it redeems the
  *   stored refresh token at Keycloak's `/logout` endpoint (endKeycloakSession),
  *   so a returning browser isn't signed straight back in, as the previous user,
@@ -24,16 +33,28 @@ import { randomBytes } from "node:crypto";
 import NextAuth, { type DefaultSession } from "next-auth";
 import KeycloakProvider from "next-auth/providers/keycloak";
 import CredentialsProvider from "next-auth/providers/credentials";
-import { getToken, type JWT, type JWTEncodeParams, type JWTDecodeParams } from "next-auth/jwt";
+import {
+  decode as jweDecode,
+  encode as jweEncode,
+  getToken,
+  type JWT,
+  type JWTDecodeParams,
+  type JWTEncodeParams,
+} from "next-auth/jwt";
 import type { NextRequest } from "next/server";
 import { SESSION_COOKIE_NAMES } from "@/lib/clear-session";
-import * as sessionStore from "@/lib/session-store";
+import { getSessionStore, isStoreUnavailable } from "@/lib/session";
+import { REFRESH_MARGIN_S, RefreshCoordinator } from "@/lib/session/refresh";
 import { parseSocialIdps } from "@/lib/social-idps";
+
+/** Why a session has no usable token: the refresh token is dead (sign in again), or
+ *  the session store cannot answer right now (auth unknown: retry, never sign out). */
+export type SessionError = "RefreshAccessTokenError" | "SessionStoreUnavailable";
 
 declare module "next-auth" {
   interface Session {
     accessToken?: string;
-    error?: "RefreshAccessTokenError";
+    error?: SessionError;
     provider?: string;
     /** Unix seconds the access token expires at – lets the browser cache the
      * session (lib/api.ts) instead of hitting /api/auth/session per request. */
@@ -54,11 +75,11 @@ declare module "next-auth/jwt" {
     refreshToken?: string;
     expiresAt?: number;
     provider?: string;
-    error?: "RefreshAccessTokenError";
+    error?: SessionError;
     /** Keycloak realm roles, decoded from the access token (no signature check
      * – we trust our own freshly-minted token; the API re-validates server-side). */
     roles?: string[];
-    /** Server-side store key – present only when SESSION_STORE_DIR is set. */
+    /** Server-side store key (file and pg modes): the session cookie's value. */
     sid?: string;
   }
 }
@@ -176,63 +197,28 @@ export function keycloakLinkEndpoint(alias: string): string {
   return `${KEYCLOAK_ISSUER}/broker/${encodeURIComponent(alias)}/link`;
 }
 
-// Single-flight guard: several modules (`lib/api`, `lib/ws`, the analytics
-// client) each call `getSession()` independently, so after the access token
-// expires a burst of activity can fire multiple `jwt` callbacks at once – all
-// trying to redeem the *same* refresh token. With Keycloak rotation on, only
-// the first redemption is valid; the rest race into `invalid_grant`. We dedupe
-// concurrent refreshes per refresh token so one Keycloak call serves them all.
-// (In-process only – a multi-instance deployment still relies on Keycloak's
-// `refreshTokenMaxReuse` window to absorb cross-instance races.)
-const inflightRefreshes = new Map<string, Promise<JWT>>();
+// Bound on the Keycloak refresh call (KEYCLOAK_REFRESH_TIMEOUT_MS): a hung Keycloak
+// must not hold a request, or the refresh row lock, indefinitely.
+const KEYCLOAK_REFRESH_TIMEOUT_MS = Number(process.env.KEYCLOAK_REFRESH_TIMEOUT_MS) || 5000;
 
-async function refreshAccessToken(token: JWT): Promise<JWT> {
-  if (!token.refreshToken) return { ...token, error: "RefreshAccessTokenError" };
-  const key = token.refreshToken;
-  const existing = inflightRefreshes.get(key);
-  if (existing) return existing;
-  const pending = doRefreshAccessToken(token).finally(() => {
-    inflightRefreshes.delete(key);
+// Cross-replica refresh coordinator (lib/session/refresh): one Keycloak grant per
+// session per rotation, across replicas (row lock) and within one (single-flight).
+// Created on first use, like the store it locks on, so nothing is read at build time.
+const coordinatorHolder = globalThis as typeof globalThis & {
+  __mateRefreshCoordinator?: RefreshCoordinator;
+};
+function refreshCoordinator(): RefreshCoordinator {
+  coordinatorHolder.__mateRefreshCoordinator ??= new RefreshCoordinator({
+    store: getSessionStore(),
+    keycloak: {
+      tokenUrl: keycloakEndpoint("token"),
+      clientId: KEYCLOAK_CLIENT_ID,
+      clientSecret: KEYCLOAK_CLIENT_SECRET,
+      timeoutMs: KEYCLOAK_REFRESH_TIMEOUT_MS,
+    },
+    ttlSeconds: SESSION_MAX_AGE,
   });
-  inflightRefreshes.set(key, pending);
-  return pending;
-}
-
-async function doRefreshAccessToken(token: JWT): Promise<JWT> {
-  const refreshToken = token.refreshToken;
-  if (!refreshToken) return { ...token, error: "RefreshAccessTokenError" };
-  try {
-    const resp = await fetch(keycloakEndpoint("token"), {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: KEYCLOAK_CLIENT_ID,
-        client_secret: KEYCLOAK_CLIENT_SECRET,
-        refresh_token: refreshToken,
-      }),
-    });
-    const data = (await resp.json()) as {
-      access_token?: string;
-      refresh_token?: string;
-      id_token?: string;
-      expires_in?: number;
-      error?: string;
-    };
-    if (!resp.ok || !data.access_token || !data.expires_in) {
-      return { ...token, error: "RefreshAccessTokenError" };
-    }
-    return {
-      ...token,
-      accessToken: data.access_token,
-      refreshToken: data.refresh_token ?? token.refreshToken,
-      // Auth.js v5 expects seconds – not ms. Don't multiply by 1000.
-      expiresAt: Math.floor(Date.now() / 1000) + data.expires_in,
-      error: undefined,
-    };
-  } catch {
-    return { ...token, error: "RefreshAccessTokenError" };
-  }
+  return coordinatorHolder.__mateRefreshCoordinator;
 }
 
 // Logout waits on Keycloak, so a hung one mustn't hold the user on a blank page.
@@ -275,28 +261,49 @@ export async function endKeycloakSession(refreshToken: string): Promise<boolean>
   }
 }
 
+/** The session ids a request's session cookie(s) carry (store modes only). */
+function cookieSids(req: NextRequest): string[] {
+  return SESSION_COOKIE_NAMES.flatMap((name) => {
+    const sid = req.cookies.get(name)?.value;
+    return sid ? [sid] : [];
+  });
+}
+
 /**
  * The Keycloak refresh token(s) behind the session cookie(s) of a request – what
  * /logout redeems (endKeycloakSession) before it drops the local session. Covers
- * both storage modes: the server-side store (the cookie is an opaque sid) and the
- * default encrypted cookie JWT. Never throws; a session that can't be read just
- * yields no token.
+ * every storage mode: the server-side store (the cookie is an opaque sid; during a
+ * store outage this replica's recent copy answers) and the default encrypted
+ * cookie JWT. Never throws; a session that can't be read just yields no token.
  */
 export async function readRefreshTokens(req: NextRequest): Promise<string[]> {
   const tokens: Array<JWT | null> = [];
   try {
-    if (sessionStore.sessionStoreEnabled) {
-      for (const name of SESSION_COOKIE_NAMES) {
-        const sid = req.cookies.get(name)?.value;
-        if (sid) tokens.push(await sessionStore.readSession(sid));
+    const store = getSessionStore();
+    if (store) {
+      for (const sid of cookieSids(req)) {
+        try {
+          tokens.push((await store.read(sid))?.token ?? null);
+        } catch (e) {
+          if (!isStoreUnavailable(e)) throw e;
+          tokens.push(store.staleRead(sid)?.token ?? null);
+        }
       }
     } else {
       tokens.push(await getToken({ req, secret: AUTH_SECRET, secureCookie: USE_SECURE_COOKIES }));
     }
-  } catch {
-    // Unreadable session → nothing to redeem.
+  } catch (e) {
+    console.warn("[auth] reading the session for logout failed:", e instanceof Error ? e.message : e);
   }
   return [...new Set(tokens.flatMap((t) => (t?.refreshToken ? [t.refreshToken] : [])))];
+}
+
+/** Drop the server-side session(s) behind a request's cookie(s). Never throws: during
+ *  a store outage the delete is buffered (lib/session), and cookie mode has no state. */
+export async function deleteStoredSessions(req: NextRequest): Promise<void> {
+  const store = getSessionStore();
+  if (!store) return;
+  await Promise.all(cookieSids(req).map((sid) => store.delete(sid)));
 }
 
 // Cookie/session TTL. The effective ceiling is Keycloak's online-session cap
@@ -306,26 +313,52 @@ export async function readRefreshTokens(req: NextRequest): Promise<string[]> {
 // the ability to refresh.
 const SESSION_MAX_AGE = 60 * 60 * 24; // 24 hours, in seconds
 
-// Option 3: when a server-side store is configured, override how the session
-// JWT is (de)serialized – persist the full token to disk under a random id and
-// hand the browser only that id. Without the store, Auth.js's default
-// cookie-based JWT encoding is used unchanged (local dev).
-const jwtOverride = sessionStore.sessionStoreEnabled
-  ? {
-      async encode(params: JWTEncodeParams<JWT>): Promise<string> {
-        const token = params.token;
-        if (!token) return "";
-        const sid = token.sid ?? randomBytes(32).toString("hex");
-        token.sid = sid;
-        await sessionStore.putSession(sid, token, params.maxAge ?? SESSION_MAX_AGE);
-        return sid;
-      },
-      async decode(params: JWTDecodeParams): Promise<JWT | null> {
-        if (!params.token) return null;
-        return sessionStore.readSession(params.token);
-      },
+/** What `decode` hands Auth.js when the store cannot answer: non-null, so Auth.js
+ *  keeps the cookie (a null or a throw would clear it, i.e. log the user out). */
+function storeUnavailableMarker(sid: string): JWT {
+  return { sid, error: "SessionStoreUnavailable" };
+}
+
+// The session codec. Cookie mode delegates to Auth.js's own JWE; the store modes keep
+// the token server-side and hand the browser only the sid. The mode is resolved per
+// call: getSessionStore() reads SESSION_STORE on first use, never at build time.
+const jwtCodec = {
+  async encode(params: JWTEncodeParams<JWT>): Promise<string> {
+    const store = getSessionStore();
+    if (!store) return jweEncode(params);
+    const token = params.token;
+    if (!token) return "";
+    // Auth unknown: rewrite the cookie with the same sid, write nothing.
+    if (token.error === "SessionStoreUnavailable") return token.sid ?? "";
+    const ttl = params.maxAge ?? SESSION_MAX_AGE;
+    if (!token.sid) {
+      // Sign-in: the only writer of a token besides the refresh commit. Throws
+      // StoreUnavailableError during an outage, so the sign-in fails visibly.
+      const sid = randomBytes(32).toString("hex");
+      await store.create(sid, { ...token, sid }, ttl);
+      return sid;
     }
-  : undefined;
+    // Every other session read only slides the expiry (never throws).
+    await store.touch(token.sid, ttl);
+    return token.sid;
+  },
+  async decode(params: JWTDecodeParams): Promise<JWT | null> {
+    const store = getSessionStore();
+    if (!store) return jweDecode(params);
+    const sid = params.token;
+    if (!sid) return null;
+    try {
+      const stored = await store.read(sid);
+      return stored ? { ...stored.token, sid } : null;
+    } catch (e) {
+      // Auth.js clears the cookie on ANY decode failure, so even an unexpected store
+      // error (a missing table, a bug) answers "auth unknown" instead of logging
+      // everyone out. Logged loudly; the store's own outages are expected and quiet.
+      if (!isStoreUnavailable(e)) console.error("[session] session read failed:", e);
+      return storeUnavailableMarker(sid);
+    }
+  },
+};
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   secret: AUTH_SECRET,
@@ -398,10 +431,15 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
   // prefix mid-flow and break the PKCE check.
   useSecureCookies: USE_SECURE_COOKIES,
   session: { strategy: "jwt", maxAge: SESSION_MAX_AGE },
-  ...(jwtOverride ? { jwt: jwtOverride } : {}),
+  jwt: jwtCodec,
   callbacks: {
     async jwt({ token, account }) {
+      // Auth unknown (store down): pass the marker through untouched, no refresh.
+      if (token.error === "SessionStoreUnavailable") return token;
       if (account) {
+        // A sign-in is a new session (encode creates its row), never a write over
+        // the row of a cookie the browser still had.
+        delete token.sid;
         if (account.provider === "demo") {
           // Fixed demo session – sentinel token the API maps to the demo user.
           // No refresh token; keep it valid for the full session lifetime.
@@ -422,14 +460,23 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       // to rotate it (that would fail and flag RefreshAccessTokenError).
       if (token.provider === "demo") return token;
       const now = Math.floor(Date.now() / 1000);
-      if (token.expiresAt && now < token.expiresAt - 30) {
+      if (token.expiresAt && now < token.expiresAt - REFRESH_MARGIN_S) {
         return token;
       }
-      return refreshAccessToken(token);
+      try {
+        return await refreshCoordinator().refresh(token);
+      } catch (e) {
+        // A throw here would make Auth.js clear the cookie: a bug must not log anyone
+        // out. Keep the current token; the next session read tries again.
+        console.error("[auth] token refresh failed:", e);
+        return token;
+      }
     },
     async session({ session, token }) {
-      session.accessToken = token.accessToken;
       session.error = token.error;
+      // Auth unknown: no token and no identity; the HTTP layer answers 503.
+      if (token.error === "SessionStoreUnavailable") return session;
+      session.accessToken = token.accessToken;
       session.provider = token.provider;
       session.expiresAt = token.expiresAt;
       if (token.sub) session.user.id = token.sub;

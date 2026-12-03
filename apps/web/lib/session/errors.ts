@@ -35,8 +35,22 @@ export class RefreshCommitError extends StoreUnavailableError {
   }
 }
 
+const UNAVAILABLE_CODES = new Set(["SESSION_STORE_UNAVAILABLE", "SESSION_KEY_UNAVAILABLE"]);
+
+// Checked by `code`/`name`, never `instanceof`: Next bundles each route (and the
+// instrumentation hook) separately, so every bundle has its own copy of this module,
+// while the store itself is one process-wide object (lib/session/index.ts keeps it on
+// globalThis). An error thrown by the store's copy of these classes is no instance of
+// the caller's copy, and `instanceof` would turn "auth unknown" into a bug path.
+
 export function isStoreUnavailable(
   e: unknown,
 ): e is StoreUnavailableError | SessionKeyUnavailableError {
-  return e instanceof StoreUnavailableError || e instanceof SessionKeyUnavailableError;
+  if (!(e instanceof Error)) return false;
+  const code = (e as { code?: unknown }).code;
+  return typeof code === "string" && UNAVAILABLE_CODES.has(code);
+}
+
+export function isRefreshCommitError(e: unknown): e is RefreshCommitError {
+  return isStoreUnavailable(e) && e.name === "RefreshCommitError" && "next" in e;
 }

@@ -1,8 +1,9 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 
-import { auth } from "@/auth";
+import { readServerAuth } from "@/lib/server-auth";
 import { MateLogo } from "@/components/mate-logo";
+import { SessionUnavailable } from "@/components/session-unavailable";
 import { Sidebar } from "@/components/sidebar";
 import { Topbar } from "@/components/topbar";
 import { JobsProvider } from "@/components/jobs/jobs-provider";
@@ -29,15 +30,19 @@ export default async function PlatformLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const session = await auth();
+  const state = await readServerAuth();
+  // The session store cannot answer (database failover): the session is not known
+  // to be gone, so never redirect – a retry page re-renders until it answers.
+  if (state.kind === "unavailable") return <SessionUnavailable />;
   // A refresh-failed session is still non-null (valid cookie, flagged error) but
   // has no usable token – treat it as logged-out and redirect server-side, before
   // any dashboard HTML renders. Otherwise the shell paints, then the client api
   // wrapper (lib/api.ts) catches the same error and signs out → a dashboard flash.
   // Mirrors lib/api-server.ts and (auth)/login/page.tsx.
-  if (!session || session.error === "RefreshAccessTokenError") {
+  if (state.kind === "none" || state.session.error === "RefreshAccessTokenError") {
     redirect("/login");
   }
+  const { session } = state;
   return (
     <div className="flex h-screen w-screen overflow-hidden">
       {/* Pre-hydration twin of the AppSplash overlay: server-rendered so a new

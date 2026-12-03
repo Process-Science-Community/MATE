@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
-import { auth } from "@/auth";
 import { Button } from "@/components/ui/button";
+import { readServerAuth } from "@/lib/server-auth";
 
 /**
  * Root not-found boundary. Without one, an unmatched route – or a dead-session
@@ -15,8 +15,12 @@ import { Button } from "@/components/ui/button";
  * route gets a clean, branded 404.
  */
 export default async function NotFound() {
-  const session = await auth();
-  if (!session || session.error === "RefreshAccessTokenError") {
+  const state = await readServerAuth();
+  // "unavailable" (session store down) is not "logged out": show the plain 404.
+  if (
+    state.kind === "none" ||
+    (state.kind === "session" && state.session.error === "RefreshAccessTokenError")
+  ) {
     redirect("/login");
   }
   return (

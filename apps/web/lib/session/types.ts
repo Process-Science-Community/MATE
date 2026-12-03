@@ -31,6 +31,10 @@ export interface SessionStore {
    *  SessionKeyUnavailableError only when neither the store nor the stale-read
    *  cache can answer. */
   read(sid: string): Promise<StoredSession | null>;
+  /** This replica's recent copy (stale-read cache plus its own pending writes), with
+   *  no store round trip; null when there is none. For the degraded refresh path only:
+   *  never use it to decide that a session exists while the store can answer. */
+  staleRead(sid: string): StoredSession | null;
   /** Extend expires_at to now+ttl when it is older than ttl - SESSION_TOUCH_INTERVAL_S.
    *  Never throws (buffered on failure), never resurrects a deleted session, and
    *  skips (does not wait) when a refresh holds the session. */

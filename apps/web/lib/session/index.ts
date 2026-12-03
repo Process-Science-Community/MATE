@@ -10,7 +10,7 @@
  * WEB_SESSION_DATABASE_URL or SESSION_ENCRYPTION_KEYS throws: the pod must not
  * become ready with a store that would log everyone out.
  *
- * Node runtime only. Not wired into auth.ts yet (step W2).
+ * Node runtime only. auth.ts is the consumer (step W2).
  */
 import { fileModeKeyRing, parseKeyRing } from "./crypto";
 import { FileSessionStore } from "./file-store";

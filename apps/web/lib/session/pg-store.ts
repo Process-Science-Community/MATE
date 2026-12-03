@@ -237,6 +237,14 @@ export class PgSessionStore implements SessionStore {
     throw unavailable(lastError);
   }
 
+  staleRead(sid: string): StoredSession | null {
+    if (!isValidSid(sid)) return null;
+    const key = sidHash(sid).toString("hex");
+    if (this.pending.peek(key)?.kind === "delete") return null;
+    const cached = this.l1.get(key, this.staleMaxMs);
+    return cached ? this.overlay(key, cached) : null;
+  }
+
   // --- writes ------------------------------------------------------------------
 
   async create(sid: string, token: JWT, ttlSeconds: number): Promise<void> {

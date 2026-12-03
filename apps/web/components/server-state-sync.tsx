@@ -1,10 +1,17 @@
 "use client";
 
+import { useState } from "react";
 import { useSession } from "next-auth/react";
 
 import { useUi } from "@/lib/stores/ui";
 import { useVizSettings, withoutCardScopes } from "@/lib/stores/visualization-settings";
-import { useServerPersistedStore, pickData } from "@/lib/server-persist";
+import {
+  NO_SYNC_IDENTITY,
+  type SyncIdentity,
+  nextSyncIdentity,
+  pickData,
+  useServerPersistedStore,
+} from "@/lib/server-persist";
 
 /**
  * Bridges the device-local zustand stores (`useUi`, `useVizSettings`) to
@@ -16,9 +23,13 @@ import { useServerPersistedStore, pickData } from "@/lib/server-persist";
  */
 export function ServerStateSync() {
   const { data: session, status } = useSession();
-  const enabled = status === "authenticated";
-  // Re-hydrate when the signed-in account changes.
-  const userKey = session?.user?.email ?? null;
+  // Re-hydrate when the signed-in account changes – but not when the same account
+  // comes back after a transient "unauthenticated" (a 503 from the session read
+  // during a database failover): that would overwrite local edits made meanwhile.
+  const [identity, setIdentity] = useState<SyncIdentity>(NO_SYNC_IDENTITY);
+  const next = nextSyncIdentity(identity, status, session?.user?.email ?? null);
+  if (next !== identity) setIdentity(next); // derived state, updated during render
+  const { enabled, userKey } = next;
 
   useServerPersistedStore({
     store: useUi,

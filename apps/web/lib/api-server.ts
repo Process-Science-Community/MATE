@@ -1,20 +1,23 @@
 /**
  * Server-side fetch wrapper. Use from RSCs and route handlers.
  *
- * Reads the bearer token from the encrypted Auth.js cookie via `auth()` and
+ * Reads the bearer token from the session (`readServerAuth()`, lib/server-auth) and
  * forwards it on the `Authorization` header to the FastAPI backend over the
  * internal docker network (`INTERNAL_API_URL`).
  */
 
-import { auth } from "@/auth";
 import { ApiError } from "@/lib/api";
+import { SessionUnavailableError, readServerAuth } from "@/lib/server-auth";
 
 const SERVER_BASE = process.env.INTERNAL_API_URL ?? "http://localhost:8000";
 
 async function bearer(): Promise<string | undefined> {
-  const session = await auth();
-  if (!session || session.error === "RefreshAccessTokenError") return undefined;
-  return session.accessToken;
+  const state = await readServerAuth();
+  // Session store down: auth unknown. Throw (the nearest error.tsx offers a retry)
+  // rather than call the API untokenized and render a 401 as "signed out".
+  if (state.kind === "unavailable") throw new SessionUnavailableError();
+  if (state.kind === "none" || state.session.error === "RefreshAccessTokenError") return undefined;
+  return state.session.accessToken;
 }
 
 export async function apiServer<T = unknown>(

@@ -118,6 +118,9 @@ def test_web_only_change_skips_api() -> None:
         "apps/web/lib/session/pg-store.ts",
         "apps/web/lib/session/pg-store.pg.test.ts",
         "apps/web/auth.ts",
+        "apps/web/lib/server-auth.ts",
+        "apps/web/app/api/auth/[...nextauth]/route.ts",
+        "apps/web/app/logout/route.ts",
         "apps/web/package.json",
         "pnpm-lock.yaml",
     ],
@@ -138,6 +141,24 @@ def test_every_web_pg_test_is_selected_by_its_own_change() -> None:
     assert pg_tests, "the web session stores have Postgres tests"
     for path in pg_tests:
         assert "pg" in lanes(path), f"{path} does not select the pg lane"
+
+
+def test_web_files_a_pg_test_drives_select_the_pg_lane() -> None:
+    # The web pg tests also drive session callers outside lib/session (auth.ts, route
+    # handlers, lib/server-auth). A change to one of those that selected only the web
+    # lane would skip the only tests of its store behaviour: list it in WEB_PG_INPUTS.
+    web = REPO / "apps/web"
+    driven: set[str] = set()
+    for test in web.rglob("*.pg.test.ts"):
+        if "node_modules" in test.parts:
+            continue
+        for spec in re.findall(r"""["']@/([^"']+)["']""", test.read_text()):
+            for candidate in (f"{spec}.ts", f"{spec}.tsx", f"{spec}/index.ts"):
+                if (web / candidate).is_file():
+                    driven.add(f"apps/web/{candidate}")
+    assert "apps/web/lib/server-auth.ts" in driven, "the scan finds the W2 pg tests' imports"
+    for path in sorted(driven):
+        assert "pg" in lanes(path), f"{path} is driven by a web pg test but does not select pg"
 
 
 def test_web_file_read_by_api_tests_runs_api() -> None:

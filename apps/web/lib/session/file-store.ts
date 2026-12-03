@@ -138,6 +138,11 @@ export class FileSessionStore implements SessionStore {
     return this.load(sid, false);
   }
 
+  /** No cache: the disk is the only copy, and it is local. */
+  staleRead(): StoredSession | null {
+    return null;
+  }
+
   async touch(sid: string, ttlSeconds: number): Promise<void> {
     if (!isValidSid(sid) || this.locks.has(sid)) return; // a refresh holds it: skip, never wait
     try {

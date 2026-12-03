@@ -217,8 +217,15 @@ async function fetchSession(): Promise<SessionResult> {
       headers: { Accept: "application/json" },
       cache: "no-store",
     });
+    // A 503 is the session store being briefly unavailable (failover): auth unknown.
     if (!res.ok) return SESSION_FETCH_FAILED;
     const data = (await res.json()) as unknown;
+    // Defensive twin of the 503: the route maps this marker, but a 200 carrying it
+    // (an unwrapped handler, a proxy rewriting statuses) is auth unknown too, never
+    // "a session without a token", which would sign the user out.
+    if (data && typeof data === "object" && (data as Session).error === "SessionStoreUnavailable") {
+      return SESSION_FETCH_FAILED;
+    }
     // Auth.js returns `null` (or `{}`) with 200 when there is no session.
     if (!data || typeof data !== "object" || !("user" in data)) return null;
     return data as Session;
@@ -380,9 +387,19 @@ async function authedFetch(path: string, init: RequestInit, headers: Headers): P
   const retry = await doFetch();
   if (retry.status === 401 && (await isSessionAuth401(retry))) {
     invalidateSessionCache();
+    // The server kept an expired token: Keycloak could not be reached for the
+    // refresh (it only flags RefreshAccessTokenError on a real rejection). Auth
+    // unknown, not dead: surface the 401 and let the next call retry the refresh.
+    if (refreshPending(session)) return retry;
     await logoutToLogin(); // fresh token still rejected → give up
   }
   return retry;
+}
+
+/** The session's access token is past its expiry: the server-side refresh is
+ *  deferred (Keycloak unreachable), so a 401 on it says nothing about the session. */
+function refreshPending(session: Session | null): boolean {
+  return typeof session?.expiresAt === "number" && session.expiresAt * 1000 <= Date.now();
 }
 
 let lastGoneRefresh = 0;
