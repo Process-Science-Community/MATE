@@ -19,7 +19,14 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--reload", action="store_true")
+    parser.add_argument(
+        "--uds",
+        metavar="PATH",
+        help="Serve on this Unix socket instead of host/port (multi-process test harness).",
+    )
     args = parser.parse_args()
+    if args.uds and args.reload:
+        parser.error("--uds cannot be combined with --reload")
 
     # Reload mode runs the app inside a reloader-managed subprocess, so a Server
     # built here isn't the one serving requests - keep the string form and leave
@@ -41,6 +48,7 @@ def main() -> None:
         "mate.api.main:app",
         host=args.host,
         port=args.port,
+        uds=args.uds,
         timeout_graceful_shutdown=10,
     )
     server = uvicorn.Server(config)

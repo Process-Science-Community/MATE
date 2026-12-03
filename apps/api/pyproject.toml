@@ -48,6 +48,7 @@ dev = [
     "ruff>=0.6",
     "pyright>=1.1.380",
     "debugpy>=1.8",
+    "moto[server]>=5.0",  # fake S3 for the multi-process harness (tests/pg/harness.py)
 ]
 
 [project.scripts]
