@@ -32,7 +32,7 @@ from typing import Any
 import structlog
 
 from mate.api.jobs.supervisor import ChildHandle, get_child_supervisor
-from mate.api.modules.cache import cache_dir_in_use
+from mate.api.modules.cache import module_run_storage
 from mate.api.modules.ctx_rpc import (
     build_ctx_meta,
     jsonify,
@@ -190,9 +190,10 @@ class JobWorker:
             if self._conn is None:
                 raise JobWorkerError("Job worker connected but no RPC channel.")
             try:
-                # The child gets the result-cache dir in its ctx meta and may write
-                # there directly: hold it as a write in flight for the call.
-                async with cache_dir_in_use(getattr(ctx, "cache", None)):
+                # The child gets the result-cache dir (and the log's events_path) in
+                # its ctx meta and may write there directly: a module run (S3 mode).
+                # Nested inside the loader's own hold, this is a no-op.
+                async with module_run_storage(ctx):
                     return await self._conn.send_request(
                         "call",
                         {

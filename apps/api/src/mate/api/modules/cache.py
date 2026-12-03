@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import shutil
 from collections.abc import AsyncGenerator
@@ -23,6 +24,10 @@ from mate.api.storage import sync as storage_sync
 from mate.api.storage.config import is_s3
 
 _EXTS = ("json", "parquet", "bin")
+
+
+def _is_variant(rel: str) -> bool:
+    return rel.startswith("_v_")
 
 
 def _is_reserved(rel: str) -> bool:
@@ -50,6 +55,8 @@ class ResultCache:
         if variant:
             self.dir = self.dir / f"_v_{variant}"
         self.dir.mkdir(parents=True, exist_ok=True)
+        # S3 mode: the module run this cache was handed to (``module_run_storage``).
+        self.run_token: int | None = None
 
     def _candidate(self, key: str) -> Path:
         if "/" in key or ".." in key:
@@ -88,29 +95,19 @@ class ResultCache:
     def _set_and_persist(self, key: str, value: Any) -> None:
         # One lease spans write + upload so the reaper can't reclaim the dir
         # between the local write and its S3 persist. S3 mode: a merge persist
-        # publishes this key (plus files a module wrote into the dir directly)
-        # without touching other keys, so concurrent writers of one dir on several
-        # pods all land; a failed persist rolls the local write back.
+        # publishes this key without touching other keys, so concurrent writers of
+        # one dir on several pods all land; a failed persist rolls the local write
+        # back. Inside a module run it also publishes the files the run wrote into
+        # the dir directly (PROTOCOL.md §7) - never another run's.
         with eviction.LeaseDir(self.dir), storage_sync.local_write(self.dir, self._names(key)):
             name = self._set_sync(key, value)
-            changed = [name, *self._direct_writes()]
-            storage_sync.persist_dir_sync(self.dir, mode="merge", changed=changed)
-
-    def _direct_writes(self) -> list[str]:
-        """Files a module wrote into ``self.dir`` itself (PROTOCOL.md §7) that are not
-        published yet. ``_v_*`` filter variants are keys of their own."""
-        return [
-            r
-            for r in storage_sync.unpublished_sync(self.dir, include_dir_writes=True)
-            if not r.startswith("_v_")
-        ]
-
-    def publish_direct_writes(self) -> None:
-        """Publish what a module run wrote into the dir directly (S3 mode, merge)."""
-        with eviction.LeaseDir(self.dir):
-            direct = self._direct_writes()
-            if direct:
-                storage_sync.persist_dir_sync(self.dir, mode="merge", changed=direct)
+            if self.run_token is not None:
+                storage_sync.publish_run_sync(self.run_token, [name])
+                return
+            # Outside a run: files no write in flight covers (leftovers of a run
+            # whose publish failed). ``_v_*`` filter variants are keys of their own.
+            direct = [r for r in storage_sync.unpublished_sync(self.dir) if not _is_variant(r)]
+            storage_sync.persist_dir_sync(self.dir, mode="merge", changed=[name, *direct])
 
     def _set_sync(self, key: str, value: Any) -> str:
         """Write ``value`` locally; returns the file name it went to."""
@@ -178,22 +175,82 @@ class ResultCache:
         storage_sync.clear_dir_sync(self.dir, keep=_is_reserved if keep_reserved else None)
 
 
-@contextlib.asynccontextmanager
-async def cache_dir_in_use(cache: object) -> AsyncGenerator[None]:
-    """Hold a module run's result-cache dir as a write in flight (S3 mode).
+def _log_root_of(ctx: object) -> Path | None:
+    """The log dir a module run reads through ``ctx.event_log`` / ``ctx.object_log``
+    (None for a context without a readable log, e.g. AI guidance)."""
+    for name in ("event_log", "object_log"):
+        access = getattr(ctx, name, None)
+        # Looked up on the class: the AI context's restricted stand-in raises on
+        # any other attribute access (``__getattr__``).
+        if isinstance(inspect.getattr_static(access, "log_root", None), property):
+            root = access.log_root  # type: ignore[union-attr]
+            if isinstance(root, Path):
+                return root
+    return None
 
-    Every path that hands a module ``ctx.cache.dir`` (in-process handlers via the
-    loader, the subprocess / JVM bridge and the job worker via ``build_ctx_meta``,
-    ``guidance_payload`` calls) runs inside this. A module may write files there
-    directly (PROTOCOL.md §7); while the run lasts a hydrate of the dir on this pod
-    keeps them, its ``cache.set`` publishes them with its key, and whatever is still
-    unpublished when the run succeeds is published at its end. A failed run's
-    files are left as they are (no rollback: another run may be writing there).
-    No-op in local mode or for a ctx without a ``ResultCache``.
+
+def _end_runs(runs: list[tuple[int, Path | None]], ok: bool) -> None:
+    error: BaseException | None = None
+    for token, lease in runs:
+        try:
+            if lease is None:
+                storage_sync.end_run_sync(token, publish=ok)
+            else:
+                with eviction.LeaseDir(lease):
+                    storage_sync.end_run_sync(token, publish=ok)
+        except Exception as exc:
+            error = error or exc
+    if error is not None:
+        raise error
+
+
+@contextlib.asynccontextmanager
+async def module_run_storage(ctx: object) -> AsyncGenerator[None]:
+    """Hold what a module run may write directly as writes in flight (S3 mode).
+
+    Every path that runs module code with a context (in-process handlers via the
+    loader, the subprocess / JVM bridge and the job worker, ``guidance_payload``
+    calls) runs inside this. A module may write files into ``ctx.cache.dir``
+    (PROTOCOL.md §7) and into sidecar subdirs of its log dir (next to
+    ``events_path``, e.g. conformance's reference models). While the run lasts a
+    hydrate on this pod keeps them; ``cache.set`` publishes the run's direct
+    writes with its key; when the run succeeds the rest is published (sidecars
+    as keys of their own). A run publishes only files that changed while it ran
+    and that no other open run may be writing. A failed run publishes nothing of
+    its own and leaves its files. No-op in local mode.
     """
-    if not isinstance(cache, ResultCache) or not is_s3():
+    cache = getattr(ctx, "cache", None)
+    if isinstance(cache, ResultCache) and cache.run_token is not None:
+        yield  # already held by an outer call of this run (loader + bridge shim)
+        return
+    targets: list[tuple[Path, bool, Path | None]] = []
+    if isinstance(cache, ResultCache):
+        targets.append((cache.dir, False, cache.dir))
+    log_root = _log_root_of(ctx)
+    if log_root is not None:
+        targets.append((log_root, True, None))
+    if not is_s3() or not targets:
         yield
         return
-    async with storage_sync.local_write_async(cache.dir, rollback=False):
+
+    def begin() -> list[tuple[int, Path | None]]:
+        runs: list[tuple[int, Path | None]] = []
+        for d, sidecars, lease in targets:
+            token = storage_sync.begin_run_sync(
+                d, sidecars=sidecars, skip=None if sidecars else _is_variant
+            )
+            if token is not None:
+                runs.append((token, lease))
+        return runs
+
+    runs = await asyncio.to_thread(begin)
+    if isinstance(cache, ResultCache) and runs and runs[0][1] is not None:
+        cache.run_token = runs[0][0]
+    ok = False
+    try:
         yield
-        await asyncio.to_thread(cache.publish_direct_writes)
+        ok = True
+    finally:
+        if isinstance(cache, ResultCache):
+            cache.run_token = None
+        await asyncio.to_thread(_end_runs, runs, ok)

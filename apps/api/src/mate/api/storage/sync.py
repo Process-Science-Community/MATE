@@ -72,10 +72,13 @@ def local_write(local_dir: Path, rels: Iterable[str] | None = None) -> Generator
 
 @contextlib.asynccontextmanager
 async def local_write_async(
-    local_dir: Path, rels: Iterable[str] | None = None, *, rollback: bool = True
+    local_dir: Path, rels: Iterable[str] | None = None
 ) -> AsyncGenerator[None]:
     """:func:`local_write` for async writers (the exit runs off the event loop).
-    ``rollback=False`` leaves the files in place when the block raises."""
+
+    A rollback after a cancel waits for a persist of the dir still running in a
+    worker thread (``GenerationStore.end_write``): what it published stays.
+    """
     if not is_s3():
         yield
         return
@@ -86,7 +89,25 @@ async def local_write_async(
         yield
         ok = True
     finally:
-        await asyncio.to_thread(lambda: store.end_write(token, ok=ok or not rollback))
+        await asyncio.to_thread(lambda: store.end_write(token, ok=ok))
+
+
+def begin_run_sync(
+    local_dir: Path, *, sidecars: bool = False, skip: Callable[[str], bool] | None = None
+) -> int | None:
+    """Register a module run writing into ``local_dir`` directly (S3 mode; None
+    locally). See ``GenerationStore.begin_run``."""
+    if not is_s3():
+        return None
+    return generations.default_store().begin_run(local_dir, sidecars=sidecars, skip=skip)
+
+
+def publish_run_sync(token: int, extra: Iterable[str] = ()) -> None:
+    generations.default_store().publish_run(token, extra)
+
+
+def end_run_sync(token: int, *, publish: bool) -> None:
+    generations.default_store().end_run(token, publish=publish)
 
 
 def local_generation(local_dir: Path) -> int | None:
@@ -98,12 +119,12 @@ def local_generation(local_dir: Path) -> int | None:
     return generations.default_store().local_generation(local_dir)
 
 
-def unpublished_sync(local_dir: Path, *, include_dir_writes: bool = False) -> list[str]:
+def unpublished_sync(local_dir: Path) -> list[str]:
     """Files a writer put into ``local_dir`` directly that no persist published
     yet (S3 mode; ``[]`` in local mode). See ``GenerationStore.unpublished``."""
     if not is_s3():
         return []
-    return generations.default_store().unpublished(local_dir, include_dir_writes=include_dir_writes)
+    return generations.default_store().unpublished(local_dir)
 
 
 def clear_dir_sync(local_dir: Path, *, keep: Callable[[str], bool] | None = None) -> None:
@@ -235,8 +256,31 @@ async def persist_original(user_id: str, log_id: str) -> None:
     await asyncio.to_thread(persist_original_sync, _log_dir(user_id, log_id))
 
 
+def hydrate_log_sync(local_dir: Path) -> None:
+    """A log dir and its module sidecar keys (``conformance_models/`` ...)."""
+    if not is_s3():
+        return
+    store = generations.default_store()
+    store.hydrate(local_dir)
+    store.hydrate_sidecars(local_dir)
+
+
+def publish_log_sidecars_sync(local_dir: Path) -> None:
+    """Publish a log dir's module sidecars written outside a module run (a
+    duplicated log's copies); no-op locally."""
+    if not is_s3():
+        return
+    generations.default_store().publish_sidecars(local_dir)
+
+
 async def hydrate_log(user_id: str, log_id: str) -> None:
-    await hydrate_dir(_log_dir(user_id, log_id))
+    """The log's data plus its module sidecars (a module reads both through
+    ``ctx.event_log``)."""
+    await asyncio.to_thread(hydrate_log_sync, _log_dir(user_id, log_id))
+
+
+async def publish_log_sidecars(user_id: str, log_id: str) -> None:
+    await asyncio.to_thread(publish_log_sidecars_sync, _log_dir(user_id, log_id))
 
 
 async def hydrate_original(user_id: str, log_id: str) -> None:

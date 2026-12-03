@@ -29,7 +29,7 @@ import structlog
 
 from mate.api.config import get_settings
 from mate.api.jobs.supervisor import ChildHandle, get_child_supervisor
-from mate.api.modules.cache import cache_dir_in_use
+from mate.api.modules.cache import module_run_storage
 from mate.api.modules.ctx_rpc import (
     CANCEL_RPC_MSG,
     build_ctx_meta,
@@ -601,9 +601,10 @@ class SubprocessBridge:
         if job_id is not None:
             self._token_job[token] = job_id
         try:
-            # The worker gets the result-cache dir in its ctx meta and may write
-            # there directly: hold it as a write in flight for the call.
-            async with cache_dir_in_use(getattr(ctx, "cache", None)):
+            # The worker gets the result-cache dir (and the log's events_path) in
+            # its ctx meta and may write there directly: a module run (S3 mode).
+            # Nested inside the loader's own hold, this is a no-op.
+            async with module_run_storage(ctx):
                 return await self._conn.send_request(
                     "call",
                     {

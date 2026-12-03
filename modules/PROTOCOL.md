@@ -278,6 +278,13 @@ Python workers caching DataFrames/bytes; a non-Python SDK MUST only emit
 binary artefacts, write files into `cache_dir` directly and cache JSON
 metadata pointing at them.
 
+Files written directly - into `cache_dir`, or into a module-named subdir next
+to `events_path` (a per-log sidecar such as `conformance_models/`; never the
+log's own files or `ocel/`) - are shared state in S3 mode: the platform
+publishes those the call changed when the call **succeeds** (a `set` also
+publishes the call's direct writes into `cache_dir`), so other pods see them.
+A call that fails publishes nothing of its own.
+
 ## 8. Errors and cancellation
 
 **Handler errors:** if a handler throws, the worker responds with the error

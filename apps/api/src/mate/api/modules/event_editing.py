@@ -17,18 +17,21 @@ import asyncio
 import contextlib
 import math
 import os
-from collections.abc import AsyncGenerator, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
-from sqlalchemy import update
+import structlog
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mate.api.coord.locks import advisory_lock
+from mate.api.coord.locks import LockHandle, advisory_lock
+from mate.api.db.engine import get_sessionmaker
 from mate.api.db.ha_ids import LockNs
 from mate.api.db.models import EventEdit, EventLog
+from mate.api.db.resilience import with_db_retry
 from mate.api.ingest.aggregation import compute_cases
 from mate.api.ingest.storage import log_paths
 from mate.api.modules.processing import get_coordinator
@@ -36,6 +39,8 @@ from mate.api.schemas.common import utc_isoformat
 from mate.api.schemas.event_log_data import ColumnSpec, EventsHeader
 from mate.api.storage import sync as storage_sync
 from mate.api.storage.config import is_s3
+
+log = structlog.get_logger(__name__)
 
 _locks: dict[str, asyncio.Lock] = {}
 _locks_guard = asyncio.Lock()
@@ -53,15 +58,33 @@ async def _lock_for(log_id: str) -> asyncio.Lock:
 
 
 @contextlib.asynccontextmanager
-async def _log_data_lock(log_id: str) -> AsyncGenerator[None]:
+async def _log_data_lock(log_id: str) -> AsyncGenerator[LockHandle | None]:
     """S3 mode: the cross-pod ``LOG_DATA`` lock (04 §3.4.3), so an edit on one pod
     hydrates, rewrites and persists without another pod's whole-log write in
     between. Local mode has one process: the per-log asyncio lock is enough."""
     if not is_s3():
-        yield
+        yield None
         return
-    async with advisory_lock(LockNs.LOG_DATA, log_id):
-        yield
+    async with advisory_lock(LockNs.LOG_DATA, log_id) as handle:
+        yield handle
+
+
+async def _to_completion[T](aw: Awaitable[T]) -> T:
+    """Await ``aw`` even through a cancel of the caller (a client disconnect, a
+    ``LockLost`` of ``LOG_DATA``); the cancel is re-raised once it finished."""
+    task = asyncio.ensure_future(aw)
+    cancelled = False
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError:
+            if task.done():
+                raise
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
 
 
 async def _edit(
@@ -76,17 +99,27 @@ async def _edit(
     that interleaved anyway is refused with ``StaleGeneration``, never lost) and
     runs before the DB commit, so a failed persist leaves neither the counters nor
     the audit rows pointing at data that was never published; the local rewrite is
-    then rolled back (``local_write_async``).
+    then rolled back (``local_write_async``). A lost ``LOG_DATA`` lock stops the
+    edit before the persist. Once the persist starts, the persist and the DB
+    record run to the end as one step (a cancel waits for them): the DB never
+    stays behind a published generation.
     """
     paths = log_paths(log_id, user_id)
     lock = await _lock_for(log_id)
-    async with lock, _log_data_lock(log_id):
+    async with lock, _log_data_lock(log_id) as data_lock:
         # Pull the log dir from S3 if the local cache is cold or behind (no-op locally).
         await storage_sync.hydrate_dir(paths.root)
         base_gen = storage_sync.local_generation(paths.root)
         async with storage_sync.local_write_async(paths.root):
             outcome = await asyncio.to_thread(_rewrite_with_edits, log_id, user_id, edits)
-            await _persist_after_write(log_id, outcome, session, user_id, base_gen)
+            if data_lock is not None:
+                data_lock.check()  # raises LockLost: nothing published yet
+            await _to_completion(_persist_after_write(log_id, outcome, session, user_id, base_gen))
+    # Refresh the modules already used on this log - but once the edits go quiet, not
+    # after every cell: edits come in bursts and each refresh recomputes real work.
+    coordinator = get_coordinator()
+    if coordinator is not None:
+        coordinator.schedule_refresh(user_id, log_id)
     return outcome
 
 
@@ -273,6 +306,39 @@ async def _persist_after_write(
     # session writes: on SQLite its open write would lock the generation CAS out.)
     await storage_sync.persist_log(log_id=log_id, user_id=user_id, base_gen=base_gen)
     now = datetime.now(UTC).replace(tzinfo=None)
+    try:
+        await _record_edit(session, log_id, user_id, outcome, now)
+    except Exception as exc:
+        # The data is published: the record must follow it. The request's session
+        # is broken (a failover between the persist and the commit); retry on fresh
+        # sessions. `now` keys the audit rows, so a retry after a commit whose
+        # acknowledgement was lost finds them and stops.
+        log.warning("event_edit.record_retry", log_id=log_id, error=f"{type(exc).__name__}")
+        with contextlib.suppress(Exception):
+            await session.rollback()
+
+        async def fresh() -> None:
+            async with get_sessionmaker()() as retry:
+                await _record_edit(retry, log_id, user_id, outcome, now)
+
+        await with_db_retry(fresh, op="event_edit.record")
+
+
+async def _record_edit(
+    session: AsyncSession,
+    log_id: str,
+    user_id: str,
+    outcome: CellEditOutcome,
+    now: datetime,
+) -> None:
+    if outcome.audit:
+        done = await session.execute(
+            select(EventEdit.id)
+            .where(EventEdit.log_id == log_id, EventEdit.edited_at == now)
+            .limit(1)
+        )
+        if done.first() is not None:
+            return  # an earlier attempt committed
     await session.execute(
         update(EventLog)
         .where(EventLog.id == log_id)
@@ -300,11 +366,6 @@ async def _persist_after_write(
             )
         )
     await session.commit()
-    # Refresh the modules already used on this log - but once the edits go quiet, not
-    # after every cell: edits come in bursts and each refresh recomputes real work.
-    coordinator = get_coordinator()
-    if coordinator is not None:
-        coordinator.schedule_refresh(user_id, log_id)
 
 
 def _align_to_column(series: pd.Series, value: Any) -> Any:

@@ -13,9 +13,10 @@ the process default store in S3 mode.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,8 @@ from mate.api.storage.generations import (
 from .conftest import TEST_USER_ID
 
 pytestmark = pytest.mark.pg_parity
+
+_REPO = Path(__file__).resolve().parents[3]
 
 
 # --------------------------------------------------------------------------- #
@@ -508,6 +511,26 @@ def test_gc_drops_expired_tombstone_once_its_prefix_is_empty(pods: Pods) -> None
     assert _row(key) is None
 
 
+def test_gc_of_a_deleted_users_tombstone_spares_the_users_re_created_keys(pods: Pods) -> None:
+    """User deletion tombstones ``users/{u}/``; the same identity logs in again and
+    writes new keys under that prefix. GC of the old tombstone deletes only what is
+    its own, never the objects of a live key below it."""
+    a = pods.pod("a", gc_grace_s=0, tombstone_ttl_s=0)
+    user = f"users/{uuid.uuid4().hex[:12]}"
+    old = at(a, f"{user}/event_logs/{_make_log()}")
+    write(old, "events.parquet", b"before the delete")
+    a.persist(old)
+    a.tombstone_dir(at(a, user))
+    new_rel = f"{user}/event_logs/{_make_log()}"
+    write(at(a, new_rel), "events.parquet", b"after the re-login")
+    a.persist(at(a, new_rel))
+    _make_due(a.rel_key(at(a, user)))
+    a.gc_once()
+    b = pods.pod("b")
+    b.hydrate(at(b, new_rel))
+    assert (at(b, new_rel) / "events.parquet").read_bytes() == b"after the re-login"
+
+
 def test_hydrate_serves_stamped_local_when_db_down(pods: Pods) -> None:
     """With the database unreachable a pod keeps serving its stamped local copy; a dir
     it never had raises ``DatabaseUnavailable`` (503) instead of serving nothing."""
@@ -628,6 +651,20 @@ def _evict(d: Path) -> None:
     assert eviction._remote_has_copy(d)  # pyright: ignore[reportPrivateUsage]
     shutil.rmtree(d)
     storage_sync.forget(d)
+
+
+async def test_hub_snapshot_never_takes_the_generation_stamp_as_a_result(
+    s3_mode: StorageSettings,
+) -> None:
+    """S3 mode stamps a result dir (``.mate-gen.json``); a hub revision snapshot
+    copies the module's results, not that stamp."""
+    from mate.api.hub.storage import result_files
+    from mate.api.modules.cache import ResultCache
+
+    cache = ResultCache(_make_log(), "perf", TEST_USER_ID)
+    await cache.set("dfg", {"n": 1})
+    assert (cache.dir / gens.STAMP_NAME).exists()
+    assert [p.name for p in result_files(cache.dir)] == ["dfg.json"]
 
 
 async def test_result_cache_set_get_clear_in_s3_mode(s3_mode: StorageSettings) -> None:
@@ -905,6 +942,170 @@ async def test_cell_edit_racing_an_unlocked_writer_is_refused_and_rolled_back(
     assert _activities(root) == ["edited", "b", "raced"]
 
 
+async def _break_session_connection(session: Any) -> None:
+    """Kill the session's DB connection under it (a failover between a persist and
+    the commit): Postgres terminates its backend, SQLite closes the handle."""
+    from sqlalchemy import text
+
+    conn = await session.connection()
+    if conn.dialect.name == "postgresql":
+        pid = (await conn.execute(text("select pg_backend_pid()"))).scalar_one()
+        with get_sync_engine().connect() as admin:
+            admin.execute(text("select pg_terminate_backend(:pid)"), {"pid": pid})
+    else:
+        raw = await conn.get_raw_connection()
+        await raw.driver_connection.close()  # pyright: ignore[reportOptionalMemberAccess]
+
+
+def _audit_rows(log_id: str) -> int:
+    from sqlalchemy import func
+
+    from mate.api.db.models import EventEdit
+
+    with get_sync_engine().connect() as conn:
+        return int(
+            conn.execute(
+                select(func.count()).select_from(EventEdit).where(EventEdit.log_id == log_id)
+            ).scalar_one()
+        )
+
+
+async def test_cell_edit_record_follows_its_published_generation_through_a_db_fault(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """The request's DB connection dies after the edit's generation is published:
+    the counters, data_revision and audit row are still recorded (fresh session),
+    exactly once, so the DB never stays behind the data other pods read."""
+    import pandas as pd
+
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.modules import event_editing
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    revision = _data_revision(log_id)
+    session = get_sessionmaker()()
+    try:
+        await _break_session_connection(session)
+        await event_editing.apply_cell_edit(
+            log_id, 0, "activity", "edited", _edit_specs(), session, TEST_USER_ID
+        )
+    finally:
+        with contextlib.suppress(Exception):
+            await session.close()
+    assert _data_revision(log_id) == revision + 1
+    assert _audit_rows(log_id) == 1
+    od = other.data_dir / root.relative_to(gens.default_store().data_dir)
+    other.hydrate(od)
+    assert pd.read_parquet(od / "events.parquet")["activity"].iloc[0] == "edited"
+
+
+async def test_cancelled_cell_edit_still_records_the_generation_it_published(
+    s3_mode: StorageSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel (client gone, lost ``LOG_DATA`` lock) that lands while the edit's
+    persist runs in its thread: the persist and the DB record finish, then the
+    cancel surfaces. Published data and data_revision stay in step."""
+    import asyncio
+    import threading
+
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.modules import event_editing
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    revision = _data_revision(log_id)
+    entered, gate = threading.Event(), threading.Event()
+    persist = GenerationStore._persist_locked  # pyright: ignore[reportPrivateUsage]
+
+    def gated(self: GenerationStore, *args: Any, **kwargs: Any) -> int:
+        entered.set()
+        gate.wait()
+        return persist(self, *args, **kwargs)
+
+    monkeypatch.setattr(GenerationStore, "_persist_locked", gated)
+    async with get_sessionmaker()() as session:
+        task = asyncio.create_task(
+            event_editing.apply_cell_edit(
+                log_id, 0, "activity", "edited", _edit_specs(), session, TEST_USER_ID
+            )
+        )
+        await asyncio.to_thread(entered.wait)
+        task.cancel()
+        gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    monkeypatch.undo()
+    assert _data_revision(log_id) == revision + 1
+    assert _audit_rows(log_id) == 1
+    assert _activities(root)[0] == "edited"
+
+
+async def test_cancelled_writer_rollback_waits_for_its_persist_still_running(
+    s3_mode: StorageSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole-dir writer (``local_write_async``) cancelled while its replace
+    persist waits for the dir lock in a worker thread: the rollback waits for that
+    persist instead of removing the files it is about to publish (which would
+    commit a generation without them)."""
+    import asyncio
+    import threading
+
+    from mate.api.coord.locks import advisory_lock_sync
+    from mate.api.db.ha_ids import LockNs
+    from mate.api.storage import sync as storage_sync
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    store = gens.default_store()
+    key = store.rel_key(root)
+    started, settled = threading.Event(), threading.Event()
+    real_persist = GenerationStore._persist  # pyright: ignore[reportPrivateUsage]
+    real_end = GenerationStore.end_write
+
+    def persist(self: GenerationStore, *args: Any, **kwargs: Any) -> int:
+        started.set()
+        return real_persist(self, *args, **kwargs)
+
+    class _Waits(threading.Condition):
+        def wait_for(self, predicate: Any, timeout: float | None = None) -> Any:
+            if not predicate():
+                settled.set()  # the rollback is waiting for the persist
+            return super().wait_for(predicate, timeout)
+
+    def end_write(self: GenerationStore, token: int, *, ok: bool) -> None:
+        try:
+            real_end(self, token, ok=ok)
+        finally:
+            settled.set()  # ... or it is done
+
+    monkeypatch.setattr(GenerationStore, "_persist", persist)
+    monkeypatch.setattr(GenerationStore, "end_write", end_write)
+    monkeypatch.setattr(store, "_inflight_done", _Waits(store._state_lock))  # pyright: ignore[reportPrivateUsage]
+
+    async def writer() -> None:
+        async with storage_sync.local_write_async(root):
+            write(root, "events.parquet", b"v2 of the import")
+            await storage_sync.persist_dir(root)
+
+    with contextlib.ExitStack() as held:
+        held.enter_context(advisory_lock_sync(LockNs.STORAGE_DIR, key, timeout=5))
+        task = asyncio.create_task(writer())
+        await asyncio.to_thread(started.wait)
+        task.cancel()
+        await asyncio.to_thread(settled.wait)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    monkeypatch.undo()
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    od = other.data_dir / root.relative_to(store.data_dir)
+    other.hydrate(od)
+    assert (od / "events.parquet").read_bytes() == b"v2 of the import"
+    assert (root / "events.parquet").read_bytes() == b"v2 of the import"
+    assert store.unpublished(root) == []
+
+
 async def test_module_run_direct_writes_survive_same_pod_hydrates_and_are_published(
     s3_mode: StorageSettings, tmp_path: Path
 ) -> None:
@@ -948,6 +1149,245 @@ async def test_module_run_direct_writes_survive_same_pod_hydrates_and_are_publis
     assert (od / "model.bin").read_bytes() == b"model"
     assert (od / "meta.json").exists()
     assert (od / "late.bin").read_bytes() == b"after the set"
+
+
+@contextlib.asynccontextmanager
+async def _conformance_client(tmp_path: Path) -> AsyncIterator[Any]:
+    """The app with the real ``conformance`` module loaded (in_process, no venv)."""
+    import shutil
+
+    from httpx import ASGITransport, AsyncClient
+
+    from mate.api import config as cfg
+    from mate.api.main import create_app
+
+    from .conftest import (
+        _override_current_user_for_tests,  # pyright: ignore[reportPrivateUsage]
+        _seed_module_installs_for_test_user,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    shutil.copytree(
+        _REPO / "modules" / "conformance",
+        tmp_path / "modules" / "conformance",
+        ignore=shutil.ignore_patterns(".venv", "__pycache__", "*.pyc", ".dist"),
+    )
+    prev = os.environ.get("MODULES_DIR")
+    os.environ["MODULES_DIR"] = str(tmp_path / "modules")
+    cfg.get_settings.cache_clear()
+    try:
+        app = create_app()
+        _override_current_user_for_tests(app)
+        async with (
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c,
+            app.router.lifespan_context(app),
+        ):
+            await _seed_module_installs_for_test_user()
+            yield c
+    finally:
+        if prev is None:
+            os.environ.pop("MODULES_DIR", None)
+        else:
+            os.environ["MODULES_DIR"] = prev
+        cfg.get_settings.cache_clear()
+
+
+async def test_local_only_log_sidecar_survives_log_reads_and_gets_published(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """A module sidecar only this pod has (written before sidecars were published,
+    e.g. by the previous release) is never dropped by a read of the log and is
+    published by the first log read outside a module run."""
+    from mate.api.storage import sync as storage_sync
+
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    write(root, "concept_drift_explainer_docs/2024-01-01_notes.txt", b"local only")
+    store = gens.default_store()
+    store.forget(root)
+    store.hydrate(root)
+    with pytest.raises(RuntimeError), store.writing(root):
+        raise RuntimeError("a whole-log write that fails")
+    storage_sync.hydrate_log_sync(root)
+    assert (root / "concept_drift_explainer_docs" / "2024-01-01_notes.txt").exists()
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    od = other.data_dir / root.relative_to(store.data_dir)
+    other.hydrate(od)
+    other.hydrate_sidecars(od)
+    got = od / "concept_drift_explainer_docs" / "2024-01-01_notes.txt"
+    assert got.read_bytes() == b"local only"
+
+
+async def test_conformance_reference_model_is_a_published_log_sidecar(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """A reference BPMN uploaded through the real conformance route lives in the
+    log dir (``conformance_models/``, a module sidecar). In S3 mode it survives this
+    pod's later reads of the log (a fresh generation check), a cell edit (whole-log
+    replace) and a rolled-back whole-log write, and another pod sees it - and its
+    deletion - through its own read of the log."""
+    import shutil
+
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.modules import event_editing
+
+    bpmn = (
+        _REPO / "modules" / "conformance" / "tests" / "fixtures" / "reference.bpmn"
+    ).read_bytes()
+    log_id = _make_log()
+    root = _seed_edit_log(log_id)
+    store = gens.default_store()
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    od = other.data_dir / root.relative_to(store.data_dir)
+
+    async with _conformance_client(tmp_path) as c:
+        up = await c.post(
+            f"/api/v1/modules/conformance/model?log_id={log_id}",
+            files={"file": ("reference.bpmn", bpmn, "application/xml")},
+        )
+        assert up.status_code == 200, up.text
+
+        async def listed() -> list[str]:
+            store.forget(root)  # the generation-check short-circuit expired
+            resp = await c.get(f"/api/v1/modules/conformance/models?log_id={log_id}")
+            assert resp.status_code == 200, resp.text
+            return [m["name"] for m in resp.json()["models"]]
+
+        assert await listed() == ["reference.bpmn"]
+        # A platform read of the log outside any module run (events table, export).
+        store.forget(root)
+        store.hydrate(root)
+        assert (root / "conformance_models" / "reference.bpmn").read_bytes() == bpmn
+        async with get_sessionmaker()() as session:
+            await event_editing.apply_cell_edit(
+                log_id, 0, "activity", "edited", _edit_specs(), session, TEST_USER_ID
+            )
+        with pytest.raises(RuntimeError), store.writing(root):
+            write(root, "events.parquet", b"a whole-log write that fails")
+            raise RuntimeError("import failed")
+        assert await listed() == ["reference.bpmn"]
+        assert (root / "conformance_models" / "reference.bpmn").read_bytes() == bpmn
+        # A cold pod-local copy: reading the log brings the sidecar back.
+        shutil.rmtree(root / "conformance_models")
+        assert await listed() == ["reference.bpmn"]
+
+        other.hydrate(od)
+        other.hydrate_sidecars(od)
+        assert (od / "conformance_models" / "reference.bpmn").read_bytes() == bpmn
+        assert "reference.bpmn" in (od / "conformance_models" / "_index.json").read_text()
+
+        gone = await c.delete(f"/api/v1/modules/conformance/model/reference.bpmn?log_id={log_id}")
+        assert gone.status_code == 200, gone.text
+        other.hydrate_sidecars(od)
+        assert not (od / "conformance_models" / "reference.bpmn").exists()
+        assert await listed() == []
+
+
+async def test_concurrent_module_runs_publish_only_their_own_finished_writes(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """Two real runs of one module on one pod (``_invoke_handler``): a read-only
+    run that ends while a writer is half-way through a direct write publishes
+    nothing (no truncated snapshot, no persist error); the writer publishes its
+    finished file. A writer that ends while a read is still open leaves its file
+    to that run, which publishes it at its end - and a failed publish there does
+    not fail the read."""
+    import asyncio
+    import types
+
+    from mate.api.config import get_settings
+    from mate.api.modules.cache import ResultCache
+    from mate.api.modules.loader import ModuleLoader
+
+    log_id = _make_log()
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    probe = ResultCache(log_id, "perf", TEST_USER_ID)
+    od = other.data_dir / probe.dir.relative_to(get_settings().data_dir)
+    write(od, "seed.json", b'{"seeded": true}')
+    other.persist(od, mode="merge", changed=["seed.json"])
+    loader = object.__new__(ModuleLoader)
+
+    async def run(handler: Any) -> Any:
+        workdir = tmp_path / f"w-{uuid.uuid4().hex}"
+        workdir.mkdir()
+        ctx = types.SimpleNamespace(
+            cache=ResultCache(log_id, "perf", TEST_USER_ID), workdir=workdir, module_id="perf"
+        )
+        return await loader._invoke_handler(handler, ctx)  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+
+    def remote() -> dict[str, bytes]:
+        other.hydrate(od)
+        return {p.name: p.read_bytes() for p in od.iterdir() if p.name.endswith(".bin")}
+
+    opened, close = asyncio.Event(), asyncio.Event()
+
+    async def long_reader(ctx: Any) -> Any:
+        opened.set()
+        await close.wait()
+        return await ctx.cache.get("seed")
+
+    # 1. Read-only runs end while the writer is half-way through big.bin: one that
+    # started before the write began, one that started in the middle of it.
+    half, resume = asyncio.Event(), asyncio.Event()
+
+    async def writer(ctx: Any) -> str:
+        with (ctx.cache.dir / "big.bin").open("wb") as f:
+            f.write(b"first half|")
+            f.flush()
+            half.set()
+            await resume.wait()
+            f.write(b"second half")
+        return "written"
+
+    async def reader(ctx: Any) -> Any:
+        return await ctx.cache.get("seed")
+
+    r = asyncio.create_task(run(long_reader))
+    await opened.wait()
+    w = asyncio.create_task(run(writer))
+    await half.wait()
+    close.set()
+    assert await r == {"seeded": True}
+    assert await run(reader) == {"seeded": True}
+    assert remote() == {}
+    resume.set()
+    assert await w == "written"
+    assert remote() == {"big.bin": b"first half|second half"}
+
+    # 2. The writer ends while a read is still open: the read publishes the file.
+    opened.clear()
+    close.clear()
+
+    async def quick_writer(ctx: Any) -> str:
+        (ctx.cache.dir / "late.bin").write_bytes(b"late")
+        return "written"
+
+    r = asyncio.create_task(run(long_reader))
+    await opened.wait()
+    assert await run(quick_writer) == "written"
+    close.set()
+    assert await r == {"seeded": True}
+    assert remote()["late.bin"] == b"late"
+
+    # 3. Same, but publishing fails at the read's end: the read still succeeds.
+    opened.clear()
+    close.clear()
+
+    async def idle_reader(ctx: Any) -> str:
+        opened.set()
+        await close.wait()
+        return "read"
+
+    r = asyncio.create_task(run(idle_reader))
+    await opened.wait()
+
+    async def doomed_writer(ctx: Any) -> str:
+        (ctx.cache.dir / "doomed.bin").write_bytes(b"never published")
+        return "written"
+
+    assert await run(doomed_writer) == "written"
+    other.tombstone_dir(od)  # the key is gone: any persist to it now fails
+    close.set()
+    assert await r == "read"
 
 
 async def test_log_callers_persist_hydrate_original_and_delete_in_s3_mode(

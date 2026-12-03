@@ -35,6 +35,16 @@ which are local writes not yet persisted (never touched by a hydrate).
 - legacy layout: a key with no row whose prefix holds objects mirrored by a
   pre-generation build (``{key}{relpath}``) is adopted as gen 1 on first read or
   merge, its manifest pointing at those objects.
+- log sidecars: a log dir's own data is its root files plus ``ocel/``
+  (``LOG_DATA_SUBDIRS``). Any other subdir of a log root belongs to a module (e.g.
+  conformance's ``conformance_models/``) and is a key of its own: never part of
+  the log's manifest, its hydrate or its rollback. A module run publishes what it
+  wrote there (``begin_run(sidecars=True)``); ``hydrate_sidecars`` brings them in.
+- module runs (``begin_run`` .. ``end_run``): a module may write into its result
+  dir (and log sidecars) directly (PROTOCOL.md §7). The run is a write in flight
+  for the whole dir; it publishes only files that changed during the run and
+  that no other open run on the same dir may be writing (those pass to the run
+  still open, which publishes them when it ends).
 - ``tombstone_*``: delete = new generation with an empty manifest and
   ``deleted_at``; persist never resurrects it. GC drops the row after
   ``STORAGE_TOMBSTONE_TTL_S``.
@@ -100,6 +110,9 @@ STAMP_NAME = ".mate-gen.json"
 _EXCLUDED_PREFIX = ".mate-"  # the stamp, temp dirs: never part of a manifest
 _TMP_PREFIX = ".mate-tmp-"
 _OBJ_DIR = "o/"
+# A log dir's own data: its root files plus these subdirs. Every other subdir of a
+# log root is a module sidecar: a generation key of its own (see the module doc).
+LOG_DATA_SUBDIRS = frozenset({"ocel"})
 
 _T = cast(Table, StorageGeneration.__table__)
 _EMPTY_MANIFEST: dict[str, Any] = {"v": MANIFEST_VERSION, "files": {}}
@@ -218,10 +231,12 @@ def _is_original_name(name: str) -> bool:
     return name.startswith("original.")
 
 
-def _local_files(local_dir: Path) -> dict[str, Path]:
+def _local_files(local_dir: Path, *, data_subdirs: frozenset[str] | None = None) -> dict[str, Path]:
     """The dir's manifest-eligible files: everything except names starting with
     ``.mate-`` (stamp, temp dirs), a root ``original.*``, and subdirectories that
-    carry their own stamp (a nested key persists itself)."""
+    carry their own stamp (a nested key persists itself). ``data_subdirs``: only
+    these root subdirs belong to the dir (a log root: its sidecars are keys of
+    their own, stamped or not)."""
     out: dict[str, Path] = {}
     if not local_dir.is_dir():
         return out
@@ -231,7 +246,9 @@ def _local_files(local_dir: Path) -> dict[str, Path]:
         dirs[:] = [
             d
             for d in dirs
-            if not d.startswith(_EXCLUDED_PREFIX) and not (here / d / STAMP_NAME).exists()
+            if not d.startswith(_EXCLUDED_PREFIX)
+            and not (here / d / STAMP_NAME).exists()
+            and (not at_root or data_subdirs is None or d in data_subdirs)
         ]
         for name in files:
             if name.startswith(_EXCLUDED_PREFIX) or (at_root and _is_original_name(name)):
@@ -239,6 +256,17 @@ def _local_files(local_dir: Path) -> dict[str, Path]:
             path = here / name
             out[path.relative_to(local_dir).as_posix()] = path
     return out
+
+
+def _is_log_root_rel(rel: str) -> bool:
+    """``users/{u}/event_logs/{log}`` (data-dir relative, no storage prefix)."""
+    parts = [p for p in rel.split("/") if p]
+    return len(parts) == 4 and parts[0] == "users" and parts[2] == "event_logs"
+
+
+def _is_sidecar_name(name: str) -> bool:
+    """A log-root subdir name that is a module sidecar, not the log's own data."""
+    return name not in LOG_DATA_SUBDIRS and not name.startswith(_EXCLUDED_PREFIX)
 
 
 def _local_originals(local_dir: Path) -> list[Path]:
@@ -315,6 +343,17 @@ class _Row:
     deleted: bool
 
 
+@dataclass
+class _Run:
+    """A module run that may write into ``root`` directly (see ``begin_run``)."""
+
+    root: Path
+    sidecars: bool  # root is a log root; the run covers its sidecar subdirs
+    skip: Callable[[str], bool] | None
+    snap: dict[str, tuple[int, int]]  # rel -> identity when the run started
+    inherited: set[str] = field(default_factory=lambda: set[str]())
+
+
 class GenerationStore:
     """Generation-managed storage for one process ("pod").
 
@@ -350,10 +389,16 @@ class GenerationStore:
         self._dir_locks: dict[str, threading.RLock] = {}
         self._state_lock = threading.Lock()
         # Local writes in flight on this pod: token -> (resolved dir, relpaths or
-        # None = the whole dir). A hydrate keeps an unstamped local file only while
-        # one of these covers it; anything else is replaced / removed per manifest.
-        self._pending: dict[int, tuple[Path, frozenset[str] | None]] = {}
+        # None = the whole dir, sidecars: the log root's sidecar subdirs only). A
+        # hydrate keeps an unstamped local file only while one of these covers it;
+        # anything else is replaced / removed per manifest.
+        self._pending: dict[int, tuple[Path, frozenset[str] | None, bool]] = {}
         self._pending_seq = itertools.count()
+        self._runs: dict[int, _Run] = {}
+        # Persists in progress per key: a rollback waits for them (a cancelled
+        # writer's persist thread may still publish the files it would remove).
+        self._inflight: dict[str, int] = {}
+        self._inflight_done = threading.Condition(self._state_lock)
         # Keys with no row whose prefix held no legacy (pre-generation) objects.
         # Nothing writes the legacy layout any more, so the answer is final.
         self._no_legacy: set[str] = set()
@@ -394,6 +439,23 @@ class GenerationStore:
     def _owner_of(self, local_dir: Path) -> tuple[str | None, str | None]:
         return _owner(self._rel(local_dir))
 
+    def is_log_root(self, local_dir: Path) -> bool:
+        try:
+            return _is_log_root_rel(self._rel(local_dir))
+        except ValueError:
+            return False
+
+    def _files(self, local_dir: Path) -> dict[str, Path]:
+        """``_local_files`` of the dir's own key (a log root without its sidecars)."""
+        data = LOG_DATA_SUBDIRS if self.is_log_root(local_dir) else None
+        return _local_files(local_dir, data_subdirs=data)
+
+    def sidecar_dirs(self, log_root: Path) -> list[Path]:
+        """The module sidecar subdirs of a log root (each a key of its own)."""
+        if not log_root.is_dir():
+            return []
+        return sorted(p for p in log_root.iterdir() if p.is_dir() and _is_sidecar_name(p.name))
+
     @contextlib.contextmanager
     def _dir_lock(self, key: str) -> Generator[None]:
         with self._state_lock:
@@ -427,19 +489,25 @@ class GenerationStore:
         scope = None if rels is None else frozenset(_check_rel(r) for r in rels)
         with self._state_lock:
             token = next(self._pending_seq)
-            self._pending[token] = (local_dir.resolve(), scope)
+            self._pending[token] = (local_dir.resolve(), scope, False)
         return token
 
     def end_write(self, token: int, *, ok: bool) -> None:
         """End a registered write. ``ok=False`` (the write or its persist failed)
         rolls the local write back: its unpersisted files are removed, so the next
-        hydrate serves the current generation instead of uncommitted bytes."""
+        hydrate serves the current generation instead of uncommitted bytes. The
+        rollback first waits for every persist of the dir still running on this
+        pod (a cancelled writer's persist thread runs on; what it publishes is
+        then clean and stays)."""
         with self._state_lock:
             entry = self._pending.get(token)
         if entry is None:
             return
-        local_dir, scope = entry
+        local_dir, scope, _sidecars = entry
         key = self.rel_key(local_dir)
+        if not ok:
+            with self._inflight_done:
+                self._inflight_done.wait_for(lambda: not self._inflight.get(key))
         with self._dir_lock(key):
             with self._state_lock:
                 del self._pending[token]
@@ -447,57 +515,196 @@ class GenerationStore:
                 self._rollback(local_dir, key, scope)
 
     @contextlib.contextmanager
-    def writing(
-        self, local_dir: Path, rels: Iterable[str] | None = None, *, rollback: bool = True
-    ) -> Generator[None]:
-        """:meth:`begin_write` .. :meth:`end_write` around the block; ``rollback=False``
-        never removes files when the block raises (a module run: its direct writes
-        stay for the next run to publish, or for a hydrate to replace)."""
+    def writing(self, local_dir: Path, rels: Iterable[str] | None = None) -> Generator[None]:
+        """:meth:`begin_write` .. :meth:`end_write` around the block."""
         token = self.begin_write(local_dir, rels)
         ok = False
         try:
             yield
             ok = True
         finally:
-            self.end_write(token, ok=ok or not rollback)
+            self.end_write(token, ok=ok)
 
-    def unpublished(self, local_dir: Path, *, include_dir_writes: bool = False) -> list[str]:
+    def unpublished(self, local_dir: Path) -> list[str]:
         """Local files of ``local_dir`` that are not clean copies of a generation
         and that no write in flight on this pod covers (files a writer put there
-        directly, to be published by its next persist). ``include_dir_writes``:
-        only writes registered for named files count as in flight; files covered
-        by a whole-dir registration (a module run that may write there directly)
-        are reported, so a persist can publish them."""
+        directly, to be published by its next persist)."""
         key = self.rel_key(local_dir)
         with self._dir_lock(key):
             stamp = _read_stamp(local_dir, key)
             known = stamp.files if stamp else {}
             out: list[str] = []
-            for rel, path in _local_files(local_dir).items():
+            for rel, path in self._files(local_dir).items():
                 k = known.get(rel)
                 if k is not None and _identity(path) == (k.size, k.mtime_ns):
                     continue
-                if not self._is_pending(path, named_only=include_dir_writes):
+                if not self._is_pending(path):
                     out.append(rel)
             return sorted(out)
 
-    def _is_pending(self, path: Path, *, named_only: bool = False) -> bool:
+    def _is_pending(self, path: Path) -> bool:
         path = path.resolve()
         with self._state_lock:
             entries = list(self._pending.values())
-        for d, scope in entries:
+        for d, scope, sidecars in entries:
             if d != path and d not in path.parents:
                 continue
-            if named_only and scope is None:
+            parts = path.relative_to(d).parts
+            if sidecars:
+                if len(parts) >= 2 and _is_sidecar_name(parts[0]):
+                    return True
                 continue
-            if scope is None or path.relative_to(d).as_posix() in scope:
+            if scope is None or "/".join(parts) in scope:
                 return True
         return False
+
+    # -- module runs -----------------------------------------------------------
+
+    def begin_run(
+        self,
+        local_dir: Path,
+        *,
+        sidecars: bool = False,
+        skip: Callable[[str], bool] | None = None,
+    ) -> int:
+        """Register a module run that may write into ``local_dir`` directly.
+
+        Until :meth:`end_run` the dir is a write in flight on this pod (a hydrate
+        keeps its unpublished files). ``sidecars``: ``local_dir`` is a log root and
+        the run covers its module sidecar subdirs, each published as its own key.
+        ``skip``: relpaths the run never publishes (a result dir's ``_v_*``
+        variants, keys of their own). The run remembers the identity of every file
+        at its start, so it publishes only what changed while it ran.
+        """
+        root = local_dir.resolve()
+        with self._state_lock:
+            token = next(self._pending_seq)
+            self._pending[token] = (root, None, sidecars)
+        run = _Run(root, sidecars, skip, {})
+        run.snap = self._run_idents(run)
+        with self._state_lock:
+            self._runs[token] = run
+        return token
+
+    def publish_run(self, token: int, extra: Iterable[str] = ()) -> None:
+        """Publish the run's changes so far (merge) plus ``extra`` (a ``cache.set``
+        key), each to its own key. Raises when the persist fails."""
+        self._publish_run(token, extra=frozenset(extra), own=True, end=False)
+
+    def end_run(self, token: int, *, publish: bool) -> None:
+        """End a run. ``publish`` (the run succeeded): publish its changes; a
+        failed persist of a file the run changed raises. Files only handed to it
+        by an earlier run are published best effort (a read that wrote nothing
+        never fails here). A failed run publishes nothing of its own and leaves its
+        files (no rollback: another run may share the dir)."""
+        try:
+            self._publish_run(token, extra=frozenset(), own=publish, end=True)
+        finally:
+            with self._state_lock:
+                self._runs.pop(token, None)
+                self._pending.pop(token, None)
+
+    def _run_idents(self, run: _Run) -> dict[str, tuple[int, int]]:
+        if run.sidecars:
+            files = {
+                f"{sub.name}/{rel}": p
+                for sub in self.sidecar_dirs(run.root)
+                for rel, p in _local_files(sub).items()
+            }
+        else:
+            files = self._files(run.root)
+        out: dict[str, tuple[int, int]] = {}
+        for rel, p in files.items():
+            if run.skip is not None and run.skip(rel):
+                continue
+            ident = _identity(p)
+            if ident is not None:
+                out[rel] = ident
+        return out
+
+    @staticmethod
+    def _run_key(run: _Run, rel: str) -> tuple[Path, str]:
+        """The key dir a run relpath belongs to, and the relpath within it."""
+        if run.sidecars:
+            seg, rest = rel.split("/", 1)
+            return run.root / seg, rest
+        return run.root, rel
+
+    def _publish_run(self, token: int, *, extra: frozenset[str], own: bool, end: bool) -> None:
+        with self._state_lock:
+            run = self._runs.get(token)
+            if run is None:
+                return
+            others = [
+                r
+                for t, r in self._runs.items()
+                if t != token and r.root == run.root and r.sidecars == run.sidecars
+            ]
+        cur = self._run_idents(run)
+        stamps: dict[Path, dict[str, _StampFile]] = {}
+
+        def published(rel: str) -> _StampFile | None:
+            kd, sub = self._run_key(run, rel)
+            if kd not in stamps:
+                st = _read_stamp(kd, self.rel_key(kd))
+                stamps[kd] = st.files if st else {}
+            return stamps[kd].get(sub)
+
+        def dirty(rel: str) -> bool:
+            """Differs from what is published (a hydrate's clean copy does not)."""
+            k = published(rel)
+            ident = cur.get(rel)
+            if ident is None:
+                return k is not None  # a published file removed locally
+            return k is None or (k.size, k.mtime_ns) != ident
+
+        def changed(r: _Run) -> set[str]:
+            return {rel for rel in set(cur) | set(r.snap) if cur.get(rel) != r.snap.get(rel)}
+
+        busy: set[str] = set()
+        for o in others:
+            busy |= changed(o)  # files another open run may be writing
+        mine = {rel for rel in changed(run) - run.inherited if dirty(rel)}
+        inherited = {rel for rel in run.inherited if dirty(rel)}
+        mine_now = (mine - busy) if own else set[str]()
+        if end and (mine | inherited) & busy:
+            # Another run may be writing these: whichever of them ends last
+            # publishes them (it cannot tell its own writes from this run's).
+            hand = ((mine if own else set[str]()) | inherited) & busy
+            with self._state_lock:
+                for o in others:
+                    o.inherited |= hand
+        todo = mine_now | (inherited - busy)
+        groups: dict[Path, tuple[list[str], list[str], list[str]]] = {}
+        for rel in sorted(todo | extra):
+            kd, sub = self._run_key(run, rel)
+            ch, de, rels = groups.setdefault(kd, ([], [], []))
+            (ch if rel in cur or rel in extra else de).append(sub)
+            rels.append(rel)
+        first_error: BaseException | None = None
+        for kd, (ch, de, rels) in groups.items():
+            try:
+                self.persist(kd, mode="merge", changed=ch, deleted=de)
+            except Exception as exc:
+                if any(r in mine_now or r in extra for r in rels):
+                    first_error = first_error or exc
+                else:
+                    log.warning("storage.run_publish_failed", key=self.rel_key(kd), exc_info=True)
+                continue
+            with self._state_lock:
+                for rel in rels:
+                    if rel in cur:
+                        run.snap[rel] = cur[rel]
+                    else:
+                        run.snap.pop(rel, None)
+                    run.inherited.discard(rel)
+        if first_error is not None:
+            raise first_error
 
     def _rollback(self, local_dir: Path, key: str, scope: frozenset[str] | None) -> None:
         stamp = _read_stamp(local_dir, key)
         known = stamp.files if stamp else {}
-        rels = scope if scope is not None else frozenset(_local_files(local_dir))
+        rels = scope if scope is not None else frozenset(self._files(local_dir))
         dropped = 0
         for rel in rels:
             path = local_dir / rel
@@ -665,6 +872,32 @@ class GenerationStore:
         key = self.rel_key(local_dir)
         changed_set = {_check_rel(r) for r in (changed or ())}
         deleted_set = {_check_rel(r) for r in (deleted or ())}
+        with self._state_lock:
+            self._inflight[key] = self._inflight.get(key, 0) + 1
+        try:
+            return self._persist(
+                local_dir, key, mode, changed_set, deleted_set, base_gen, fence, drop
+            )
+        finally:
+            with self._inflight_done:
+                n = self._inflight[key] - 1
+                if n:
+                    self._inflight[key] = n
+                else:
+                    del self._inflight[key]
+                self._inflight_done.notify_all()
+
+    def _persist(
+        self,
+        local_dir: Path,
+        key: str,
+        mode: str,
+        changed_set: set[str],
+        deleted_set: set[str],
+        base_gen: int | None,
+        fence: Callable[[], None] | None,
+        drop: Callable[[str], bool] | None,
+    ) -> int:
         try:
             with (
                 advisory_lock_sync(
@@ -724,7 +957,7 @@ class GenerationStore:
             local_gen = base_gen if base_gen is not None else (stamp.gen if stamp else 0)
             if local_gen != remote_gen:
                 raise StaleGeneration(key, local_gen, remote_gen)
-            for rel, path in _local_files(local_dir).items():
+            for rel, path in self._files(local_dir).items():
                 ident = _identity(path)
                 if ident is None:
                     continue  # vanished while walking
@@ -878,6 +1111,27 @@ class GenerationStore:
             files[rel] = FileRef(rel, int(o.size))
         return files
 
+    def _adopt_sidecars(
+        self, local_dir: Path, key: str, files: dict[str, FileRef]
+    ) -> dict[str, FileRef]:
+        """A legacy log root: adopt its sidecar subdirs' objects as keys of their
+        own (gen 1 each); returns the log's own files."""
+        own: dict[str, FileRef] = {}
+        side: dict[str, dict[str, FileRef]] = {}
+        for rel, ref in files.items():
+            seg, _, rest = rel.partition("/")
+            if rest and _is_sidecar_name(seg):
+                side.setdefault(seg, {})[rest] = FileRef(rest, ref.size)
+            else:
+                own[rel] = ref
+        for seg, sfiles in side.items():
+            try:
+                self._cas(f"{key}{seg}/", None, sfiles, self._owner_of(local_dir / seg))
+            except (StaleGeneration, StorageKeyDeleted):
+                continue  # adopted (or written) meanwhile / the log is gone
+            log.info("storage.legacy_adopted", key=f"{key}{seg}/", files=len(sfiles))
+        return own
+
     def _adopt_locked(self, local_dir: Path, key: str) -> _Row | None:
         """Adopt a key that has objects in the legacy layout but no row as gen 1,
         its manifest pointing at the legacy objects (no copy). Caller holds the
@@ -887,6 +1141,8 @@ class GenerationStore:
             if key in self._no_legacy:
                 return None
         files = self._legacy_files(key)
+        if files and self.is_log_root(local_dir):
+            files = self._adopt_sidecars(local_dir, key, files)
         if not files:
             with self._state_lock:
                 self._no_legacy.add(key)
@@ -959,6 +1215,52 @@ class GenerationStore:
                     raise
                 row = self._read_row(key)
 
+    def hydrate_sidecars(self, log_root: Path) -> None:
+        """Bring every published module sidecar of a log root to its current
+        generation (one listing query, then one hydrate per sidecar key)."""
+        key = self.rel_key(log_root)
+        try:
+            keys = with_db_retry_sync(
+                lambda: self.keys_under(key),
+                op="storage.hydrate_sidecars",
+                deadline_s=self.hydrate_db_deadline_s,
+            )
+        except Exception as exc:
+            if not is_transient_db_error(exc):
+                raise
+            log.warning("storage.hydrate_sidecars_skipped", key=key, error=type(exc).__name__)
+            return  # warm sidecars are served as they are
+        published: set[str] = set()
+        for k in sorted(keys):
+            rest = k[len(key) :].rstrip("/")
+            if rest and "/" not in rest and _is_sidecar_name(rest):
+                published.add(rest)
+                self.hydrate(log_root / rest)
+        for sub in self.sidecar_dirs(log_root):
+            if sub.name in published:
+                continue
+            # A sidecar only this pod has (written before sidecars were published,
+            # or a run whose publish failed) and no write in flight covers: publish
+            # it now, best effort - the read goes on either way.
+            try:
+                changed = self.unpublished(sub)
+                if changed:
+                    self.persist(sub, mode="merge", changed=changed)
+            except Exception:
+                log.warning("storage.sidecar_publish_failed", key=self.rel_key(sub), exc_info=True)
+
+    def publish_sidecars(self, log_root: Path) -> None:
+        """Publish what no write in flight covers in a log root's sidecar subdirs
+        (a duplicated log's copies, a migration push): new or changed files and
+        published files removed locally (merge, one key per subdir)."""
+        for sub in self.sidecar_dirs(log_root):
+            key = self.rel_key(sub)
+            stamp = _read_stamp(sub, key)
+            gone = [r for r in (stamp.files if stamp else {}) if _identity(sub / r) is None]
+            changed = self.unpublished(sub)
+            if changed or gone:
+                self.persist(sub, mode="merge", changed=changed, deleted=gone)
+
     def _apply(self, local_dir: Path, key: str, row: _Row | None) -> None:
         with self._dir_lock(key):
             stamp = _read_stamp(local_dir, key)
@@ -1022,7 +1324,7 @@ class GenerationStore:
                 keep[rel] = k
             else:
                 fetch.append((rel, ref))
-        for rel, path in _local_files(local_dir).items():
+        for rel, path in self._files(local_dir).items():
             if rel in row.manifest.files:
                 continue
             k = known.get(rel)
@@ -1117,7 +1419,7 @@ class GenerationStore:
             r: f.obj for r, f in row.manifest.files.items()
         }:
             return False
-        local = _local_files(local_dir)
+        local = self._files(local_dir)
         if set(local) != set(stamp.files):
             return False
         return all(
@@ -1129,6 +1431,10 @@ class GenerationStore:
         under it (a result dir's ``_v_*`` variants) equal their committed generation."""
         if not self.is_local_clean(local_dir):
             return False
+        if self.is_log_root(local_dir):
+            for sub in self.sidecar_dirs(local_dir):
+                if _local_files(sub) and not self.is_local_clean(sub):
+                    return False  # a sidecar with files no generation holds
         for root, dirs, _files in os.walk(local_dir):
             here = Path(root)
             dirs[:] = [d for d in dirs if not d.startswith(_EXCLUDED_PREFIX)]
@@ -1342,6 +1648,11 @@ class GenerationStore:
             # tombstone's whole prefix is.
             scan = key if deleted_at is not None else f"{key}{_OBJ_DIR}"
             objects = s3.list_objects(scan, self.storage)
+            if deleted_at is not None:
+                # A key re-created below a tombstoned prefix (a deleted user whose
+                # next login re-creates the same id) is not this tombstone's garbage.
+                live = [k for k, dead in self.keys_under(key).items() if not dead and k != key]
+                objects = [o for o in objects if not any(o.key.startswith(k) for k in live)]
             doomed = [
                 o.key
                 for o in objects

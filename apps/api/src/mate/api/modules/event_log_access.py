@@ -297,6 +297,11 @@ class EventLogAccess:
             return fn(self._conn)
 
     @property
+    def log_root(self) -> Path:
+        """The log dir (its module sidecar subdirs are published per module run)."""
+        return self._paths.root
+
+    @property
     def events_path(self) -> Path:
         return self._paths.events
 

@@ -66,6 +66,8 @@ def _s3_cache_dirs() -> list[Path]:
 def _push_one(local_dir: Path) -> bool:
     """Upload a local dir to S3 and confirm the remote copy exists."""
     storage_sync.persist_dir_sync(local_dir)
+    # A log dir's module sidecars are keys of their own.
+    storage_sync.publish_log_sidecars_sync(local_dir)
     return s3.prefix_nonempty(storage_sync.rel_key(local_dir))
 
 
@@ -82,6 +84,10 @@ def _pull_one(local_dir: Path) -> bool:
     store.hydrate(local_dir, include_original=True)
     if not store.is_local_clean(local_dir):
         return False
+    if store.is_log_root(local_dir):
+        # Sidecar keys are listed on their own too; a legacy log's are adopted by
+        # the hydrate above and fetched here.
+        store.hydrate_sidecars(local_dir)
     key = store.rel_key(local_dir)
     originals = {
         o.key[len(key) :]

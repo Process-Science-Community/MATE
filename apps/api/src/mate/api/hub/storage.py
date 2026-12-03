@@ -64,15 +64,16 @@ def result_files(dir_: Path) -> list[Path]:
     """Canonical result files of one module dir.
 
     Regular files directly in ``dir_`` - not ``__*`` (the platform's own entries,
-    e.g. stored AI guidance) and no subdirectory (``_v_*`` dashboard-filter
-    variants among them).
+    e.g. stored AI guidance), not hidden ``.*`` files (S3 mode's ``.mate-gen.json``
+    generation stamp) and no subdirectory (``_v_*`` dashboard-filter variants
+    among them).
     """
     if not dir_.is_dir():
         return []
     return sorted(
         p
         for p in dir_.iterdir()
-        if p.is_file() and not p.name.startswith("__") and p.suffix in RESULT_SUFFIXES
+        if p.is_file() and not p.name.startswith(("__", ".")) and p.suffix in RESULT_SUFFIXES
     )
 
 

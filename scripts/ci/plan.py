@@ -122,6 +122,9 @@ API_NARROW_INPUTS: dict[str, tuple[str, ...]] = {
         "apps/api/tests/test_module_guides.py",
         # Copies the whole ocel_discovery folder (guide included) into a test app.
         "apps/api/tests/test_ocel_discovery_module.py",
+        # Copies the whole conformance folder (guide included) into a test app (S3
+        # sidecar coherence of its reference models).
+        "apps/api/tests/test_storage_generations.py",
     ),
     "landing/docs/site/**": ("apps/api/tests/test_module_guides.py",),
 }

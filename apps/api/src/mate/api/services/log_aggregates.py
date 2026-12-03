@@ -1247,8 +1247,10 @@ async def duplicate_log(session: AsyncSession, src: EventLog, user_id: str) -> E
     )
     session.add(duplicate)
     await session.commit()
-    # Mirror the cloned dir to the S3 primary store (no-op in local mode).
+    # Mirror the cloned dir to the S3 primary store (no-op in local mode), and the
+    # copied module sidecars (reference models ...), which are keys of their own.
     await storage_sync.persist_log(user_id, new_id)
+    await storage_sync.publish_log_sidecars(user_id, new_id)
     log.info("event_log.duplicated", source_log_id=src.id, new_log_id=new_id)
     return duplicate
 
