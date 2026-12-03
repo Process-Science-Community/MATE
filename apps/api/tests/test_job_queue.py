@@ -10,6 +10,7 @@ api and worker roles) is `pg/test_job_roles_pg.py`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -586,6 +587,93 @@ async def test_wait_stopped_returns_once_the_owner_has_stopped_a_cancelled_job(
     finally:
         for pod in pods:
             await pod.close()
+
+
+async def _silence_heartbeat(pod: _Pod, age_s: float) -> None:
+    """Stop ``pod``'s heartbeat (as a stalled loop or a DB outage would) and date its
+    last one ``age_s`` seconds back on the DB clock. Its handlers keep running."""
+    task = pod.rt._heartbeat_task  # pyright: ignore[reportPrivateUsage]
+    assert task is not None
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    await _date_heartbeat(pod, age_s)
+
+
+async def _run_forever(handle: JobHandle) -> None:
+    while True:
+        await handle.progress(1)
+        await asyncio.sleep(0.02)
+
+
+@pytest.mark.asyncio
+async def test_wait_stopped_waits_for_a_silent_owner_until_its_lease_expired(
+    job_type: str,
+) -> None:
+    """A live owner's heartbeat can stall for several intervals (one pool timeout,
+    a DB failover, a busy loop). While its job's lease has not expired - the sweep's
+    own bound - the job counts as running; once it has, as stopped."""
+    pods = [_Pod("api", "api"), _Pod("w", "worker", job_heartbeat_seconds=2)]
+    api, w = pods
+    try:
+        api.rt.register(job_type, _never_runs)
+        w.rt.register(job_type, _run_forever)
+        await api.rt.start()
+        await w.rt.start()
+        job_id = await _submit(api.rt, job_type)
+        await _wait(lambda: _has_status(job_id, "running"), "the job to start")
+        ttl = float(w.rt.settings.job_lease_ttl_seconds)
+
+        await _silence_heartbeat(w, age_s=ttl - 15)  # many beats missed, lease not expired
+        assert await api.rt.wait_stopped(job_id, timeout_s=0) is False
+
+        await _date_heartbeat(w, age_s=ttl + 5)
+        assert await api.rt.wait_stopped(job_id, timeout_s=0) is True
+    finally:
+        for pod in pods:
+            await pod.close()
+
+
+@pytest.mark.asyncio
+async def test_wait_stopped_trusts_its_own_running_handler_over_its_heartbeat(
+    job_type: str,
+) -> None:
+    """For a job this process runs, its own handler table decides: with its own
+    heartbeat row long expired, the job still counts as running here until the
+    handler has returned."""
+    pods = [_Pod("w", "worker", job_heartbeat_seconds=2)]
+    [w] = pods
+    try:
+        w.rt.register(job_type, _run_forever)
+        await w.rt.start()
+        job_id = await _submit(w.rt, job_type)
+        await _wait(lambda: _has_status(job_id, "running"), "the job to start")
+        await _silence_heartbeat(w, age_s=float(w.rt.settings.job_lease_ttl_seconds) + 5)
+
+        assert await w.rt.wait_stopped(job_id, timeout_s=0) is False
+        assert await w.rt.cancel(job_id) is True
+        assert await w.rt.wait_stopped(job_id, timeout_s=20) is True
+        assert job_id not in w.rt._running_tasks  # pyright: ignore[reportPrivateUsage]
+    finally:
+        for pod in pods:
+            await pod.close()
+
+
+async def _has_status(job_id: str, status: str) -> bool:
+    return (await _row(job_id)).status == status
+
+
+async def _date_heartbeat(pod: _Pod, age_s: float) -> None:
+    """Date ``pod``'s last heartbeat ``age_s`` seconds back on the DB clock."""
+    async with get_sessionmaker()() as session:
+        now = await session.scalar(select(db_utcnow(session)))
+        assert now is not None
+        await session.execute(
+            update(JobWorker)
+            .where(JobWorker.id == pod.rt.worker_id)
+            .values(heartbeat_at=now - timedelta(seconds=age_s))
+        )
+        await session.commit()
 
 
 async def _never_runs(handle: JobHandle) -> None:  # registered on api roles only

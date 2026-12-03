@@ -1314,24 +1314,27 @@ class JobRuntime:
 
     def owner_dead_after_s(self) -> float:
         """How long a ``job_workers`` heartbeat may be silent before its owner counts
-        as gone for ``wait_stopped``: three heartbeat intervals.
+        as gone for ``wait_stopped``: the lease TTL, the bound the sweep uses before
+        it takes the owner's jobs over (``jobs.queue.sweep_dead_owners``).
 
-        A live owner rewrites its row every 0.9-1.1 x JOB_HEARTBEAT_SECONDS from a
-        loop that only awaits (handlers run off it: offload children, threads,
-        subprocess workers), so three intervals tolerate two consecutive failed
-        heartbeats (a DB blip) before a live owner could read as dead. Far below
-        the lease TTL (>= 6 x heartbeat), which the sweep still uses before it
-        takes a job over: this only decides whether its output can still change.
+        Nothing shorter is safe. A live owner's heartbeat is not retried and the
+        next one is scheduled only after the last attempt returned, so one pool
+        timeout, a DB failover or an async handler hogging the loop can leave it
+        silent for several intervals; reading such an owner as dead would let the
+        caller clear a cache the job still writes. Waiting longer than the sweep
+        gains nothing either: past the TTL the sweep settles the job anyway.
         """
-        return 3.0 * float(self.settings.job_heartbeat_seconds)
+        return float(self.settings.job_lease_ttl_seconds)
 
     async def wait_stopped(self, job_id: str, timeout_s: float | None = None) -> bool:
         """Wait until ``job_id`` can no longer write anything; True once it cannot.
 
-        That is: not ``running``; or running for an owner that is gone (no worker
-        row, or a heartbeat older than ``owner_dead_after_s`` - SIGKILLed or OOM,
-        its row not yet swept); or running "here" without a local handler (its
-        terminal write was lost). After ``cancel``, a job owned by another live
+        That is: running "here" without a local handler (its terminal write was
+        lost) - for a job this process owns, its own handler table is the truth,
+        whatever its heartbeat row says; or, owned elsewhere, not ``running``, or
+        running for an owner that is gone (no worker row, or a heartbeat older than
+        ``owner_dead_after_s`` - the lease TTL, as the sweep - its row not yet
+        swept). After ``cancel``, a job owned by another live
         process keeps running until its owner applies the request (next heartbeat)
         and its handler unwinds; a caller about to reuse what the job writes
         (``ResultCache``) checks here first. Wakes on the job's terminal event
@@ -1347,17 +1350,15 @@ class JobRuntime:
         dead_after = self.owner_dead_after_s()
 
         async def _stopped() -> bool:
+            if job_id in self._running_tasks or job_id in self._running_handles:
+                return False  # its handler runs here, whatever the DB row says
             async with self._sm()() as session:
                 row = await queue.job_owner_state(session, job_id, dead_after_s=dead_after)
-            if row is None or row.status != "running" or not row.owner_alive:
+            if row is None or row.status != "running":
                 return True
             # Ours on paper but no handler here (its terminal write was lost): nothing
             # runs it, so nothing can still write its output.
-            return (
-                row.worker_id == self.worker_id
-                and job_id not in self._running_tasks
-                and job_id not in self._running_handles
-            )
+            return row.worker_id == self.worker_id or not row.owner_alive
 
         async with self._ensure_bus().subscribe(
             ("job.completed", "job.failed", "job.cancelled"), scope=Scope.CLUSTER

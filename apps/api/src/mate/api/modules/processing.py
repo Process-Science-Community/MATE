@@ -54,6 +54,13 @@ log = structlog.get_logger(__name__)
 IMPORT_TOPICS = ("log.imported", "ocel.imported")
 
 _IN_FLIGHT = ("queued", "running")
+
+
+class _Keep:
+    """``_write_row`` default for a column it leaves as stored."""
+
+
+_KEEP = _Keep()
 # A module counts as "used on this log" while its last state is a result or a run
 # in progress. Failed and cancelled runs are left out on purpose: re-running a
 # module that keeps failing (cv4cdd with no model) on every data change helps nobody.
@@ -130,6 +137,7 @@ class _Row:
     module_version: str | None
     error: str | None
     finished_at: datetime | None
+    superseded_job_id: str | None = None
 
     @classmethod
     def of(cls, row: LogModuleRun) -> _Row:
@@ -140,6 +148,7 @@ class _Row:
             module_version=row.module_version,
             error=row.error,
             finished_at=row.finished_at,
+            superseded_job_id=row.superseded_job_id,
         )
 
     @property
@@ -317,6 +326,7 @@ class ModuleProcessingCoordinator:
         version: str | None,
         error: str | None = None,
         finished_at: datetime | None = None,
+        superseded_job_id: str | None | _Keep = _KEEP,
     ) -> None:
         async with self._sessionmaker() as session:
             row = await session.get(LogModuleRun, (log_id, module_id))
@@ -330,6 +340,8 @@ class ModuleProcessingCoordinator:
             row.error = error
             row.requested_at = _utcnow()
             row.finished_at = finished_at
+            if not isinstance(superseded_job_id, _Keep):
+                row.superseded_job_id = superseded_job_id
             await session.commit()
 
     async def _read(self, user_id: str, log_id: str, module_id: str) -> _Read:
@@ -474,10 +486,11 @@ class ModuleProcessingCoordinator:
                 if row is not None and row.waiting and row.data_revision == read.revision:
                     return self._state(module_id, read)
                 if old_job_id:
-                    # No wait here: the release below goes through the submit path,
-                    # which waits for (or parks behind) every job still running.
+                    # No wait here: the release goes through the submit path below,
+                    # which waits for (or parks behind) the job recorded here.
                     await self._loader.runtime.cancel(old_job_id)
-                return await self._park(user_id, log_id, module_id, read, version)
+                superseded = old_job_id or (row.superseded_job_id if row is not None else None)
+                return await self._park(user_id, log_id, module_id, read, version, superseded)
 
             declared, payload = self._submission(read, module_id, user_id, parent_job_id)
             if declared is None:
@@ -488,16 +501,23 @@ class ModuleProcessingCoordinator:
                     error="This module cannot precompute for this kind of log.",
                 )
 
-            # Every job that could still write this (log, module)'s cache must have
-            # stopped before it is cleared: the run's own old job, and one an
-            # earlier re-run cancelled while parked behind a prerequisite. A job on
-            # another live worker stops only on that worker's next heartbeat, so
-            # past a short budget the run is parked and released in the background.
+            # The run's earlier jobs must have stopped before its cache is cleared:
+            # its own old job, and one an earlier re-run cancelled and recorded on
+            # the parked row (``superseded_job_id``). Only those - other jobs of the
+            # module on this log (a user-started route job) are not this run's. A
+            # job on another live worker stops only on that worker's next
+            # heartbeat, so past a short budget the run is parked and released in
+            # the background.
+            lineage = [
+                j for j in (old_job_id, row.superseded_job_id if row is not None else None) if j
+            ]
             if (log_id, module_id) in self._release_tasks:
-                return await self._park(user_id, log_id, module_id, read, version)
-            running = await self._stop_superseded(log_id, module_id, old_job_id)
+                return await self._park(
+                    user_id, log_id, module_id, read, version, lineage[0] if lineage else None
+                )
+            running = await self._stop_superseded(lineage)
             if running:
-                state = await self._park(user_id, log_id, module_id, read, version)
+                state = await self._park(user_id, log_id, module_id, read, version, running[0])
                 self._release_when_stopped(user_id, log_id, module_id, running)
                 return state
             await asyncio.to_thread(
@@ -520,6 +540,7 @@ class ModuleProcessingCoordinator:
                 job_id=job_id,
                 revision=read.revision,
                 version=version,
+                superseded_job_id=None,
             )
             await self._publish_run(user_id, log_id, module_id, "queued", job_id)
             return RunState(
@@ -527,11 +548,23 @@ class ModuleProcessingCoordinator:
             )
 
     async def _park(
-        self, user_id: str, log_id: str, module_id: str, read: _Read, version: str | None
+        self,
+        user_id: str,
+        log_id: str,
+        module_id: str,
+        read: _Read,
+        version: str | None,
+        superseded_job_id: str | None,
     ) -> RunState:
-        """Record the run as waiting (``queued``, no job) for the current data."""
+        """Record the run as waiting (``queued``, no job) for the current data, with
+        the earlier job of the run that may still be running."""
         row = read.row
-        if not (row is not None and row.waiting and row.data_revision == read.revision):
+        if not (
+            row is not None
+            and row.waiting
+            and row.data_revision == read.revision
+            and row.superseded_job_id == superseded_job_id
+        ):
             await self._write_row(
                 user_id,
                 log_id,
@@ -540,33 +573,20 @@ class ModuleProcessingCoordinator:
                 job_id=None,
                 revision=read.revision,
                 version=version,
+                superseded_job_id=superseded_job_id,
             )
             await self._publish_run(user_id, log_id, module_id, "queued", None)
         return RunState(module_id=module_id, status="queued", precompute=read.mode)
 
-    async def _stop_superseded(
-        self, log_id: str, module_id: str, old_job_id: str | None
-    ) -> list[str]:
-        """Cancel the jobs a new run of (log, module) replaces; the ids still running
-        after ``STOP_WAIT_S`` (those are killed, and the caller parks the run).
+    async def _stop_superseded(self, job_ids: list[str]) -> list[str]:
+        """Cancel the earlier jobs of a run that is about to be re-submitted; the ids
+        still running after ``STOP_WAIT_S`` (those are killed, and the caller parks
+        the run).
 
         One shared budget for all of them, cancel and kill together; a job whose
-        owner is gone counts as stopped at once (``JobRuntime.wait_stopped``).
+        owner's lease expired counts as stopped at once (``JobRuntime.wait_stopped``).
         """
-        async with self._sessionmaker() as session:
-            ids = set(
-                (
-                    await session.execute(
-                        select(Job.id).where(
-                            Job.module_id == module_id,
-                            Job.log_id == log_id,
-                            Job.status == "running",
-                        )
-                    )
-                ).scalars()
-            )
-        if old_job_id:
-            ids.add(old_job_id)
+        ids = set(job_ids)
         if not ids:
             return []
         runtime = self._loader.runtime
@@ -583,32 +603,67 @@ class ModuleProcessingCoordinator:
             await runtime.kill(job_id)
         return running
 
+    def _release_budget_s(self) -> float:
+        """How long a parked run waits for its earlier jobs: the lease TTL plus two
+        heartbeats. By then a dead owner's lease has expired (``wait_stopped``
+        counts its job stopped) and a live owner has applied the kill."""
+        settings = self._loader.runtime.settings
+        return float(settings.job_lease_ttl_seconds + 2 * settings.job_heartbeat_seconds)
+
+    async def _wait_all_stopped(self, job_ids: list[str], deadline: float) -> str | None:
+        """Wait until every job in ``job_ids`` stopped, by ``deadline`` (loop time).
+        None once they have; else why not. A failing check (DB error) is retried
+        with backoff until the deadline - giving up on the first one would leave
+        the run parked with nothing to release it."""
+        loop = asyncio.get_running_loop()
+        pending = list(job_ids)
+        backoff = 0.2
+        last_error: str | None = None
+        while pending:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return last_error or "still running"
+            try:
+                if not await self._loader.runtime.wait_stopped(pending[0], timeout_s=remaining):
+                    return "still running"
+                pending.pop(0)
+            except Exception as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+                log.warning(
+                    "modules.processing.release_check_failed", job_id=pending[0], error=last_error
+                )
+                await asyncio.sleep(max(0.0, min(backoff, deadline - loop.time())))
+                backoff = min(backoff * 2, 5.0)
+        return None
+
     def _release_when_stopped(
         self, user_id: str, log_id: str, module_id: str, job_ids: list[str]
     ) -> None:
         """Submit a parked run once ``job_ids`` stopped (a kill was already sent).
 
-        Bounded by the lease TTL: by then the sweep has taken over a dead owner's
-        job. A job that is still running after that fails the run, rather than
+        Bounded by ``_release_budget_s``. A job still running after that - or one
+        whose state could not be read until then - fails the run, rather than
         clearing a cache it may still write to.
         """
         key = (log_id, module_id)
-        runtime = self._loader.runtime
-        timeout = float(
-            runtime.settings.job_lease_ttl_seconds + 2 * runtime.settings.job_heartbeat_seconds
-        )
+        deadline = asyncio.get_running_loop().time() + self._release_budget_s()
 
         async def _release() -> None:
             try:
-                stopped = True
-                for job_id in job_ids:
-                    stopped = await runtime.wait_stopped(job_id, timeout_s=timeout) and stopped
+                why = await self._wait_all_stopped(job_ids, deadline)
             finally:
                 self._release_tasks.pop(key, None)
             try:
-                if stopped:
+                if why is None:
                     await self._ensure_one(user_id, log_id, module_id)
                     return
+                log.warning(
+                    "modules.processing.release_failed",
+                    log_id=log_id,
+                    module=module_id,
+                    job_ids=job_ids,
+                    reason=why,
+                )
                 async with self._locked(log_id, module_id):
                     read = await self._read(user_id, log_id, module_id)
                     if read.row is not None and read.row.waiting:

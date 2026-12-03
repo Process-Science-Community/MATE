@@ -705,10 +705,12 @@ def _cache_marker(log_id: str, module_id: str) -> Path:
 
 @pytest.mark.asyncio
 async def test_rerun_over_a_dead_owners_job_does_not_wait(tmp_path: Path) -> None:
-    """The old job's worker was SIGKILLed: its row still says `running` and its
-    heartbeat is younger than the lease TTL (not swept yet), but older than three
-    heartbeats. Nothing can still write its output, so re-running the stale run
-    neither waits for it nor parks: a new job is submitted at once and finishes."""
+    """The old job's worker was SIGKILLed: its heartbeat is older than the lease
+    TTL, but no sweep has settled its row yet (still `running`). Its lease expired,
+    so nothing can still write its output: re-running the stale run neither waits
+    for it nor parks; a new job is submitted at once and finishes. (An owner silent
+    for less than the TTL may be alive - a stalled heartbeat - and is waited for:
+    `test_job_queue.py::test_wait_stopped_waits_for_a_silent_owner_until_its_lease_expired`.)"""
     import time
     import uuid
 
@@ -724,7 +726,6 @@ async def test_rerun_over_a_dead_owners_job_does_not_wait(tmp_path: Path) -> Non
         log_id = await import_sample(c)
         rt = get_job_runtime()
         age = rt.owner_dead_after_s() + 5
-        assert age < rt.settings.job_lease_ttl_seconds  # the sweep has not run for it
         dead, old = f"dead-{uuid.uuid4().hex[:8]}", str(uuid.uuid4())
         async with get_sessionmaker()() as session:
             now = await session.scalar(select(db_utcnow(session)))
@@ -821,6 +822,132 @@ async def test_rerun_over_a_slow_live_owner_parks_then_runs_once_it_stopped(
             assert (await _job_row(old)).status == "cancelled"
             assert not marker.exists()
             assert (await run_row(log_id, "precompute_mod")).job_id not in (None, old)
+        finally:
+            await other.close()
+
+
+@pytest.mark.asyncio
+async def test_rerun_leaves_other_jobs_of_the_module_on_the_log_alone(tmp_path: Path) -> None:
+    """A job of the module on the same log that is not this run's (a user-started
+    route job, say) keeps running when the stale run is re-run: it is neither
+    cancelled nor waited for, and the new run is submitted at once."""
+    import uuid
+
+    async with mods_client(tmp_path, "precompute_mod") as c:
+        log_id = await import_sample(c)
+        other = _OtherWorker(f"test.slow.{uuid.uuid4().hex[:8]}")
+        try:
+            unrelated = await other.start_job(log_id, "precompute_mod")
+            await set_run(log_id, "precompute_mod", status="ready", job_id=None, data_revision=-1)
+
+            [result] = await coordinator_or_fail().ensure(TEST_USER_ID, log_id, "precompute_mod")
+
+            assert result.status == "queued" and result.job_id not in (None, unrelated)
+            job = await _job_row(unrelated)
+            assert (job.status, job.cancel_requested_at) == ("running", None)
+
+            async def _ready() -> bool:
+                return await state(log_id, "precompute_mod") == "ready"
+
+            await wait_until(_ready, what="the new run to finish")
+            assert (await _job_row(unrelated)).status == "running"
+        finally:
+            await other.close()
+
+
+def _failing_release_checks(monkeypatch: pytest.MonkeyPatch, failures: int | None) -> list[int]:
+    """Make the release's `wait_stopped` checks (the long ones; the request's own
+    stay within STOP_WAIT_S) raise a DB error: the first ``failures`` of them, or
+    every one with more than STOP_WAIT_S + 0.5 s left when None. Returns a
+    one-item counter of the errors raised."""
+    from sqlalchemy.exc import OperationalError
+
+    from mate.api.jobs.runtime import get_job_runtime
+    from mate.api.modules.processing import STOP_WAIT_S
+
+    rt = get_job_runtime()
+    real = rt.wait_stopped
+    raised = [0]
+
+    async def flaky(job_id: str, timeout_s: float | None = None) -> bool:
+        long = timeout_s is not None and timeout_s > STOP_WAIT_S + 0.5
+        if long and (failures is None or raised[0] < failures):
+            raised[0] += 1
+            raise OperationalError("SELECT jobs", {}, Exception("connection reset"))
+        return await real(job_id, timeout_s=timeout_s)
+
+    monkeypatch.setattr(rt, "wait_stopped", flaky)
+    return raised
+
+
+@pytest.mark.asyncio
+async def test_parked_run_is_released_after_a_failing_stop_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The release's check of the old job hits DB errors: it retries, and once the
+    old job stopped the parked run is submitted and finishes."""
+    import uuid
+
+    async with mods_client(tmp_path, "precompute_mod") as c:
+        log_id = await import_sample(c)
+        other = _OtherWorker(f"test.slow.{uuid.uuid4().hex[:8]}")
+        raised = _failing_release_checks(monkeypatch, failures=2)
+        try:
+            old = await other.start_job(log_id, "precompute_mod")
+            await set_run(log_id, "precompute_mod", status="running", job_id=old, data_revision=-1)
+
+            [result] = await coordinator_or_fail().ensure(TEST_USER_ID, log_id, "precompute_mod")
+            assert (result.status, result.job_id) == ("queued", None)
+            assert (await run_row(log_id, "precompute_mod")).superseded_job_id == old
+
+            async def _retried() -> bool:
+                return raised[0] == 2
+
+            await wait_until(_retried, what="the release to hit both errors")
+            other.gate.set()
+
+            async def _ready() -> bool:
+                return await state(log_id, "precompute_mod") == "ready"
+
+            await wait_until(_ready, what="the parked run to be released and finish")
+            row = await run_row(log_id, "precompute_mod")
+            assert row.job_id not in (None, old) and row.superseded_job_id is None
+        finally:
+            await other.close()
+
+
+@pytest.mark.asyncio
+async def test_parked_run_fails_when_its_stop_check_keeps_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the release's checks of the old job fail (DB errors) and it is still
+    running when the budget runs out, the run fails with a reason instead of
+    staying parked with nothing to release it (the cache is left alone)."""
+    import uuid
+
+    from mate.api.modules.processing import _STOPPED_ERROR, STOP_WAIT_S
+
+    async with mods_client(tmp_path, "precompute_mod") as c:
+        log_id = await import_sample(c)
+        coordinator = coordinator_or_fail()
+        monkeypatch.setattr(coordinator, "_release_budget_s", lambda: STOP_WAIT_S + 3)
+        other = _OtherWorker(f"test.slow.{uuid.uuid4().hex[:8]}")
+        raised = _failing_release_checks(monkeypatch, failures=None)
+        try:
+            old = await other.start_job(log_id, "precompute_mod")
+            await set_run(log_id, "precompute_mod", status="running", job_id=old, data_revision=-1)
+            marker = _cache_marker(log_id, "precompute_mod")
+
+            [result] = await coordinator.ensure(TEST_USER_ID, log_id, "precompute_mod")
+            assert (result.status, result.job_id) == ("queued", None)
+
+            async def _failed() -> bool:
+                return await state(log_id, "precompute_mod") == "failed"
+
+            await wait_until(_failed, what="the release to give up")
+            assert raised[0] >= 1
+            assert (await run_row(log_id, "precompute_mod")).error == _STOPPED_ERROR
+            assert marker.exists()
         finally:
             await other.close()
 

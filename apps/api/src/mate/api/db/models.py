@@ -494,6 +494,9 @@ class LogModuleRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
     # CAS token: +1 on every write (02 §3.7).
     row_version: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+    # While parked (``job_id`` NULL): an earlier job of this run that was cancelled
+    # but may still be running; the release waits for it before clearing the cache.
+    superseded_job_id: Mapped[str | None] = mapped_column(String(36))
 
     __table_args__ = (
         Index("ix_log_module_runs_job_id", "job_id"),

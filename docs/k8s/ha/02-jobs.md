@@ -184,6 +184,7 @@ CREATE INDEX ix_jobs_unsettled     ON jobs (finished_at)     WHERE settled_at IS
 | Column | Type | Default | Meaning |
 |---|---|---|---|
 | `row_version` | `Integer NOT NULL` | `0` | CAS token, `+1` on every write. |
+| `superseded_job_id` | `String(36)` | `NULL` | Migration 0020 (J3). While parked: the run's earlier job, cancelled but maybe still running; the release waits for it before clearing the cache. |
 
 #### `system_settings` keys
 - `worker_concurrency` (existing key, `jobs/runtime.py:110`): now the **per-worker-pod** claim
@@ -906,6 +907,12 @@ J3 needs F3 (schema), F4 (harness), B0 (`db/listen.py`), S2 (`with_db_retry`) an
 - **Cache writes from a cancelled-but-not-yet-stopped old job** (≤ 1 heartbeat, plus
   subprocess grace) can land after `ResultCache.clear` on another pod. Depends on the storage
   track's fenced persist; without it, a stale result file can survive until the next run.
+  Since J3 the coordinator waits for the run's earlier jobs (`log_module_runs.superseded_job_id`,
+  `JobRuntime.wait_stopped`) before clearing, parking the run past a 3 s budget; an owner counts
+  as gone only once its lease expired, as the sweep. Remaining gap, for J4 fencing: an in-process
+  handler running blocking work in `asyncio.to_thread` cannot be interrupted - after a local
+  cancel its task ends and the job turns terminal while the thread keeps computing and may still
+  write into the cleared cache. Predates J3 (single-process cancel behaved the same).
 - **NOTIFY channel volume**: one `mate_jobs_ready` per submit and a `mate_job_control` per
   running cancel; fine at MATE scale (hundreds/minute). `job.progress` is the bus track's
   problem (coalescing).
