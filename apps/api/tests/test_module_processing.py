@@ -562,6 +562,29 @@ async def test_terminal_event_of_a_superseded_job_is_ignored(tmp_path: Path) -> 
         assert (row.status, row.job_id, row.error) == ("ready", current, None)
 
 
+async def test_a_step_that_fails_after_its_caller_was_cancelled_still_raises_the_cancel() -> None:
+    """The caller's cancel must survive a failing protected step. The processing
+    loop catches a re-run's errors and carries on, so a cancel swallowed here kept
+    the loop alive and shutdown's ``await`` on it hung."""
+    from mate.api.modules.processing import _to_completion
+
+    started, fail = asyncio.Event(), asyncio.Event()
+
+    async def step() -> None:
+        started.set()
+        await fail.wait()
+        raise RuntimeError("db is locked")
+
+    caller = asyncio.ensure_future(_to_completion(step()))
+    await started.wait()
+    caller.cancel()
+    await asyncio.sleep(0)  # the cancel lands while the step still runs
+    assert not caller.done()
+    fail.set()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+
+
 @pytest.mark.asyncio
 async def test_a_cancel_right_after_submit_still_records_the_job_on_its_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

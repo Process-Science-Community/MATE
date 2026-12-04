@@ -65,15 +65,18 @@ async def _to_completion[T](aw: Awaitable[T]) -> T:
     cancelled = False
     while not task.done():
         try:
-            await asyncio.shield(task)
+            # `wait`, not `shield`: it neither cancels the step nor raises the
+            # step's own error here, so a cancel already taken is never lost.
+            await asyncio.wait({task})
         except asyncio.CancelledError:
-            if task.cancelled():
-                raise
             cancelled = True
-    result = task.result()
-    if cancelled:
-        raise asyncio.CancelledError
-    return result
+    if cancelled and not task.cancelled():
+        # The caller's cancel was consumed while it waited, so it must come out
+        # even when the step itself failed: a caller that catches the step's error
+        # (the processing loop's `_release_waiters`) would otherwise keep running,
+        # and shutdown's `await` on that loop would hang.
+        raise asyncio.CancelledError from task.exception()
+    return task.result()  # the step's result, its error, or its own cancel
 
 
 class _Keep:
