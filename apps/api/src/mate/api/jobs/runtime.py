@@ -46,14 +46,14 @@ from typing import Any
 
 import structlog
 from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mate.api.config import Settings, get_settings
 from mate.api.db.dialect import is_postgres, require_sqlite_returning
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.ha_ids import Channel
 from mate.api.db.listen import PgListener
-from mate.api.db.models import Job, SystemSetting
+from mate.api.db.models import EventLog, Job, SystemSetting
 from mate.api.db.resilience import with_db_retry
 from mate.api.events import EventBus, Scope, get_event_bus
 from mate.api.instance import instance_id, pod_name
@@ -1274,11 +1274,48 @@ class JobRuntime:
     ) -> str:
         """Enqueue a job (any role). ``resumable`` jobs may be re-run from their
         payload when their owner dies, up to ``max_attempts`` claims."""
+        submitted = await self._submit(
+            type_=type_,
+            user_id=user_id,
+            title=title,
+            payload=payload,
+            subtitle=subtitle,
+            module_id=module_id,
+            priority=priority,
+            parent_job_id=parent_job_id,
+            job_id=job_id,
+            resumable=resumable,
+            max_attempts=max_attempts,
+        )
+        assert submitted is not None  # no guard
+        return submitted
+
+    async def _submit(
+        self,
+        *,
+        type_: str,
+        user_id: str,
+        title: str,
+        payload: dict[str, Any],
+        subtitle: str | None,
+        module_id: str | None,
+        priority: int,
+        parent_job_id: str | None,
+        job_id: str | None,
+        resumable: bool,
+        max_attempts: int,
+        guard: Callable[[AsyncSession], Awaitable[bool]] | None = None,
+    ) -> str | None:
+        """``submit``; ``guard`` runs first in the insert's transaction, and False
+        from it rolls back and enqueues nothing (None)."""
         if type_ not in self._handlers:
             raise RuntimeError(f"No handler registered for job type: {type_}")
         job_id = job_id or uuid7_str()
         log_id = payload.get("log_id")
         async with self._sm()() as session:
+            if guard is not None and not await guard(session):
+                await session.rollback()
+                return None
             session.add(
                 Job(
                     id=job_id,
@@ -1627,7 +1664,15 @@ class JobRuntime:
         return cancelled
 
     async def retry(self, job_id: str) -> str | None:
-        """Re-enqueue a failed job with the same payload. Returns the new job id."""
+        """Re-enqueue a failed job with the same payload. Returns the new job id.
+
+        An import's log goes ``failed`` -> ``importing`` in the new job's insert
+        transaction (its failure set it ``failed``, ``queue.fail_import_logs``), so
+        re-import/remap stay refused while the retry runs and a second failure
+        settles it with the new error. None when the job is not ``failed``, or its
+        log exists and is not ``failed`` (an import in flight, or a later re-import
+        already made it ``ready``: the old payload must not run over it).
+        """
         async with self._sm()() as session:
             job = await session.get(Job, job_id)
             if job is None or job.status != "failed":
@@ -1636,7 +1681,22 @@ class JobRuntime:
             subtitle, module_id, payload = job.subtitle, job.module_id, dict(job.payload_json)
             priority, parent_job_id = job.priority, job.parent_job_id
             resumable, max_attempts = bool(job.resumable), int(job.max_attempts or 1)
-        return await self.submit(
+            log_id = job.log_id if type_ == queue.IMPORT_JOB_TYPE else None
+
+        async def reopen_log(session: AsyncSession) -> bool:
+            assert log_id is not None
+            reopened = await session.execute(
+                update(EventLog)
+                .execution_options(synchronize_session=False)
+                .where(EventLog.id == log_id, EventLog.status == "failed")
+                .values(status="importing", error=None)
+            )
+            if int(getattr(reopened, "rowcount", 0) or 0) == 1:
+                return True
+            # A deleted log row: nothing to guard, the handler fails the job.
+            return await session.scalar(select(EventLog.id).where(EventLog.id == log_id)) is None
+
+        return await self._submit(
             type_=type_,
             user_id=user_id,
             title=title,
@@ -1645,8 +1705,10 @@ class JobRuntime:
             payload=payload,
             priority=priority,
             parent_job_id=parent_job_id,
+            job_id=None,
             resumable=resumable,
             max_attempts=max_attempts,
+            guard=reopen_log if log_id is not None else None,
         )
 
     # --------------------------------------------------------------- running
@@ -1656,6 +1718,8 @@ class JobRuntime:
 
         False: another process owns the row now (or it already left ``running``),
         so the caller publishes nothing (``job_runtime.fenced_write_rejected``).
+        A failed or cancelled import settles its log in the same transaction
+        (``queue.fail_import_logs``).
         """
         worker_id = self.worker_id
         assert worker_id is not None
@@ -1669,6 +1733,12 @@ class JobRuntime:
                     attempt=job.attempt,
                     **queue.terminal_values(session, status, error),
                 )
+                if ok and status in ("failed", "cancelled"):
+                    await queue.fail_import_logs(
+                        session,
+                        [job.id],
+                        error=error or queue.IMPORT_CANCELLED_ERROR,
+                    )
                 await session.commit()
                 if ok:
                     return True

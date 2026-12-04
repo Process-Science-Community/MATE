@@ -25,9 +25,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from mate.api.config import get_settings
 from mate.api.db.dialect import db_utcnow
 from mate.api.db.engine import get_sessionmaker
-from mate.api.db.models import Job, JobWorker, User
+from mate.api.db.models import EventLog, Job, JobWorker, User
 from mate.api.events.bus import EventBus
 from mate.api.instance import pod_name
+from mate.api.jobs import queue
 from mate.api.jobs.runtime import JobHandle, JobRuntime
 
 from .conftest import TEST_USER_ID
@@ -529,6 +530,164 @@ async def test_periodic_sweep_settles_dead_owners_jobs_and_announces_them(job_ty
             assert alive not in seen
         finally:
             await _drop_workers(dead, fresh)
+
+
+async def _seed_log(status: str = "importing") -> str:
+    log_id = str(uuid.uuid4())
+    async with get_sessionmaker()() as session:
+        session.add(EventLog(id=log_id, user_id=TEST_USER_ID, name="seeded", status=status))
+        await session.commit()
+    return log_id
+
+
+async def _log_state(log_id: str) -> tuple[str, str | None]:
+    async with get_sessionmaker()() as session:
+        row = await session.get(EventLog, log_id)
+    assert row is not None
+    return row.status, row.error
+
+
+async def _drop_logs(*log_ids: str) -> None:
+    async with get_sessionmaker()() as session:
+        await session.execute(delete(Job).where(Job.log_id.in_(log_ids)))
+        await session.execute(delete(EventLog).where(EventLog.id.in_(log_ids)))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_an_import_that_ends_without_completing_fails_its_log() -> None:
+    """The import handler only writes ``ready``. An import job its worker never
+    finished (a restart mid-import: the dead-owner / boot sweep), one cancelled
+    while its owner was gone, and one cancelled while still queued must each
+    leave their log ``failed`` with the reason, not ``importing`` forever (the
+    log list polls while importing and the log can't be re-imported). A log
+    with a newer import still queued, or one that is already ``ready``, keeps
+    its state."""
+    imp = queue.IMPORT_JOB_TYPE
+    dead = f"dead-{uuid.uuid4().hex[:8]}"
+    logs = [await _seed_log() for _ in range(4)] + [await _seed_log("ready")]
+    lost_log, cancel_log, newer_log, queued_log, ready_log = logs
+    async with _pods(("b", "worker"), ("api", "api")) as (b, api):
+        await b.rt.start()
+        await _seed_worker(dead, pod="gone", age_s=b.rt.settings.job_lease_ttl_seconds + 30)
+        try:
+            await _seed_running(imp, dead, log_id=lost_log)
+            await _seed_running(
+                imp,
+                dead,
+                log_id=cancel_log,
+                cancel_requested_at=datetime(2026, 1, 1),
+                cancel_mode="cancel",
+            )
+            await _seed_running(imp, dead, log_id=newer_log)
+            async with get_sessionmaker()() as session:
+                session.add(
+                    Job(
+                        id=str(uuid.uuid4()),
+                        user_id=TEST_USER_ID,
+                        type=imp,
+                        title="re-import",
+                        payload_json={},
+                        status="queued",  # no runtime here handles imports: stays queued
+                        log_id=newer_log,
+                    )
+                )
+                await session.commit()
+            await _seed_running(imp, dead, log_id=ready_log)
+
+            result = await b.rt.sweep_dead_owners()
+            assert len(result.failed) == 3 and len(result.cancelled) == 1
+            assert await _log_state(lost_log) == ("failed", queue.WORKER_LOST_ERROR)
+            assert await _log_state(cancel_log) == ("failed", queue.IMPORT_CANCELLED_ERROR)
+            assert await _log_state(newer_log) == ("importing", None)
+            assert await _log_state(ready_log) == ("ready", None)
+
+            # Cancelled before any worker claimed it (an api-role process never claims).
+            async def never(handle: JobHandle) -> None:
+                raise AssertionError("an api-role runtime ran a job")
+
+            api.rt.register(imp, never)
+            await api.rt.start()
+            job_id = await api.rt.submit(
+                type_=imp, user_id=TEST_USER_ID, title="import", payload={"log_id": queued_log}
+            )
+            assert await api.rt.cancel(job_id)
+            assert (await _row(job_id)).status == "cancelled"
+            assert await _log_state(queued_log) == ("failed", queue.IMPORT_CANCELLED_ERROR)
+        finally:
+            await _drop_workers(dead)
+            await _drop_logs(*logs)
+
+
+@pytest.mark.asyncio
+async def test_a_live_import_that_fails_or_is_cancelled_fails_its_log_and_retry_reopens_it() -> (
+    None
+):
+    """The owner's own terminal write settles the log in the same transaction: a
+    running import the user cancels reads ``failed`` / "Import cancelled.", one
+    whose handler raises reads ``failed`` with that error. Retrying the failed job
+    puts the log back to ``importing`` while it runs (re-import stays refused), a
+    second failure settles it with the new error, and a retry while the log is
+    importing, or after it became ready, is refused."""
+    imp = queue.IMPORT_JOB_TYPE
+    cancel_log, fail_log = logs = [await _seed_log(), await _seed_log()]
+    gate = asyncio.Event()
+    attempts: list[str] = []
+
+    async def handler(handle: JobHandle) -> None:
+        log_id = handle.payload["log_id"]
+        if log_id == cancel_log:
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=30)
+        attempts.append(log_id)
+        if len(attempts) == 2:
+            await asyncio.wait_for(gate.wait(), timeout=30)
+        raise RuntimeError(f"parse error #{len(attempts)}")
+
+    async def ended(job_id: str) -> bool:
+        return (await _row(job_id)).status in ("failed", "cancelled", "completed")
+
+    try:
+        async with _pods(("b", "worker")) as (b,):
+            b.rt.register(imp, handler)
+            await b.rt.start()
+
+            running = await b.rt.submit(
+                type_=imp, user_id=TEST_USER_ID, title="import", payload={"log_id": cancel_log}
+            )
+
+            async def is_running() -> bool:
+                return (await _row(running)).status == "running"
+
+            await _wait(is_running, "the import to start")
+            assert await b.rt.cancel(running)
+            await _wait(lambda: ended(running), "the cancel to land")
+            assert (await _row(running)).status == "cancelled"
+            assert await _log_state(cancel_log) == ("failed", queue.IMPORT_CANCELLED_ERROR)
+
+            first = await b.rt.submit(
+                type_=imp, user_id=TEST_USER_ID, title="import", payload={"log_id": fail_log}
+            )
+            await _wait(lambda: ended(first), "the import to fail")
+            assert await _log_state(fail_log) == ("failed", "parse error #1")
+
+            second = await b.rt.retry(first)
+            assert second is not None
+            assert await _log_state(fail_log) == ("importing", None)
+            assert await b.rt.retry(first) is None  # its log is importing again
+            gate.set()
+            await _wait(lambda: ended(second), "the retry to fail")
+            assert (await _row(second)).status == "failed"
+            assert await _log_state(fail_log) == ("failed", "parse error #2")
+            # A later re-import made the log ready: the old payload must not run over it.
+            async with get_sessionmaker()() as session:
+                await session.execute(
+                    update(EventLog).where(EventLog.id == fail_log).values(status="ready")
+                )
+                await session.commit()
+            assert await b.rt.retry(second) is None
+            assert await _log_state(fail_log) == ("ready", "parse error #2")
+    finally:
+        await _drop_logs(*logs)
 
 
 @pytest.mark.asyncio

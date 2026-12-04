@@ -326,6 +326,12 @@ RETURNING jobs.id, jobs.status, jobs.user_id, jobs.type, jobs.module_id, jobs.at
   `jobs/queue.py: WORKER_LOST_ERROR` and imported by `processing.py`.
 - For each returned row: publish `job.queued` (`requeued: true, attempt`) or the terminal event,
   then run terminal hooks (3.6) for terminal ones.
+- An `event_log.import` row that ends `failed`/`cancelled` settles its log `importing` →
+  `failed` (with the job's error, or "Import cancelled.") in the same transaction
+  (`jobs/queue.py: fail_import_logs`), unless another import of that log is still
+  queued/running. The owner's own terminal write and `cancel_queued` do the same, and a retry
+  of a failed import reopens the log `failed` → `importing` in the new job's insert
+  transaction. Migration `0022_fail_stuck_imports` settled the logs stuck before this.
 - Same sweep also: `DELETE FROM job_offload_leases WHERE lease_expires_at < :now`;
   `DELETE FROM job_workers WHERE heartbeat_at < :now - interval '10 minutes'`.
 

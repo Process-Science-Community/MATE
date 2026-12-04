@@ -22,6 +22,7 @@ from mate.api.config import get_settings
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import Job
 from mate.api.events import Scope, get_event_bus
+from mate.api.jobs import queue
 from mate.api.jobs.runtime import get_job_runtime
 from mate.api.mcp.core import MCPContext, authz, confirm_preview, guarded
 from mate.api.mcp.errors import CODE_CONFLICT, from_http_exception, tool_error
@@ -238,7 +239,7 @@ async def retry_job(ctx: MCPContext, job_id: str) -> dict[str, str]:
             await _ensure_owned_job(session, job_id, p.user.id)
         new_id = await get_job_runtime().retry(job_id)
         if new_id is None:
-            raise tool_error(CODE_CONFLICT, "Only failed jobs can be retried.")
+            raise tool_error(CODE_CONFLICT, queue.RETRY_REFUSED)
         return {"job_id": new_id}
 
     return await guarded(p, "retry_job", {"job_id": job_id}, _impl(), mutation=True)

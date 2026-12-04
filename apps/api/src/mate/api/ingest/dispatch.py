@@ -15,7 +15,9 @@ row in `process_logs` is moved to status='ready' with its `data_revision` bumped
 (so module results computed against the previous data read as stale). Module
 precompute is lazy and never gates the log: `mate.api.modules.processing` starts
 only the modules that are eager or already used on the log, in the background.
-On failure the status is flipped to 'failed' with `error` set.
+On failure (the handler raises, the job is cancelled, or its worker dies and the
+dead-owner sweep settles it) the job's terminal write flips the row to 'failed'
+with `error` set, in the same transaction (`mate.api.jobs.queue.fail_import_logs`).
 """
 
 from __future__ import annotations

@@ -277,8 +277,9 @@ async def _import_log(
 
     A ready same-named log from an earlier, interrupted run is reused (job
     ``None``). A same-named log that never became ready is a dead import: imports
-    are not resumed after a restart, and a failed one keeps ``importing``, so it is
-    deleted and imported afresh rather than waited on forever.
+    are not resumed after a restart (a failed one reads ``failed``, one from before
+    that fix may still read ``importing``), so it is deleted and imported afresh
+    rather than waited on forever.
     """
     async with sessionmaker() as session:
         same_name = (
@@ -353,9 +354,9 @@ async def _wait_ready(
 ) -> None:
     """Wait until every log is ``ready``; raise when its import job died.
 
-    The import handler never sets the log to ``failed`` - a failed import leaves
-    the log ``importing`` and only the job row says so - so the job is what is
-    watched for failure.
+    The job row is what is watched for failure: it ends ``failed``/``cancelled``
+    in the same transaction that settles the log ``failed``
+    (``mate.api.jobs.queue.fail_import_logs``).
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + IMPORT_TIMEOUT_SECONDS

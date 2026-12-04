@@ -86,7 +86,7 @@ async def test_import_publishes_data_before_the_log_reads_ready(
 ) -> None:
     """The import persists the log dir (S3 mode: publishes the generation other
     pods read) before the row says ``ready``; a persist that fails fails the import
-    instead of leaving a ``ready`` log whose data no other pod can read."""
+    (and its log) instead of leaving a ``ready`` log whose data no other pod can read."""
     from sqlalchemy import select
 
     from mate.api.db.engine import get_sync_engine
@@ -120,8 +120,11 @@ async def test_import_publishes_data_before_the_log_reads_ready(
         await asyncio.sleep(0.05)
     assert job["status"] == "failed", job
     assert seen and seen[0] != "ready"
+    # The job's terminal write settles the log in the same transaction: it reads
+    # `failed` with the reason, not `importing` forever.
     detail = (await client.get(f"/api/v1/event-logs/{log_id}")).json()
-    assert detail["status"] != "ready"
+    assert (detail["status"], detail["error"]) == ("failed", job["error"]), detail
+    assert "bucket unreachable" in (detail["error"] or "")
 
 
 @pytest.mark.asyncio

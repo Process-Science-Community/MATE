@@ -163,6 +163,14 @@ export function JobsProvider() {
           return;
         }
 
+        if (env.topic === "job.failed" || env.topic === "job.cancelled") {
+          // A failed or cancelled import settles its log `failed` server-side
+          // (same transaction as the job row): the /processes table must refetch
+          // or it keeps the importing spinner. The sweep's `job.cancelled` carries
+          // no type, so this doesn't filter on it.
+          void qc.invalidateQueries({ queryKey: queryKeys.eventLogs() });
+        }
+
         if (env.topic === "job.failed") {
           // Only for failures nobody is looking at (an eager run at import, another
           // page) - an open module page already shows it inline, with a Retry.

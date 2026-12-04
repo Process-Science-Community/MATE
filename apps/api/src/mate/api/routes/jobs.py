@@ -35,6 +35,7 @@ from mate.api.db.session import SessionDep
 from mate.api.events import Scope, get_event_bus
 from mate.api.events.policy import TERMINAL_JOB_TOPICS
 from mate.api.events.wire import wire_json
+from mate.api.jobs import queue
 from mate.api.jobs.runtime import get_job_runtime
 from mate.api.schemas.jobs import JobDetail, JobQueueState
 from mate.api.shutdown import DRAIN_FRAME, StreamDrain
@@ -124,7 +125,7 @@ async def retry_job(job_id: str, session: SessionDep, user: CurrentUserDep) -> d
     if new_id is None:
         raise HTTPException(
             status_code=409,
-            detail="Only failed jobs can be retried.",
+            detail=queue.RETRY_REFUSED,
         )
     return {"job_id": new_id}
 

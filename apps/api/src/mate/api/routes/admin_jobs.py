@@ -27,6 +27,7 @@ from sqlalchemy import ColumnElement, func, or_, select
 from mate.api.auth import AdminUserDep
 from mate.api.db.models import EventLog, Job, User
 from mate.api.db.session import SessionDep
+from mate.api.jobs import queue
 from mate.api.jobs.runtime import get_job_runtime
 from mate.api.modules.job_logs import get_job_log_buffer
 from mate.api.schemas.common import UtcDateTime
@@ -317,7 +318,7 @@ async def retry_job(job_id: str, user: AdminUserDep) -> dict[str, str]:
     """Re-enqueue any user's failed job; returns the new job id."""
     new_id = await get_job_runtime().retry(job_id)
     if new_id is None:
-        raise HTTPException(status_code=409, detail="Only failed jobs can be retried.")
+        raise HTTPException(status_code=409, detail=queue.RETRY_REFUSED)
     log.info("admin_job_retry", admin_id=user.id, job_id=job_id, new_id=new_id)
     return {"job_id": new_id}
 

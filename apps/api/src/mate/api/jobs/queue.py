@@ -28,11 +28,15 @@ from sqlalchemy.orm import aliased
 
 from mate.api.db.dialect import db_utcnow, db_utcnow_plus, is_postgres
 from mate.api.db.ha_ids import Channel
-from mate.api.db.models import Job, JobQueuePause, JobWorker
+from mate.api.db.models import EventLog, Job, JobQueuePause, JobWorker
 from mate.api.db.upsert import upsert_insert
 
 WORKER_LOST_ERROR: Final = "Worker terminated before job completed."
 SHUTDOWN_ERROR: Final = "Worker shut down before job completed."
+IMPORT_CANCELLED_ERROR: Final = "Import cancelled."
+RETRY_REFUSED: Final = (
+    "Only failed jobs can be retried (an import only while its log reads failed)."
+)
 
 ACTIVE_STATUSES: Final = ("queued", "running")
 TERMINAL_STATUSES: Final = ("completed", "failed", "cancelled")
@@ -300,6 +304,44 @@ async def requeue_scope_busy(
     return int(getattr(result, "rowcount", 0) or 0) == 1
 
 
+async def fail_import_logs(session: AsyncSession, job_ids: Collection[str], *, error: str) -> int:
+    """Settle the logs of import jobs that ended without completing: ``importing`` ->
+    ``failed`` with ``error``.
+
+    The import handler only ever writes ``ready``; every other end of an import
+    (handler error, cancel, a dead owner's sweep) leaves the log ``importing``
+    unless the job's terminal write settles it too. Call this in the same
+    transaction as that write, for ``failed``/``cancelled`` rows only. Only a log
+    still ``importing`` with no other ``queued``/``running`` import job is touched,
+    so a newer re-import of the same log keeps its state. Non-import ids are
+    ignored. Returns the number of logs settled. The caller commits.
+    """
+    if not job_ids:
+        return 0
+    other = aliased(Job)
+    result = await session.execute(
+        update(EventLog)
+        .execution_options(synchronize_session=False)
+        .where(
+            EventLog.status == "importing",
+            EventLog.id.in_(
+                select(Job.log_id).where(
+                    Job.id.in_(list(job_ids)),
+                    Job.type == IMPORT_JOB_TYPE,
+                    Job.log_id.is_not(None),
+                )
+            ),
+            ~exists().where(
+                other.log_id == EventLog.id,
+                other.type == IMPORT_JOB_TYPE,
+                other.status.in_(ACTIVE_STATUSES),
+            ),
+        )
+        .values(status="failed", error=error)
+    )
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
 def terminal_values(session: AsyncSession, status: str, error: str | None) -> dict[str, Any]:
     """Column values of an owner's terminal transition (DB clock)."""
     return {
@@ -507,6 +549,8 @@ async def sweep_dead_owners(
             .returning(*_SWEPT_RETURNING)
         )
     ).all()
+    await fail_import_logs(session, [r.id for r in failed], error=WORKER_LOST_ERROR)
+    await fail_import_logs(session, [r.id for r in cancelled], error=IMPORT_CANCELLED_ERROR)
     await session.execute(
         delete(JobWorker).where(JobWorker.heartbeat_at < db_utcnow_plus(session, -600))
     )
@@ -543,7 +587,8 @@ async def job_owner_state(
 
 
 async def cancel_queued(session: AsyncSession, job_id: str) -> CancelledQueued | None:
-    """``queued`` -> ``cancelled`` in one statement (no race with a claim). Caller commits."""
+    """``queued`` -> ``cancelled`` in one statement (no race with a claim); an import's
+    log is settled ``failed`` with it (``fail_import_logs``). Caller commits."""
     row = (
         await session.execute(
             update(Job)
@@ -555,6 +600,7 @@ async def cancel_queued(session: AsyncSession, job_id: str) -> CancelledQueued |
     ).first()
     if row is None:
         return None
+    await fail_import_logs(session, [job_id], error=IMPORT_CANCELLED_ERROR)
     return CancelledQueued(user_id=row.user_id, type=row.type, module_id=row.module_id)
 
 
