@@ -651,6 +651,7 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
         # Settles the dead owner's rows, then claims: no separate resume step - a
         # queued row is in the claim queue whichever process enqueued it.
         await rt.start(claim=False)
+        await rt.sweep_at_boot()
 
         # Killed precompute child → reset to `queued` (resumable), not failed.
         assert await _status("pc-running") == "queued"

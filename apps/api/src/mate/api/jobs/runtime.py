@@ -381,9 +381,9 @@ class JobRuntime:
         # Cached from the DB (own writes at once, others' on the heartbeat) for the
         # synchronous admin reads; the claim itself always reads the table.
         self._paused_cache: set[str] = set()
-        # Rows the boot sweep settled: announced (job.* events) once `start_claiming`
-        # runs, when the module-processing loop is subscribed and settles their runs.
+        # Rows the boot sweep settled, until `announce_boot_sweep` publishes them.
         self._boot_swept: queue.SweepResult | None = None
+        self._boot_sweep_done = False
         self._cancel_tokens: dict[str, CancelToken] = {}
         self._running_tasks: dict[str, asyncio.Task[None]] = {}
         # Live JobHandles for currently-executing jobs, keyed by job-id. Mirrors
@@ -673,11 +673,12 @@ class JobRuntime:
         """Start the runtime.
 
         Every role loads the pause cache. A claiming role also registers its
-        ``job_workers`` row, settles the rows a dead owner left ``running``
-        (``jobs.queue.sweep_dead_owners``; live owners' jobs are never touched),
-        starts the heartbeat and - unless ``claim=False`` - the claim slots.
-        The lifespan passes ``claim=False`` and calls ``start_claiming()`` once the
-        module loader has registered every handler.
+        ``job_workers`` row (retiring its pod's earlier one on role ``all``) and
+        starts the heartbeat; unless ``claim=False`` it then runs the boot sweep and
+        the claim slots (``start_claiming``).
+        The lifespan passes ``claim=False``: it runs ``sweep_at_boot`` once the
+        module-processing loop is subscribed, so nothing the sweep commits can be
+        left unsettled by a startup that aborts before that loop exists.
         """
         if self._running:
             return
@@ -695,7 +696,6 @@ class JobRuntime:
             await with_db_retry(self._register_worker, op="jobs.register_worker")
             if self.settings.role == "all":
                 await with_db_retry(self._retire_pod_predecessors, op="jobs.retire_pod")
-            self._boot_swept = await self._sweep(publish=False)
             self._last_loop_tick = time.monotonic()
             self._heartbeat_task = asyncio.create_task(
                 self._heartbeat_loop(), name="jobs-heartbeat"
@@ -704,14 +704,36 @@ class JobRuntime:
         if claim:
             await self.start_claiming()
 
-    async def start_claiming(self) -> None:
-        """Start the claim slots (no-op for role ``api`` or when already claiming)."""
-        if not self._running or not self.claims or self._claiming:
-            return
-        self._claiming = True
+    async def sweep_at_boot(self) -> queue.SweepResult:
+        """Settle the rows dead owners left ``running`` (``jobs.queue.sweep_dead_owners``;
+        live owners' jobs are never touched). Once per runtime; empty for role ``api``.
+
+        Their ``job.*`` events are held until ``announce_boot_sweep`` so the boot
+        reconcile sees the swept rows before their events settle the runs. The
+        caller settles the terminal ones itself if it cannot get that far
+        (``main.lifespan``): rows the sweep made terminal are invisible to every
+        later sweep, so their runs would otherwise stay in flight.
+        """
+        if not self._running or not self.claims or self._boot_sweep_done:
+            return queue.SweepResult([], [], [])
+        self._boot_sweep_done = True
+        self._boot_swept = await self._sweep(publish=False)
+        return self._boot_swept
+
+    async def announce_boot_sweep(self) -> None:
+        """Publish the ``job.*`` events of the rows ``sweep_at_boot`` settled (once)."""
         swept, self._boot_swept = self._boot_swept, None
         if swept:
             await self._announce_swept(swept)
+
+    async def start_claiming(self) -> None:
+        """Start the claim slots (no-op for role ``api`` or when already claiming),
+        after the boot sweep and its announcement if the caller has not run them."""
+        if not self._running or not self.claims or self._claiming:
+            return
+        await self.sweep_at_boot()
+        await self.announce_boot_sweep()
+        self._claiming = True
         self._spawn_slots()
         if self._listener is not None and self._listen_task is None:
             self._listener.on_reconnect(self._on_listener_reconnect)

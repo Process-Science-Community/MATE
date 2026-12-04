@@ -615,6 +615,101 @@ async def test_reconcile_boot_takes_the_outcome_of_a_job_that_finished_while_dow
         assert len(await module_jobs(log_id, "precompute_mod")) == 1  # nothing resubmitted
 
 
+@pytest.mark.asyncio
+async def test_aborted_boot_leaves_a_dead_owners_run_for_the_next_boot_to_settle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pod restarts while a dead worker's precompute job is still `running`, but
+    its startup aborts (a MODULES_REQUIRED module is missing). It must not have
+    settled that job: a job the boot sweep made terminal is invisible to every later
+    sweep, and with no module-processing loop yet nothing would settle its run. The
+    next pod boots beside another live worker (so no boot reconcile): its own boot
+    sweep fails the job and the run ends `failed` instead of spinning forever.
+    On SQLite (one process, no other live worker) the boot reconcile restarts it."""
+    import uuid
+
+    from sqlalchemy import delete, select
+
+    from mate.api.config import get_settings
+    from mate.api.db.dialect import db_utcnow, is_postgres
+    from mate.api.db.engine import get_engine, get_sessionmaker
+    from mate.api.db.models import Job, JobWorker
+    from mate.api.main import create_app
+    from mate.api.modules.loader import ModulesRequiredError
+
+    async with mods_client(tmp_path / "boot-0", "precompute_mod") as c:
+        log_id = await import_sample(c)
+
+    on_pg = is_postgres(get_engine())
+    dead, live = f"dead-{uuid.uuid4().hex[:8]}", f"live-{uuid.uuid4().hex[:8]}"
+    job_id = str(uuid.uuid4())
+
+    def _worker(wid: str, seen: Any) -> JobWorker:
+        return JobWorker(
+            id=wid,
+            pod=f"pod-of-{wid}",
+            role="worker",
+            started_at=seen,
+            heartbeat_at=seen,
+            concurrency=1,
+            offload_slots=1,
+            job_types=[],
+            running_json=[],
+        )
+
+    async with get_sessionmaker()() as session:
+        now = await session.scalar(select(db_utcnow(session)))
+        assert now is not None
+        ttl = get_settings().job_lease_ttl_seconds
+        session.add(_worker(dead, now - timedelta(seconds=ttl + 5)))
+        session.add(_worker(live, now))  # another worker pod, heartbeating
+        session.add(
+            Job(
+                id=job_id,
+                user_id=TEST_USER_ID,
+                type="module.precompute_mod.event.log_imported",
+                title="killed with its worker",
+                module_id="precompute_mod",
+                log_id=log_id,
+                payload_json={"log_id": log_id},
+                status="running",
+                worker_id=dead,
+                attempt=1,
+            )
+        )
+        await session.commit()
+    await set_run(log_id, "precompute_mod", status="running", job_id=job_id)
+    try:
+        monkeypatch.setenv("MODULES_DIR", str(tmp_path / "boot-0" / "modules"))
+        monkeypatch.setenv("MODULES_REQUIRED", "no_such_module")
+        get_settings.cache_clear()
+        app = create_app()
+        with pytest.raises(ModulesRequiredError):
+            async with app.router.lifespan_context(app):
+                pass
+        assert (await _job_row(job_id)).status == "running"  # left for the next boot
+        monkeypatch.delenv("MODULES_REQUIRED")
+
+        async with mods_client(tmp_path / "boot-2", "precompute_mod"):
+            if on_pg:
+                row = await run_row(log_id, "precompute_mod")
+                assert (row.status, row.job_id) == ("failed", job_id)
+                assert row.error == "Worker terminated before job completed."
+            else:
+
+                async def _ready() -> bool:
+                    return await state(log_id, "precompute_mod") == "ready"
+
+                await wait_until(_ready, what="the reconciled run to finish")
+                assert (await run_row(log_id, "precompute_mod")).job_id != job_id
+            assert (await _job_row(job_id)).status == "failed"
+    finally:
+        async with get_sessionmaker()() as session:
+            await session.execute(delete(Job).where(Job.id == job_id))
+            await session.execute(delete(JobWorker).where(JobWorker.id.in_((dead, live))))
+            await session.commit()
+
+
 class _OtherWorker:
     """A second worker process's runtime (own engine, worker id, 2 s heartbeat) whose
     job of ``typ`` runs until cancelled and then takes until ``gate`` opens to

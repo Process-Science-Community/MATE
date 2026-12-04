@@ -639,6 +639,8 @@ async def fenced_update(session: AsyncSession, *, job_id: str, worker_id: str,
 
 # jobs/runtime.py  (JobRuntime)
 async def start(self) -> None                      # registers worker row + heartbeat (claiming roles)
+async def sweep_at_boot(self) -> SweepResult       # dead owners' rows; only once the module-processing
+                                                   # loop is subscribed (an aborted boot commits nothing)
 async def start_claiming(self) -> None             # after loader.load_all(); no-op for role=api
 async def submit(self, *, type_: str, user_id: str, title: str, payload: dict[str, Any],
                  subtitle: str | None = None, module_id: str | None = None, priority: int = 0,

@@ -577,15 +577,31 @@ async def lifespan(app: FastAPI):
     processing_task = asyncio.create_task(_module_processing_loop(bus, coordinator))
     await asyncio.sleep(0)
 
-    # Settle the runs a previous process left in flight. `runtime.start` already
-    # requeued the precompute jobs its dead owner left running (the queued ones
-    # wait in the table), so import children are left to finish on their own.
-    # It restarts runs whose job is still queued/running, which is only right
-    # when no other worker can own that job: never on an `api` pod, and on a
-    # claiming pod only while it is the one live worker (the cross-pod
-    # replacement is `reconcile_runs`, 02-jobs J6).
-    if runtime.claims and await runtime.other_live_workers() == 0:
-        await coordinator.reconcile_boot()
+    # Settle the jobs dead owners left running (requeue / fail / cancel). Only now,
+    # with the loop above subscribed: a row the sweep makes terminal is invisible to
+    # every later sweep, so committing it on a startup that then aborts (e.g.
+    # MODULES_REQUIRED above) would leave its run in flight for good.
+    swept = await runtime.sweep_at_boot()
+    try:
+        # Settle the runs a previous process left in flight. It must see the swept
+        # rows (a dead owner's job still `running` would read as live and its run be
+        # restarted beside it), so the sweep's events are held until it is done.
+        # It restarts runs whose job is still queued/running, which is only right
+        # when no other worker can own that job: never on an `api` pod, and on a
+        # claiming pod only while it is the one live worker (the cross-pod
+        # replacement is `reconcile_runs`, 02-jobs J6).
+        if runtime.claims and await runtime.other_live_workers() == 0:
+            await coordinator.reconcile_boot()
+    finally:
+        # Settle the swept terminal jobs' runs here, also when the reconcile
+        # raised: the loop may not get to the events before the process exits.
+        # Idempotent with the loop's delivery and with a run the reconcile moved on.
+        for j in (*swept.failed, *swept.cancelled):
+            try:
+                await coordinator.on_terminal_job({"id": j.id})
+            except Exception:
+                startup_log.exception("modules.processing.boot_settle_failed", job_id=j.id)
+        await runtime.announce_boot_sweep()
     # Every handler is registered: claim (a no-op for MATE_ROLE=api).
     await runtime.start_claiming()
     if runtime.claims:

@@ -541,6 +541,7 @@ async def test_all_role_boot_retires_its_pods_previous_worker_row(job_type: str)
         theirs = await _seed_running(typ, other)
         async with _pods(("n", "all")) as (n,):
             await n.rt.start(claim=False)
+            await n.rt.sweep_at_boot()
             row = await _row(orphan)
             assert (row.status, row.error) == ("failed", "Worker terminated before job completed.")
             async with get_sessionmaker()() as session:
