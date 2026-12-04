@@ -4,15 +4,29 @@ processes over Unix sockets, so the flag must serve the real app."""
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture
+def sock() -> Iterator[Path]:
+    """A socket path under a short temp dir: pytest's tmp_path on macOS is longer
+    than AF_UNIX allows (104 bytes), so binding there fails before the app starts."""
+    d = Path(tempfile.mkdtemp(prefix="mate-uds-"))
+    try:
+        yield d / "api.sock"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def _migrated_env(tmp_path: Path, **extra: str) -> dict[str, str]:
@@ -36,8 +50,7 @@ def _migrated_env(tmp_path: Path, **extra: str) -> dict[str, str]:
     return env
 
 
-def test_cli_uds_serves_health(tmp_path: Path) -> None:
-    sock = tmp_path / "api.sock"
+def test_cli_uds_serves_health(tmp_path: Path, sock: Path) -> None:
     env = _migrated_env(tmp_path)
     proc = subprocess.Popen(
         [sys.executable, "-m", "mate.api.cli", "--uds", str(sock)],
@@ -95,7 +108,7 @@ def test_cli_passes_graceful_shutdown_setting_to_uvicorn(monkeypatch: pytest.Mon
     assert seen["timeout_graceful_shutdown"] == 60
 
 
-def test_cli_exits_nonzero_when_startup_fails(tmp_path: Path) -> None:
+def test_cli_exits_nonzero_when_startup_fails(tmp_path: Path, sock: Path) -> None:
     """A failed lifespan startup must not look like a clean exit: k8s, compose
     `restart: on-failure` and `alembic ... && exec mate-api` all read the exit code.
     `uvicorn.Server.run()` returns normally after "Application startup failed", so
@@ -104,7 +117,7 @@ def test_cli_exits_nonzero_when_startup_fails(tmp_path: Path) -> None:
     # ModulesRequiredError after the DB and the bus are up (a real startup abort).
     env = _migrated_env(tmp_path, MODULES_REQUIRED="no_such_module")
     proc = subprocess.run(
-        [sys.executable, "-m", "mate.api.cli", "--uds", str(tmp_path / "api.sock")],
+        [sys.executable, "-m", "mate.api.cli", "--uds", str(sock)],
         cwd=REPO,
         env=env,
         capture_output=True,

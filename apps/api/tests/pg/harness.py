@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -286,6 +287,10 @@ class Cluster:
         self.instances: list[Instance] = []
         self.modules_dir = tmp_path / "modules"
         self.modules_dir.mkdir(parents=True, exist_ok=True)
+        # The instances' sockets live in a short dir of their own: an AF_UNIX path
+        # holds at most 104 bytes on macOS (108 on Linux), and pytest's ``tmp_path``
+        # under macOS's per-user temp dir is longer than that.
+        self.sock_dir = Path(tempfile.mkdtemp(prefix="mate-uds-"))
         for mod in modules:
             shutil.copytree(REPO / "modules" / mod, self.modules_dir / mod)
 
@@ -350,7 +355,7 @@ class Cluster:
             role=role,
             instance_id=f"{name}-0",
             data_dir=data_dir,
-            uds=self.root / f"{name}.sock",
+            uds=self.sock_dir / f"{name}.sock",
             log_path=self.root / f"{name}.log",
             env=self._env(name, role, 0, data_dir, env or {}),
         )
@@ -387,3 +392,4 @@ class Cluster:
             except TimeoutError:
                 inst.sigkill()
                 await inst.wait_exit(10)
+        shutil.rmtree(self.sock_dir, ignore_errors=True)
