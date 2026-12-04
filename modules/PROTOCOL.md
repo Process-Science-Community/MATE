@@ -292,13 +292,19 @@ To make that attribution exact, in S3 mode the calls of one module on one log
 run **one at a time per pod** (per `cache_dir`, and per log for the sidecars):
 a route of module M on log L waits until a running call of M on L - a long
 precompute job included - has ended, and two quick routes of M on L queue up.
-Calls of other modules, or of M on other logs, never wait; nor does
-`guidance_payload` on the AI paths (it only reads results, and is not a call
-that publishes). Re-entering M on L from inside the call (same call chain)
-does not wait. A plain `@on_event` handler waits the same way, per log: its
-events for other logs (and users) are handled meanwhile, and the events of one
-log stay in order. Pods do not wait for each other: their writes meet in the
-storage generation (merge, per file). Local mode has no such wait.
+A plain route holds no job worker slot while it waits. A **job** of M on L
+never waits on this pod: while M on L is busy here the job is not claimed, and
+a job that finds M on L taken after its claim (a route got there first) is put
+back in the queue at once - its worker slot is free meanwhile, the time is not
+charged to its execution timeout, and the claim given back does not count
+against its crash-retry budget. It runs once M on L is free here (or on
+another pod). Calls of other modules, or of M on other logs, never wait; nor
+does `guidance_payload` on the AI paths (it only reads results, and is not a
+call that publishes). Re-entering M on L from inside the call (same call chain)
+does not wait. A plain `@on_event` handler waits the same way as a route, per
+log: its events for other logs (and users) are handled meanwhile, and the
+events of one log stay in order. Pods do not wait for each other: their writes
+meet in the storage generation (merge, per file). Local mode has no such wait.
 
 ## 8. Errors and cancellation
 
@@ -331,7 +337,9 @@ __ff_job_cancelled__
    ctx call) at least every couple of seconds when cancellable.
 
 A wall-clock backstop (`job_execution_timeout_seconds`, default 1800 s) runs
-any still-running job through the same two phases and records a timeout.
+any still-running job through the same two phases and records a timeout. It
+counts from the start of the run, per claim: time a job spends back in the
+queue because its module was busy on the log (§7) is not counted.
 
 **Worker crash / respawn:** if the worker process exits or the socket hits
 EOF outside a deliberate shutdown, the host fails all in-flight calls and

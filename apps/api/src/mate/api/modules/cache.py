@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from mate.api.config import get_settings
+from mate.api.jobs import admission
 from mate.api.path_segments import safe_segment
 from mate.api.storage import eviction
 from mate.api.storage import sync as storage_sync
@@ -65,6 +66,8 @@ class ResultCache:
         variant: str | None = None,
     ) -> None:
         base = root or get_settings().module_results_dir_for(user_id)
+        self.log_id = log_id
+        self.module_id = module_id
         self.dir = base / safe_segment(log_id, "log id") / safe_segment(module_id, "module id")
         # ``variant`` isolates an ephemeral dataset view (a dashboard's
         # column/time filter) into its own sub-namespace. Without it a
@@ -331,6 +334,17 @@ async def module_run_storage(ctx: object) -> AsyncGenerator[None]:
     if not todo:
         yield
         return
+    log_id = cache.log_id if isinstance(cache, ResultCache) else None
+    if log_id is None and log_root is not None:
+        log_id = log_root.name  # a log's root dir is named after its id
+    key = admission.key_of(module_id, log_id)
+    # A claimed job's own call never waits here: it would hold a worker slot (and
+    # its execution timeout) while it waits. Its scope got busy after the claim, so
+    # it gives the claim back (`JobRuntime._requeue_scope_busy`). All or nothing:
+    # nothing is taken when any scope is held or awaited. A nested call (scopes
+    # already held further up the chain) waits as before.
+    if not held and admission.in_job_task() and any(s in _locks().locks for s in todo):
+        raise admission.ScopeBusyError(key)
 
     def begin() -> list[tuple[int, Path | None]]:
         runs: list[tuple[int, Path | None]] = []
@@ -352,6 +366,9 @@ async def module_run_storage(ctx: object) -> AsyncGenerator[None]:
         return runs
 
     async with contextlib.AsyncExitStack() as stack:
+        # Waiters count too: the claim skips a job of this pair while any call of
+        # it holds or awaits the scope here, and its release wakes the claim slots.
+        stack.enter_context(admission.holding(key))
         for scope in sorted(todo):  # one global order: no lock-order deadlock
             await stack.enter_async_context(_scope_lock(scope))
         # Registration is not cancellable half-way: a cancel while it runs waits

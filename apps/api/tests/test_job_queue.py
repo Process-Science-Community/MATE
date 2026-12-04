@@ -464,8 +464,7 @@ async def _seed_running(typ: str, owner: str, **fields: Any) -> str:
                 payload_json={},
                 status="running",
                 worker_id=owner,
-                attempt=1,
-                **fields,
+                **{"attempt": 1, **fields},
             )
         )
         await session.commit()
@@ -483,7 +482,8 @@ async def test_periodic_sweep_settles_dead_owners_jobs_and_announces_them(job_ty
     """The ``jobs.dead_owner_sweep`` body on a live worker: rows of an owner whose
     heartbeat is a lease TTL old are failed / requeued / cancelled by their rules and
     each is announced (the terminal events settle module runs); a fresh owner's
-    rows are left alone."""
+    rows are left alone. Claims given back for a busy run scope (``deferrals``) are
+    not executions: they never use up the crash-requeue budget."""
     typ = f"{job_type}.unhandled"
     dead, fresh = f"dead-{uuid.uuid4().hex[:8]}", f"fresh-{uuid.uuid4().hex[:8]}"
     async with _pods(("b", "worker")) as (b,):
@@ -494,6 +494,10 @@ async def test_periodic_sweep_settles_dead_owners_jobs_and_announces_them(job_ty
         try:
             lost = await _seed_running(typ, dead)
             resumable = await _seed_running(typ, dead, resumable=True, max_attempts=3)
+            # Third claim, two of them given back unrun: one execution, so it re-runs.
+            deferred = await _seed_running(
+                typ, dead, resumable=True, max_attempts=2, attempt=3, deferrals=2
+            )
             cancelled = await _seed_running(
                 typ, dead, cancel_requested_at=datetime(2026, 1, 1), cancel_mode="cancel"
             )
@@ -506,7 +510,7 @@ async def test_periodic_sweep_settles_dead_owners_jobs_and_announces_them(job_ty
                     seen[env.payload["id"]] = (env.topic, env.payload)
 
             assert [j.id for j in result.failed] == [lost]
-            assert [j.id for j in result.requeued] == [resumable]
+            assert {j.id for j in result.requeued} == {resumable, deferred}
             assert [j.id for j in result.cancelled] == [cancelled]
             row = await _row(lost)
             assert (row.status, row.error, row.worker_id) == (
@@ -515,6 +519,7 @@ async def test_periodic_sweep_settles_dead_owners_jobs_and_announces_them(job_ty
                 None,
             )
             assert (await _row(resumable)).status == "queued"
+            assert (await _row(deferred)).status == "queued"
             assert (await _row(cancelled)).status == "cancelled"
             assert (await _row(alive)).status == "running"
             assert seen[lost][0] == "job.failed"
@@ -707,3 +712,55 @@ async def test_api_role_admin_reads_come_from_the_database(job_type: str) -> Non
             await x.rt.resume_queue(TEST_USER_ID)
         assert TEST_USER_ID not in await api.rt.paused_user_ids()
         assert await api.rt.queue_paused(TEST_USER_ID) is False
+
+
+@pytest.mark.asyncio
+async def test_claim_skips_only_the_jobs_whose_module_and_log_are_busy(job_type: str) -> None:
+    """``claim_one(busy=...)`` (S6 scope admission): a queued job of a busy
+    ``(module_id, log_id)`` is passed over for younger ones, while jobs that only
+    share the module or the log, or have no module or no log, stay claimable."""
+    from mate.api.jobs import queue
+
+    log_l, log_o = str(uuid.uuid4()), str(uuid.uuid4())
+    seeded: list[str] = []
+    async with get_sessionmaker()() as session:
+        for module_id, log_id in (
+            ("perf", log_l),  # busy: oldest, must never be claimed
+            ("perf", log_o),
+            ("discovery", log_l),
+            (None, log_l),
+            ("perf", None),
+        ):
+            job_id = str(uuid.uuid4())
+            seeded.append(job_id)
+            session.add(
+                Job(
+                    id=job_id,
+                    user_id=TEST_USER_ID,
+                    type=job_type,
+                    title="seeded",
+                    payload_json={},
+                    status="queued",
+                    module_id=module_id,
+                    log_id=log_id,
+                    created_at=datetime(2026, 1, 1) + timedelta(seconds=len(seeded)),
+                )
+            )
+        await session.commit()
+    claimed: list[str] = []
+    for _ in range(len(seeded)):
+        async with get_sessionmaker()() as session:
+            job = await queue.claim_one(
+                session,
+                worker_id=f"w-{uuid.uuid4().hex[:8]}",
+                types=[job_type],
+                per_user_cap=0,
+                ttl_s=60,
+                timeout_s=0,
+                busy={("perf", log_l)},
+            )
+        if job is None:
+            break
+        claimed.append(job.id)
+    assert claimed == seeded[1:]
+    assert (await _row(seeded[0])).status == "queued"

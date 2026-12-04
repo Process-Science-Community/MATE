@@ -110,8 +110,9 @@ step F3; the tables below are copied there verbatim and 01 §3.6 is authoritativ
 | `worker_id` | `String(64)` | yes | — | `job_workers.id` of the current owner; NULL when not running. |
 | `attempt` | `Integer` | no | `0` | **Fencing token.** `+1` on every claim, never decremented. |
 | `max_attempts` | `Integer` | no | `1` | Requeue budget for lease loss. Set at submit (3 precompute, 2 import, 1 other). |
+| `deferrals` | `Integer` | no | `0` | Claims given back unrun because the job's run scope was busy on the claiming pod (S3 mode, scope admission below; migration `0021_job_deferrals`). Crash budgets compare `attempt - deferrals`. |
 | `resumable` | `Boolean` | no | `false` | Safe to re-run from the payload alone. |
-| `run_after` | `DateTime` | yes | — | NULL = claimable now; backoff after a lease-loss requeue. |
+| `run_after` | `DateTime` | yes | — | NULL = claimable now; backoff after a lease-loss requeue, or after a scope-busy give-back (`SCOPE_BUSY_RETRY_S`). |
 | `lease_expires_at` | `DateTime` | yes | — | Owner must heartbeat before this. |
 | `heartbeat_at` | `DateTime` | yes | — | Last successful heartbeat (display/debug). |
 | `deadline_at` | `DateTime` | yes | — | `claim time + job_execution_timeout_seconds` (NULL if disabled). |
@@ -228,6 +229,19 @@ minus `FOR UPDATE ... SKIP LOCKED` and with `:now`/intervals computed in Python
 - **Type filter**: `:types` = `sorted(runtime._handlers)`. A pod never claims a type it cannot
   run (rolling deploy with a changed module set). The "No handler registered" branch in
   `_run_one` (`jobs/runtime.py:1218-1233`) remains only as a defensive path.
+- **Scope admission** (S3 mode, HA S6; `jobs/admission.py`): the calls of one module on one log
+  run one at a time per pod (`modules.cache.module_run_storage`), and a job must never wait for
+  that in a claim slot. `claim_one(busy=...)` skips queued rows whose `(module_id, log_id)` is
+  busy on the claiming pod (held or awaited by any call, or claimed by a running job of this
+  pod); rows with either column NULL are never busy. A job that still finds its scope taken
+  after the claim gives the claim back: `_run_one` before `job.started` (key already busy), or
+  the job's own module call raising `ScopeBusyError` (scope taken between claim and call). The give-
+  back is `queue.requeue_scope_busy`: the owner's fenced write plus `cancel_requested_at IS
+  NULL`, back to `queued` with no owner, `run_after = now + SCOPE_BUSY_RETRY_S`, `deferrals +
+  1`, `attempt` untouched; `job.queued` with `requeued: true, reason: "scope_busy"`. A cancel
+  that reached the job wins (`cancelled`). The execution reaper never times a wait for a scope.
+  Releasing a key wakes the pod's claim slots. The busy set is per pod: other pods may run the
+  job meanwhile (their writes meet in the storage generation). Local mode: always empty.
 - **Global drain**: `jobs.claims_paused` is not in SQL; each worker caches it (reloaded on
   `mate_job_config` NOTIFY and every 30 s) and its claim slots do not call `claim_one` while set.
 - **Per-user cap** `JOB_MAX_RUNNING_PER_USER` (0 = off): approximate under concurrency (two
@@ -627,9 +641,12 @@ SHUTDOWN_ERROR: Final = "Worker shut down before job completed."
 class ClaimedJob:
     id: str; user_id: str; type: str; title: str; subtitle: str | None
     module_id: str | None; payload: dict[str, Any]; attempt: int
-    deadline_at: datetime | None; parent_job_id: str | None
+    deadline_at: datetime | None; parent_job_id: str | None; log_id: str | None = None
 async def claim_one(session: AsyncSession, *, worker_id: str, types: Sequence[str],
-                    per_user_cap: int, ttl_s: int, timeout_s: int) -> ClaimedJob | None: ...
+                    per_user_cap: int, ttl_s: int, timeout_s: int,
+                    busy: Collection[tuple[str, str]] = ()) -> ClaimedJob | None: ...
+async def requeue_scope_busy(session: AsyncSession, *, job_id: str, worker_id: str,
+                             attempt: int, delay_s: float) -> bool: ...
 async def heartbeat(session: AsyncSession, *, worker_id: str,
                     local: Mapping[str, int]) -> dict[str, HeartbeatRow]: ...   # id -> row
 async def reap_expired(session: AsyncSession, *, ttl_s: int, backoff_s: float,

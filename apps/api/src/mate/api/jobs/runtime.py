@@ -57,9 +57,10 @@ from mate.api.db.models import Job, SystemSetting
 from mate.api.db.resilience import with_db_retry
 from mate.api.events import EventBus, Scope, get_event_bus
 from mate.api.instance import instance_id, pod_name
-from mate.api.jobs import queue
+from mate.api.jobs import admission, queue
 from mate.api.jobs.queue import CancelMode, ClaimedJob
 from mate.api.jobs.supervisor import ChildHandle, get_child_supervisor
+from mate.api.storage.config import is_s3
 from mate.api.uuid7 import uuid7_str
 from mate.sdk import Cancelled as SdkCancelled
 
@@ -127,6 +128,12 @@ CLAIMING_ROLES = frozenset({"worker", "all"})
 # `/health/live` fails when the heartbeat/claim loop of a claiming process has not
 # ticked for this long (00-overview §4.4).
 LOOP_STALL_S = 120.0
+
+# A job given back because its run scope is busy on this pod is due again after
+# this long (`run_after`). This pod's claim skips it while the scope stays busy and
+# claims it as soon as the scope frees (`jobs.admission` wake-up); the delay only
+# bounds a give-back loop and lets other pods take it meanwhile.
+SCOPE_BUSY_RETRY_S = 1.0
 
 # Bound on deleting this worker's `job_workers` row at shutdown.
 _DEREGISTER_TIMEOUT_S = 2.0
@@ -734,6 +741,8 @@ class JobRuntime:
         await self.sweep_at_boot()
         await self.announce_boot_sweep()
         self._claiming = True
+        # A run scope freed on this pod may unblock a job the claim skipped.
+        admission.add_free_listener(self._notify_local)
         self._spawn_slots()
         if self._listener is not None and self._listen_task is None:
             self._listener.on_reconnect(self._on_listener_reconnect)
@@ -753,6 +762,7 @@ class JobRuntime:
             return
         self._running = False
         self._claiming = False
+        admission.remove_free_listener(self._notify_local)
         self._notify_local()
         background = [t for t in (self._heartbeat_task, self._listen_task) if t is not None]
         for t in background:
@@ -1120,6 +1130,7 @@ class JobRuntime:
                 per_user_cap=self.settings.job_max_running_per_user,
                 ttl_s=float(self.settings.job_lease_ttl_seconds),
                 timeout_s=float(self.settings.job_execution_timeout_seconds or 0),
+                busy=admission.busy(),
             )
 
     # ------------------------------------------------------- admin snapshot
@@ -1704,6 +1715,98 @@ class JobRuntime:
                 )
             return
 
+        # S3 mode: calls of one module on one log run one at a time per pod. A job
+        # whose (module, log) is busy here would only wait for it in this slot -
+        # give the claim back instead, before `job.started` (no flicker). Otherwise
+        # the job's key counts as busy while it runs, so the claim skips a second
+        # job of the same pair until this one ends (`jobs.admission`).
+        key = admission.key_of(job.module_id, job.log_id) if is_s3() else None
+        if key is not None and key in admission.busy():
+            await self._requeue_scope_busy(job, None)
+            return
+        with admission.holding(key):
+            await self._run_admitted(job, handler)
+
+    async def _requeue_scope_busy(self, job: ClaimedJob, token: CancelToken | None) -> None:
+        """Put a claimed job back in the queue: its run scope is busy on this pod.
+
+        Not an outcome: no terminal hook, the module run keeps its job id. A cancel
+        that already reached the job wins (``cancelled``); a row another process
+        owns now is left alone (fenced write rejected, nothing published).
+        """
+        bus = self._ensure_bus()
+        worker_id = self.worker_id
+        assert worker_id is not None
+        if token is not None and token.cancelled:
+            if await self._write_terminal(job, "cancelled"):
+                await bus.publish(
+                    "job.cancelled", {"id": job.id, "user_id": job.user_id, "reason": "running"}
+                )
+            return
+
+        async def _write() -> tuple[bool, bool]:
+            """(requeued, cancel_requested)"""
+            async with self._sm()() as session:
+                ok = await queue.requeue_scope_busy(
+                    session,
+                    job_id=job.id,
+                    worker_id=worker_id,
+                    attempt=job.attempt,
+                    delay_s=SCOPE_BUSY_RETRY_S,
+                )
+                await session.commit()
+                if ok:
+                    return True, False
+                row = (
+                    await session.execute(
+                        select(
+                            Job.status, Job.worker_id, Job.attempt, Job.cancel_requested_at
+                        ).where(Job.id == job.id)
+                    )
+                ).first()
+                if row is None:
+                    return False, False
+                # A retry after a commit whose acknowledgement was lost.
+                if row.status == "queued" and row.worker_id is None:
+                    return int(row.attempt) == job.attempt, False
+                mine = (
+                    row.status == "running"
+                    and row.worker_id == worker_id
+                    and int(row.attempt) == job.attempt
+                )
+                return False, mine and row.cancel_requested_at is not None
+
+        requeued, cancel_requested = await with_db_retry(
+            _write,
+            op="jobs.requeue_scope_busy",
+            deadline_s=self.settings.job_terminal_write_deadline_seconds,
+        )
+        if requeued:
+            log.info("job_runtime.requeued_scope_busy", job_id=job.id, attempt=job.attempt)
+            await bus.publish(
+                "job.queued",
+                {
+                    "id": job.id,
+                    "user_id": job.user_id,
+                    "type": job.type,
+                    "title": job.title,
+                    "module_id": job.module_id,
+                    "attempt": job.attempt,
+                    "requeued": True,
+                    "reason": "scope_busy",
+                },
+            )
+        elif cancel_requested:
+            if await self._write_terminal(job, "cancelled"):
+                await bus.publish(
+                    "job.cancelled", {"id": job.id, "user_id": job.user_id, "reason": "running"}
+                )
+        else:
+            log.warning("job_runtime.fenced_write_rejected", job_id=job.id, status="queued")
+
+    async def _run_admitted(self, job: ClaimedJob, handler: JobHandler) -> None:
+        bus = self._ensure_bus()
+        job_id = job.id
         token = CancelToken()
         handle = JobHandle(
             id=job_id,
@@ -1746,6 +1849,8 @@ class JobRuntime:
         _CURRENT_USER.set(job.user_id)
         self._running_by_user[job.user_id] += 1
         handler_task = asyncio.create_task(handler(handle))
+        # Its module calls give the claim back instead of waiting for a busy scope.
+        admission.mark_job_task(handler_task)
         self._running_tasks[job_id] = handler_task
         timeout = self.settings.job_execution_timeout_seconds
         if timeout and timeout > 0:
@@ -1786,6 +1891,12 @@ class JobRuntime:
                     "job.cancelled",
                     {"id": job_id, "user_id": job.user_id, "reason": "running"},
                 )
+            return
+        except admission.ScopeBusyError:
+            # The scope got busy between the claim and the module call (a route of
+            # the module on the log, say). The wait would hold this slot and count
+            # toward the execution timeout: give the claim back instead.
+            await self._requeue_scope_busy(job, token)
             return
         except Exception as exc:
             logging.exception("Job handler failed for %s", job_id)

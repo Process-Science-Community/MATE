@@ -351,6 +351,10 @@ class Job(Base):
     # carries `WHERE worker_id = :me AND attempt = :attempt`.
     attempt: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
     max_attempts: Mapped[int] = mapped_column(Integer, server_default="1", nullable=False)
+    # Claims given back because the job's run scope was busy on the claiming pod
+    # (`queue.requeue_scope_busy`). Not executions: crash budgets compare
+    # `attempt - deferrals`.
+    deferrals: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
     resumable: Mapped[bool] = mapped_column(Boolean, server_default=false(), nullable=False)
     run_after: Mapped[datetime | None] = mapped_column(DateTime)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime)

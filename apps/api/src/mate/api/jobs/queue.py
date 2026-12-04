@@ -60,6 +60,7 @@ class ClaimedJob:
     attempt: int
     deadline_at: datetime | None
     parent_job_id: str | None
+    log_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,7 @@ _CLAIM_RETURNING = (
     Job.attempt,
     Job.deadline_at,
     Job.parent_job_id,
+    Job.log_id,
 )
 
 
@@ -132,6 +134,7 @@ def _claimed(row: Any) -> ClaimedJob:
         attempt=int(row.attempt),
         deadline_at=row.deadline_at,
         parent_job_id=row.parent_job_id,
+        log_id=row.log_id,
     )
 
 
@@ -152,12 +155,16 @@ async def claim_one(
     per_user_cap: int,
     ttl_s: float,
     timeout_s: float,
+    busy: Collection[tuple[str, str]] = (),
 ) -> ClaimedJob | None:
     """Claim the next runnable job of one of ``types`` for ``worker_id`` and commit.
 
-    Runnable: ``queued``, due (``run_after``), its owner's queue not paused, and the
+    Runnable: ``queued``, due (``run_after``), its owner's queue not paused, the
     owner under ``per_user_cap`` running jobs (0 = no cap; approximate under
-    concurrency). Order: priority, then age. The claim bumps ``attempt`` (the fencing
+    concurrency), and its ``(module_id, log_id)`` not in ``busy`` - the run scopes
+    busy on the claiming pod (``jobs.admission``, S3 mode): such a job would only
+    wait for the scope inside a worker slot. Rows with no module or no log are
+    never busy. Order: priority, then age. The claim bumps ``attempt`` (the fencing
     token), sets the lease and, when ``timeout_s > 0``, the execution deadline.
     """
     if not types:
@@ -181,6 +188,12 @@ async def claim_one(
             .scalar_subquery()
         )
         cand = cand.where(n_running < per_user_cap)
+    if busy:
+        # Spelled out instead of a row-value NOT IN: NULL in either column must
+        # keep the row claimable (a NOT IN would turn it NULL, i.e. excluded), and
+        # it reads the same on SQLite and Postgres.
+        is_busy = or_(*(and_(Job.module_id == m, Job.log_id == lg) for m, lg in sorted(busy)))
+        cand = cand.where(or_(Job.module_id.is_(None), Job.log_id.is_(None), ~is_busy))
     cand = cand.order_by(Job.priority.desc(), Job.created_at, Job.id).limit(1)
     values: dict[str, Any] = {
         "status": "running",
@@ -251,6 +264,38 @@ async def fenced_update(
         .execution_options(synchronize_session=False)
         .where(*_fence(job_id, worker_id, attempt))
         .values(**values)
+    )
+    return int(getattr(result, "rowcount", 0) or 0) == 1
+
+
+async def requeue_scope_busy(
+    session: AsyncSession, *, job_id: str, worker_id: str, attempt: int, delay_s: float
+) -> bool:
+    """Give a claimed job back because its run scope is busy on this pod.
+
+    The owner's fenced write, plus ``cancel_requested_at IS NULL``: a row flagged by
+    a cancel stays ``running`` here and the caller settles it ``cancelled``. The row
+    is ``queued`` again with no owner, due after ``delay_s`` (other pods may claim it
+    then; this one skips it while the scope stays busy), and ``deferrals + 1`` keeps
+    the claim out of the crash-requeue budget. ``attempt`` is not touched (fencing
+    token). False: nothing was written. The caller commits.
+    """
+    result = await session.execute(
+        update(Job)
+        .execution_options(synchronize_session=False)
+        .where(*_fence(job_id, worker_id, attempt), Job.cancel_requested_at.is_(None))
+        .values(
+            status="queued",
+            worker_id=None,
+            started_at=None,
+            error=None,
+            progress_current=0,
+            lease_expires_at=None,
+            heartbeat_at=None,
+            deadline_at=None,
+            run_after=db_utcnow_plus(session, delay_s),
+            deferrals=Job.deferrals + 1,
+        )
     )
     return int(getattr(result, "rowcount", 0) or 0) == 1
 
@@ -416,9 +461,12 @@ async def sweep_dead_owners(
     not_cancelled = Job.cancel_requested_at.is_(None)
     parent = aliased(Job)
     import_children = Job.parent_job_id.in_(select(parent.id).where(parent.type == IMPORT_JOB_TYPE))
+    # Claims given back for a busy run scope (`requeue_scope_busy`) never ran the
+    # job: they don't count against the crash budget.
+    executions = Job.attempt - Job.deferrals
     requeue = or_(
-        Job.resumable.is_(True) & (Job.attempt < Job.max_attempts),
-        import_children & (Job.attempt < legacy_precompute_max_attempts),
+        Job.resumable.is_(True) & (executions < Job.max_attempts),
+        import_children & (executions < legacy_precompute_max_attempts),
     )
     requeued = (
         await session.execute(

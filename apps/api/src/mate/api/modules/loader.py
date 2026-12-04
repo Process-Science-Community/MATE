@@ -1698,7 +1698,9 @@ class ModuleLoader:
             # The module may write into ctx.cache.dir and its own log sidecar dirs
             # directly while it runs (S3 mode): calls of this module on that scope
             # run one at a time on this pod. Taken before any pool slot, so a call
-            # waiting for the scope never holds a slot its holder may need.
+            # waiting for the scope never holds a slot its holder may need. A job's
+            # own call never waits here: it raises `ScopeBusyError` and the runtime gives
+            # the claim back (`jobs.admission`), so no job worker slot waits either.
             async with module_run_storage(ctx):
                 # A cancellable job (`ctx._ff_job_id` set) on a module that opted
                 # into `execution: worker` runs in a throwaway killable child

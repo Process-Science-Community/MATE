@@ -1440,6 +1440,180 @@ async def test_calls_of_one_module_on_one_scope_run_one_at_a_time(
     assert remote() == {"big.bin": b"first half|second half"}
 
 
+async def test_a_job_whose_scope_is_busy_never_holds_a_worker_slot(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """worker_concurrency=2, real JobRuntime and real ``_invoke_handler``: a job of
+    perf on L runs; a second job of perf on L is queued; an unrelated job (other
+    module, other log) completes while the first still holds (perf, L). The second
+    then runs once the first is done."""
+    import asyncio
+
+    from mate.api.config import get_settings
+    from mate.api.events.bus import EventBus
+    from mate.api.jobs.runtime import JobRuntime
+
+    log_l, log_o = _make_log(), _make_log()
+    root_l, root_o = _seed_edit_log(log_l), _seed_edit_log(log_o)
+    settings = get_settings().model_copy(update={"worker_concurrency": 2})
+    rt = JobRuntime(settings=settings, bus=EventBus())
+    opened, close, second_ran, other_ran = (asyncio.Event() for _ in range(4))
+
+    async def first(ctx: Any) -> None:
+        opened.set()
+        await close.wait()
+
+    async def second(ctx: Any) -> None:
+        second_ran.set()
+
+    async def unrelated(ctx: Any) -> None:
+        other_ran.set()
+
+    def job(module_id: str, root: Path, fn: Any) -> Any:
+        async def handler(handle: Any) -> None:
+            log_id = handle.payload["log_id"]
+            await _run_module(module_id, log_id, root, tmp_path, fn)
+
+        return handler
+
+    rt.register("test.first", job("perf", root_l, first))
+    rt.register("test.second", job("perf", root_l, second))
+    rt.register("test.unrelated", job("discovery", root_o, unrelated))
+    try:
+        await rt.start()
+        await rt.submit(
+            type_="test.first",
+            user_id=TEST_USER_ID,
+            title="first",
+            module_id="perf",
+            payload={"log_id": log_l},
+        )
+        await asyncio.wait_for(opened.wait(), timeout=30)  # hang guard only
+        await rt.submit(
+            type_="test.second",
+            user_id=TEST_USER_ID,
+            title="second",
+            module_id="perf",
+            payload={"log_id": log_l},
+        )
+        await rt.submit(
+            type_="test.unrelated",
+            user_id=TEST_USER_ID,
+            title="unrelated",
+            module_id="discovery",
+            payload={"log_id": log_o},
+        )
+        await asyncio.wait_for(other_ran.wait(), timeout=30)  # hang guard only
+        assert not second_ran.is_set()  # (perf, L) is still held by the first job
+        close.set()
+        await asyncio.wait_for(second_ran.wait(), timeout=30)  # hang guard only
+    finally:
+        close.set()
+        await rt.stop()
+
+
+async def test_a_job_whose_scope_got_busy_after_its_claim_gives_the_claim_back(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """One worker slot, real JobRuntime and real ``_invoke_handler``: a job of perf on
+    L is claimed, then a route call of perf on L takes the scope before the job's
+    module call starts. The job does not wait in the slot (nor on its execution
+    timeout): it is queued again (``deferrals`` +1, ``job.queued`` requeued), the
+    slot runs an unrelated job meanwhile, and the job runs once the route ended -
+    one execution, two claims."""
+    import asyncio
+
+    from mate.api.config import get_settings
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import Job
+    from mate.api.events.bus import EventBus
+    from mate.api.jobs.runtime import JobRuntime
+
+    log_l, log_o = _make_log(), _make_log()
+    root_l, root_o = _seed_edit_log(log_l), _seed_edit_log(log_o)
+    settings = get_settings().model_copy(update={"worker_concurrency": 1})
+    bus = EventBus()
+    rt = JobRuntime(settings=settings, bus=bus)
+    claimed, go, route_in, route_out, ran, other_ran = (asyncio.Event() for _ in range(6))
+    runs: list[str] = []
+
+    async def body(ctx: Any) -> None:
+        runs.append("job")
+        ran.set()
+
+    async def job_handler(handle: Any) -> None:
+        claimed.set()
+        await go.wait()  # the route takes the scope between claim and module call
+        await _run_module("perf", handle.payload["log_id"], root_l, tmp_path, body)
+
+    async def route(ctx: Any) -> None:
+        route_in.set()
+        await route_out.wait()
+
+    async def unrelated(handle: Any) -> None:
+        async def fn(ctx: Any) -> None:
+            other_ran.set()
+
+        await _run_module("discovery", handle.payload["log_id"], root_o, tmp_path, fn)
+
+    async def row(job_id: str) -> Any:
+        async with get_sessionmaker()() as session:
+            return (await session.execute(select(Job).where(Job.id == job_id))).scalar_one()
+
+    rt.register("test.job", job_handler)
+    rt.register("test.unrelated", unrelated)
+    route_task: asyncio.Task[Any] | None = None
+    try:
+        async with bus.subscribe(("job.queued", "job.completed")) as events:
+            await rt.start()
+            job_id = await rt.submit(
+                type_="test.job",
+                user_id=TEST_USER_ID,
+                title="job",
+                module_id="perf",
+                payload={"log_id": log_l},
+            )
+            await asyncio.wait_for(claimed.wait(), timeout=30)  # hang guard only
+            route_task = asyncio.create_task(_run_module("perf", log_l, root_l, tmp_path, route))
+            await asyncio.wait_for(route_in.wait(), timeout=30)  # hang guard only
+            go.set()
+            requeued = None
+            while requeued is None:
+                env = await asyncio.wait_for(events.queue.get(), timeout=30)
+                if env.topic == "job.queued" and env.payload["id"] == job_id:
+                    requeued = env.payload if env.payload.get("requeued") else None
+            assert requeued["user_id"] == TEST_USER_ID
+            assert requeued["reason"] == "scope_busy"
+            r = await row(job_id)
+            assert (r.status, r.worker_id, r.attempt, r.deferrals) == ("queued", None, 1, 1)
+            assert r.run_after is not None and r.deadline_at is None
+            assert not ran.is_set()
+            # The one slot is free: an unrelated job runs while the route holds (perf, L).
+            await rt.submit(
+                type_="test.unrelated",
+                user_id=TEST_USER_ID,
+                title="unrelated",
+                module_id="discovery",
+                payload={"log_id": log_o},
+            )
+            await asyncio.wait_for(other_ran.wait(), timeout=30)  # hang guard only
+            assert not ran.is_set()
+            route_out.set()
+            await route_task
+            while True:  # the terminal write is committed before job.completed
+                env = await asyncio.wait_for(events.queue.get(), timeout=30)
+                if env.topic == "job.completed" and env.payload["id"] == job_id:
+                    break
+        r = await row(job_id)
+        assert (r.status, r.attempt, r.deferrals, runs) == ("completed", 2, 1, ["job"])
+    finally:
+        go.set()
+        route_out.set()
+        if route_task is not None:
+            await asyncio.gather(route_task, return_exceptions=True)
+        await rt.stop()
+
+
 async def test_a_read_never_fails_on_publish_and_a_write_that_cannot_publish_fails(
     s3_mode: StorageSettings, tmp_path: Path
 ) -> None:
