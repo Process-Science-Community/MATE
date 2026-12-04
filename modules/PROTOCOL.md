@@ -207,7 +207,8 @@ Immutable per-call facts the worker answers locally, without a round-trip:
 | `events_path` | string? | Absolute path of the log's raw `events.parquet`. |
 | `cases_path` | string? | Absolute path of `cases.parquet` (when the log has one). |
 | `active_filter` | array? | The committed event-filter definition (JSON), `null`/absent = no filter. NOTE: `events_path` is the **unfiltered** file - use `ctx.event_log.materialize` or the `events` SQL view for filter-aware data. |
-| `cache_dir` | string? | Absolute path of the module's result-cache directory for this log (shared filesystem). |
+| `cache_dir` | string? | Absolute path of the module's result-cache directory for this log (shared filesystem). Write scratch: not refreshed at call start (§7, *Cache reads and freshness*). |
+| `data_revision` | integer? | The log's data revision: moves on with every data change (import, reimport/remap, committed filter, cell edit). `null`/absent = unknown; treat cached results as stale. |
 
 **Data-wall rule:** the optional keys may be **absent** (AI/restricted
 contexts deliberately omit the raw-data paths). An SDK MUST surface "absent"
@@ -305,6 +306,23 @@ does not wait. A plain `@on_event` handler waits the same way as a route, per
 log: its events for other logs (and users) are handled meanwhile, and the
 events of one log stay in order. Pods do not wait for each other: their writes
 meet in the storage generation (merge, per file). Local mode has no such wait.
+
+### Cache reads and freshness
+
+- **`ctx.cache.get` / `ctx.cache.exists`** answer from the result currently
+  published for `(log_id, module_id)`, on any pod: in S3 mode the host brings
+  `cache_dir` up to the published generation before it answers (a cold pod
+  serves what another pod computed). In local mode they read the directory.
+- **`cache_dir` is write scratch.** The host does not refresh it when a call
+  starts; in S3 mode it may be empty or behind. Files written there are
+  published as above. Read a file in it only after a `get`/`exists` of the key
+  whose value references it, never by listing the directory.
+- **Freshness** is by data revision, never by file mtime (a hydrated file's
+  mtime is its download time). Store `data_revision` (§6) inside the cached
+  JSON value and compare it on read; a mismatch, or an unknown (`null`/absent)
+  revision, is a miss. The Python SDK does this in `mate.sdk.freshness`
+  (`get_fresh` / `set_fresh`, stamp field `_data_revision`); the JVM SDK
+  does not surface `data_revision` yet.
 
 ## 8. Errors and cancellation
 

@@ -208,10 +208,9 @@ async def canonical_candidates(
     Only a precompute module with a fresh ``ready`` run row qualifies. Its run row
     proves the results describe the log's current data: every edit, reimport and
     filter commit bumps ``data_revision``. Results of on-demand modules never
-    ship. They judge freshness by the Parquet mtime alone (a committed filter
-    leaves it unchanged), and some write results computed against a *second* log
-    into this log's cache dir (``pcomp``, ``process_comparison``) - shipping them
-    would leak the curator's other logs.
+    ship: no run row vouches for them, and some write results computed against a
+    *second* log into this log's cache dir (``pcomp``, ``process_comparison``) -
+    shipping them would leak the curator's other logs.
 
     Each module dir is hydrated first: in S3 mode the reaper evicts result dirs
     on their own, and a cold cache must not silently ship nothing.
@@ -231,7 +230,9 @@ async def canonical_candidates(
             continue
         dir_ = _results_dir(curator.id, log_row.id, mid)
         await storage_sync.hydrate_dir(dir_)
-        files = await asyncio.to_thread(storage.result_files, dir_)
+        files = await asyncio.to_thread(
+            storage.shipping_files, dir_, int(log_row.data_revision or 0)
+        )
         if not files:
             continue
         out[mid] = {
@@ -326,6 +327,7 @@ async def publish(
         {m: _results_dir(curator.id, src.id, m) for m in chosen},
         ds_id,
         1,
+        src_revision=int(src.data_revision or 0),
     )
     try:
         stats, preview, n_act = await build_stats_and_preview(src, curator.id)
@@ -555,7 +557,7 @@ async def use(
             source_filename=f"{ds.namespace}/{ds.name}@r{rev.number}",
             log_model=rev.log_model or "case_centric",
             status="ready",
-            data_revision=0,
+            data_revision=storage.COPY_REVISION,
             events_count=rev.events_count,
             cases_count=rev.cases_count,
             variants_count=rev.variants_count,

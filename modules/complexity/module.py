@@ -20,10 +20,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from pathlib import Path
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from mate.sdk import Module, ModuleContext, job, on_event, route
+from mate.sdk.freshness import get_fresh, set_fresh
 
 from .complexity_core import compute_basic_metrics
 from .enriched_core import compute_enriched_metrics, is_enriched_supported
@@ -31,46 +32,37 @@ from .enriched_core import compute_enriched_metrics, is_enriched_supported
 # ── Cache helpers (mirrors performance / discovery pattern) ──────────────────
 
 
-def _cache_is_fresh(ctx: ModuleContext, key: str) -> bool:
-    cache_root = Path(ctx.cache.dir) if hasattr(ctx.cache, "dir") else None  # type: ignore[attr-defined]
-    if cache_root is None:
-        return False
-    candidate = cache_root / f"{key}.json"
-    if not candidate.exists():
-        return False
-    try:
-        events_path = ctx.event_log.events_path  # type: ignore[attr-defined]
-    except AttributeError:
-        return False
-    try:
-        return candidate.stat().st_mtime >= events_path.stat().st_mtime
-    except FileNotFoundError:
-        return False
-
-
-async def _cached_or_compute(ctx: ModuleContext, key: str, compute: Any) -> dict[str, Any]:
-    if _cache_is_fresh(ctx, key):
-        cached = await ctx.cache.get(key)
-        if cached is not None:
-            return cached
+async def _cached_or_compute(
+    ctx: ModuleContext, key: str, compute: Callable[[], Awaitable[dict[str, Any]]]
+) -> dict[str, Any]:
+    """The result stored under *key* at the log's current data revision, else a
+    fresh compute (stored stamped). Revision-based, so it holds on a pod whose
+    local cache dir is cold (S3 mode) and never serves a pre-change result."""
+    cached = await get_fresh(ctx, key)
+    if cached is not None:
+        return cached
     result = await compute()
-    await ctx.cache.set(key, result)
+    await set_fresh(ctx, key, result)
     return result
 
 
-def _read_detected_schema(ctx: ModuleContext) -> dict[str, Any] | None:
+async def _read_detected_schema(ctx: ModuleContext) -> dict[str, Any] | None:
+    """The log's detected IEEE-XES schema (enables enriched entropy), from the
+    log's ``meta.json``. Read inside ``async with ctx.event_log``: entering pulls
+    the log dir down on a pod whose local copy is cold (S3 mode)."""
     try:
-        events_path = ctx.event_log.events_path  # type: ignore[attr-defined]
-    except AttributeError:
+        async with ctx.event_log as log:
+            try:
+                meta_path = log.events_path.parent / "meta.json"
+            except AttributeError:
+                return None
+            try:
+                meta = json.loads(meta_path.read_text())
+            except (OSError, json.JSONDecodeError):
+                return None
+    except FileNotFoundError:  # no parsed data yet (import running or failed)
         return None
-    meta_path = events_path.parent / "meta.json"
-    if not meta_path.exists():
-        return None
-    try:
-        meta = json.loads(meta_path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
-    schema = meta.get("detected_schema")
+    schema = meta.get("detected_schema") if isinstance(meta, dict) else None
     return schema if isinstance(schema, dict) else None
 
 
@@ -97,9 +89,8 @@ class ComplexityModule(Module):
     )
 
     async def guidance_payload(self, ctx: ModuleContext) -> dict[str, Any] | None:
-        if not await ctx.cache.exists("metrics"):
-            return None
-        return await ctx.cache.get("metrics")
+        # Never brief the AI on a result computed before the log's data changed.
+        return await get_fresh(ctx, "metrics")
 
     @route.get("/metrics")
     async def metrics(self, ctx: ModuleContext) -> dict[str, Any]:
@@ -107,7 +98,7 @@ class ComplexityModule(Module):
 
     @route.get("/enriched-available")
     async def enriched_available(self, ctx: ModuleContext) -> dict[str, bool]:
-        schema = _read_detected_schema(ctx)
+        schema = await _read_detected_schema(ctx)
         return {"available": bool(is_enriched_supported(schema))}
 
     @on_event("log.imported")
@@ -116,11 +107,11 @@ class ComplexityModule(Module):
         await ctx.progress.update(0.0, "Loading log")
         result = await self._compute(ctx)
         await ctx.progress.update(0.95, "Caching")
-        await ctx.cache.set("metrics", result)
+        await set_fresh(ctx, "metrics", result)
         await ctx.progress.update(1.0, "Done")
 
     async def _compute(self, ctx: ModuleContext) -> dict[str, Any]:
-        schema = _read_detected_schema(ctx)
+        schema = await _read_detected_schema(ctx)
         enriched_supported = bool(is_enriched_supported(schema))
         k = _exponential_k(ctx)
 

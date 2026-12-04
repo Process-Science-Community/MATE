@@ -9,11 +9,13 @@ by monkeypatching ``build_payload``.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import shutil
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -29,6 +31,7 @@ from mate.api.mcp.errors import MCPToolError
 from mate.api.mcp.scopes import ALL_SCOPES, SCOPE_MODULES_READ
 from mate.api.mcp.toolsets import analysis
 from mate.api.modules.cache import ResultCache
+from mate.api.storage.config import StorageSettings
 from mate.sdk.decorators import route as sdk_route
 from mate.sdk.manifest import Manifest, OutputEntry
 
@@ -311,6 +314,106 @@ async def test_get_module_results_requires_install(client: AsyncClient) -> None:
             _ctx(_principal()), log_id="mcpan-res2-log", module_id="mcpan_ghost_mod"
         )
     assert ei.value.code == "not_found"
+
+
+# ── S3 mode: results another pod published, read on a cold pod ─────────────
+
+
+class _FreshGuidanceModule:
+    """guidance_payload serves its result only at the log's current revision."""
+
+    async def guidance_payload(self, ctx: Any) -> Any:
+        from mate.sdk.freshness import get_fresh
+
+        return await get_fresh(ctx, "kpis")
+
+
+class _NoGuidanceModule:
+    """guidance_payload has nothing: the chat context falls back to the cache."""
+
+    async def guidance_payload(self, ctx: Any) -> Any:
+        return None
+
+
+async def _published_by_other_pod(
+    storage: StorageSettings, tmp_path: Path, log_id: str, module_id: str
+) -> ResultCache:
+    """The log at data revision 3; another pod (own data dir, same DB + bucket)
+    published a current result, a stale one (revision 2) and an internal entry.
+    Returns this pod's cache, whose local dir stays cold."""
+    from mate.api.config import get_settings
+    from mate.api.storage.generations import GenerationStore
+
+    await _seed_log(log_id)
+    async with get_sessionmaker()() as session:
+        row = await session.get(EventLog, log_id)
+        assert row is not None
+        row.data_revision = 3
+        await session.commit()
+    cache = ResultCache(log_id, module_id, TEST_USER_ID)
+    other = GenerationStore(data_dir=tmp_path / "other", storage=storage, pod="pod-other")
+    od = other.data_dir / cache.dir.relative_to(get_settings().data_dir)
+    od.mkdir(parents=True)
+    files = {
+        "kpis.json": {"n": 1, "_data_revision": 3},
+        "old.json": {"n": 0, "_data_revision": 2},
+        "__ai_guidance.json": {"secret": True},
+    }
+    for name, value in files.items():
+        (od / name).write_text(json.dumps(value))
+    (od / "model.parquet").write_bytes(b"PAR1")
+    # Off the loop: the app's async DB connections keep running meanwhile.
+    await asyncio.to_thread(other.persist, od, mode="merge", changed=[*files, "model.parquet"])
+    assert not any(cache.dir.iterdir())  # cold on this pod
+    return cache
+
+
+async def test_get_module_results_serves_another_pods_results_on_a_cold_pod(
+    s3_mode: StorageSettings, client: AsyncClient, tmp_path: Path
+) -> None:
+    """S3 mode: a pod whose local cache dir is cold lists what another pod
+    published (a bare dir listing found nothing), never the stale revision-2
+    result, the internal ``__*`` entry or the dir's generation stamp."""
+    await _published_by_other_pod(s3_mode, tmp_path, "mcpan-s3-res-log", "mcpan_s3_res_mod")
+    async with _fake_module("mcpan_s3_res_mod", SimpleNamespace()):
+        out = await analysis.get_module_results(
+            _ctx(_principal()), log_id="mcpan-s3-res-log", module_id="mcpan_s3_res_mod"
+        )
+    assert out["keys"] == ["kpis"]
+    assert out["results"] == {"kpis": {"n": 1}}
+    assert out["artifact_keys"] == ["model"]
+
+
+async def test_chat_context_serves_another_pods_results_on_a_cold_pod(
+    s3_mode: StorageSettings, client: AsyncClient, tmp_path: Path
+) -> None:
+    """S3 mode, the chat's process context: a module's guidance_payload
+    (``get_fresh``) and the raw-cache fallback both serve the result another pod
+    published while this pod's dir is cold; the fallback leaves the stale
+    revision-2 result out."""
+    from mate.api.routes.ai import (  # pyright: ignore[reportPrivateUsage]
+        ChatContext,
+        _build_context_block,
+    )
+
+    log_id = "mcpan-s3-ai-log"
+    await _published_by_other_pod(s3_mode, tmp_path, log_id, "mcpan_s3_fresh")
+    await _published_by_other_pod(s3_mode, tmp_path / "b", log_id, "mcpan_s3_fallback")
+    async with (
+        _fake_module("mcpan_s3_fresh", _FreshGuidanceModule()),
+        _fake_module("mcpan_s3_fallback", _NoGuidanceModule()),
+    ):
+        block = await _build_context_block(
+            ChatContext(log_id=log_id, module_ids=["mcpan_s3_fresh", "mcpan_s3_fallback"]),
+            TEST_USER_ID,
+        )
+    sections = dict(
+        part.split("\n", 1) for part in block.split("\n\n") if part.startswith("### Module: ")
+    )
+    assert json.loads(sections["### Module: mcpan_s3_fresh"].strip("`json\n")) == {"n": 1}
+    assert json.loads(sections["### Module: mcpan_s3_fallback"].strip("`json\n")) == {
+        "kpis": {"n": 1}
+    }
 
 
 async def test_list_module_outputs_catalog(client: AsyncClient) -> None:

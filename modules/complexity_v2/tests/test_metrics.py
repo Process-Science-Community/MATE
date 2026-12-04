@@ -1,12 +1,17 @@
 """Unit tests for the Complexity v2 metric suite.
 
 Exercises the pure functions in :mod:`modules.complexity_v2.metrics_core`
-against synthetic logs - no ``ModuleContext`` needed.
+against synthetic logs - no ``ModuleContext`` needed - plus the module's
+result-cache freshness against the ``mate.sdk.testing`` fakes.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import math
+from pathlib import Path
+from typing import Any
 
 import pandas as pd
 from modules.complexity_v2.metrics_core import (
@@ -17,6 +22,9 @@ from modules.complexity_v2.metrics_core import (
     order_variation,
     transition_probability_matrix,
 )
+
+from mate.sdk.freshness import REVISION_FIELD
+from mate.sdk.testing import FakeEventLog, build_test_context, load_module, sample_log
 
 
 def _log(variants: dict[str, int], *, base: str = "2023-01-01") -> pd.DataFrame:
@@ -337,3 +345,87 @@ def test_levenshtein_word_op_budget_shrinks_selection(monkeypatch):
     assert downsampled is True
     assert 2 <= len(variants) < 20
     assert len(weights) == len(variants)
+
+
+# ── Result-cache freshness (module level, mate.sdk.testing fakes) ─────────────
+#
+# Freshness is the log's data revision stamped into the stored result
+# (mate.sdk.freshness), not file mtimes: a pod whose local cache dir is cold (S3
+# mode) must serve what another pod published, and nothing computed before a data
+# change may be served - to the panel or to the AI.
+
+_MODULE_DIR = Path(__file__).resolve().parents[1]
+
+
+def test_precomputed_results_are_served_until_the_data_revision_moves():
+    async def scenario() -> None:
+        mod = load_module(_MODULE_DIR)
+        ctx = await build_test_context(sample_log(), module_id="complexity_v2")
+        cache: Any = ctx.cache
+        log: Any = ctx.event_log
+
+        await mod.precompute(ctx, {})
+        for key in ("metrics", "transition_matrix"):
+            assert cache.data[key][REVISION_FIELD] == 0
+            cache.data[key]["tag"] = "precomputed"  # a recompute would drop the tag
+
+        metrics = await mod.metrics(ctx)
+        assert metrics["tag"] == "precomputed"
+        assert REVISION_FIELD not in metrics
+        assert (await mod.transition_matrix(ctx))["tag"] == "precomputed"
+        assert (await mod.guidance_payload(ctx))["tag"] == "precomputed"
+
+        log.data_revision = 1  # reimport / committed filter / cell edit
+        assert await mod.guidance_payload(ctx) is None
+        assert (await mod.metrics(ctx))["kind"] == "complexity_v2"
+        assert "tag" not in await mod.transition_matrix(ctx)
+        for key in ("metrics", "transition_matrix"):
+            assert "tag" not in cache.data[key]
+            assert cache.data[key][REVISION_FIELD] == 1
+
+    asyncio.run(scenario())
+
+
+def test_unstamped_legacy_results_are_recomputed_not_served():
+    async def scenario() -> None:
+        mod = load_module(_MODULE_DIR)
+        ctx = await build_test_context(sample_log(), module_id="complexity_v2")
+        cache: Any = ctx.cache
+        cache.data["metrics"] = {"kind": "complexity_v2", "tag": "legacy"}
+        cache.data["transition_matrix"] = {"tag": "legacy"}
+
+        assert await mod.guidance_payload(ctx) is None
+        assert "tag" not in await mod.metrics(ctx)
+        assert "tag" not in await mod.transition_matrix(ctx)
+
+    asyncio.run(scenario())
+
+
+class _ColdLog(FakeEventLog):
+    """A pod whose local log dir is cold: ``meta.json`` exists only once the log is
+    entered (``async with ctx.event_log`` hydrates it from S3)."""
+
+    def __init__(self, frame: Any, events_path: Path, meta: dict[str, Any]) -> None:
+        super().__init__(frame, events_path)
+        self._meta = meta
+
+    async def __aenter__(self) -> _ColdLog:
+        (self.events_path.parent / "meta.json").write_text(json.dumps(self._meta))
+        return self
+
+
+def test_enriched_available_reads_the_schema_of_a_cold_log_after_hydrating():
+    from modules.complexity_v2.metrics_core import REQUIRED_EVENT_ATTRS, REQUIRED_TRACE_ATTRS
+
+    async def scenario() -> None:
+        mod = load_module(_MODULE_DIR)
+        log = sample_log()
+        ctx = await build_test_context(log, module_id="complexity_v2")
+        schema = {
+            "trace_attributes": sorted(REQUIRED_TRACE_ATTRS),
+            "event_attributes": sorted(REQUIRED_EVENT_ATTRS),
+        }
+        ctx.event_log = _ColdLog(log.frame, ctx.event_log.events_path, {"detected_schema": schema})
+        assert await mod.enriched_available(ctx) == {"available": True}
+
+    asyncio.run(scenario())

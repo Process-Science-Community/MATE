@@ -382,15 +382,27 @@ Cache accordingly: if you memoise a cross-log result, hash **every** view's `(lo
 
 ### `ctx.cache`
 
-Per-`(log_id, module_id)` result cache. Use it to memoise expensive computations across requests:
+Per-`(log_id, module_id)` result cache. Use it to memoise expensive computations across requests. A result computed from the log is valid only for the data it was computed from, so store it with `mate.sdk.freshness`:
 
 ```python
-if not await ctx.cache.exists("kpis"):
-    await ctx.cache.set("kpis", await self._compute(ctx))
-return await ctx.cache.get("kpis")
+from mate.sdk.freshness import get_fresh, set_fresh
+
+kpis = await get_fresh(ctx, "kpis")
+if kpis is None:
+    kpis = await self._compute(ctx)
+    await set_fresh(ctx, "kpis", kpis)
+return kpis
 ```
 
-What the platform clears for you: when the log's data changes (reimport/remap, a committed filter, a cell edit) it empties this module's cache **before re-running its precompute** – but only for modules that have a precompute and were already computed on the log (see *Precompute* below). It does **not** watch the module config, and a module that computes inline on a cache miss gets no clearing at all, so put everything your result depends on (config values, filter, granularity…) into the cache *key*. Keys starting with `__` are reserved for the platform (the stored AI guidance) – never write them.
+`set_fresh` stamps the value with the log's **data revision** (`mate.sdk.freshness.data_revision(ctx)`); `get_fresh` returns it only while that revision is current, else `None` (missing, stale, unstamped, or a context with no bound log). The revision moves on with every change to the log's data: import, reimport/remap, a committed filter, a cell edit. Values must be JSON objects (`dict`); `set_fresh` raises `TypeError` otherwise.
+
+Reading:
+
+- `get` and `exists` always answer from the result currently published for this log and module, whichever API or worker process computed it – a freshly started one included. A cache hit means "a result exists", not "it is current": decide currency with `get_fresh`.
+- Never decide freshness from file modification times, and never by listing `ctx.cache.dir` or checking for files in it: a copied-in file's mtime is when it arrived, not when it was computed.
+- `ctx.cache.dir` (where the context has one) is **write scratch**. Files written there during a call are kept with the module's results once the call succeeds, but the directory is not refreshed when a call starts and may be empty or behind. Reference such files from a cached value and read them right after the `get` that returned it: `get` and `exists` bring the directory up to date before they answer.
+
+What the platform clears for you: when the log's data changes it empties this module's cache **before re-running its precompute** – but only for modules that have a precompute and were already computed on the log (see *Precompute* below). A module that computes inline on a cache miss gets no clearing at all; `get_fresh` covers it. Neither watches the module config, so put everything else your result depends on (config values, granularity, a non-default view's filter…) into the cache *key*. Keys starting with `__` are reserved for the platform (the stored AI guidance) – never write them.
 
 ### `ctx.config`
 

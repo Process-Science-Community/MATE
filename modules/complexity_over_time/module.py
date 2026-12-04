@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from pathlib import Path
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from mate.sdk import Module, ModuleContext, job, on_event, route
+from mate.sdk.freshness import get_fresh, set_fresh
 
 from .slicing import compute_timeseries
 
@@ -32,30 +33,17 @@ _MODES = ("absolute", "calendar", "sliding")
 # ── Cache helpers (mirrors complexity / performance pattern) ─────────────────
 
 
-def _cache_is_fresh(ctx: ModuleContext, key: str) -> bool:
-    cache_root = Path(ctx.cache.dir) if hasattr(ctx.cache, "dir") else None  # type: ignore[attr-defined]
-    if cache_root is None:
-        return False
-    candidate = cache_root / f"{key}.json"
-    if not candidate.exists():
-        return False
-    try:
-        events_path = ctx.event_log.events_path  # type: ignore[attr-defined]
-    except AttributeError:
-        return False
-    try:
-        return candidate.stat().st_mtime >= events_path.stat().st_mtime
-    except FileNotFoundError:
-        return False
-
-
-async def _cached_or_compute(ctx: ModuleContext, key: str, compute: Any) -> dict[str, Any]:
-    if _cache_is_fresh(ctx, key):
-        cached = await ctx.cache.get(key)
-        if cached is not None:
-            return cached
+async def _cached_or_compute(
+    ctx: ModuleContext, key: str, compute: Callable[[], Awaitable[dict[str, Any]]]
+) -> dict[str, Any]:
+    """The result stored under *key* at the log's current data revision, else a
+    fresh compute (stored stamped). Revision-based, so it holds on a pod whose
+    local cache dir is cold (S3 mode) and never serves a pre-change result."""
+    cached = await get_fresh(ctx, key)
+    if cached is not None:
+        return cached
     result = await compute()
-    await ctx.cache.set(key, result)
+    await set_fresh(ctx, key, result)
     return result
 
 
@@ -119,10 +107,9 @@ class ComplexityOverTimeModule(Module):
 
     async def guidance_payload(self, ctx: ModuleContext) -> dict[str, Any] | None:
         key = _default_key(ctx)
-        if not await ctx.cache.exists(key):
-            return None
-        series = await ctx.cache.get(key)
-        if not isinstance(series, dict):
+        # Never brief the AI on a series computed before the log's data changed.
+        series = await get_fresh(ctx, key)
+        if series is None:
             return None
         # Slim each point to the headline KPIs so the LLM gets the trajectory
         # without the full 24-metric payload per slice.
@@ -227,5 +214,5 @@ class ComplexityOverTimeModule(Module):
             progress=report,
         )
         await ctx.progress.update(0.95, "Caching")
-        await ctx.cache.set(_default_key(ctx), result)
+        await set_fresh(ctx, _default_key(ctx), result)
         await ctx.progress.update(1.0, "Done")

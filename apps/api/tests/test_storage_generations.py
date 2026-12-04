@@ -16,7 +16,7 @@ from __future__ import annotations
 import contextlib
 import os
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -45,38 +45,8 @@ _REPO = Path(__file__).resolve().parents[3]
 
 
 # --------------------------------------------------------------------------- #
-# Fixtures: one moto server per module, a bucket per test, pods as stores.
+# Fixtures: pods as stores (``moto_endpoint``/``bucket``/``s3_mode`` in conftest).
 # --------------------------------------------------------------------------- #
-
-
-@pytest.fixture(scope="module")
-def moto_endpoint() -> Iterator[str]:
-    from moto.server import ThreadedMotoServer
-
-    server = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
-    server.start()
-    host, port = server.get_host_and_port()
-    try:
-        yield f"http://{host}:{port}"
-    finally:
-        server.stop()
-
-
-@pytest.fixture
-def bucket(moto_endpoint: str) -> StorageSettings:
-    settings = StorageSettings(
-        mode="s3",
-        endpoint_url=moto_endpoint,
-        bucket=f"gen-{uuid.uuid4().hex[:12]}",
-        region="us-east-1",
-        access_key="test",
-        secret_key="test",
-        path_style=True,
-        use_ssl=False,
-        prefix="mate",
-    )
-    s3.make_client(settings).create_bucket(Bucket=settings.bucket)
-    return settings
 
 
 class Pods:
@@ -616,31 +586,6 @@ def test_legacy_objects_of_a_deleted_log_are_not_adopted(pods: Pods) -> None:
 # --------------------------------------------------------------------------- #
 
 
-@pytest.fixture
-def s3_mode(bucket: StorageSettings, monkeypatch: pytest.MonkeyPatch) -> Iterator[StorageSettings]:
-    from mate.api import config
-    from mate.api.storage import config as storage_config
-
-    env = {
-        "STORAGE_MODE": "s3",
-        "STORAGE_S3_ENDPOINT": bucket.endpoint_url or "",
-        "STORAGE_S3_BUCKET": bucket.bucket or "",
-        "STORAGE_S3_ACCESS_KEY": "test",
-        "STORAGE_S3_SECRET_KEY": "test",
-        "STORAGE_S3_REGION": "us-east-1",
-        "STORAGE_S3_USE_SSL": "false",
-        "STORAGE_S3_PREFIX": "mate",
-    }
-    for k, v in env.items():
-        monkeypatch.setenv(k, v)
-    config.get_settings.cache_clear()
-    storage_config.invalidate()
-    yield bucket
-    monkeypatch.undo()
-    config.get_settings.cache_clear()
-    storage_config.invalidate()
-
-
 def _evict(d: Path) -> None:
     """What the cache reaper does to a cold dir (eviction.py ``_evict_dir``)."""
     import shutil
@@ -755,6 +700,70 @@ async def test_result_cache_first_sets_from_two_pods_both_land(
     other.hydrate(od)
     assert not (od / "stats.json").exists()
     assert (od / "dfg.json").exists()
+
+
+async def test_result_cache_exists_on_a_cold_pod_sees_what_another_pod_published(
+    s3_mode: StorageSettings, tmp_path: Path
+) -> None:
+    """``ResultCache.exists`` answers for the published state, not for the local dir.
+
+    A module checks ``exists`` before recomputing; a plain local file check on a
+    pod whose cache dir is cold (or was reaped) said False, so it recomputed and
+    republished a result another pod had already published. It must also follow
+    the other pod's delete and a clear, and see a filter variant (``_v_*``, a key
+    of its own) independently of the module root."""
+    from mate.api.config import get_settings
+    from mate.api.modules.cache import ResultCache
+
+    log_id = _make_log()
+    other = GenerationStore(data_dir=tmp_path / "other", storage=s3_mode, pod="pod-other")
+    rel = Path(results_rel(log_id))
+    od = other.data_dir / rel
+    write(od, "stats.json", b'{"from": "other"}')
+    write(od, "__ai_guidance.json", b'{"g": 1}')
+    other.persist(od, mode="merge", changed=["stats.json", "__ai_guidance.json"])
+    write(od / "_v_f1", "dfg.json", b'{"filtered": true}')
+    other.persist(od / "_v_f1", mode="merge", changed=["dfg.json"])
+
+    cache = ResultCache(log_id, "perf", TEST_USER_ID)
+    assert cache.dir == get_settings().data_dir / rel
+    assert not (cache.dir / "stats.json").exists()  # cold: nothing local yet
+    assert await cache.exists("stats") is True
+    assert await cache.exists("dfg") is False  # only the variant has it
+
+    variant = ResultCache(log_id, "perf", TEST_USER_ID, variant="f1")
+    assert await variant.exists("dfg") is True
+    assert await variant.exists("stats") is False
+
+    _evict(cache.dir)  # the reaper took the local copy: still published
+    assert await cache.exists("stats") is True
+
+    other.hydrate(od)
+    other.persist(od, mode="merge", deleted=["stats.json"])
+    assert await cache.exists("stats") is False  # no stale local copy served
+    assert await cache.exists("__ai_guidance") is True
+
+    cache.clear(keep_reserved=True)
+    _evict(cache.dir)
+    assert await cache.exists("__ai_guidance") is True
+    assert await variant.exists("dfg") is False  # clear empties the variant keys too
+    other.hydrate(od / "_v_f1")
+    assert not (od / "_v_f1" / "dfg.json").exists()
+
+
+async def test_result_cache_exists_in_local_mode_is_a_plain_file_check(tmp_path: Path) -> None:
+    """Local mode has no generations: ``exists`` reads the dir and writes nothing
+    into it (no ``.mate-gen.json`` stamp, which S3-only code would then trust)."""
+    from mate.api.modules.cache import ResultCache
+    from mate.api.storage.config import is_s3
+
+    assert not is_s3()
+    cache = ResultCache("log-local", "perf", TEST_USER_ID, root=tmp_path)
+    assert await cache.exists("dfg") is False
+    (cache.dir / "dfg.json").write_text("{}")
+    assert await cache.exists("dfg") is True
+    assert sorted(p.name for p in cache.dir.iterdir()) == ["dfg.json"]
+    assert not (cache.dir / gens.STAMP_NAME).exists()
 
 
 async def test_migration_to_local_pulls_generation_and_legacy_dirs(

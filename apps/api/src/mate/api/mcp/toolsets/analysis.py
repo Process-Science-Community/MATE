@@ -299,37 +299,18 @@ async def get_process_overview(ctx: MCPContext, log_id: str) -> dict[str, Any]:
 
 async def _module_results(user_id: str, log_id: str, module_id: str) -> dict[str, Any]:
     from mate.api.modules.cache import ResultCache
+    from mate.api.routes.ai_guidance import read_cached_results
 
     sm = get_sessionmaker()
     async with sm() as session:
-        await ensure_owned_log(session, log_id, user_id)
+        log_row = await ensure_owned_log(session, log_id, user_id)
         await _ensure_installed(session, user_id, module_id)
+        revision = int(log_row.data_revision or 0)
     await _require_computed(user_id, log_id, module_id)
     cache = ResultCache(log_id, module_id, user_id)
-
-    def _read() -> tuple[dict[str, Any], list[str]]:
-        results: dict[str, Any] = {}
-        artifacts: list[str] = []
-        try:
-            entries = sorted(cache.dir.iterdir())
-        except OSError:
-            entries = []
-        for path in entries:
-            # Canonical variant only: `_v_<digest>` filter forks are dirs and
-            # `is_file()` skips them. `__`-prefixed keys are internal caches
-            # (e.g. the stored AI guidance) - never surfaced here.
-            if not path.is_file() or path.stem.startswith("__"):
-                continue
-            if path.suffix == ".json":
-                try:
-                    results[path.stem] = json.loads(path.read_text())
-                except (OSError, json.JSONDecodeError):
-                    continue
-            elif path.suffix in (".parquet", ".bin"):
-                artifacts.append(path.stem)
-        return results, artifacts
-
-    results, artifacts = await asyncio.to_thread(_read)
+    # Through ResultCache.reading(): in S3 mode this pod's dir may be cold while
+    # another pod published the results.
+    results, artifacts = await asyncio.to_thread(read_cached_results, cache, revision)
     return cap(
         {
             "log_id": log_id,
@@ -347,8 +328,9 @@ async def get_module_results(ctx: MCPContext, log_id: str, module_id: str) -> di
 
     Returns ``keys`` + parsed ``results`` for every public JSON entry in the
     module's result cache; binary/parquet artifacts are listed by name under
-    ``artifact_keys`` without contents. Dashboard filter variants and internal
-    ``__``-prefixed entries are never included.
+    ``artifact_keys`` without contents. Dashboard filter variants, internal
+    ``__``-prefixed entries and results stamped for an older data revision are
+    never included.
     """
     p = await authz(ctx, SCOPE_MODULES_READ)
     return await guarded(

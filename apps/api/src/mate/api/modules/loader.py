@@ -1973,6 +1973,9 @@ class ModuleLoader:
         owned_ids: set[str] = set()
         active_filter: list[dict[str, Any]] | None = None
         log_model: str = "case_centric"
+        # The bound log's data revision (results' freshness token, mate.sdk.freshness).
+        # Stays None when the lookup below fails: unknown reads as stale.
+        data_revision: int | None = None
         # Whose data dir the bound log's Parquet is read from. Equals user_id for
         # an owned log; for a log reached through a shared dashboard it becomes
         # the owner's id so path resolution points at the owner's data. This is
@@ -2002,6 +2005,7 @@ class ModuleLoader:
                     log_row = await session.get(EventLog, log_id)
                     if log_row is not None:
                         log_model = log_row.log_model
+                        data_revision = int(log_row.data_revision or 0)
                         if log_row.active_filter:
                             active_filter = log_row.active_filter
                         # Not the owner? Only a shared dashboard bound to this
@@ -2088,7 +2092,9 @@ class ModuleLoader:
                     "open_event_log only serves case-centric logs."
                 )
             applied = (other.active_filter or None) if filters is None else (filters or None)
-            return EventLogAccess(other_log_id, user_id, applied)
+            return EventLogAccess(
+                other_log_id, user_id, applied, data_revision=int(other.data_revision or 0)
+            )
 
         # Object-centric (OCEL) logs bind `object_log` and leave `event_log`
         # unbound; case-centric logs do the opposite. A module only ever runs
@@ -2101,13 +2107,15 @@ class ModuleLoader:
         # an LLM prompt - no matter what it tries to read. object_log is denied the
         # same way for object-centric logs.
         if restrict_event_log:
-            event_log_access: Any = _RestrictedEventLog()
+            event_log_access: Any = _RestrictedEventLog(data_revision)
             object_log_access: Any = None
         elif object_centric:
             event_log_access = _UnboundEventLog()
             object_log_access = ObjectCentricLogAccess(log_id, storage_user_id)
         elif log_id:
-            event_log_access = EventLogAccess(log_id, storage_user_id, active_filter)
+            event_log_access = EventLogAccess(
+                log_id, storage_user_id, active_filter, data_revision=data_revision
+            )
             object_log_access = None
         else:
             event_log_access = _UnboundEventLog()
@@ -2168,6 +2176,10 @@ class _UnboundEventLog:
     async def duckdb_fetch(self, *_, **__):
         raise RuntimeError("This handler isn't scoped to a log_id.")
 
+    @property
+    def data_revision(self) -> int | None:
+        return None
+
 
 class _RestrictedEventLog:
     """Event-log stand-in for AI/assistant contexts: every raw-data accessor
@@ -2181,6 +2193,15 @@ class _RestrictedEventLog:
         "Event-log data is not accessible here: MATE AI only receives module "
         "outputs and aggregate metadata, never raw event rows."
     )
+
+    def __init__(self, data_revision: int | None = None) -> None:
+        self._data_revision = data_revision
+
+    @property
+    def data_revision(self) -> int | None:
+        """A plain counter, not event data: lets a guidance_payload() tell a
+        current cached output from a stale one (mate.sdk.freshness)."""
+        return self._data_revision
 
     async def __aenter__(self):  # type: ignore[no-untyped-def]
         raise PermissionError(self._MSG)

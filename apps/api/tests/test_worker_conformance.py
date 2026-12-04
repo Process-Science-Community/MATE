@@ -28,12 +28,7 @@ from mate.api.modules.subprocess_host import SubprocessBridge, SubprocessHostErr
 from mate.sdk.errors import Cancelled
 from mate.sdk.manifest import Manifest
 
-from .test_storage_generations import (  # noqa: F401 - S3-mode fixtures (moto bucket)
-    _make_log,  # pyright: ignore[reportPrivateUsage]
-    bucket,
-    moto_endpoint,
-    s3_mode,
-)
+from .test_storage_generations import _make_log  # pyright: ignore[reportPrivateUsage]
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PY_FIXTURE = Path(__file__).parent / "fixtures" / "conformance_worker"
@@ -353,6 +348,50 @@ async def test_cache_dir_write_survives_a_same_pod_hydrate_and_is_published(
     other.hydrate(od)
     assert (od / "artifact.bin").read_bytes() == b"artifact"
     assert (od / "meta.json").exists()
+
+
+@pytest.fixture
+async def py_bridge():
+    """The Python worker only, for SDK surfaces the JVM SDK does not have yet."""
+    launch, folder = _launch_for("python")
+    b = SubprocessBridge(_manifest(), folder, launch)
+    await b.start()
+    try:
+        yield b
+    finally:
+        await b.stop()
+
+
+@pytest.mark.asyncio
+async def test_worker_freshness_follows_the_hosts_data_revision(py_bridge, tmp_path) -> None:
+    """A subprocess module's ``mate.sdk.freshness`` sees the revision of the host's
+    REAL ``EventLogAccess`` (sent in the ctx snapshot): a result stamped at one
+    revision is served at that revision, recomputed after a data change (the next
+    context carries the new revision) and never served when the revision is
+    unknown. Python only: the JVM SDK has no freshness helper yet."""
+    from mate.api.modules.event_log_access import EventLogAccess
+    from mate.sdk.freshness import REVISION_FIELD
+
+    def ctx_at(revision: int | None) -> StubCtx:
+        ctx = StubCtx(tmp_path)
+        ctx.event_log = EventLogAccess("log1", "conformance-user", data_revision=revision)  # type: ignore[assignment]
+        ctx.cache = cache  # type: ignore[assignment]
+        return ctx
+
+    cache = _StubCache(tmp_path)
+    call = py_bridge.call_handler
+    assert await call("freshness", ctx_at(4), (), {}) == {"revision": 4, "served": None}
+    assert cache.store["fresh_key"] == {"computed_at": 4, REVISION_FIELD: 4}
+    assert await call("freshness", ctx_at(4), (), {}) == {
+        "revision": 4,
+        "served": {"computed_at": 4},
+    }
+
+    assert await call("freshness", ctx_at(5), (), {}) == {"revision": 5, "served": None}
+    assert cache.store["fresh_key"] == {"computed_at": 5, REVISION_FIELD: 5}
+
+    for _ in range(2):  # stored under the unknown revision, still never served
+        assert await call("freshness", ctx_at(None), (), {}) == {"revision": None, "served": None}
 
 
 @pytest.mark.asyncio

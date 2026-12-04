@@ -196,6 +196,8 @@ class EventLogAccess:
         log_id: str,
         user_id: str,
         active_filter: list[dict[str, Any]] | None = None,
+        *,
+        data_revision: int | None = None,
     ) -> None:
         self.log_id = log_id
         self.user_id = user_id
@@ -206,6 +208,10 @@ class EventLogAccess:
         # *editor* and cell-edit paths construct with ``None`` to stay on the
         # raw rows.
         self._active_filter = active_filter or None
+        # ``EventLog.data_revision`` when the platform handed this view to a module
+        # (bumped by every data change: import, reimport, committed filter, cell
+        # edit). ``None`` = unknown, which a freshness check must read as stale.
+        self._data_revision = data_revision
         self._paths = log_paths(log_id, user_id)
         self._conn: duckdb.DuckDBPyConnection | None = None
         # Every use of `_conn` runs on a worker thread; this lock serialises them
@@ -308,6 +314,15 @@ class EventLogAccess:
     @property
     def cases_path(self) -> Path:
         return self._paths.cases
+
+    @property
+    def data_revision(self) -> int | None:
+        """The log's data revision this view was opened at (None if unknown).
+
+        Results computed at one revision are stale at any other - the freshness
+        signal that holds on every pod, unlike file mtimes (``mate.sdk.freshness``).
+        """
+        return self._data_revision
 
     @property
     def active_filter(self) -> list[dict[str, Any]] | None:

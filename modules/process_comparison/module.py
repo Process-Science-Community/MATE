@@ -14,9 +14,14 @@ region = South", "Q1 vs Q2" - a cohort comparison inside one log, not just
 log-vs-log. Only a side pair that is identical in *both* log and filter is
 refused (its diff is empty by construction).
 
-Results are cached under a key hashing every side's (log id, parquet mtime,
-filter), so a re-import of any log - or any edit to any side's filter -
-invalidates exactly the affected entries.
+Results are cached under a key hashing every side's (log id, filter, data
+revision), so any data change on any side's log (import, reimport, committed
+filter, cell edit) - or any edit to a side's filter - invalidates exactly the
+affected entries. The key never depends on local files: with S3 storage a pod
+whose cache dir is cold computes the same key as the pod that published the
+result, and ``ctx.cache.get`` fetches it. ``guidance_payload`` finds the newest
+results through an explicit recent list per view kept in the cache (never by
+listing ``ctx.cache.dir``).
 """
 
 from __future__ import annotations
@@ -26,7 +31,6 @@ import base64
 import binascii
 import hashlib
 import json
-from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
@@ -138,47 +142,49 @@ def _decode_sides(raw: str) -> list[dict[str, Any]]:
     return sides
 
 
-def _events_mtime(access: Any) -> float:
-    path = getattr(access, "events_path", None)
-    if not isinstance(path, Path):
-        return 0.0
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return 0.0
+def _side_revision(access: Any) -> int | None:
+    """A side's data revision (``mate.sdk.freshness``), None when unknown."""
+    rev = getattr(access, "data_revision", None)
+    return rev if isinstance(rev, int) and not isinstance(rev, bool) else None
 
 
-def _cache_key(prefix: str, sides: list[dict[str, Any]], mtimes: list[float]) -> str:
-    """Cache identity = every side's (log, filter) plus its parquet mtime.
+def _cache_key(prefix: str, sides: list[dict[str, Any]], revisions: list[int]) -> str:
+    """Cache identity = every side's (log, filter) plus its log's data revision.
 
     The filter is part of the key, so the same log compared under two different
-    filters occupies two distinct entries instead of colliding on one.
+    filters occupies two distinct entries instead of colliding on one. The
+    revision moves on with every data change of that log, so a stale result is
+    never addressed again. Nothing here reads local files: every pod derives the
+    same key for the same data.
     """
-    sig = "|".join(f"{_side_key(s)}:{m:.0f}" for s, m in zip(sides, mtimes, strict=False))
+    sig = "|".join(f"{_side_key(s)}:r{r}" for s, r in zip(sides, revisions, strict=True))
     digest = hashlib.sha1(sig.encode()).hexdigest()[:16]
     return f"{prefix}__{digest}"
 
 
-def _cached_keys_newest_first(cache: Any, prefix: str) -> list[str]:
-    """Cache keys matching ``{prefix}__*``, newest first.
+# Newest-first result keys per view, so guidance can find the latest comparison
+# without listing the cache dir. Not ``__``-prefixed: ``clear(keep_reserved=True)``
+# (a stale re-run) drops it together with the results it points at.
+_RECENT_PREFIX = "recent-"
+_RECENT_MAX = 5
 
-    The SDK cache Protocol has no list API, but the platform's ``ResultCache``
-    exposes its directory - the same duck-typed peek the performance module
-    uses for its freshness check. Returns ``[]`` when the cache doesn't expose
-    a directory (e.g. a stub or an unbound cache).
-    """
-    root = getattr(cache, "dir", None)
-    if root is None:
+
+def _recent_key(prefix: str) -> str:
+    return f"{_RECENT_PREFIX}{prefix}"
+
+
+async def _recent_keys(cache: Any, prefix: str) -> list[str]:
+    """The view's result keys, newest first (``[]`` when none were recorded)."""
+    raw = await cache.get(_recent_key(prefix))
+    if not isinstance(raw, list):
         return []
-    try:
-        candidates = sorted(
-            Path(root).glob(f"{prefix}__*.json"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-    except OSError:
-        return []
-    return [p.stem for p in candidates]
+    return [k for k in raw if isinstance(k, str)]
+
+
+async def _remember(cache: Any, prefix: str, key: str) -> None:
+    """Move ``key`` to the front of the view's recent list (capped)."""
+    keys = [key, *(k for k in await _recent_keys(cache, prefix) if k != key)]
+    await cache.set(_recent_key(prefix), keys[:_RECENT_MAX])
 
 
 class ProcessComparisonModule(Module):
@@ -201,14 +207,15 @@ class ProcessComparisonModule(Module):
         """Compact summary of the most recent cached comparison results.
 
         Result keys are ``{view}__{digest}`` (the digest hashes every side's log
-        id, filter and parquet mtime), so the latest entry per view is resolved
-        by peeking at the cache directory. Reads only ``ctx.cache`` - never the
+        id, filter and data revision), so the latest entry per view is resolved
+        through the view's recent list in the cache; an entry whose result is
+        gone falls through to the next. Reads only ``ctx.cache`` - never the
         event log - so it works under the restricted AI/MCP context. Returns
         ``None`` until at least one comparison has been run.
         """
 
         async def _latest(prefix: str) -> dict[str, Any] | None:
-            for key in _cached_keys_newest_first(ctx.cache, prefix)[:1]:
+            for key in await _recent_keys(ctx.cache, prefix):
                 cached = await ctx.cache.get(key)
                 if isinstance(cached, dict):
                     return cached
@@ -255,7 +262,7 @@ class ProcessComparisonModule(Module):
         so all sides are built the same way and the baseline can carry its own
         filter - and can be a log other than the one the panel was opened on.
         Opening here enforces ownership on *every* request, even cache hits,
-        since the cache key depends on the resolved mtimes.
+        since the cache key depends on the resolved data revisions.
         """
         accessors: list[Any] = []
         for side in sides:
@@ -288,7 +295,16 @@ class ProcessComparisonModule(Module):
             frames.append(df)
         return frames
 
-    async def _cache_get(self, ctx: ModuleContext, key: str) -> dict[str, Any] | None:
+    def _key(self, prefix: str, sides: list[dict[str, Any]], accessors: list[Any]) -> str | None:
+        """The result key, or None when a side's data revision is unknown -
+        that result can't be told fresh from stale, so it is never cached."""
+        revisions = [_side_revision(a) for a in accessors]
+        known = [r for r in revisions if r is not None]
+        if len(known) != len(revisions):
+            return None
+        return _cache_key(prefix, sides, known)
+
+    async def _cache_get(self, ctx: ModuleContext, key: str | None) -> dict[str, Any] | None:
         """Cache read that tolerates an *unscoped* context.
 
         Each side names its own log, but the route is still scoped by the
@@ -298,20 +314,25 @@ class ProcessComparisonModule(Module):
         is a memoisation concern, not a reason to fail the comparison - so an
         unscoped call simply recomputes every time.
         """
-        if not ctx.log_id:
+        if not ctx.log_id or key is None:
             return None
         cached = await ctx.cache.get(key)
         return cached if isinstance(cached, dict) else None
 
-    async def _cache_set(self, ctx: ModuleContext, key: str, value: dict[str, Any]) -> None:
-        if not ctx.log_id:
+    async def _cache_set(
+        self, ctx: ModuleContext, prefix: str, key: str | None, value: dict[str, Any]
+    ) -> None:
+        """Store the result, then record it as the view's newest (the recent
+        list never points at a result that was not written)."""
+        if not ctx.log_id or key is None:
             return
         await ctx.cache.set(key, value)
+        await _remember(ctx.cache, prefix, key)
 
     async def _compute_over_set(
         self, ctx: ModuleContext, prefix: str, sides_raw: str, run: Any
     ) -> dict[str, Any]:
-        """Decode the sides, cache on (log + filter + mtime), and run ``run``.
+        """Decode the sides, cache on (log + filter + revision), and run ``run``.
 
         ``run(ordered_ids, frames)`` is a pure, thread-offloaded function - all
         the per-route logic lives there; everything around it (ownership checks,
@@ -322,7 +343,7 @@ class ProcessComparisonModule(Module):
         if len(sides) < 2:
             raise HTTPException(status_code=422, detail="Select at least two views to compare.")
         accessors = await self._resolve(ctx, sides)
-        key = _cache_key(prefix, sides, [_events_mtime(a) for a in accessors])
+        key = self._key(prefix, sides, accessors)
         cached = await self._cache_get(ctx, key)
         if cached is not None:
             return cached
@@ -330,13 +351,13 @@ class ProcessComparisonModule(Module):
         frames = await self._frames(accessors)
         result = await asyncio.to_thread(run, ordered_ids, frames)
         result["sides"] = sides
-        await self._cache_set(ctx, key, result)
+        await self._cache_set(ctx, prefix, key, result)
         return result
 
     async def _compute_pairwise(
         self, ctx: ModuleContext, prefix: str, sides_raw: str, run: Any
     ) -> dict[str, Any]:
-        """Exactly-two-sides variant: cache on (logs + filters + mtimes), run ``run(frames)``.
+        """Exactly-two-sides variant: cache on (logs + filters + revisions), run ``run(frames)``.
 
         ``run(frames)`` is a pure, thread-offloaded function returning the payload
         dict; this helper attaches ``baseline_log_id``/``other_log_id`` (and the
@@ -348,7 +369,7 @@ class ProcessComparisonModule(Module):
         if len(sides) != 2:
             raise HTTPException(status_code=422, detail="This view compares exactly two views.")
         accessors = await self._resolve(ctx, sides)
-        key = _cache_key(prefix, sides, [_events_mtime(a) for a in accessors])
+        key = self._key(prefix, sides, accessors)
         cached = await self._cache_get(ctx, key)
         if cached is not None:
             return cached
@@ -363,7 +384,7 @@ class ProcessComparisonModule(Module):
             return payload
 
         result = await asyncio.to_thread(_wrapped)
-        await self._cache_set(ctx, key, result)
+        await self._cache_set(ctx, prefix, key, result)
         return result
 
     # -- routes --------------------------------------------------------------

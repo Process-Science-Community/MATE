@@ -22,10 +22,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from pathlib import Path
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from mate.sdk import Module, ModuleContext, job, on_event, route
+from mate.sdk.freshness import get_fresh, set_fresh
 
 from .slicing import compute_timeseries
 
@@ -35,47 +36,37 @@ _MODES = ("absolute", "calendar", "sliding")
 # ── Cache helpers (mirrors complexity_over_time / complexity_v2 pattern) ──────
 
 
-def _cache_is_fresh(ctx: ModuleContext, key: str) -> bool:
-    cache_root = Path(ctx.cache.dir) if hasattr(ctx.cache, "dir") else None  # type: ignore[attr-defined]
-    if cache_root is None:
-        return False
-    candidate = cache_root / f"{key}.json"
-    if not candidate.exists():
-        return False
-    try:
-        events_path = ctx.event_log.events_path  # type: ignore[attr-defined]
-    except AttributeError:
-        return False
-    try:
-        return candidate.stat().st_mtime >= events_path.stat().st_mtime
-    except FileNotFoundError:
-        return False
-
-
-async def _cached_or_compute(ctx: ModuleContext, key: str, compute: Any) -> dict[str, Any]:
-    if _cache_is_fresh(ctx, key):
-        cached = await ctx.cache.get(key)
-        if cached is not None:
-            return cached
+async def _cached_or_compute(
+    ctx: ModuleContext, key: str, compute: Callable[[], Awaitable[dict[str, Any]]]
+) -> dict[str, Any]:
+    """The result stored under *key* at the log's current data revision, else a
+    fresh compute (stored stamped). Revision-based, so it holds on a pod whose
+    local cache dir is cold (S3 mode) and never serves a pre-change result."""
+    cached = await get_fresh(ctx, key)
+    if cached is not None:
+        return cached
     result = await compute()
-    await ctx.cache.set(key, result)
+    await set_fresh(ctx, key, result)
     return result
 
 
-def _read_detected_schema(ctx: ModuleContext) -> dict[str, Any] | None:
-    """Read the log's detected IEEE-XES schema (enables enriched entropy)."""
+async def _read_detected_schema(ctx: ModuleContext) -> dict[str, Any] | None:
+    """The log's detected IEEE-XES schema (enables enriched entropy), from the
+    log's ``meta.json``. Read inside ``async with ctx.event_log``: entering pulls
+    the log dir down on a pod whose local copy is cold (S3 mode)."""
     try:
-        events_path = ctx.event_log.events_path  # type: ignore[attr-defined]
-    except AttributeError:
+        async with ctx.event_log as log:
+            try:
+                meta_path = log.events_path.parent / "meta.json"
+            except AttributeError:
+                return None
+            try:
+                meta = json.loads(meta_path.read_text())
+            except (OSError, json.JSONDecodeError):
+                return None
+    except FileNotFoundError:  # no parsed data yet (import running or failed)
         return None
-    meta_path = events_path.parent / "meta.json"
-    if not meta_path.exists():
-        return None
-    try:
-        meta = json.loads(meta_path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
-    schema = meta.get("detected_schema")
+    schema = meta.get("detected_schema") if isinstance(meta, dict) else None
     return schema if isinstance(schema, dict) else None
 
 
@@ -141,10 +132,9 @@ class ComplexityV2OverTimeModule(Module):
 
     async def guidance_payload(self, ctx: ModuleContext) -> dict[str, Any] | None:
         key = _default_key(ctx)
-        if not await ctx.cache.exists(key):
-            return None
-        series = await ctx.cache.get(key)
-        if not isinstance(series, dict):
+        # Never brief the AI on a series computed before the log's data changed.
+        series = await get_fresh(ctx, key)
+        if series is None:
             return None
         # Slim each point to the headline metrics so the LLM gets the trajectory
         # without the full 28-metric payload per slice.
@@ -193,7 +183,7 @@ class ComplexityV2OverTimeModule(Module):
         mode = mode if mode in _MODES else "calendar"
         max_variants = _max_variants(ctx)
         min_cases = _int_config(ctx, "min_cases_per_slice", 1)
-        schema = _read_detected_schema(ctx)
+        schema = await _read_detected_schema(ctx)
 
         if mode == "absolute":
             n = slices if slices and slices > 0 else _int_config(ctx, "default_slices", 50)
@@ -235,7 +225,7 @@ class ComplexityV2OverTimeModule(Module):
         await ctx.progress.update(0.0, "Loading log")
         max_variants = _max_variants(ctx)
         min_cases = _int_config(ctx, "min_cases_per_slice", 1)
-        schema = _read_detected_schema(ctx)
+        schema = await _read_detected_schema(ctx)
         async with ctx.event_log as log:
             df = await log.pandas()
         await ctx.progress.update(0.2, "Slicing & computing")
@@ -262,5 +252,5 @@ class ComplexityV2OverTimeModule(Module):
             progress=report,
         )
         await ctx.progress.update(0.95, "Caching")
-        await ctx.cache.set(_default_key(ctx), result)
+        await set_fresh(ctx, _default_key(ctx), result)
         await ctx.progress.update(1.0, "Done")

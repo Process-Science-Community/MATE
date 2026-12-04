@@ -121,6 +121,9 @@ class FakeEventLog:
     def __init__(self, frame: Any, events_path: Path) -> None:
         self.events_path = events_path
         self.active_filter: list[dict[str, Any]] | None = None
+        # The log's data revision (mate.sdk.freshness); bump it to simulate a
+        # reimport, committed filter or cell edit.
+        self.data_revision: int | None = 0
         events_path.parent.mkdir(parents=True, exist_ok=True)
         frame.to_parquet(events_path, index=False)
 

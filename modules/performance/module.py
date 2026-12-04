@@ -1,18 +1,18 @@
 """Performance - KPIs, bottlenecks, performance DFG, cycle time distribution.
 
 Heavy DuckDB SQL for the bulk of the per-case stats; pm4py for per-activity
-sojourn / service time. Each result is cached under
-``data/module_results/{log_id}/performance/{key}.json`` and invalidated
-when the events.parquet mtime advances.
+sojourn / service time. Each result is cached per key, stamped with the log's
+data revision (``mate.sdk.freshness``), and recomputed once the revision moves
+on (reimport, committed filter, cell edit).
 """
 
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from typing import Any
 
 from mate.sdk import Module, ModuleContext, route
+from mate.sdk.freshness import get_fresh, set_fresh
 
 from .compute import (
     CYCLE_HISTOGRAM_SQL,
@@ -26,30 +26,20 @@ from .compute import (
 )
 
 
-def _cache_is_fresh(ctx: ModuleContext, key: str) -> bool:
-    cache_root = Path(ctx.cache.dir) if hasattr(ctx.cache, "dir") else None  # type: ignore[attr-defined]
-    if cache_root is None:
-        return False
-    candidate = cache_root / f"{key}.json"
-    if not candidate.exists():
-        return False
-    try:
-        events_path = ctx.event_log.events_path  # type: ignore[attr-defined]
-    except AttributeError:
-        return False
-    try:
-        return candidate.stat().st_mtime >= events_path.stat().st_mtime
-    except FileNotFoundError:
-        return False
-
-
 async def _cached_or_compute(ctx: ModuleContext, key: str, compute: Any) -> dict[str, Any]:
-    if _cache_is_fresh(ctx, key):
-        cached = await ctx.cache.get(key)
-        if cached is not None:
-            return cached
-    result = await compute()
-    await ctx.cache.set(key, result)
+    """The cached result when it was stored at the log's current data revision,
+    else compute, store (revision-stamped) and return it.
+
+    Freshness is the revision stamp (``mate.sdk.freshness``), not the cache file's
+    mtime: with S3 storage the local cache dir may be cold or hold a download whose
+    mtime is its download time. Every result here is a dict; a legacy unstamped or
+    non-dict entry reads as stale and is recomputed once.
+    """
+    cached = await get_fresh(ctx, key)
+    if cached is not None:
+        return cached
+    result: dict[str, Any] = await compute()
+    await set_fresh(ctx, key, result)
     return result
 
 
@@ -119,12 +109,12 @@ class PerformanceModule(Module):
     )
 
     async def guidance_payload(self, ctx: ModuleContext) -> dict[str, Any] | None:
-        if not await ctx.cache.exists("kpis"):
+        # Only results computed from the log's current data; a stale or missing
+        # one means "not computed yet" (guidance never triggers a compute).
+        kpis = await get_fresh(ctx, "kpis")
+        if kpis is None:
             return None
-        kpis = await ctx.cache.get("kpis")
-        bottlenecks = (
-            await ctx.cache.get("bottlenecks") if await ctx.cache.exists("bottlenecks") else None
-        )
+        bottlenecks = await get_fresh(ctx, "bottlenecks")
         # Trim the heavy histograms - the LLM only needs ranking + numbers.
         slim_bottlenecks: list[dict[str, Any]] = []
         if isinstance(bottlenecks, dict):
@@ -143,9 +133,9 @@ class PerformanceModule(Module):
                     }
                 )
         return {
-            "summary": (kpis or {}).get("summary"),
+            "summary": kpis.get("summary"),
             "top_activities_by_frequency": sorted(
-                (kpis or {}).get("per_activity", []),
+                kpis.get("per_activity", []),
                 key=lambda a: a.get("frequency", 0),
                 reverse=True,
             )[:10],

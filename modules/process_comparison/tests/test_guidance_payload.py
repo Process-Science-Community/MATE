@@ -1,21 +1,26 @@
 """Cache-only ``guidance_payload`` tests for process_comparison.
 
-Comparison results are cached under ``{view}__{digest}`` keys, so the payload
-resolves the newest entry per view by peeking at the cache directory - the
-stub cache here is file-backed (like the platform ResultCache) to exercise
-that path. The ctx stub's ``event_log`` fails the test on ANY attribute
+Comparison results are cached under ``{view}__{digest}`` keys; the payload
+resolves the newest entry per view through the view's recent list, which the
+routes keep in the cache. It must never list the cache directory: with S3
+storage that directory may be cold on this pod, and a downloaded file's mtime
+says nothing about when it was computed. The file-backed stub cache (like the
+platform ResultCache) exposes ``dir`` so a decoy file there would be found by a
+directory peek. The ctx stub's ``event_log`` fails the test on ANY attribute
 access, mirroring the restricted AI/MCP context.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import time
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 from modules.process_comparison.module import ProcessComparisonModule
 
 
@@ -80,10 +85,15 @@ class _Ctx:
 
 
 def _seed(root: Path, key: str, value: dict[str, Any], *, age_s: float = 0.0) -> None:
+    """Write a result file and record it as its view's newest (what a route does)."""
     path = root / f"{key}.json"
     path.write_text(json.dumps(value))
     stamp = time.time() - age_s
     os.utime(path, (stamp, stamp))
+    view = key.split("__", 1)[0]
+    recent = root / f"recent-{view}.json"
+    keys = json.loads(recent.read_text()) if recent.exists() else []
+    recent.write_text(json.dumps([key, *(k for k in keys if k != key)]))
 
 
 def test_none_on_empty_cache(tmp_path: Path) -> None:
@@ -91,7 +101,7 @@ def test_none_on_empty_cache(tmp_path: Path) -> None:
     assert asyncio.run(ProcessComparisonModule().guidance_payload(ctx)) is None  # type: ignore[arg-type]
 
 
-def test_none_when_cache_exposes_no_dir() -> None:
+def test_none_when_the_cache_is_empty_and_has_no_dir() -> None:
     ctx = _Ctx(_DirlessCache())
     assert asyncio.run(ProcessComparisonModule().guidance_payload(ctx)) is None  # type: ignore[arg-type]
 
@@ -168,6 +178,110 @@ def test_latest_entry_per_view_wins(tmp_path: Path) -> None:
     # Views that were never computed are simply absent.
     assert "summary_delta" not in payload
     assert "top_activity_deltas" not in payload
+
+
+def test_ignores_result_files_missing_from_the_recent_list(tmp_path: Path) -> None:
+    """A newer file in the dir that no route recorded (e.g. a stale result whose
+    log has moved on, freshly downloaded so its mtime is "now") must not win."""
+    _seed(
+        tmp_path,
+        "similarity__listed",
+        {"kind": "similarity", "log_ids": ["log-a", "log-listed"], "metrics": {}},
+        age_s=100.0,
+    )
+    (tmp_path / "similarity__decoy.json").write_text(
+        json.dumps({"kind": "similarity", "log_ids": ["log-a", "log-decoy"], "metrics": {}})
+    )
+
+    ctx = _Ctx(_FileCache(tmp_path))
+    payload = asyncio.run(ProcessComparisonModule().guidance_payload(ctx))  # type: ignore[arg-type]
+
+    assert payload is not None
+    assert payload["similarity"]["log_ids"] == ["log-a", "log-listed"]
+
+
+def test_falls_through_to_the_next_recent_result_when_the_newest_is_gone(
+    tmp_path: Path,
+) -> None:
+    _seed(
+        tmp_path,
+        "similarity__old",
+        {"kind": "similarity", "log_ids": ["log-a", "log-old"], "metrics": {}},
+    )
+    _seed(
+        tmp_path,
+        "similarity__new",
+        {"kind": "similarity", "log_ids": ["log-a", "log-new"], "metrics": {}},
+    )
+    (tmp_path / "similarity__new.json").unlink()
+
+    ctx = _Ctx(_FileCache(tmp_path))
+    payload = asyncio.run(ProcessComparisonModule().guidance_payload(ctx))  # type: ignore[arg-type]
+
+    assert payload is not None
+    assert payload["similarity"]["log_ids"] == ["log-a", "log-old"]
+
+
+# -- the routes keep the recent list ------------------------------------------
+
+
+def _frame(acts: list[str], cases: int) -> pd.DataFrame:
+    base = pd.Timestamp("2020-01-01")
+    return pd.DataFrame(
+        [
+            {"case_id": f"c{c}", "activity": a, "timestamp": base + pd.Timedelta(hours=c * 24 + i)}
+            for c in range(cases)
+            for i, a in enumerate(acts)
+        ]
+    )
+
+
+class _Access:
+    def __init__(self, df: pd.DataFrame) -> None:
+        self._df = df
+        self.data_revision = 0
+
+    async def __aenter__(self) -> _Access:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def pandas(self) -> pd.DataFrame:
+        return self._df
+
+
+class _RouteCtx(_Ctx):
+    """Route ctx: every log id opens to a small frame, sized by its suffix."""
+
+    async def open_event_log(self, log_id: str, filters: list[dict[str, Any]] | None = None) -> Any:
+        return _Access(_frame(["a", "b"], int(log_id.rsplit("-", 1)[1])))
+
+
+def _sides(*logs: str) -> str:
+    return base64.b64encode(json.dumps([{"log": lg} for lg in logs]).encode()).decode()
+
+
+def test_routes_record_newest_first_and_capped(tmp_path: Path) -> None:
+    """Order = compute order, newest first; the list is capped; a cache hit
+    doesn't reorder (a read must not republish). Not ``__``-prefixed, so a stale re-run's
+    ``clear(keep_reserved=True)`` drops it together with the results."""
+    cache = _FileCache(tmp_path)
+    ctx = _RouteCtx(cache)
+    mod = ProcessComparisonModule()
+
+    for n in range(2, 9):
+        asyncio.run(mod.summary(ctx, sides=_sides("log-1", f"log-{n}")))  # type: ignore[arg-type]
+    asyncio.run(mod.summary(ctx, sides=_sides("log-1", "log-6")))  # type: ignore[arg-type]
+
+    recent = json.loads((tmp_path / "recent-summary.json").read_text())
+    others = [asyncio.run(cache.get(k))["other_log_id"] for k in recent]
+    assert others == ["log-8", "log-7", "log-6", "log-5", "log-4"]
+    assert not any(p.name.startswith("__") for p in tmp_path.iterdir())
+
+    guidance = asyncio.run(mod.guidance_payload(ctx))  # type: ignore[arg-type]
+    assert guidance is not None
+    assert guidance["summary_delta"]["other_log_id"] == "log-8"
 
 
 def test_guidance_prompts_defined() -> None:

@@ -89,12 +89,23 @@ class ResultCache:
     async def get(self, key: str) -> Any:
         return await asyncio.to_thread(self._get_sync, key)
 
-    def _get_sync(self, key: str) -> Any:
-        # Lease the dir so the S3 cache reaper can't evict it mid-read; in S3
-        # mode pull this module's outputs down if the cache is cold (once per dir
-        # per process). No-op in local mode / warm cache.
+    @contextlib.contextmanager
+    def reading(self) -> Generator[Path]:
+        """Read this namespace's files directly: yields ``dir``, current.
+
+        Leases the dir so the S3 cache reaper can't evict it mid-read and, in S3
+        mode, brings it up to the published generation first (a cold pod pulls
+        the results another pod computed; a warm, current one pays a single row
+        lookup). Local mode: just the lease. Blocking - call it off the loop.
+        Every platform read of a module's cache files goes through here or
+        ``get``/``exists``; ``dir`` alone may be cold in S3 mode.
+        """
         with eviction.LeaseDir(self.dir):
             storage_sync.hydrate_dir_sync(self.dir)
+            yield self.dir
+
+    def _get_sync(self, key: str) -> Any:
+        with self.reading():
             for ext in ("json", "parquet", "bin"):
                 path = self._candidate(f"{key}.{ext}")
                 if not path.exists():
@@ -153,7 +164,18 @@ class ResultCache:
         return path.name
 
     async def exists(self, key: str) -> bool:
-        return any(self._candidate(f"{key}.{ext}").exists() for ext in ("json", "parquet", "bin"))
+        """Whether ``key`` holds a result - on any pod: in S3 mode this hydrates
+        like ``get``, so a cold pod sees what another pod published."""
+        if not is_s3():
+            return self._exists_local(key)
+        return await asyncio.to_thread(self._exists_sync, key)
+
+    def _exists_sync(self, key: str) -> bool:
+        with self.reading():
+            return self._exists_local(key)
+
+    def _exists_local(self, key: str) -> bool:
+        return any(self._candidate(f"{key}.{ext}").exists() for ext in _EXTS)
 
     async def delete(self, key: str) -> None:
         for ext in _EXTS:

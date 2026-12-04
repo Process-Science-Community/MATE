@@ -1,10 +1,13 @@
 """Cache-only ``guidance_payload`` tests for pcomp.
 
 Test results are cached as ``permutation__{other_log_id}`` /
-``bootstrap__{other_log_id}``, so the payload lists keys by peeking at the
-cache directory - the stub cache is file-backed (like the platform
-ResultCache) to exercise that path. The ctx stub's ``event_log`` fails the
-test on ANY attribute access, mirroring the restricted AI/MCP context.
+``bootstrap__{other_log_id}``; the payload finds the newest through the
+per-kind recent list the test jobs keep in the cache, never by listing the
+cache directory (cold on this pod with S3 storage; a downloaded file's mtime
+is not its compute time). The stub cache is file-backed and exposes ``dir``
+like the platform ResultCache, so a directory peek would see decoy files.
+The ctx stub's ``event_log`` fails the test on ANY attribute access,
+mirroring the restricted AI/MCP context.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from modules.pcomp.module import PcompModule
+from modules.pcomp.module import PcompModule, _store_result
 
 
 class _ExplodingEventLog:
@@ -105,10 +108,12 @@ def _bootstrap_result(other: str, pvalue: float) -> dict[str, Any]:
 
 
 def _seed(root: Path, key: str, value: dict[str, Any], *, age_s: float = 0.0) -> None:
-    path = root / f"{key}.json"
-    path.write_text(json.dumps(value))
+    """Store a result the way the test jobs do (result + recent list), then age
+    its file - the age must not matter, only the recorded order."""
+    prefix, other = key.split("__", 1)
+    asyncio.run(_store_result(_FileCache(root), prefix, other, value))
     stamp = time.time() - age_s
-    os.utime(path, (stamp, stamp))
+    os.utime(root / f"{key}.json", (stamp, stamp))
 
 
 def test_none_on_empty_cache(tmp_path: Path) -> None:
@@ -116,7 +121,7 @@ def test_none_on_empty_cache(tmp_path: Path) -> None:
     assert asyncio.run(PcompModule().guidance_payload(ctx)) is None  # type: ignore[arg-type]
 
 
-def test_none_when_cache_exposes_no_dir() -> None:
+def test_none_when_the_cache_is_empty_and_has_no_dir() -> None:
     ctx = _Ctx(_DirlessCache())
     assert asyncio.run(PcompModule().guidance_payload(ctx)) is None  # type: ignore[arg-type]
 
@@ -136,12 +141,13 @@ def test_payload_from_cached_tests(tmp_path: Path) -> None:
 
 def test_trims_to_five_newest_per_test_kind(tmp_path: Path) -> None:
     for i in range(7):
-        # log-0 is the oldest, log-6 the newest.
+        # Run order log-0 .. log-6; file ages are reversed (log-6's file looks
+        # oldest, as after a later download) - the run order alone decides.
         _seed(
             tmp_path,
             f"permutation__log-{i}",
             _permutation_result(f"log-{i}", 0.1 * i),
-            age_s=(7 - i) * 60.0,
+            age_s=i * 60.0,
         )
 
     ctx = _Ctx(_FileCache(tmp_path))
@@ -153,6 +159,35 @@ def test_trims_to_five_newest_per_test_kind(tmp_path: Path) -> None:
     assert entries[0]["other_log_id"] == "log-6"  # newest first
     assert {e["other_log_id"] for e in entries} == {f"log-{i}" for i in range(2, 7)}
     assert payload["bootstrap_tests"] == []
+
+
+def test_rerun_moves_to_front_without_duplicating(tmp_path: Path) -> None:
+    for other in ("log-b", "log-c", "log-b"):
+        _seed(tmp_path, f"permutation__{other}", _permutation_result(other, 0.5))
+
+    ctx = _Ctx(_FileCache(tmp_path))
+    payload = asyncio.run(PcompModule().guidance_payload(ctx))  # type: ignore[arg-type]
+
+    assert payload is not None
+    assert [e["other_log_id"] for e in payload["permutation_tests"]] == ["log-b", "log-c"]
+
+
+def test_ignores_result_files_no_test_run_recorded(tmp_path: Path) -> None:
+    """A result file in the dir that is not in the recent list (e.g. left over
+    and freshly downloaded) is not a recent run."""
+    _seed(tmp_path, "bootstrap__log-b", _bootstrap_result("log-b", 0.31), age_s=600.0)
+    (tmp_path / "bootstrap__log-decoy.json").write_text(
+        json.dumps(_bootstrap_result("log-decoy", 0.9))
+    )
+
+    ctx = _Ctx(_FileCache(tmp_path))
+    payload = asyncio.run(PcompModule().guidance_payload(ctx))  # type: ignore[arg-type]
+
+    assert payload is not None
+    assert payload["bootstrap_tests"] == [_bootstrap_result("log-b", 0.31)]
+    # The list itself is a plain (non-``__``) entry: a stale re-run's
+    # ``clear(keep_reserved=True)`` drops it together with the results.
+    assert (tmp_path / "recent-bootstrap.json").exists()
 
 
 def test_guidance_prompts_defined() -> None:

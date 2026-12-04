@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
@@ -9,27 +8,33 @@ from pydantic import BaseModel
 
 from mate.sdk import Module, ModuleContext, job, route
 
+# Newest-first result keys per test kind, so guidance can find the latest runs
+# without listing the cache dir (which may be cold on this pod with S3 storage).
+# Not ``__``-prefixed: ``clear(keep_reserved=True)`` drops it together with the
+# results it points at.
+_RECENT_PREFIX = "recent-"
+_RECENT_MAX = 5
 
-def _cached_test_keys(cache: Any, prefix: str) -> list[str]:
-    """Cache keys matching ``{prefix}__{other_log_id}``, newest first.
 
-    The SDK cache Protocol has no list API, but the platform's ``ResultCache``
-    exposes its directory - the same duck-typed peek the performance module
-    uses for its freshness check. Returns ``[]`` when the cache doesn't expose
-    a directory (e.g. a stub or an unbound cache).
-    """
-    root = getattr(cache, "dir", None)
-    if root is None:
+def _recent_key(prefix: str) -> str:
+    return f"{_RECENT_PREFIX}{prefix}"
+
+
+async def _recent_test_keys(cache: Any, prefix: str) -> list[str]:
+    """The test kind's result keys, newest first (``[]`` when none were recorded)."""
+    raw = await cache.get(_recent_key(prefix))
+    if not isinstance(raw, list):
         return []
-    try:
-        candidates = sorted(
-            Path(root).glob(f"{prefix}__*.json"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-    except OSError:
-        return []
-    return [p.stem for p in candidates]
+    return [k for k in raw if isinstance(k, str)]
+
+
+async def _store_result(cache: Any, prefix: str, other_log_id: str, result: Any) -> None:
+    """Cache a test result, then move it to the front of its recent list (the
+    list never points at a result that was not written)."""
+    key = f"{prefix}__{other_log_id}"
+    await cache.set(key, result)
+    keys = [key, *(k for k in await _recent_test_keys(cache, prefix) if k != key)]
+    await cache.set(_recent_key(prefix), keys[:_RECENT_MAX])
 
 
 def _to_pcomp_df(df: Any) -> Any:
@@ -78,15 +83,15 @@ class PcompModule(Module):
         """Compact summary of the cached test results for AI guidance.
 
         Results are cached as ``permutation__{other_log_id}`` /
-        ``bootstrap__{other_log_id}``; the newest few of each are resolved by
-        peeking at the cache directory. Reads only ``ctx.cache`` - never the
-        event log - so it works under the restricted AI/MCP context. Returns
+        ``bootstrap__{other_log_id}``; the newest few of each are resolved
+        through the per-kind recent list in the cache. Reads only ``ctx.cache`` -
+        never the event log - so it works under the restricted AI/MCP context. Returns
         ``None`` until at least one test has been run.
         """
 
         async def _collect(prefix: str) -> list[dict[str, Any]]:
             out: list[dict[str, Any]] = []
-            for key in _cached_test_keys(ctx.cache, prefix)[:5]:
+            for key in (await _recent_test_keys(ctx.cache, prefix))[:_RECENT_MAX]:
                 cached = await ctx.cache.get(key)
                 if isinstance(cached, dict):
                     out.append(cached)
@@ -150,7 +155,7 @@ class PcompModule(Module):
 
         result = await asyncio.to_thread(_run)
         await ctx.progress.update(0.95, "Caching result")
-        await ctx.cache.set(f"permutation__{body.other_log_id}", result)
+        await _store_result(ctx.cache, "permutation", body.other_log_id, result)
         await ctx.progress.update(1.0, "Done")
         return result
 
@@ -191,7 +196,7 @@ class PcompModule(Module):
 
         result = await asyncio.to_thread(_run)
         await ctx.progress.update(0.95, "Caching result")
-        await ctx.cache.set(f"bootstrap__{body.other_log_id}", result)
+        await _store_result(ctx.cache, "bootstrap", body.other_log_id, result)
         await ctx.progress.update(1.0, "Done")
         return result
 

@@ -24,7 +24,7 @@ import shutil
 import time
 from collections import Counter
 from collections.abc import AsyncGenerator
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
@@ -45,6 +45,7 @@ from mate.api.db.session import SessionDep
 from mate.api.hub.gate import ensure_external_ai_allowed
 from mate.api.modules import get_module_loader
 from mate.api.modules.cache import ResultCache, read_only_module_call
+from mate.sdk.freshness import REVISION_FIELD
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/ai/guidance", tags=["ai"])
@@ -98,6 +99,45 @@ class ImportColumnMappingResponse(BaseModel):
 def _hash_payload(payload: Any) -> str:
     raw = json.dumps(payload, sort_keys=True, default=str).encode()
     return hashlib.blake2b(raw, digest_size=16).hexdigest()
+
+
+def read_cached_results(
+    cache: ResultCache, data_revision: int | None
+) -> tuple[dict[str, Any], list[str]]:
+    """A module's public cached results: ``(parsed JSON by key, parquet/bin keys)``.
+
+    Reads through ``ResultCache.reading()``, so in S3 mode a cold pod pulls what
+    another pod published instead of finding an empty dir. Blocking: run it off the
+    loop. Canonical view only: ``_v_*`` filter-variant dirs, the platform's ``__*``
+    entries and hidden files (S3 mode's generation stamp) are left out. A JSON
+    object stamped by ``mate.sdk.freshness.set_fresh`` at another revision than
+    ``data_revision`` (or any stamp when that is None) is stale and left out too;
+    current ones lose the stamp. Unstamped entries are served as before.
+    """
+    results: dict[str, Any] = {}
+    artifacts: list[str] = []
+    with cache.reading() as d:
+        try:
+            entries = sorted(d.iterdir())
+        except OSError:
+            entries = []
+        for path in entries:
+            if not path.is_file() or path.name.startswith(("__", ".")):
+                continue
+            if path.suffix == ".json":
+                try:
+                    value = json.loads(path.read_text())
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if isinstance(value, dict) and REVISION_FIELD in value:
+                    stamped = cast(dict[str, Any], value)
+                    if data_revision is None or stamped[REVISION_FIELD] != data_revision:
+                        continue
+                    value = {k: v for k, v in stamped.items() if k != REVISION_FIELD}
+                results[path.stem] = value
+            elif path.suffix in (".parquet", ".bin"):
+                artifacts.append(path.stem)
+    return results, artifacts
 
 
 async def build_payload(

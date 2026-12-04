@@ -18,10 +18,13 @@ import os
 import shutil
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+
+if TYPE_CHECKING:
+    from mate.api.storage.config import StorageSettings
 
 
 @pytest.fixture(scope="session")
@@ -524,3 +527,70 @@ async def multi_user_client(
 
 def act_as(state: dict[str, Any], uid: str, roles: tuple[str, ...] = ("user",)) -> None:
     state["user"] = make_user(uid, roles)
+
+
+# --------------------------------------------------------------------------- #
+# S3 storage against moto: one server per test module, a bucket per test.
+# ``bucket`` is the settings a ``GenerationStore`` (a "pod") takes; ``s3_mode``
+# also switches the process default store to it (STORAGE_MODE=s3).
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture(scope="module")
+def moto_endpoint() -> Iterator[str]:
+    from moto.server import ThreadedMotoServer
+
+    server = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
+    server.start()
+    host, port = server.get_host_and_port()
+    try:
+        yield f"http://{host}:{port}"
+    finally:
+        server.stop()
+
+
+@pytest.fixture
+def bucket(moto_endpoint: str) -> StorageSettings:
+    import uuid
+
+    from mate.api.storage import s3
+    from mate.api.storage.config import StorageSettings
+
+    settings = StorageSettings(
+        mode="s3",
+        endpoint_url=moto_endpoint,
+        bucket=f"gen-{uuid.uuid4().hex[:12]}",
+        region="us-east-1",
+        access_key="test",
+        secret_key="test",
+        path_style=True,
+        use_ssl=False,
+        prefix="mate",
+    )
+    s3.make_client(settings).create_bucket(Bucket=settings.bucket)
+    return settings
+
+
+@pytest.fixture
+def s3_mode(bucket: StorageSettings, monkeypatch: pytest.MonkeyPatch) -> Iterator[StorageSettings]:
+    from mate.api import config
+    from mate.api.storage import config as storage_config
+
+    env = {
+        "STORAGE_MODE": "s3",
+        "STORAGE_S3_ENDPOINT": bucket.endpoint_url or "",
+        "STORAGE_S3_BUCKET": bucket.bucket or "",
+        "STORAGE_S3_ACCESS_KEY": "test",
+        "STORAGE_S3_SECRET_KEY": "test",
+        "STORAGE_S3_REGION": "us-east-1",
+        "STORAGE_S3_USE_SSL": "false",
+        "STORAGE_S3_PREFIX": "mate",
+    }
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    config.get_settings.cache_clear()
+    storage_config.invalidate()
+    yield bucket
+    monkeypatch.undo()
+    config.get_settings.cache_clear()
+    storage_config.invalidate()

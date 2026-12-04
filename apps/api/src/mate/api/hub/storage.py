@@ -21,10 +21,12 @@ like any other dir under ``data_dir`` (``storage_sync.rel_key``).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 from collections.abc import Iterable
 from pathlib import Path
+from typing import cast
 
 import structlog
 
@@ -34,6 +36,7 @@ from mate.api.modules.cache import ResultCache
 from mate.api.path_segments import safe_segment
 from mate.api.storage import sync as storage_sync
 from mate.api.uuid7 import uuid7_str
+from mate.sdk.freshness import REVISION_FIELD
 
 log = structlog.get_logger(__name__)
 
@@ -85,14 +88,65 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+COPY_REVISION = 0
+"""The ``data_revision`` a log copied from a dataset starts at (``hub.service.use``)."""
+
+
+def _read_stamped(f: Path) -> dict[str, object] | None:
+    """The JSON object in ``f`` if it carries a ``mate.sdk.freshness`` stamp."""
+    if f.suffix != ".json":
+        return None
+    try:
+        value = json.loads(f.read_text())
+    except (OSError, ValueError):
+        return None
+    if isinstance(value, dict) and REVISION_FIELD in value:
+        return cast("dict[str, object]", value)
+    return None
+
+
+def ships(f: Path, src_revision: int) -> bool:
+    """Whether result file ``f`` of a log at ``src_revision`` goes into a revision.
+
+    A ``mate.sdk.freshness`` stamp is relative to the log it was computed on: one
+    at any other revision than the source's current one is stale and never ships
+    (a copy must not serve it as current once its own revision reaches that
+    number). Unstamped files ship as they are.
+    """
+    stamped = _read_stamped(f)
+    return stamped is None or stamped[REVISION_FIELD] == src_revision
+
+
+def shipping_files(dir_: Path, src_revision: int) -> list[Path]:
+    """The result files of ``dir_`` that ship (:func:`result_files`, then :func:`ships`)."""
+    return [f for f in result_files(dir_) if ships(f, src_revision)]
+
+
+def _copy_result(f: Path, dest: Path, src_revision: int) -> None:
+    """Copy one shipping result file, restamping it to :data:`COPY_REVISION` - the
+    revision every copy starts at, so the copy serves it as current."""
+    stamped = _read_stamped(f)
+    if stamped is None:
+        shutil.copyfile(f, dest)
+    elif stamped[REVISION_FIELD] == src_revision:
+        dest.write_text(json.dumps({**stamped, REVISION_FIELD: COPY_REVISION}, default=str))
+
+
 def snapshot_into_revision(
-    src: LogPaths, src_results: dict[str, Path], dataset_id: str, number: int
+    src: LogPaths,
+    src_results: dict[str, Path],
+    dataset_id: str,
+    number: int,
+    *,
+    src_revision: int,
 ) -> tuple[Path, int, str]:
     """Write revision ``r{number}`` from a log's Parquet + chosen module results.
 
     Returns ``(rev_dir, bytes of events+cases, sha256 of events.parquet)``. Copies
     only ``events.parquet`` and ``cases.parquet`` - never ``meta.json``, the
     original upload, ``ocel/`` or any module sidecar dir in the log root.
+    ``src_revision`` is the source log's ``data_revision``: freshness stamps are
+    translated to the copy's starting revision (:func:`_copy_result`).
     """
     final = revision_dir(dataset_id, number)
     if final.exists():
@@ -109,8 +163,8 @@ def snapshot_into_revision(
         for module_id, dir_ in src_results.items():
             dst = revision_results(tmp, module_id)
             dst.mkdir(parents=True, exist_ok=True)
-            for f in result_files(dir_):
-                shutil.copyfile(f, dst / f.name)
+            for f in shipping_files(dir_, src_revision):
+                _copy_result(f, dst / f.name, src_revision)
         os.replace(tmp, final)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -131,11 +185,9 @@ def hydrate_revision(rev_dir: Path, module_ids: Iterable[str]) -> None:
 def copy_into_user(rev_dir: Path, user_id: str, new_log_id: str, module_ids: Iterable[str]) -> None:
     """Copy a revision into a fresh log dir + module-results dir of ``user_id``.
 
-    Parquet first (``copy2``), then results with ``copyfile`` so every result gets
-    a fresh mtime *after* the Parquet: ``result mtime > events.parquet mtime`` -
-    the freshness invariant modules check (e.g. complexity's ``_cache_is_fresh``)
-    - holds by construction, whatever the source mtimes were (S3 hydrate does not
-    keep them).
+    The new log starts at ``data_revision`` :data:`COPY_REVISION`, the revision the
+    results' freshness stamps were translated to at snapshot time, so they are
+    served as current until the copy's data first changes.
     """
     dst = log_paths(new_log_id, user_id)
     dst.ensure()

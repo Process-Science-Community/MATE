@@ -345,6 +345,8 @@ async def _build_context_block(context: ChatContext | None, user_id: str) -> str
     # time (which would otherwise tie this module to the loader's lifecycle).
     from mate.api.modules import get_module_loader
     from mate.api.modules.cache import ResultCache, read_only_module_call
+    from mate.api.routes.ai_guidance import read_cached_results
+    from mate.sdk.freshness import data_revision
 
     try:
         loader = get_module_loader()
@@ -392,20 +394,17 @@ async def _build_context_block(context: ChatContext | None, user_id: str) -> str
 
             _shutil.rmtree(ctx.workdir, ignore_errors=True)
         if data is None:
-            # Fall back to dumping every JSON cache entry the module wrote.
+            # Fall back to dumping every current JSON cache entry the module wrote,
+            # read off the loop through ResultCache.reading(): in S3 mode this
+            # pod's dir may be cold while another pod published the results.
             cache = ResultCache(context.log_id, mid, user_id)
             try:
-                files = list(cache.dir.glob("*.json"))
-            except OSError:
-                files = []
-            data = {}
-            for path in files:
-                if path.name.startswith("__"):
-                    continue
-                try:
-                    data[path.stem] = json.loads(path.read_text())
-                except (OSError, json.JSONDecodeError):
-                    continue
+                data, _artifacts = await asyncio.to_thread(
+                    read_cached_results, cache, data_revision(ctx)
+                )
+            except Exception:  # storage blip (cold dir, DB/S3 down): leave it out
+                log.warning("ai.context_results_unreadable", module_id=mid, exc_info=True)
+                continue
             if not data:
                 continue
         body = json.dumps(data, default=str)[:remaining]

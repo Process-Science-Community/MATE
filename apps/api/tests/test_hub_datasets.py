@@ -7,7 +7,7 @@ sandboxed reviewer.
 
 from __future__ import annotations
 
-import os
+import json
 from pathlib import Path
 from typing import Any
 
@@ -469,10 +469,18 @@ async def test_use_creates_ready_log_with_snapshot_and_lineage() -> None:
         assert (await c.get(f"/api/v1/event-logs/{new_id}/variants")).status_code == 200
 
 
-async def test_use_copies_parquet_and_results_only_with_fresh_result_mtimes(
+async def test_use_copies_parquet_and_results_restamped_to_the_copys_revision(
     tmp_path: Path,
 ) -> None:
+    """A result's freshness stamp (mate.sdk.freshness) is relative to its log. The
+    copy starts at its own revision, so a result current on the curator's log is
+    current on the copy (the warm start), and one stamped at another revision is
+    stale and never ships - else the copy would serve it once its own revision
+    reached that number (e.g. after a committed filter)."""
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import EventLog
     from mate.api.ingest.storage import log_paths
+    from mate.sdk.freshness import REVISION_FIELD
 
     async with multi_user_client(HUB_USERS, mods=("precompute_mod",), tmp_path=tmp_path) as (
         c,
@@ -480,9 +488,19 @@ async def test_use_copies_parquet_and_results_only_with_fresh_result_mtimes(
     ):
         log_id = await import_log(c, state)
         await warm(c, log_id, "precompute_mod")
-        res = results_dir(CURATOR, log_id, "precompute_mod") / "summary.json"
-        res.write_text("{}")
-        os.utime(res, (1, 1))  # an ancient source mtime must not leak into the copy
+        async with get_sessionmaker()() as s:
+            src = await s.get(EventLog, log_id)
+            assert src is not None
+            rev = int(src.data_revision or 0)
+        assert rev >= 1  # every import bumps it: a stamp is never the copy's 0 by luck
+        res = results_dir(CURATOR, log_id, "precompute_mod")
+        (res / "summary.json").write_text(json.dumps({"n": 1, REVISION_FIELD: rev}))
+        (res / "stale.json").write_text(json.dumps({"n": 0, REVISION_FIELD: rev - 1}))
+        (res / "plain.json").write_text('{"n": 2}')
+
+        be(state, CURATOR)
+        cand = (await c.get(f"/api/v1/hub/publish-candidates/{log_id}")).json()
+        assert [m["module_id"] for m in cand] == ["precompute_mod"]
         ds = await publish(c, state, log_id)
         new_id = (await use(c, state, STUDENT, ds["slug"])).json()["log"]["id"]
 
@@ -491,9 +509,28 @@ async def test_use_copies_parquet_and_results_only_with_fresh_result_mtimes(
             "cases.parquet",
             "events.parquet",
         ]
-        assert [p for p in dst.root.iterdir() if p.is_dir()] == [dst.ocel_dir]
-        copied = results_dir(STUDENT, new_id, "precompute_mod") / "summary.json"
-        assert copied.stat().st_mtime >= dst.events.stat().st_mtime
+        async with get_sessionmaker()() as s:
+            copy = await s.get(EventLog, new_id)
+            assert copy is not None
+            copy_rev = int(copy.data_revision or 0)
+        copied = results_dir(STUDENT, new_id, "precompute_mod")
+        assert sorted(p.name for p in copied.iterdir() if p.is_file()) == [
+            "plain.json",
+            "summary.json",
+        ]
+        assert json.loads((copied / "summary.json").read_text()) == {
+            "n": 1,
+            REVISION_FIELD: copy_rev,
+        }
+        assert json.loads((copied / "plain.json").read_text()) == {"n": 2}
+        # The seed names only what shipped, so opening the module seeds its run
+        # from the copy (ready, no job) instead of recomputing.
+        be(state, STUDENT)
+        opened = await c.post(f"/api/v1/event-logs/{new_id}/module-runs/precompute_mod")
+        assert opened.status_code == 200, opened.text
+        assert [(r["module_id"], r["status"], r["job_id"]) for r in opened.json()] == [
+            ("precompute_mod", "ready", None)
+        ]
 
 
 async def test_use_queues_no_job_and_emits_no_import_event(

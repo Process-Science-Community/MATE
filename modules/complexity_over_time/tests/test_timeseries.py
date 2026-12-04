@@ -1,14 +1,22 @@
 """Unit tests for the time-slicing + per-slice metric series.
 
 Exercises the pure functions in :mod:`modules.complexity_over_time.slicing`
-against a synthetic log spanning several months - no ``ModuleContext`` needed.
+against a synthetic log spanning several months - no ``ModuleContext`` needed -
+plus the module's result-cache freshness against the ``mate.sdk.testing`` fakes.
 """
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
+from typing import Any
+
 import pandas as pd
 from modules.complexity_over_time.complexity_core import compute_basic_metrics
 from modules.complexity_over_time.slicing import case_starts, compute_timeseries
+
+from mate.sdk.freshness import REVISION_FIELD
+from mate.sdk.testing import build_test_context, load_module, sample_log
 
 
 def _synthetic_log(
@@ -227,3 +235,64 @@ def test_progress_callback_ticks_once_per_computed_slice():
     fractions = [f for f, _ in ticks]
     assert fractions == sorted(fractions)
     assert all(0.0 <= f <= 1.0 for f in fractions)
+
+
+# ── Result-cache freshness (module level, mate.sdk.testing fakes) ─────────────
+#
+# Freshness is the log's data revision stamped into the stored series
+# (mate.sdk.freshness), not file mtimes: a pod whose local cache dir is cold (S3
+# mode) must serve what another pod published, and nothing computed before a data
+# change may be served - to the panel or to the AI.
+
+_MODULE_DIR = Path(__file__).resolve().parents[1]
+
+
+def _stored_series(cache: Any) -> dict[str, Any]:
+    (value,) = cache.data.values()  # the default (calendar / auto) view only
+    return value
+
+
+def test_precomputed_default_series_is_served_until_the_data_revision_moves():
+    async def scenario() -> None:
+        mod = load_module(_MODULE_DIR)
+        ctx = await build_test_context(sample_log(), module_id="complexity_over_time")
+        cache: Any = ctx.cache
+        log: Any = ctx.event_log
+
+        await mod.precompute(ctx, {})
+        stored = _stored_series(cache)
+        assert stored[REVISION_FIELD] == 0
+        stored["tag"] = "precomputed"  # a recompute would drop the tag
+
+        # The route's default view is the precompute's key.
+        served = await mod.timeseries(ctx)
+        assert served["tag"] == "precomputed"
+        assert REVISION_FIELD not in served
+        guidance = await mod.guidance_payload(ctx)  # reads the cache, never computes
+        assert guidance is not None
+        assert [p["label"] for p in guidance["slices"]] == [p["label"] for p in stored["slices"]]
+
+        log.data_revision = 1  # reimport / committed filter / cell edit
+        assert await mod.guidance_payload(ctx) is None
+        assert "tag" not in await mod.timeseries(ctx)
+        assert "tag" not in _stored_series(cache)
+        assert _stored_series(cache)[REVISION_FIELD] == 1
+
+    asyncio.run(scenario())
+
+
+def test_unstamped_legacy_series_is_recomputed_not_served():
+    async def scenario() -> None:
+        mod = load_module(_MODULE_DIR)
+        ctx = await build_test_context(sample_log(), module_id="complexity_over_time")
+        cache: Any = ctx.cache
+        await mod.precompute(ctx, {})
+        legacy = {k: v for k, v in _stored_series(cache).items() if k != REVISION_FIELD}
+        legacy["tag"] = "legacy"
+        (key,) = cache.data
+        cache.data[key] = legacy
+
+        assert await mod.guidance_payload(ctx) is None
+        assert "tag" not in await mod.timeseries(ctx)
+
+    asyncio.run(scenario())

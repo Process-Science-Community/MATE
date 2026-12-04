@@ -21,10 +21,10 @@ on-demand.
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from typing import Any
 
 from mate.sdk import Module, ModuleContext, job, on_event, route
+from mate.sdk.freshness import get_fresh, set_fresh
 
 from .evolution import compute_dotted, compute_evolution
 
@@ -32,33 +32,23 @@ _GRANULARITIES = ("auto", "daily", "weekly", "monthly", "quarterly", "yearly")
 _DEFAULT_GRANULARITY = "auto"
 
 
-# ── Cache helpers (mirrors complexity_over_time / performance pattern) ─────────
-
-
-def _cache_is_fresh(ctx: ModuleContext, key: str) -> bool:
-    cache_root = Path(ctx.cache.dir) if hasattr(ctx.cache, "dir") else None  # type: ignore[attr-defined]
-    if cache_root is None:
-        return False
-    candidate = cache_root / f"{key}.json"
-    if not candidate.exists():
-        return False
-    try:
-        events_path = ctx.event_log.events_path  # type: ignore[attr-defined]
-    except AttributeError:
-        return False
-    try:
-        return candidate.stat().st_mtime >= events_path.stat().st_mtime
-    except FileNotFoundError:
-        return False
+# ── Cache helpers (revision freshness, mate.sdk.freshness) ─────────────────────
 
 
 async def _cached_or_compute(ctx: ModuleContext, key: str, compute: Any) -> dict[str, Any]:
-    if _cache_is_fresh(ctx, key):
-        cached = await ctx.cache.get(key)
-        if cached is not None:
-            return cached
-    result = await compute()
-    await ctx.cache.set(key, result)
+    """The cached result when it was stored at the log's current data revision,
+    else compute, store (revision-stamped) and return it.
+
+    Freshness is the revision stamp (``mate.sdk.freshness``), not the cache file's
+    mtime: with S3 storage the local cache dir may be cold or hold a download whose
+    mtime is its download time. Every result here is a dict; a legacy unstamped or
+    non-dict entry reads as stale and is recomputed once.
+    """
+    cached = await get_fresh(ctx, key)
+    if cached is not None:
+        return cached
+    result: dict[str, Any] = await compute()
+    await set_fresh(ctx, key, result)
     return result
 
 
@@ -84,11 +74,10 @@ class LogEvolutionModule(Module):
     )
 
     async def guidance_payload(self, ctx: ModuleContext) -> dict[str, Any] | None:
-        key = _cache_key(_DEFAULT_GRANULARITY)
-        if not await ctx.cache.exists(key):
-            return None
-        series = await ctx.cache.get(key)
-        if not isinstance(series, dict):
+        # Only the default series computed from the log's current data; stale,
+        # missing or legacy (unstamped / non-dict) reads as "not computed yet".
+        series = await get_fresh(ctx, _cache_key(_DEFAULT_GRANULARITY))
+        if series is None:
             return None
         # Drop the activity-mix matrix; the headline volume series is enough for
         # the LLM to read the trajectory.
@@ -141,7 +130,7 @@ class LogEvolutionModule(Module):
         await ctx.progress.update(0.4, "Aggregating over time")
         result = await asyncio.to_thread(compute_evolution, df, _DEFAULT_GRANULARITY)
         await ctx.progress.update(0.95, "Caching")
-        await ctx.cache.set(_cache_key(_DEFAULT_GRANULARITY), result)
+        await set_fresh(ctx, _cache_key(_DEFAULT_GRANULARITY), result)
         await ctx.progress.update(1.0, "Done")
 
 

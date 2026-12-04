@@ -90,6 +90,7 @@ Paths relative to `apps/api/src/mate/api/` unless stated.
 surfaces as 500). Sync engines with `connect_timeout=5` exist only in `storage/db_backup.py:120-121,162-163`.
 
 ### 2.4 S3 local cache (no cross-process coherence)
+Pre-HA behaviour; replaced by §3.4 (generation-checked hydrate on every read, `ResultCache` reads in §3.4.5).
 - `storage/sync.py:32` `_hydrated: set[str]`: once a dir is hydrated or found non-empty locally
   (sync.py:89-93) it is never re-validated. Only local eviction (`forget`, sync.py:45-53) and local delete
   (sync.py:139-140) clear it. Pod B serves its old copy forever after pod A edits.
@@ -532,6 +533,25 @@ within one pod, documented.
 Cost: one PK lookup per hydrate call (~0.3-1 ms in-cluster). Measured on staging in step S7; if p95 read
 latency regresses > 5 %, set `STORAGE_GEN_CHECK_TTL_MS` per call site (e.g. 250 ms for dashboard card reads)
 and add a Bus-track `storage.gen` NOTIFY that clears `_validated` early (topic reserved, §4.7).
+
+`ResultCache` read semantics (modules/cache.py):
+- `get` and `exists` run inside `ResultCache.reading()` (lease + `hydrate_dir_sync`, blocking, off the
+  loop): a pod whose result dir is cold or behind serves the generation another pod published and never
+  recomputes or republishes it. Local mode: `exists` is a plain file check (no thread hop).
+- Every platform read of a module's cache files goes through `reading()` or `get`/`exists`; `ResultCache.dir`
+  alone may be cold.
+- `ctx.cache.dir` is write scratch: no hydrate at call start. Writes there are published by the call
+  (PROTOCOL.md §7); reads go through `get`/`exists`.
+- Currency is not a storage property: a published result can predate the log's latest data change.
+  Modules stamp results with `EventLog.data_revision` (`mate.sdk.freshness`, `ctx.event_log.data_revision`,
+  ctx meta `data_revision` over the bridge) and treat a mismatch or unknown revision as a miss. Never by file
+  mtime (a hydrated file's mtime is its download time, see above) or by listing the dir. Accepted cost: one
+  recompute per old (unstamped) result after the deploy that introduces stamping, and one after each
+  committed filter.
+- Stamps are relative to their log. A hub dataset snapshot ships a stamped result only if it is stamped at
+  the source log's current revision and restamps it to the copy's starting revision 0; other stamps are
+  stale and stay behind (`hub/storage.py` `ships`, `_copy_result`), so a copy never serves them once its
+  own revision reaches that number.
 
 #### 3.4.6 In-process caches keyed by file identity
 `_READ_CACHE` (event_log_access.py:62,77) switches its key to `file_identity(path)` (`(path, mtime_ns, size)`)

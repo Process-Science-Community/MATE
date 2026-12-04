@@ -21,11 +21,8 @@ from mate.api.jobs.supervisor import get_child_supervisor
 from mate.api.modules.job_worker import JobWorker
 from mate.sdk import Cancelled as SdkCancelled
 
-from .test_storage_generations import (  # noqa: F401 - S3-mode fixtures (moto bucket)
+from .test_storage_generations import (  # S3-mode fixtures come from conftest.py
     _make_log,  # pyright: ignore[reportPrivateUsage]
-    bucket,
-    moto_endpoint,
-    s3_mode,
 )
 
 pytestmark = pytest.mark.skipif(

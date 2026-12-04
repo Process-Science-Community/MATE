@@ -304,6 +304,11 @@ class _EventLogProxy:
     def active_filter(self) -> list | None:
         return self._meta.get("active_filter")
 
+    @property
+    def data_revision(self) -> int | None:
+        rev = self._meta.get("data_revision")
+        return rev if isinstance(rev, int) else None
+
     async def duckdb_fetch(self, sql: str, params: list | tuple | None = None) -> list[tuple]:
         result = await self._conn.send_request(
             "ctx.event_log.duckdb_fetch",

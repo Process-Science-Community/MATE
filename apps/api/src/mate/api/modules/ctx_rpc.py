@@ -124,6 +124,8 @@ def build_ctx_meta(ctx: Any) -> dict[str, Any]:
             meta["cases_path"] = str(el.cases_path)
         with contextlib.suppress(Exception):
             meta["active_filter"] = el.active_filter
+        with contextlib.suppress(Exception):
+            meta["data_revision"] = el.data_revision
     cache_dir = getattr(getattr(ctx, "cache", None), "dir", None)
     if cache_dir is not None:
         meta["cache_dir"] = str(cache_dir)

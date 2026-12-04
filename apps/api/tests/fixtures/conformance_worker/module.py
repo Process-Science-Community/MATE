@@ -70,6 +70,17 @@ class ConformanceModule(Module):
         await ctx.cache.set("meta", {"artifact": "artifact.bin"})
         return {"seed": seed, "artifact_survived_read": survived}
 
+    @route.post("/freshness")
+    async def freshness(self, ctx: ModuleContext) -> dict[str, Any]:
+        # Python-only (no JVM twin: mate.sdk.freshness has no JVM counterpart yet).
+        # Serve the stamped result if it is current, else "recompute" and stamp it.
+        from mate.sdk.freshness import data_revision, get_fresh, set_fresh
+
+        served = await get_fresh(ctx, "fresh_key")
+        if served is None:
+            await set_fresh(ctx, "fresh_key", {"computed_at": data_revision(ctx)})
+        return {"revision": data_revision(ctx), "served": served}
+
     @route.get("/cache-pickle")
     async def cache_pickle(self, ctx: ModuleContext) -> Any:
         # Python CAN read pickled cache values - the suite asserts the type
