@@ -563,6 +563,59 @@ async def test_terminal_event_of_a_superseded_job_is_ignored(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_cancel_right_after_submit_still_records_the_job_on_its_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller of a re-run is cancelled the moment its job is committed to the
+    queue (shutdown cancelling the processing loop inside `_release_waiters`,
+    `coordinator.stop()` cancelling a release). The run still records that job:
+    otherwise it runs unseen, and the next ensure clears the cache under it and
+    submits a second one."""
+    from mate.api.modules.loader import get_module_loader
+
+    async with mods_client(tmp_path, "precompute_mod") as c:
+        log_id = await import_sample(c)
+        coordinator = coordinator_or_fail()
+        await coordinator.ensure(TEST_USER_ID, log_id, "precompute_mod")
+
+        async def _ready() -> bool:
+            return await state(log_id, "precompute_mod") == "ready"
+
+        await wait_until(_ready, what="the first run to finish")
+        first = (await run_row(log_id, "precompute_mod")).job_id
+        await set_run(log_id, "precompute_mod", status="ready", job_id=first, data_revision=-1)
+
+        rt = get_module_loader().runtime
+        submit = rt.submit
+        submitted: list[str] = []
+        caller: list[asyncio.Task[Any]] = []
+
+        async def _submit_then_cancel_caller(*args: Any, **kwargs: Any) -> str:
+            job_id = await submit(*args, **kwargs)  # committed to the queue
+            submitted.append(job_id)
+            caller[0].cancel()
+            return job_id
+
+        with monkeypatch.context() as m:
+            m.setattr(rt, "submit", _submit_then_cancel_caller)
+            caller.append(
+                asyncio.create_task(coordinator.ensure(TEST_USER_ID, log_id, "precompute_mod"))
+            )
+            with pytest.raises(asyncio.CancelledError):
+                await caller[0]
+        [rerun] = submitted
+        assert (await run_row(log_id, "precompute_mod")).job_id == rerun
+
+        # Queued, running or done: the next ensure leaves it be.
+        marker = _cache_marker(log_id, "precompute_mod")
+        await coordinator.ensure(TEST_USER_ID, log_id, "precompute_mod")
+        assert marker.exists()
+        assert [j.id for j in await module_jobs(log_id, "precompute_mod")] == [first, rerun]
+        await wait_until(_ready, what="the re-run to finish")
+        assert (await run_row(log_id, "precompute_mod")).job_id == rerun
+
+
+@pytest.mark.asyncio
 async def test_reconcile_boot_restarts_a_run_whose_job_was_lost(tmp_path: Path) -> None:
     from mate.api.uuid7 import uuid7_str
 

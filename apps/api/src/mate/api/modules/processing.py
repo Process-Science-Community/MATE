@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -54,6 +54,26 @@ log = structlog.get_logger(__name__)
 IMPORT_TOPICS = ("log.imported", "ocel.imported")
 
 _IN_FLIGHT = ("queued", "running")
+
+
+async def _to_completion[T](aw: Awaitable[T]) -> T:
+    """Await ``aw`` to its end even if the caller is cancelled meanwhile, then
+    re-raise that cancel: a step whose half-done state is wrong (a job committed to
+    the queue but not recorded on its run) must not be cut in the middle. Only a
+    cancel of the step's own task (event-loop shutdown) still stops it."""
+    task = asyncio.ensure_future(aw)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.cancelled():
+                raise
+            cancelled = True
+    result = task.result()
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
 
 
 class _Keep:
@@ -534,25 +554,35 @@ class ModuleProcessingCoordinator:
             await asyncio.to_thread(
                 ResultCache(log_id, module_id, user_id).clear, keep_reserved=True
             )
-            job_id = await self._loader.submit_precompute(
-                module_id,
-                declared,
-                user_id,
-                log_id,
-                payload,
-                parent_job_id=parent_job_id,
-                subtitle=read.log_name,
-            )
-            await self._write_row(
-                user_id,
-                log_id,
-                module_id,
-                status="queued",
-                job_id=job_id,
-                revision=read.revision,
-                version=version,
-                superseded_job_id=None,
-            )
+
+            async def _submit_and_record() -> str:
+                job_id = await self._loader.submit_precompute(
+                    module_id,
+                    declared,
+                    user_id,
+                    log_id,
+                    payload,
+                    parent_job_id=parent_job_id,
+                    subtitle=read.log_name,
+                )
+                await self._write_row(
+                    user_id,
+                    log_id,
+                    module_id,
+                    status="queued",
+                    job_id=job_id,
+                    revision=read.revision,
+                    version=version,
+                    superseded_job_id=None,
+                )
+                return job_id
+
+            # One step against cancellation (`coordinator.stop()` cancelling a
+            # release, shutdown cancelling the processing loop mid-`_release_waiters`,
+            # a request dropped): a job committed but not recorded runs unseen - its
+            # terminal event is ignored, and the next ensure leaves it out of the
+            # lineage, clears the cache under it and submits a second job.
+            job_id = await _to_completion(_submit_and_record())
             await self._publish_run(user_id, log_id, module_id, "queued", job_id)
             return RunState(
                 module_id=module_id, status="queued", job_id=job_id, precompute=read.mode
