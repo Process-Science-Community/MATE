@@ -17,7 +17,9 @@ pull_request ─► plan ──► static ─┐
  (scripts/ci/    │ ──► modules ─┤
   plan.py)       │ ──► web     ─┼─► CI gate   (the one required check)
                  │ ──► jvm     ─┤
-                 └ ──► pg      ─┘
+                 │ ──► pg      ─┘
+                 │ ──► image_api    ┐  image lane: shows on the PR, not in the
+                 └ ──► image_small  ┘  gate yet (§8)
 ```
 
 | Lane | `make` target | What it proves | Local time (4 cores) |
@@ -28,8 +30,10 @@ pull_request ─► plan ──► static ─┐
 | `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel | 5-17 s |
 | `jvm` | `ci-jvm` | `make jvm` (incl. SDK unit tests) + cross-runtime conformance, on JDK 21 | see §6 |
 | `pg` | `ci-pg` | Postgres 16: `alembic upgrade head` on PG, `pg` tests, `pg_parity` files on PG | 38 s incl. container start (image cached); `api` 64 s on the same box |
+| `image` | none: `image_smoke.py --build --kind <k>` (`make check-changed` runs it) | builds the selected images (api, web, landing) and runs each read-only as the cluster does (§8) | see §8 |
 
-CI runs exactly the `make ci-*` targets, so a local run is the same check.
+CI runs exactly the `make ci-*` targets (the image lane: `image_smoke.py --build --kind <k>`,
+as `run_lanes.py` does), so a local run is the same check.
 
 | Event | What runs |
 |---|---|
@@ -73,7 +77,12 @@ names of the rules that selected it (shown in the job summary).
   read by API tests, module manifests). Postgres-only behaviour (SKIP LOCKED, NOTIFY,
   advisory locks, `ON CONFLICT`, time zones) is spread over `apps/api`, so a narrower
   path list would be a recall risk; the lane runs in parallel with `api`.
-- Prose (`docs/**`, top-level `*.md`, `landing/**`, `papers/**`, agent/editor config)
+- Image inputs (`IMAGE_INPUTS`: Dockerfiles, `.dockerignore`, `modules/*/manifest.yaml` and
+  `pyproject.toml`, the module installer/prebuild/runtimes, the panel bundler, the web
+  lockfile/workspace/`package.json`s/`next.config.ts`, `landing/{Dockerfile,nginx.conf}`)
+  -> the `image` lane (`image_api` or `image_small`, §8) on top of the lanes the path
+  already selects.
+- Prose (`docs/**`, top-level `*.md`, other `landing/**`, `papers/**`, agent/editor config)
   -> nothing but the plan and the gate.
 
 ### Declared out-of-tree inputs (the guard)
@@ -185,8 +194,9 @@ mainly **feedback time**, and the shared queue when agents push in parallel.
 - **`modules/` is outside pyright's scope** (`[tool.pyright] include` covers
   `apps/api/src` and `packages/module-sdk-py/src` only), so the ratchet does not
   guard module code. Ruff does.
-- **No Docker build check.** Dockerfiles and compose changes run the API suite only.
-  An image build on `main`/schedule is a candidate if image breakage shows up.
+- **Image lane not in the gate yet** (§8). It joins `CI gate` after two green weeks on
+  `main` (HA I15); until then a red `image_api`/`image_small` is visible on the PR but
+  does not block it. Compose files still run the API suite only.
 - **No ESLint gate.** `next lint` has no config. Add one (prefer a non-interactive flat
   config) before gating on it.
 - **Module suites run on the platform env**, so module-only dependencies make tests
@@ -237,3 +247,32 @@ lanes ran static 61 %, api 79 %, modules 19 %, web 27 %, jvm 16 %; after, the sa
 fresh container): 148 tests (the `pg` tests plus the ten §3.2 `pg_parity` files) in 38 s
 wall, under the `api` lane's 64 s on the same machine, so the critical path is unchanged.
 CI wall time and runner minutes are recorded from the first CI run of the lane.
+
+## 8. Image lane (`image`)
+
+Builds the container images on GitHub before merge (GitLab only sees code after
+merge) and runs `scripts/ci/image_smoke.py` against each: read-only rootfs, non-root
+uid, `cap-drop ALL`, tmpfs only at the emptyDir paths (HA spec
+`docs/k8s/ha/06-images-ci.md` §3.6 GitHub-side guard, §3.7 smoke).
+
+- **Selection:** `IMAGE_INPUTS` in `plan.py`, the image-defining paths only
+  (Dockerfiles, `.dockerignore`, module manifests/pyprojects, the installer, prebuild and
+  runtimes, the panel bundler, the web lockfile/workspace/Next config, landing nginx).
+  Module and app code is covered by its own lane. CI-contract changes, `main` and the
+  weekly run build every image. The spec's other guard paths (`infra/**/Dockerfile`,
+  `infra/patroni/**`, `infra/neo4j/**`, `.gitlab-ci.yml`) join with their images (HA I9,
+  I10, I12, I13), each with an `image_smoke.py` kind; `scripts/ci/image_*.py` is CI
+  contract already (full suite).
+- **Jobs:** `IMAGE_JOBS` in `plan.py`. `image_api` (the ~8 GB image, the long build)
+  runs alone and first deletes preinstalled toolchains to free disk; `image_small`
+  builds web and landing. Each job builds every kind the plan gave it and fails at the
+  end if any failed. `test_plan.py` checks that every image kind has exactly one job and
+  that the gate's `needs` are exactly the gating lanes.
+- **No layer cache, no push.** Every run is a cold build: the api image alone would fill
+  most of the repo's 10 GB Actions cache and evict the uv, pnpm and Gradle caches. Add a
+  cache only from measurements.
+- **Not in `CI gate` yet** (`NON_GATING_LANES` in `plan.py`): it joins after two green
+  weeks on `main`. The plan summary marks it "not in the CI gate yet".
+- **Locally** `make check-changed` runs the same commands; without a docker daemon the
+  lane is NOT RUN. On arm64 Macs the api build fails in `pcomp`'s `wasserstein` build
+  (a known local failure); the amd64 runners are the reference.

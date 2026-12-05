@@ -32,10 +32,11 @@ REPO = Path(__file__).resolve().parents[2]
 
 LANES = ("static", "api", "modules", "web", "jvm", "pg", "image")
 
-# Lanes `make check-changed` runs but the GitHub workflow has no job for yet; the
-# summary says so instead of implying CI ran them. `image` gets its GitHub job and
-# its place in the gate with HA I15 (docs/k8s/ha/06-images-ci.md §3.6).
-LOCAL_ONLY_LANES = frozenset({"image"})
+# Lanes with a GitHub job that the required `CI gate` does not count yet: a red
+# result shows on the PR but does not block it, and the summary says so. `image`
+# joins the gate after two green weeks on main (docs/k8s/ha/06-images-ci.md, I15).
+# test_plan.py checks the gate's `needs` against LANES minus this set.
+NON_GATING_LANES = frozenset({"image"})
 
 # Container images whose build + read-only smoke (scripts/ci/image_smoke.py) the
 # `image` lane runs, keyed by image_smoke.py kind, with the path patterns (as in
@@ -71,6 +72,16 @@ IMAGE_INPUTS: dict[str, tuple[str, ...]] = {
         "packages/module-sdk-ts/package.json",
         "packages/shared-types/package.json",
     ),
+}
+
+# The GitHub jobs that build and smoke the selected images, each with the kinds it
+# owns. `image_api` (~8 GB, the long build) gets a runner of its own; the small
+# images share one. Every IMAGE_INPUTS kind belongs to exactly one job
+# (test_plan.py), so a new kind cannot be selected without a job that builds it.
+# The plan writes each job's selected kinds as output `images_<job suffix>`.
+IMAGE_JOBS: dict[str, tuple[str, ...]] = {
+    "image_api": ("api",),
+    "image_small": ("landing", "web"),
 }
 
 # The pg lane (Postgres 16, `make ci-pg`) follows every whole-suite API reason:
@@ -415,6 +426,9 @@ def write_github_output(plan: Plan, dest: str) -> None:
             fh.write(f"run_{lane}={'true' if lane in plan.lanes else 'false'}\n")
         fh.write(f"modules_json={json.dumps(sorted(plan.modules))}\n")
         fh.write(f"images_json={json.dumps(sorted(plan.images))}\n")
+        for job, kinds in IMAGE_JOBS.items():
+            selected = " ".join(k for k in kinds if k in plan.images)
+            fh.write(f"images_{job.removeprefix('image_')}={selected}\n")
         fh.write(f"api_targets={' '.join(plan.api_targets)}\n")
         fh.write(f"plan_json={json.dumps(plan.to_json(), separators=(',', ':'))}\n")
 
@@ -424,8 +438,8 @@ def summary_markdown(plan: Plan) -> str:
     for lane in LANES:
         reasons = plan.lanes.get(lane)
         runs = "yes" if reasons else "skip"
-        if reasons and lane in LOCAL_ONLY_LANES:
-            runs = "yes (local only, no CI job yet)"
+        if reasons and lane in NON_GATING_LANES:
+            runs = "yes (not in the CI gate yet)"
         rows.append(
             f"| `{lane}` | {runs} | "
             f"{', '.join(sorted(reasons)[:6]) + (' …' if reasons and len(reasons) > 6 else '') if reasons else '-'} |"

@@ -8,6 +8,7 @@ a test that reads `apps/web/lib/foo.ts` from disk).
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import json
 import re
@@ -26,10 +27,13 @@ from plan import (
     API_NARROW_INPUTS,
     BRIDGE_HOST_PATHS,
     IMAGE_INPUTS,
+    IMAGE_JOBS,
     LANES,
+    NON_GATING_LANES,
     REPO,
     _match,
     plan_for,
+    write_github_output,
 )
 
 MODS = ["discovery", "conformance", "pcomp"]
@@ -288,6 +292,49 @@ def test_image_inputs_name_real_files_and_smoke_kinds() -> None:
         assert image_smoke.KINDS[kind].dockerfile in inputs
         for pattern in inputs:
             assert any(_match(f, [pattern]) for f in tracked), f"stale image input: {pattern}"
+
+
+def _workflow_jobs() -> dict[str, dict[str, object]]:
+    import yaml
+
+    doc = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    return doc["jobs"]
+
+
+def test_workflow_gate_counts_every_gating_lane_and_builds_every_image(tmp_path: Path) -> None:
+    # The planner and ci.yml must agree, or a selected check silently never runs or
+    # never counts: a lane dropped from the gate's `needs` or its result loop passes
+    # PRs it should block; the non-gating image lane slipping into the gate before its
+    # two green weeks on main blocks PRs on an unproven job; a new image kind with no
+    # job (or a job reading the wrong output) is "selected" and never built.
+    jobs = _workflow_jobs()
+    gating = [lane for lane in LANES if lane not in NON_GATING_LANES]
+    gate = jobs["gate"]
+    assert set(gate["needs"]) == {"plan", *gating}  # type: ignore[index]
+    gate_script = gate["steps"][0]["run"]  # type: ignore[index]
+    loop = re.search(r"for lane in (\(.*?\)):", gate_script)
+    assert loop and list(ast.literal_eval(loop.group(1))) == gating
+    for lane in gating:
+        assert jobs[lane]["if"] == f"needs.plan.outputs.run_{lane} == 'true'"
+
+    owned = [k for kinds in IMAGE_JOBS.values() for k in kinds]
+    assert sorted(owned) == sorted(IMAGE_INPUTS), "each image kind needs exactly one CI job"
+    plan_outputs = jobs["plan"]["outputs"]  # type: ignore[index]
+    for job in IMAGE_JOBS:
+        out = f"images_{job.removeprefix('image_')}"
+        assert plan_outputs[out] == f"${{{{ steps.plan.outputs.{out} }}}}"  # type: ignore[index]
+        assert jobs[job]["if"] == f"needs.plan.outputs.{out} != ''"
+        assert f"needs.plan.outputs.{out}" in json.dumps(jobs[job]["steps"])
+        assert job not in gate["needs"]  # type: ignore[operator]
+
+    # The outputs those jobs read carry exactly the kinds the plan selected.
+    dest = tmp_path / "out"
+    write_github_output(plan_for(["landing/nginx.conf"], MODS), str(dest))
+    outputs = dict(line.split("=", 1) for line in dest.read_text().splitlines())
+    assert outputs["images_api"] == "" and outputs["images_small"] == "landing"
+    write_github_output(plan_for(["some/new/thing.toml"], MODS), str(dest))
+    outputs = dict(line.split("=", 1) for line in dest.read_text().splitlines())
+    assert outputs["images_api"] == "api" and outputs["images_small"] == "landing web"
 
 
 def test_jvm_sdk_runs_jvm_only() -> None:
