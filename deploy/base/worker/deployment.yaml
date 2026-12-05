@@ -1,0 +1,154 @@
+# worker: claims jobs (MATE_ROLE=worker); no Service, port 8000 serves probes only.
+# Values: 07-k8s.md §3.4.2, §3.4.3, §3.5 (prod). Base strategy is 02-jobs' maxSurge 1; both
+# overlays switch to maxSurge 0 / maxUnavailable 1 for the quota (§3.5).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels:
+    app.kubernetes.io/name: worker
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker
+    spec:
+      serviceAccountName: mate-worker
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 150
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: worker
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: worker
+          image: api
+          command: ["mate-api", "--host", "0.0.0.0", "--port", "8000"]
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: mate-api-env
+            - secretRef:
+                name: mate-api
+          env:
+            - name: MATE_ROLE
+              value: worker
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: DB_POOL_SIZE
+              value: "8"
+            - name: DB_MAX_OVERFLOW
+              value: "4"
+            - name: WORKER_CONCURRENCY
+              value: "2"
+            - name: MODULE_PROCESS_POOL_SIZE
+              value: "2"
+            - name: MAX_OFFLOADS_PER_USER
+              value: "1"
+            - name: DUCKDB_MEMORY_LIMIT
+              value: 2GB
+            - name: DUCKDB_THREADS
+              value: "2"
+            - name: LOCAL_CACHE_MAX_BYTES  # 0.6 x the /app/data sizeLimit (04 §3.6)
+              value: "7730941132"
+            - name: JOB_DRAIN_SECONDS
+              value: "120"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            # 2 s x 300 = 600 s >= SCHEMA_WAIT_S: uvicorn binds only after the lifespan's schema
+            # gate and module load, so a shorter budget restarts a pod waiting on a migration
+            # (04-state-storage.md §4.6).
+            failureThreshold: 300
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            # Startup/readiness timings are not in the spec; the worker has no Service, so
+            # readiness only gates the rollout. Startup matches api.
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: "1"
+              memory: 4Gi
+            limits:
+              cpu: "3"
+              memory: 10Gi
+              ephemeral-storage: 24Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: tmp
+              mountPath: /tmp
+            - name: shared
+              mountPath: /app/shared/cv4cdd-models
+              subPath: cv4cdd-models
+            - name: shared
+              mountPath: /app/shared/neo4j-import
+              subPath: neo4j-import
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: 12Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 12Gi
+        - name: shared
+          persistentVolumeClaim:
+            claimName: mate-shared
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: worker
+  labels:
+    app.kubernetes.io/name: worker
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker

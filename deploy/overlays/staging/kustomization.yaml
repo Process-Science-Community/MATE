@@ -1,3 +1,7 @@
+# Staging: limits from 07-k8s.md §3.5 ("Staging (request 12/24)"); the spec gives no staging
+# requests, ephemeral-storage or emptyDir sizes, so those are half of prod, and every setting
+# sized against memory or disk (DuckDB limit, local cache, Node heap) is halved with them
+# (test_manifests.py checks each still fits its limit/volume).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -14,7 +18,100 @@ configMapGenerator:
       disableNameSuffixHash: true
       annotations:
         config.kubernetes.io/local-config: "true"
+  - name: mate-web-env
+    behavior: merge
+    literals:
+      - NODE_OPTIONS=--max-old-space-size=384
 
 components:
   - ../../components/images
   - ../../components/env-params
+
+patches:
+  - target: {kind: Deployment, name: worker}
+    patch: |-
+      - op: replace
+        path: /spec/strategy/rollingUpdate
+        value: {maxSurge: 0, maxUnavailable: 1}
+  - patch: |-
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata: {name: mate-shared}
+      spec:
+        resources: {requests: {storage: 5Gi}}
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: api}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: api
+                env:
+                  - {name: DUCKDB_MEMORY_LIMIT, value: 512MB}
+                  - {name: LOCAL_CACHE_MAX_BYTES, value: "1288490188"}
+                resources:
+                  requests: {cpu: 250m, memory: 768Mi}
+                  limits: {cpu: "1", memory: 1536Mi, ephemeral-storage: 3Gi}
+            volumes:
+              - name: data
+                emptyDir: {sizeLimit: 2Gi}
+              - name: tmp
+                emptyDir: {sizeLimit: 1Gi}
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: worker}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: worker
+                env:
+                  - {name: DUCKDB_MEMORY_LIMIT, value: 1GB}
+                  - {name: LOCAL_CACHE_MAX_BYTES, value: "3865470566"}
+                resources:
+                  requests: {cpu: 500m, memory: 2Gi}
+                  limits: {cpu: 1500m, memory: 3Gi, ephemeral-storage: 12Gi}
+            volumes:
+              - name: data
+                emptyDir: {sizeLimit: 6Gi}
+              - name: tmp
+                emptyDir: {sizeLimit: 6Gi}
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: web}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: web
+                resources:
+                  requests: {cpu: 125m, memory: 256Mi}
+                  limits: {cpu: 500m, memory: 512Mi, ephemeral-storage: 512Mi}
+            volumes:
+              - name: tmp
+                emptyDir: {sizeLimit: 32Mi}
+              - name: next-cache
+                emptyDir: {sizeLimit: 128Mi}
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: landing}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: landing
+                resources:
+                  requests: {cpu: 10m, memory: 16Mi}
+                  limits: {cpu: 100m, memory: 64Mi, ephemeral-storage: 128Mi}
+            volumes:
+              - name: tmp
+                emptyDir: {sizeLimit: 32Mi}
+              - name: nginx-cache
+                emptyDir: {sizeLimit: 32Mi}
+              - name: nginx-run
+                emptyDir: {sizeLimit: 32Mi}

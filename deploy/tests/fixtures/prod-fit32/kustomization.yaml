@@ -1,0 +1,5 @@
+# prod with the fit32 fallback switched on (test_fit32_fits_the_granted_quota).
+resources:
+  - ../../../overlays/prod
+components:
+  - ../../../components/fit32

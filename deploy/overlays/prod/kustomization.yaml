@@ -18,3 +18,11 @@ configMapGenerator:
 components:
   - ../../components/images
   - ../../components/env-params
+
+patches:
+  # Worker surge pod alone is 10 GiB: roll one pod at a time instead (07-k8s.md §3.5).
+  - target: {kind: Deployment, name: worker}
+    patch: |-
+      - op: replace
+        path: /spec/strategy/rollingUpdate
+        value: {maxSurge: 0, maxUnavailable: 1}

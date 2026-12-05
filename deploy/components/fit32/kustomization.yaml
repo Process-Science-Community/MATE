@@ -1,0 +1,47 @@
+# Fallback if the namespace quota stays at 16 CPU / 32 GiB (07-k8s.md §3.5): add
+# `components: [../../components/fit32]` to the prod overlay. An analysis that needs more than
+# ~5 GiB in an offload child then OOM-kills its worker pod; its jobs are re-leased and fail after
+# JOB_PRECOMPUTE_MAX_ATTEMPTS. The §3.5 neo4j (replicas 0) and keycloak (2 x 500m/1Gi) patches
+# join this component with those workloads.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target: {kind: Deployment, name: worker}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: worker}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: worker
+                env:
+                  - {name: MODULE_PROCESS_POOL_SIZE, value: "1"}
+                  - {name: DUCKDB_MEMORY_LIMIT, value: 1500MB}
+                resources:
+                  limits: {cpu: "2", memory: 6Gi}
+  - target: {kind: Deployment, name: api}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: api}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: api
+                resources:
+                  limits: {cpu: "1", memory: 2Gi}
+  - target: {kind: Deployment, name: web}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: web}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: web
+                resources:
+                  limits: {cpu: 500m}

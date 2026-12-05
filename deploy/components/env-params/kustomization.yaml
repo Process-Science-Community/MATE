@@ -9,4 +9,25 @@
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 
-replacements: []
+replacements:
+  # https://HOST_PLACEHOLDER[/...] -> the host is the third "/"-separated field.
+  - source: {kind: ConfigMap, name: env-params, fieldPath: data.HOST}
+    targets:
+      - select: {kind: ConfigMap, name: mate-api-env}
+        fieldPaths: [data.API_BASE_URL, data.KEYCLOAK_ISSUER]
+        options: {delimiter: /, index: 2}
+      - select: {kind: ConfigMap, name: mate-web-env}
+        fieldPaths: [data.AUTH_URL, data.KEYCLOAK_ISSUER]
+        options: {delimiter: /, index: 2}
+  # CORS_ORIGINS is ["https://HOST_PLACEHOLDER"]: no single delimiter isolates the host, so copy
+  # the already-replaced origin (API_BASE_URL) into the second '"'-separated field. Must stay
+  # after the HOST entry above.
+  - source: {kind: ConfigMap, name: mate-api-env, fieldPath: data.API_BASE_URL}
+    targets:
+      - select: {kind: ConfigMap, name: mate-api-env}
+        fieldPaths: [data.CORS_ORIGINS]
+        options: {delimiter: '"', index: 1}
+  - source: {kind: ConfigMap, name: env-params, fieldPath: data.S3_PAYLOAD_BUCKET}
+    targets:
+      - select: {kind: ConfigMap, name: mate-api-env}
+        fieldPaths: [data.STORAGE_S3_BUCKET]

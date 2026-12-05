@@ -1,0 +1,170 @@
+# api: HTTP + SSE, MATE_ROLE=api (claims no jobs). Values: 07-k8s.md §3.4.2, §3.4.3, §3.5 (prod).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: api
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  replicas: 2
+  minReadySeconds: 10
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: api
+    spec:
+      serviceAccountName: mate-api
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 80
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: api
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: api
+          image: api
+          command: ["mate-api", "--host", "0.0.0.0", "--port", "8000"]
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: mate-api-env
+            - secretRef:
+                name: mate-api
+          env:
+            - name: MATE_ROLE
+              value: api
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: DB_POOL_SIZE
+              value: "8"
+            - name: DB_MAX_OVERFLOW
+              value: "4"
+            - name: MODULE_PROCESS_POOL_SIZE
+              value: "1"
+            - name: MAX_OFFLOADS_PER_USER
+              value: "1"
+            - name: DUCKDB_MEMORY_LIMIT
+              value: 1GB
+            - name: DUCKDB_THREADS
+              value: "2"
+            - name: LOCAL_CACHE_MAX_BYTES  # 0.6 x the /app/data sizeLimit (04 §3.6)
+              value: "2576980377"
+            - name: API_GRACEFUL_SHUTDOWN_S
+              value: "60"
+            - name: AI_STREAM_DRAIN_S
+              value: "45"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            # 2 s x 300 = 600 s >= SCHEMA_WAIT_S: uvicorn binds only after the lifespan's schema
+            # gate and module load, so a shorter budget restarts a pod waiting on a migration
+            # (04-state-storage.md §4.6).
+            failureThreshold: 300
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 2
+            failureThreshold: 1
+            successThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 10
+            failureThreshold: 6
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 10
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1536Mi
+            limits:
+              cpu: "2"
+              memory: 3Gi
+              ephemeral-storage: 6Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: tmp
+              mountPath: /tmp
+            - name: shared
+              mountPath: /app/shared/cv4cdd-models
+              subPath: cv4cdd-models
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: 4Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: shared
+          persistentVolumeClaim:
+            claimName: mate-shared
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: api
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+    networking.istio.io/exportTo: "."
+spec:
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: api
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api

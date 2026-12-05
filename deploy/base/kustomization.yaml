@@ -11,7 +11,14 @@ labels:
     includeSelectors: false
     includeTemplates: true
 
-# Workloads, config and storage arrive with K10 (07-k8s.md §5).
+resources:
+  - storage/shared-pvc.yaml
+  - jobs/shared-pvc-init.yaml
+  - jobs/migrate.yaml
+  - api/deployment.yaml
+  - worker/deployment.yaml
+  - web/deployment.yaml
+  - landing/deployment.yaml
 
 configMapGenerator:
   # Per-env strings; read by components/env-params replacements, never applied.
@@ -21,3 +28,13 @@ configMapGenerator:
       disableNameSuffixHash: true
       annotations:
         config.kubernetes.io/local-config: "true"
+  - name: mate-api-env
+    envs: [config/mate-api.env]
+    options:
+      annotations:
+        argocd.argoproj.io/sync-wave: "-10"
+  - name: mate-web-env
+    envs: [config/mate-web.env]
+    options:
+      annotations:
+        argocd.argoproj.io/sync-wave: "-10"

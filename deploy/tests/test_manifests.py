@@ -1,4 +1,4 @@
-"""Render-time checks for deploy/ (07-k8s.md §5 K1). Run by `make deploy-validate`.
+"""Render-time checks for deploy/ (07-k8s.md §5 K1, K10). Run by `make deploy-validate`.
 
 Pipeline per overlay: kustomize build -> kubeconform -strict against the vendored schemas
 (deploy/schemas) -> conftest against deploy/policy -> the cross-object checks below.
@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable, Iterator
@@ -134,6 +136,22 @@ def quantity(v: str | int | float) -> float:
     return float(s)
 
 
+def duckdb_bytes(v: str) -> float:
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB|KiB|MiB|GiB|TiB)", v)
+    assert m, f"unparsed DuckDB size {v!r}"
+    mult = {
+        "KB": 1e3,
+        "MB": 1e6,
+        "GB": 1e9,
+        "TB": 1e12,
+        "KiB": 2**10,
+        "MiB": 2**20,
+        "GiB": 2**30,
+        "TiB": 2**40,
+    }[m[2]]
+    return float(m[1]) * mult
+
+
 def pod_template(o: Obj) -> Obj | None:
     if o["kind"] in ("Deployment", "StatefulSet", "Job", "DaemonSet"):
         return o["spec"]["template"]
@@ -155,8 +173,71 @@ def one(objs: list[Obj], kind: str, name: str) -> Obj:
     return hits[0]
 
 
+def by_prefix(objs: list[Obj], kind: str, prefix: str) -> Obj:
+    """Generated ConfigMaps carry a hash suffix."""
+    hits = [o for o in objs if o["kind"] == kind and o["metadata"]["name"].startswith(prefix + "-")]
+    assert len(hits) == 1, f"{kind}/{prefix}-*: {len(hits)} rendered"
+    return hits[0]
+
+
+def effective_env(objs: list[Obj], container: Obj) -> dict[str, str]:
+    """envFrom ConfigMaps first, then env (which wins, as in the kubelet)."""
+    env: dict[str, str] = {}
+    for src in container.get("envFrom", []):
+        if ref := src.get("configMapRef"):
+            env.update(one(objs, "ConfigMap", ref["name"]).get("data", {}))
+    for e in container.get("env", []):
+        if "value" in e:
+            env[e["name"]] = e["value"]
+    return env
+
+
 def selects(selector: dict[str, str], labels: dict[str, str]) -> bool:
     return bool(selector) and all(labels.get(k) == v for k, v in selector.items())
+
+
+def surge(d: Obj) -> int:
+    strategy = d["spec"].get("strategy", {})
+    if strategy.get("type", "RollingUpdate") != "RollingUpdate":
+        return 0
+    s = strategy.get("rollingUpdate", {}).get("maxSurge", "25%")
+    if isinstance(s, str) and s.endswith("%"):
+        return math.ceil(d["spec"].get("replicas", 1) * int(s[:-1]) / 100)
+    return int(s)
+
+
+def pod_limits(pod: Obj) -> dict[str, float]:
+    """A pod's effective limits: max(sum of containers, largest init container)."""
+    keys = ("cpu", "memory", "ephemeral-storage")
+
+    def lim(c: Obj) -> dict[str, float]:
+        limits = c.get("resources", {}).get("limits", {})
+        return {k: quantity(limits[k]) if k in limits else 0.0 for k in keys}
+
+    apps = [lim(c) for c in pod["containers"]]
+    inits = [lim(c) for c in pod.get("initContainers", [])]
+    return {k: max(sum(a[k] for a in apps), max((i[k] for i in inits), default=0.0)) for k in keys}
+
+
+def quota_usage(objs: list[Obj]) -> dict[str, float]:
+    """Peak Σ limits during a rollout: every Deployment/StatefulSet at replicas + maxSurge, plus
+    the largest set of Jobs that run at once (hooks of one sync wave run together)."""
+    total = {"cpu": 0.0, "memory": 0.0, "ephemeral-storage": 0.0}
+    waves: dict[str, dict[str, float]] = {}
+    for o, t in workloads(objs):
+        per_pod = pod_limits(t["spec"])
+        if o["kind"] in ("Deployment", "StatefulSet"):
+            n = o["spec"].get("replicas", 1) + (surge(o) if o["kind"] == "Deployment" else 0)
+            for k in total:
+                total[k] += n * per_pod[k]
+        elif o["kind"] == "Job":
+            wave = o["metadata"].get("annotations", {}).get("argocd.argoproj.io/sync-wave", "0")
+            acc = waves.setdefault(wave, dict.fromkeys(total, 0.0))
+            for k in total:
+                acc[k] += o["spec"].get("parallelism", 1) * per_pod[k]
+    for k in total:
+        total[k] += max((w[k] for w in waves.values()), default=0.0)
+    return total
 
 
 def pdb_problems(objs: list[Obj]) -> list[str]:
@@ -190,6 +271,23 @@ def params(overlay: str | None) -> dict[str, str]:
 
 
 # --------------------------------------------------------------------------- render + schemas
+
+
+@pytest.mark.parametrize("overlay", OVERLAYS)
+def test_overlay_renders_every_app_workload(overlay: str) -> None:
+    objs = render(overlay)
+    kinds = {(o["kind"], o["metadata"]["name"]) for o in objs}
+    for name in ("api", "worker", "web", "landing"):
+        assert ("Deployment", name) in kinds
+        assert ("PodDisruptionBudget", name) in kinds
+    for name in ("api", "web", "landing"):
+        assert ("Service", name) in kinds
+    assert {("Job", "migrate"), ("Job", "shared-pvc-init")} <= kinds
+    assert ("PersistentVolumeClaim", "mate-shared") in kinds
+    ns = {o["metadata"].get("namespace") for o in objs}
+    assert ns == {params(overlay)["NS"]}
+    # env-params is local-config: read by replacements, never applied.
+    assert not [o for o in objs if o["metadata"]["name"] == "env-params"]
 
 
 @pytest.mark.parametrize("overlay", OVERLAYS)
@@ -510,6 +608,10 @@ def test_no_placeholder_survives_render(overlay: str) -> None:
     p = params(overlay)
     assert p.keys() == params(None).keys(), "overlay params.env keys differ from base"
     assert not [v for v in p.values() if "PLACEHOLDER" in v]
+    host = p["HOST"]
+    api_env = by_prefix(render(overlay), "ConfigMap", "mate-api-env")["data"]
+    assert json.loads(api_env["CORS_ORIGINS"]) == [f"https://{host}"]
+    assert api_env["STORAGE_S3_BUCKET"] == p["S3_PAYLOAD_BUCKET"]
 
 
 @pytest.mark.parametrize("overlay", OVERLAYS)
@@ -530,3 +632,188 @@ def test_pdb_check_catches_blocking_budgets() -> None:
         pdb = one(objs, "PodDisruptionBudget", "example")
         pdb["spec"] = {"selector": pdb["spec"]["selector"], **spec}
         assert [p for p in pdb_problems(objs) if expected in p], (spec, pdb_problems(objs))
+
+
+@pytest.mark.parametrize("overlay", OVERLAYS)
+def test_quota_fits(overlay: str) -> None:
+    """A rollout (one surge pod per maxSurge) plus the largest concurrent Job set must fit the
+    namespace quota, or the rollout's new pod is never scheduled."""
+    p = params(overlay)
+    quota = {
+        "cpu": quantity(p["QUOTA_CPU"]),
+        "memory": quantity(p["QUOTA_MEMORY"]),
+        "ephemeral-storage": quantity(p["QUOTA_EPHEMERAL_STORAGE"]),
+    }
+    used = quota_usage(render(overlay))
+    over = {k: (used[k], quota[k]) for k in quota if used[k] > quota[k]}
+    assert not over, over
+
+
+FIT32 = "tests/fixtures/prod-fit32"
+
+
+def test_fit32_fits_the_granted_quota() -> None:
+    """The 16 CPU / 32 GiB fallback (07 §3.5) must actually shrink the workloads it names and
+    keep a rollout inside that quota, with every size setting still inside its new limit."""
+    objs = render(FIT32)
+    worker = one(objs, "Deployment", "worker")["spec"]["template"]["spec"]["containers"][0]
+    assert worker["resources"]["limits"]["memory"] == "6Gi"
+    assert effective_env(objs, worker)["MODULE_PROCESS_POOL_SIZE"] == "1"
+    used = quota_usage(objs)
+    assert used["cpu"] <= 16 and used["memory"] <= 32 * 2**30, used
+    assert size_problems(objs) == []
+
+
+def test_quota_usage_counts_surge_and_concurrent_jobs() -> None:
+    objs = render("staging")
+    base = quota_usage(objs)
+    api = one(objs, "Deployment", "api")
+    per_api = pod_limits(api["spec"]["template"]["spec"])["memory"]
+    api["spec"]["strategy"]["rollingUpdate"]["maxSurge"] = 2
+    assert quota_usage(objs)["memory"] == pytest.approx(base["memory"] + per_api)
+    # Two hooks in one wave run together; in different waves they do not.
+    init = one(objs, "Job", "shared-pvc-init")
+    migrate = one(objs, "Job", "migrate")
+    init["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] = "0"
+    job_mem = pod_limits(init["spec"]["template"]["spec"])["memory"]
+    assert quota_usage(objs)["memory"] == pytest.approx(base["memory"] + per_api + job_mem)
+    assert migrate["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "0"
+
+
+@pytest.mark.parametrize("overlay", OVERLAYS)
+def test_worker_has_no_service_and_grace_exceeds_drain(overlay: str) -> None:
+    objs = render(overlay)
+    worker = one(objs, "Deployment", "worker")
+    labels = worker["spec"]["template"]["metadata"]["labels"]
+    services = [
+        o["metadata"]["name"]
+        for o in objs
+        if o["kind"] == "Service" and selects(o["spec"].get("selector", {}), labels)
+    ]
+    assert services == [], "the worker serves no traffic; a Service would route users to it"
+    pod = worker["spec"]["template"]["spec"]
+    drain = int(effective_env(objs, pod["containers"][0])["JOB_DRAIN_SECONDS"])
+    assert pod["terminationGracePeriodSeconds"] > drain
+
+
+@pytest.mark.parametrize("overlay", OVERLAYS)
+def test_api_grace_covers_prestop_and_drain(overlay: str) -> None:
+    """SIGTERM arrives after preStop; uvicorn then drains for API_GRACEFUL_SHUTDOWN_S."""
+    objs = render(overlay)
+    pod = one(objs, "Deployment", "api")["spec"]["template"]["spec"]
+    c = pod["containers"][0]
+    pre_stop = c["lifecycle"]["preStop"]["sleep"]["seconds"]
+    drain = int(effective_env(objs, c)["API_GRACEFUL_SHUTDOWN_S"])
+    assert pod["terminationGracePeriodSeconds"] > pre_stop + drain
+
+
+@pytest.mark.parametrize("overlay", OVERLAYS)
+def test_startup_probe_outlasts_the_schema_wait(overlay: str) -> None:
+    """uvicorn binds only after the lifespan's schema gate (SCHEMA_WAIT_S) and module load; a
+    shorter startupProbe budget restarts a pod that is waiting for the migrate Job."""
+    objs = render(overlay)
+    for name in ("api", "worker"):
+        c = one(objs, "Deployment", name)["spec"]["template"]["spec"]["containers"][0]
+        probe = c["startupProbe"]
+        budget = probe.get("periodSeconds", 10) * probe.get("failureThreshold", 3)
+        assert budget >= float(effective_env(objs, c)["SCHEMA_WAIT_S"]), name
+
+
+@pytest.mark.parametrize("overlay", OVERLAYS)
+def test_api_and_worker_share_image_digest(overlay: str) -> None:
+    """Mixed api/worker versions are only supported during a rollout, never by config."""
+    objs = render(overlay)
+    images = {
+        name: one(objs, kind, name)["spec"]["template"]["spec"]["containers"][0]["image"]
+        for kind, name in (("Deployment", "api"), ("Deployment", "worker"), ("Job", "migrate"))
+    }
+    assert len(set(images.values())) == 1, images
+    assert "@sha256:" in images["api"]
+
+
+def size_problems(objs: list[Obj]) -> list[str]:
+    problems: list[str] = []
+    for o, t in workloads(objs):
+        pod = t["spec"]
+        volumes = {v["name"]: v for v in pod.get("volumes", [])}
+        for c in pod["containers"]:
+            where = f"{o['kind']}/{o['metadata']['name']}/{c['name']}"
+            limits = c["resources"]["limits"]
+            mem = quantity(limits["memory"])
+            env = effective_env(objs, c)
+            mounts = {m["mountPath"]: volumes[m["name"]] for m in c.get("volumeMounts", [])}
+            empty = {
+                p: quantity(v["emptyDir"]["sizeLimit"])
+                for p, v in mounts.items()
+                if "emptyDir" in v
+            }
+            if sum(empty.values()) > quantity(limits["ephemeral-storage"]):
+                problems.append(f"{where}: emptyDirs exceed the ephemeral-storage limit")
+            # The cache shares /app/data with the unbounded DuckDB spill and in-flight imports:
+            # 0.6 x sizeLimit (04 §3.6), or kubelet evicts the pod at the volume's limit.
+            data_dir = empty.get(env.get("DATA_DIR", "/app/data"), 0)
+            cache_max = int(env.get("LOCAL_CACHE_MAX_BYTES", 0))
+            if cache_max > 0.6 * data_dir:
+                problems.append(f"{where}: LOCAL_CACHE_MAX_BYTES exceeds 0.6 x the data emptyDir")
+            if "DUCKDB_MEMORY_LIMIT" in env and duckdb_bytes(env["DUCKDB_MEMORY_LIMIT"]) >= mem:
+                problems.append(f"{where}: DUCKDB_MEMORY_LIMIT >= memory limit")
+            heap = re.search(r"--max-old-space-size=(\d+)", env.get("NODE_OPTIONS", ""))
+            if heap and int(heap[1]) * 2**20 >= mem:
+                problems.append(f"{where}: Node heap >= memory limit")
+    return problems
+
+
+@pytest.mark.parametrize("overlay", OVERLAYS)
+def test_sizes_fit_their_limits_and_volumes(overlay: str) -> None:
+    """Settings sized against memory or disk must fit the container's limit or volume, else the
+    pod is OOM-killed or evicted under load rather than at deploy time."""
+    assert size_problems(render(overlay)) == []
+
+
+def test_size_check_catches_prod_settings_on_staging_sizes() -> None:
+    # The believable bug: an overlay shrinks limits/volumes but keeps prod's env values.
+    objs = render("staging")
+    prod = render("prod")
+    for name in ("api", "worker"):
+        c = one(objs, "Deployment", name)["spec"]["template"]["spec"]["containers"][0]
+        prod_env = {
+            e["name"]: e
+            for e in one(prod, "Deployment", name)["spec"]["template"]["spec"]["containers"][0][
+                "env"
+            ]
+        }
+        c["env"] = [prod_env[e["name"]] for e in c["env"]]
+    web_env = by_prefix(objs, "ConfigMap", "mate-web-env")["data"]
+    web_env["NODE_OPTIONS"] = by_prefix(prod, "ConfigMap", "mate-web-env")["data"]["NODE_OPTIONS"]
+    worker = one(objs, "Deployment", "worker")["spec"]["template"]["spec"]
+    worker["containers"][0]["resources"]["limits"]["ephemeral-storage"] = "8Gi"
+    api = one(objs, "Deployment", "api")["spec"]["template"]["spec"]["containers"][0]
+    for e in api["env"]:
+        if e["name"] == "DUCKDB_MEMORY_LIMIT":
+            e["value"] = "2GB"  # > the 1536Mi staging limit
+    assert sorted(size_problems(objs)) == [
+        "Deployment/api/api: DUCKDB_MEMORY_LIMIT >= memory limit",
+        "Deployment/api/api: LOCAL_CACHE_MAX_BYTES exceeds 0.6 x the data emptyDir",
+        "Deployment/web/web: Node heap >= memory limit",
+        "Deployment/worker/worker: LOCAL_CACHE_MAX_BYTES exceeds 0.6 x the data emptyDir",
+        "Deployment/worker/worker: emptyDirs exceed the ephemeral-storage limit",
+    ]
+
+
+@pytest.mark.parametrize("overlay", OVERLAYS)
+def test_runtime_containers_keep_home_and_tmp_on_tmp(overlay: str) -> None:
+    """Python/Node/JVM write to HOME and TMPDIR; on a read-only rootfs both must be /tmp."""
+    objs = render(overlay)
+    runtimes = {"api", "web", "keycloak", "kc-tools", "neo4j"}
+    checked = 0
+    for o, t in workloads(objs):
+        for c in t["spec"]["containers"]:
+            image = c["image"].split("@")[0].rsplit("/", 1)[-1]
+            if image not in runtimes:
+                continue
+            env = effective_env(objs, c)
+            where = f"{o['kind']}/{o['metadata']['name']}"
+            assert (env.get("HOME"), env.get("TMPDIR")) == ("/tmp", "/tmp"), where
+            assert any(m["mountPath"] == "/tmp" for m in c.get("volumeMounts", [])), where
+            checked += 1
+    assert checked >= 4
