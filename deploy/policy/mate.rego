@@ -69,8 +69,9 @@ deny contains msg if {
 
 # Never select on `app:` (§3.3); network policies select on app.kubernetes.io/* labels. Every
 # label selector counts: workload/PDB selectors, Service selectors, topology spread and pod
-# (anti-)affinity terms, NetworkPolicy and CiliumNetworkPolicy endpoint selectors, in both
-# matchLabels and matchExpressions. Cilium keys may carry a source prefix (`k8s:app`).
+# (anti-)affinity terms (incl. matchLabelKeys/mismatchLabelKeys), NetworkPolicy and
+# CiliumNetworkPolicy endpoint selectors (`spec` and the `specs` list), in both matchLabels and
+# matchExpressions. Cilium keys may carry a source prefix (`k8s:app`).
 spec := obj(input, "spec")
 
 label_selectors contains s if {
@@ -83,23 +84,30 @@ label_selectors contains s if {
 	s := obj(spec, "selector")
 }
 
-label_selectors contains s if {
-	some t in arr(pod_spec, "topologySpreadConstraints")
-	s := obj(t, "labelSelector")
+# Scheduling terms: topology spread and pod (anti-)affinity, required and preferred.
+pod_terms contains t if some t in arr(pod_spec, "topologySpreadConstraints")
+
+pod_terms contains t if {
+	some kind in {"podAffinity", "podAntiAffinity"}
+	some t in arr(obj(obj(pod_spec, "affinity"), kind), "requiredDuringSchedulingIgnoredDuringExecution")
+}
+
+pod_terms contains t if {
+	some kind in {"podAffinity", "podAntiAffinity"}
+	some p in arr(obj(obj(pod_spec, "affinity"), kind), "preferredDuringSchedulingIgnoredDuringExecution")
+	t := obj(p, "podAffinityTerm")
 }
 
 label_selectors contains s if {
-	some kind in {"podAffinity", "podAntiAffinity"}
-	aff := obj(obj(pod_spec, "affinity"), kind)
-	some t in arr(aff, "requiredDuringSchedulingIgnoredDuringExecution")
+	some t in pod_terms
 	s := obj(t, "labelSelector")
 }
 
+# matchLabelKeys/mismatchLabelKeys copy the pod's value of each key into the selector.
 label_selectors contains s if {
-	some kind in {"podAffinity", "podAntiAffinity"}
-	aff := obj(obj(pod_spec, "affinity"), kind)
-	some t in arr(aff, "preferredDuringSchedulingIgnoredDuringExecution")
-	s := obj(obj(t, "podAffinityTerm"), "labelSelector")
+	some t in pod_terms
+	keys := array.concat(arr(t, "matchLabelKeys"), arr(t, "mismatchLabelKeys"))
+	s := {"matchExpressions": [{"key": k} | some k in keys; is_string(k)]}
 }
 
 label_selectors contains s if {
@@ -115,24 +123,37 @@ label_selectors contains s if {
 	s := obj(peer, "podSelector")
 }
 
-label_selectors contains s if {
+cilium_rules contains r if {
 	input.kind in {"CiliumNetworkPolicy", "CiliumClusterwideNetworkPolicy"}
-	s := obj(spec, "endpointSelector")
+	r := spec
+}
+
+cilium_rules contains r if {
+	input.kind in {"CiliumNetworkPolicy", "CiliumClusterwideNetworkPolicy"}
+	some r in arr(input, "specs")
 }
 
 label_selectors contains s if {
-	input.kind in {"CiliumNetworkPolicy", "CiliumClusterwideNetworkPolicy"}
+	some r in cilium_rules
+	s := obj(r, "endpointSelector")
+}
+
+label_selectors contains s if {
+	some r in cilium_rules
 	some dir, peers in {
 		"ingress": "fromEndpoints", "ingressDeny": "fromEndpoints",
 		"egress": "toEndpoints", "egressDeny": "toEndpoints",
 	}
-	some rule in arr(spec, dir)
+	some rule in arr(r, dir)
 	some s in arr(rule, peers)
 }
 
 label_key(k) := parts[count(parts) - 1] if parts := split(k, ":")
 
-selector_keys(s) := {label_key(k) | some k, _ in obj(s, "matchLabels")} | {label_key(e.key) | some e in arr(s, "matchExpressions")}
+selector_keys(s) := {label_key(k) | some k, _ in obj(s, "matchLabels")} | {label_key(e.key) |
+	some e in arr(s, "matchExpressions")
+	is_string(e.key)
+}
 
 deny contains msg if {
 	some s in label_selectors
@@ -143,11 +164,31 @@ deny contains msg if {
 # Istio picks the protocol from the port name or appProtocol (§2.3).
 protocol_prefixes := {"http", "http2", "https", "grpc", "tcp", "tls", "mongo", "redis", "mysql"}
 
+has_app_protocol(p) if {
+	ap := object.get(p, "appProtocol", null)
+	is_string(ap)
+	ap != ""
+}
+
+str(x) := x if is_string(x)
+
+str(x) := "" if not is_string(x)
+
 deny contains msg if {
 	input.kind == "Service"
-	some p in input.spec.ports
-	not p.appProtocol
-	prefix := split(object.get(p, "name", ""), "-")[0]
+	some p in arr(spec, "ports")
+	not has_app_protocol(p)
+	prefix := split(str(object.get(p, "name", "")), "-")[0]
 	not prefix in protocol_prefixes
 	msg := sprintf("Service/%s port %v: name needs a protocol prefix or appProtocol", [input.metadata.name, p.port])
+}
+
+# The API server rejects a container whose request exceeds its limit (§3.5 overlays and the fit32
+# component patch limits only, so a shrink can cross a base request).
+deny contains msg if {
+	some c in containers
+	some r, req in obj(obj(c, "resources"), "requests")
+	lim := obj(obj(c, "resources"), "limits")[r]
+	units.parse(sprintf("%v", [req])) > units.parse(sprintf("%v", [lim]))
+	msg := sprintf("%s: resources.requests.%s %v exceeds its limit %v", [subject(c), r, req, lim])
 }

@@ -89,7 +89,16 @@ for d in docs:
         continue
     meta = {"name": f"{d['kind'].lower()}-{d['metadata']['name']}", "namespace": ns,
             "labels": t.get("metadata", {}).get("labels", {})}
-    pods.append({"apiVersion": "v1", "kind": "Pod", "metadata": meta, "spec": t["spec"]})
+    spec = dict(t["spec"])
+    # A StatefulSet's pods get one PVC per volumeClaimTemplate; a bare Pod needs a volume of
+    # that name to mount, so stand in a sized emptyDir (admission checks the pod, not storage).
+    have = {v["name"] for v in spec.get("volumes") or []}
+    claims = [c["metadata"]["name"] for c in d["spec"].get("volumeClaimTemplates") or []
+              if d["kind"] == "StatefulSet" and c["metadata"]["name"] not in have]
+    if claims:
+        spec["volumes"] = [*(spec.get("volumes") or []),
+                           *({"name": n, "emptyDir": {"sizeLimit": "1Gi"}} for n in claims)]
+    pods.append({"apiVersion": "v1", "kind": "Pod", "metadata": meta, "spec": spec})
 # The ServiceAccounts arrive with K2; stand-ins in this throwaway namespace let admission run.
 sas = sorted({p["spec"]["serviceAccountName"] for p in pods if p["spec"].get("serviceAccountName")})
 yaml.safe_dump_all(

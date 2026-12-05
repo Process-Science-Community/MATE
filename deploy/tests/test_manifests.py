@@ -29,6 +29,8 @@ import yaml
 DEPLOY = Path(__file__).resolve().parents[1]
 REPO = DEPLOY.parent
 OVERLAYS = ("prod", "staging")
+# prod with components/fit32 switched on (the 16 CPU / 32 GiB fallback, 07 §3.5).
+FIT32 = "tests/fixtures/prod-fit32"
 SCHEMA_LOCATIONS = (
     f"{DEPLOY}/schemas/core/{{{{.ResourceKind}}}}{{{{.KindSuffix}}}}.json",
     f"{DEPLOY}/schemas/crd/{{{{.Group}}}}/{{{{.ResourceKind}}}}_{{{{.ResourceAPIVersion}}}}.json",
@@ -290,9 +292,9 @@ def test_overlay_renders_every_app_workload(overlay: str) -> None:
     assert not [o for o in objs if o["metadata"]["name"] == "env-params"]
 
 
-@pytest.mark.parametrize("overlay", OVERLAYS)
+@pytest.mark.parametrize("overlay", (*OVERLAYS, FIT32))
 def test_overlay_passes_kubeconform_and_policy(overlay: str, tmp_path: Path) -> None:
-    f = tmp_path / f"{overlay}.yaml"
+    f = tmp_path / f"{overlay.replace('/', '_')}.yaml"
     f.write_text(render_text(overlay))
     kc = kubeconform(f)
     assert kc.returncode == 0, kc.stdout + kc.stderr
@@ -492,6 +494,26 @@ MATE_CASES: dict[str, tuple[Mutation, str]] = {
         ),
         "selects on `app:`",
     ),
+    "required-affinity-on-app": (
+        _set(
+            f"{POD}.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution",
+            [
+                {
+                    "topologyKey": "kubernetes.io/hostname",
+                    "labelSelector": {"matchLabels": {"app": "api"}},
+                }
+            ],
+        ),
+        "selects on `app:`",
+    ),
+    "spread-match-label-keys-app": (
+        lambda o: _pod(o)["topologySpreadConstraints"][0].update(matchLabelKeys=["app"]),
+        "selects on `app:`",
+    ),
+    "request-over-limit": (
+        _set(f"{C}.resources.requests.cpu", "2"),
+        "resources.requests.cpu 2 exceeds its limit 1",
+    ),
 }
 # `securityContext: ~` is valid YAML that kubeconform accepts; a policy that reads through it
 # with object.get would match nothing and pass the pod.
@@ -507,13 +529,35 @@ NULL_CASES: dict[str, tuple[Mutation, str]] = {
     "limits-null": (_set(f"{C}.resources.limits", None), "resources.limits.cpu is required"),
     "host-port": (_set(f"{C}.ports.0.hostPort", 8000), "hostPort is not allowed"),
 }
+# Explicit values that mean the default must not be reported (a false positive blocks a sync).
+CLEAN_CASES: dict[str, Mutation] = {
+    "privileged-null": _set(f"{C}.securityContext.privileged", None),
+    "privileged-false": _set(f"{C}.securityContext.privileged", False),
+    "request-equals-limit": _set(f"{C}.resources.requests.cpu", "1"),
+}
 SERVICE_CASES: dict[str, tuple[Mutation, str]] = {
     "service-selects-on-app": (_set("spec.selector", {"app": "api"}), "selects on `app:`"),
     "service-port-without-protocol": (
         _set("spec.ports.0.name", "web"),
         "name needs a protocol prefix or appProtocol",
     ),
+    "service-port-name-null": (
+        _set("spec.ports.0.name", None),
+        "name needs a protocol prefix or appProtocol",
+    ),
+    "service-app-protocol-null": (
+        lambda o: o["spec"]["ports"][0].update(name="web", appProtocol=None),
+        "name needs a protocol prefix or appProtocol",
+    ),
 }
+
+
+def _cnp_as_specs_list(o: Obj) -> None:
+    rule = o.pop("spec")
+    rule["egress"][0]["toEndpoints"] = [{"matchLabels": {"k8s:app": "api"}}]
+    o["specs"] = [rule]
+
+
 NETPOL_CASES: dict[str, tuple[Mutation, str]] = {
     "cnp-peer-selects-on-app": (
         _set("spec.egress.0.toEndpoints", [{"matchLabels": {"k8s:app": "api"}}]),
@@ -523,7 +567,34 @@ NETPOL_CASES: dict[str, tuple[Mutation, str]] = {
         _set("spec.endpointSelector", {"matchLabels": {"app": "web"}}),
         "selects on `app:`",
     ),
+    "cnp-specs-list-on-app": (_cnp_as_specs_list, "selects on `app:`"),
 }
+K8S_NETPOL_CASES: dict[str, tuple[Mutation, str]] = {
+    "netpol-pod-selector-on-app": (
+        _set("spec.podSelector.matchLabels", {"app": "web"}),
+        "selects on `app:`",
+    ),
+    "netpol-ingress-peer-on-app": (
+        _set("spec.ingress.0.from.0.podSelector.matchLabels", {"app": "api"}),
+        "selects on `app:`",
+    ),
+    "netpol-egress-peer-on-app": (
+        _set("spec.egress.0.to.0.podSelector.matchLabels", {"app": "api"}),
+        "selects on `app:`",
+    ),
+}
+K8S_NETPOL_BASE: Obj = {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {"name": "web", "labels": {"app.kubernetes.io/part-of": "mate"}},
+    "spec": {
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "web"}},
+        "ingress": [{"from": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "x"}}}]}],
+        "egress": [{"to": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "api"}}}]}],
+    },
+}
+NETWORK_CASES = {**SERVICE_CASES, **NETPOL_CASES, **K8S_NETPOL_CASES}
+GOOD = ("good", "good-service", "good-netpol", "good-k8s-netpol")
 ALL_CASES = {**HARDENED_CASES, **DIGEST_CASES, **MATE_CASES, **NULL_CASES}
 
 
@@ -547,6 +618,7 @@ def policy_results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[s
         "good": (one(workload, "Deployment", "example"), ALL_CASES),
         "good-service": (one(workload, "Service", "example"), SERVICE_CASES),
         "good-netpol": (_netpol_base(), NETPOL_CASES),
+        "good-k8s-netpol": (K8S_NETPOL_BASE, K8S_NETPOL_CASES),
     }
     d = tmp_path_factory.mktemp("policy")
     files: dict[str, Path] = {}
@@ -554,6 +626,7 @@ def policy_results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[s
         for case, mutate in {
             good_name: lambda o: None,
             **{k: m for k, (m, _) in cases.items()},
+            **(CLEAN_CASES if good_name == "good" else {}),
         }.items():
             doc = copy.deepcopy(good)
             mutate(doc)
@@ -564,7 +637,7 @@ def policy_results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[s
 
 
 def _fires(results: dict[str, list[str]], case: str, expected: str) -> None:
-    for good in ("good", "good-service", "good-netpol"):
+    for good in GOOD:
         assert results[good] == [], (good, results[good])
     hits = [m for m in results[case] if expected in m]
     assert hits, f"{case}: no failure containing {expected!r}; got {results[case]}"
@@ -593,9 +666,14 @@ def test_null_fields_do_not_bypass_policy(case: str, policy_results: dict[str, l
     _fires(policy_results, case, NULL_CASES[case][1])
 
 
-@pytest.mark.parametrize("case", sorted({**SERVICE_CASES, **NETPOL_CASES}))
+@pytest.mark.parametrize("case", sorted(NETWORK_CASES))
 def test_services_and_network_policies(case: str, policy_results: dict[str, list[str]]) -> None:
-    _fires(policy_results, case, {**SERVICE_CASES, **NETPOL_CASES}[case][1])
+    _fires(policy_results, case, NETWORK_CASES[case][1])
+
+
+@pytest.mark.parametrize("case", sorted(CLEAN_CASES))
+def test_default_values_are_not_reported(case: str, policy_results: dict[str, list[str]]) -> None:
+    assert policy_results[case] == [], policy_results[case]
 
 
 # --------------------------------------------------------------------------- cross-object
@@ -647,9 +725,6 @@ def test_quota_fits(overlay: str) -> None:
     used = quota_usage(render(overlay))
     over = {k: (used[k], quota[k]) for k in quota if used[k] > quota[k]}
     assert not over, over
-
-
-FIT32 = "tests/fixtures/prod-fit32"
 
 
 def test_fit32_fits_the_granted_quota() -> None:
@@ -798,6 +873,20 @@ def test_size_check_catches_prod_settings_on_staging_sizes() -> None:
         "Deployment/worker/worker: LOCAL_CACHE_MAX_BYTES exceeds 0.6 x the data emptyDir",
         "Deployment/worker/worker: emptyDirs exceed the ephemeral-storage limit",
     ]
+
+
+def test_size_check_pins_the_cache_fraction() -> None:
+    """The cache may use 0.6 of /app/data, not a byte more (04 §3.6): the rest is headroom for
+    the DuckDB spill and in-flight imports on the same volume."""
+    objs = render("staging")
+    api = one(objs, "Deployment", "api")["spec"]["template"]["spec"]
+    data = next(v for v in api["volumes"] if v["name"] == "data")
+    size = quantity(data["emptyDir"]["sizeLimit"])
+    cache_env = next(e for e in api["containers"][0]["env"] if e["name"] == "LOCAL_CACHE_MAX_BYTES")
+    for value, reported in ((int(0.6 * size), False), (int(0.6 * size) + 1, True)):
+        cache_env["value"] = str(value)
+        hit = "Deployment/api/api: LOCAL_CACHE_MAX_BYTES exceeds 0.6 x the data emptyDir"
+        assert (hit in size_problems(objs)) is reported, value
 
 
 @pytest.mark.parametrize("overlay", OVERLAYS)

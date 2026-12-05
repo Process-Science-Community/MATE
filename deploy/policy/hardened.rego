@@ -69,7 +69,7 @@ deny contains msg if {
 
 deny contains msg if {
 	some c in containers
-	object.get(sc(c), "privileged", false) != false
+	object.get(sc(c), "privileged", null) == true
 	msg := sprintf("%s: privileged is not allowed", [subject(c)])
 }
 
