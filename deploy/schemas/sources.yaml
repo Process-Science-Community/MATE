@@ -1,0 +1,50 @@
+# Pinned inputs for the vendored kubeconform schemas (deploy/schemas/{core,crd}/) and for the
+# CRDs `deploy/tests/kind-dryrun.sh` installs into a local kind cluster.
+# Regenerate after changing anything here: `uv run python deploy/schemas/generate.py`.
+#
+# core: Kubernetes 1.35 (the target cluster's minor) standalone-strict JSON schemas, one file per
+# kind the overlays render. A rendered kind with no schema here fails `make deploy-validate`
+# (no -ignore-missing-schemas), so adding a kind to deploy/ means adding it here.
+core:
+  base: https://raw.githubusercontent.com/yannh/kubernetes-json-schema/e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1/v1.35.8-standalone-strict
+  files:
+    - configmap-v1.json
+    - deployment-apps-v1.json
+    - job-batch-v1.json
+    - persistentvolumeclaim-v1.json
+    - poddisruptionbudget-policy-v1.json
+    - service-v1.json
+
+# crds: upstream CRD manifests (CRDs only, no controllers) at pinned releases, sha256-verified.
+# `kinds` names the group/kind/version triples converted to JSON schema; the API versions are
+# the ones docs/k8s/ha/07-k8s.md writes.
+crds:
+  - name: istio
+    url: https://raw.githubusercontent.com/istio/istio/1.32.1/manifests/charts/base/files/crd-all.gen.yaml
+    sha256: c65d3908ee5eefea7cb5f3baad2622455fd7b483e920ee428500b44da73f2601
+    kinds:
+      - networking.istio.io/Gateway/v1
+      - networking.istio.io/VirtualService/v1
+      - networking.istio.io/DestinationRule/v1
+  - name: cilium
+    url: https://raw.githubusercontent.com/cilium/cilium/v1.20.5/pkg/k8s/apis/cilium.io/client/crds/v2/ciliumnetworkpolicies.yaml
+    sha256: 5d9d055b16209e8b20eb7ec4a2fda24697ee333d45ac165ed5eadc111ae7371c
+    kinds:
+      - cilium.io/CiliumNetworkPolicy/v2
+  - name: external-secrets
+    url: https://raw.githubusercontent.com/external-secrets/external-secrets/v2.15.0/deploy/crds/bundle.yaml
+    sha256: cbde8a1443d958c8a8c3fa76db1a72182440311ba0a3c40d2e07dcb5e78ce1f7
+    kinds:
+      - external-secrets.io/ExternalSecret/v1
+      - external-secrets.io/SecretStore/v1
+  - name: cert-manager
+    url: https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.crds.yaml
+    sha256: 29810b2a84c8ee0731a79679ee1dfd7e93cd750eb0244542eec47fa8700f2749
+    kinds:
+      - cert-manager.io/Certificate/v1
+  - name: argo-cd
+    # 3.4.x: the minor the target cluster runs (07-k8s.md §2.3).
+    url: https://raw.githubusercontent.com/argoproj/argo-cd/v3.4.16/manifests/crds/application-crd.yaml
+    sha256: fa8a0c7f8127f85bbbf57467e7c659ec7d47e7d162cc76c1b07482ebf2b98f49
+    kinds:
+      - argoproj.io/Application/v1alpha1

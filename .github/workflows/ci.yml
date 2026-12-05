@@ -87,6 +87,8 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --extra dev --frozen
+      # kustomize, kubeconform, conftest for `make deploy-validate` (pinned, sha256-verified).
+      - run: bash scripts/ci/deploy_tools.sh "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: make ci-static
       # runtime-externals.json may only grow vs what prod runs (deploy/prod RELEASE,
       # fetched here), so web and api images can roll out in either order.

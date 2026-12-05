@@ -1,0 +1,13 @@
+# Default: rolling, one pod at a time without surge (quota, 07-k8s.md §3.4.2). For an
+# incompatible Keycloak upgrade promotion replaces this with
+#   strategy: {type: Recreate, rollingUpdate: null}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1

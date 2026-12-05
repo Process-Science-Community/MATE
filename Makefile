@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: image-api image-web image-smoke ci check-changed ci-plan ci-static ci-api ci-pg ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy
+.PHONY: image-api image-web image-smoke ci check-changed ci-plan ci-static ci-api ci-pg ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy deploy-validate deploy-dryrun deploy-tools
 
 # Tab indentation is required for Make recipes.
 
@@ -114,13 +114,25 @@ ci: ## Run every CI lane locally (the full suite; the pg lane needs docker or MA
 ci-plan: ## Show which CI lanes the diff vs $(BASE) selects, and why
 	@python3 scripts/ci/run_lanes.py --base $(BASE) --dry-run
 
-ci-static: ## Lane: ruff, format, module manifests + guides, pyright ratchet, planner tests
+ci-static: ## Lane: ruff, format, module manifests + guides, pyright ratchet, planner tests, deploy manifests
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run --extra dev mate-module validate
 	uv run python -m mate.sdk.guide modules
 	uv run --extra dev pytest scripts/ci/test_plan.py -q -p no:cacheprovider
 	uv run --extra dev python scripts/ci/pyright_ratchet.py
+	$(MAKE) deploy-validate
+
+# Kubernetes manifests (deploy/, docs/k8s/ha/07-k8s.md K1). Needs kustomize (or kubectl),
+# kubeconform and conftest on PATH: `make deploy-tools` installs the pinned CI versions.
+deploy-tools: ## Install the pinned kustomize, kubeconform, conftest into .venv/bin (sha256-verified)
+	bash scripts/ci/deploy_tools.sh .venv/bin
+
+deploy-validate: ## Render deploy/ overlays, kubeconform -strict (vendored schemas), conftest, manifest tests
+	uv run --extra dev pytest deploy/tests -q -p no:cacheprovider
+
+deploy-dryrun: ## Server-side dry-run of both overlays on a local kind cluster (KIND_CLUSTER, default mate-k1)
+	bash deploy/tests/kind-dryrun.sh $(KIND_CLUSTER)
 
 API_TESTS ?= apps/api/tests
 ci-api: ## Lane: API test suite, parallel (-n auto); API_TESTS="file ..." narrows it

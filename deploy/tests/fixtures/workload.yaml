@@ -1,0 +1,68 @@
+# A known-good workload (Deployment + Service + PDB) that satisfies every rule in deploy/policy.
+# The policy tests mutate copies of it, so each rule is proven to fire independent of which
+# workloads the overlays render. Names and the image are neutral placeholders.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: example
+  labels: {app.kubernetes.io/name: example, app.kubernetes.io/part-of: mate}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app.kubernetes.io/name: example}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: example, app.kubernetes.io/part-of: mate}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: example}
+      containers:
+        - name: example
+          image: registry.example.invalid/mate/api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          ports:
+            - {name: http, containerPort: 8000}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "1", memory: 256Mi, ephemeral-storage: 256Mi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: example
+  labels: {app.kubernetes.io/name: example, app.kubernetes.io/part-of: mate}
+spec:
+  selector: {app.kubernetes.io/name: example}
+  ports:
+    - {name: http, port: 8000, targetPort: http}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: example
+  labels: {app.kubernetes.io/name: example, app.kubernetes.io/part-of: mate}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: example}

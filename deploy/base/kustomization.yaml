@@ -1,0 +1,23 @@
+# Base for both overlays. No namespace here: each overlay sets it. Never rendered on its own:
+# it still carries *_PLACEHOLDER tokens that components/env-params replaces per overlay.
+# Values in base are the prod values (07-k8s.md §3.4/§3.5); overlays patch what differs.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: mate
+    # Selectors are immutable and select on app.kubernetes.io/name alone.
+    includeSelectors: false
+    includeTemplates: true
+
+# Workloads, config and storage arrive with K10 (07-k8s.md §5).
+
+configMapGenerator:
+  # Per-env strings; read by components/env-params replacements, never applied.
+  - name: env-params
+    envs: [params.env]
+    options:
+      disableNameSuffixHash: true
+      annotations:
+        config.kubernetes.io/local-config: "true"

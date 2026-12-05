@@ -181,6 +181,33 @@ def test_ops_inputs_run_api() -> None:
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        "deploy/base/kustomization.yaml",
+        "deploy/overlays/prod/params.env",
+        "deploy/policy/hardened.rego",
+        "deploy/components/images/RELEASE",
+        "deploy/schemas/core/deployment-apps-v1.json",
+        "deploy/tests/test_manifests.py",
+        "infra/patroni/Dockerfile",
+        "infra/ops/pgdump-to-s3.sh",
+        "infra/keycloak/tools.Dockerfile",
+        "infra/keycloak/patch-realm-urls.sh",
+    ],
+)
+def test_deploy_inputs_run_the_manifest_checks(path: str) -> None:
+    # Unknown before K1 (full suite) or ops-input (api + pg, which never render a manifest).
+    p = plan_for([path], MODS)
+    assert not p.full and p.unknown == []
+    assert "static" in p.lanes and "api" not in p.lanes and "pg" not in p.lanes
+
+
+def test_other_infra_still_runs_api() -> None:
+    # test_social_login_config.py reads this script; the deploy rule must not swallow it.
+    assert lanes("infra/keycloak/configure-social-idps.sh") == {"api", "pg"}
+
+
+@pytest.mark.parametrize(
     "path", ["landing/Dockerfile", "landing/nginx.conf", "landing/Dockerfile.dockerignore"]
 )
 def test_landing_image_definition_runs_its_smoke(path: str) -> None:

@@ -1,0 +1,12 @@
+# Copies the overlay's env-params values into every object that carries a *_PLACEHOLDER token
+# (07-k8s.md §3.3). A Component, so both overlays share one list; it must run in the overlay,
+# after the overlay's `behavior: replace` of env-params (in base it would read the seed values).
+#
+# Rules for adding an entry:
+# - add it in the same change as the object/key it targets: a selected object that lacks the
+#   fieldPath fails the build, and a select that matches nothing is silently a no-op;
+# - test_no_placeholder_survives_render fails if any *_PLACEHOLDER token survives a render.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+replacements: []

@@ -147,6 +147,16 @@ BRIDGE_HOST_PATHS: tuple[str, ...] = (
     "apps/api/tests/fixtures/conformance_worker/**",
 )
 
+# Kubernetes manifests and the infra they deploy (07-k8s.md K1): rendered, schema-checked and
+# policy-checked by `make deploy-validate` in the static lane. Before the generic infra/ rule.
+DEPLOY_INPUTS: tuple[str, ...] = (
+    "deploy/**",
+    "infra/patroni/**",
+    "infra/ops/**",
+    "infra/keycloak/tools.Dockerfile",
+    "infra/keycloak/patch-realm-urls.sh",
+)
+
 FULL_TRIGGERS: tuple[str, ...] = (
     ".github/workflows/ci.yml",
     "scripts/ci/**",
@@ -344,6 +354,10 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
 
     if p.startswith("packages/module-sdk-jvm/"):
         plan.add("jvm", "jvm-sdk")
+        return
+
+    if _match(p, DEPLOY_INPUTS):
+        plan.add("static", "deploy-manifests")
         return
 
     # Ops files the API suite reads (compose, .env.example, keycloak realm/theme,

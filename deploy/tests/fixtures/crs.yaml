@@ -1,0 +1,82 @@
+# One minimal, valid object per vendored CRD schema (deploy/schemas/crd). Proves the
+# schema-location template resolves every CRD kind the spec uses before K2/K7/K8/K12 add the
+# real objects. Names and hosts are neutral placeholders.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata: {name: mate}
+spec:
+  selector: {istio: ingressgateway}
+  servers:
+    - port: {number: 443, name: https, protocol: HTTPS}
+      hosts: [mate/mate.example.invalid]
+      tls: {mode: SIMPLE, credentialName: mate--mate-tls}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata: {name: mate}
+spec:
+  hosts: [mate.example.invalid]
+  gateways: [mate]
+  http:
+    - match: [{uri: {prefix: /api/v1/}}]
+      route: [{destination: {host: api, port: {number: 8000}}}]
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata: {name: web}
+spec:
+  host: web
+  trafficPolicy: {connectionPool: {http: {idleTimeout: 60s}}}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: web}
+spec:
+  endpointSelector: {matchLabels: {app.kubernetes.io/name: web}}
+  egress:
+    - toEndpoints: [{matchLabels: {app.kubernetes.io/name: api}}]
+      toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: {name: mate-api}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {name: vault-backend, kind: SecretStore}
+  target: {name: mate-api}
+  data:
+    - secretKey: DATABASE_URL
+      remoteRef: {key: prod/mate/postgres, property: database_url}
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: vault-backend}
+spec:
+  provider:
+    vault:
+      server: https://vault.example.invalid
+      path: kv
+      version: v2
+      auth: {kubernetes: {mountPath: kubernetes, role: mate}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: mate-tls}
+spec:
+  secretName: mate-tls
+  commonName: mate.example.invalid
+  dnsNames: [mate.example.invalid]
+  issuerRef: {name: example-acme, kind: ClusterIssuer}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: mate-staging}
+spec:
+  project: default
+  source:
+    repoURL: https://git.example.invalid/mate.git
+    targetRevision: main
+    path: deploy/overlays/staging
+  destination: {server: https://kubernetes.default.svc, namespace: mate-staging}
+  syncPolicy:
+    syncOptions: [ServerSideApply=true, RespectIgnoreDifferences=true]

@@ -22,7 +22,7 @@ pull_request ─► plan ──► static ─┐
 
 | Lane | `make` target | What it proves | Local time (4 cores) |
 |---|---|---|---|
-| `static` | `ci-static` | ruff lint + format, module manifests, `HOW_TO_USE.md` guides, planner tests, pyright ratchet | 25 s |
+| `static` | `ci-static` | ruff lint + format, module manifests, `HOW_TO_USE.md` guides, planner tests, pyright ratchet, `deploy-validate` (k8s manifests) | 25 s |
 | `api` | `ci-api` | `apps/api/tests` (981 tests), parallel via pytest-xdist | 62 s (176 s serial) |
 | `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s for all 16 |
 | `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel | 5-17 s |
@@ -59,7 +59,14 @@ names of the rules that selected it (shown in the job summary).
   files listed in `API_NARROW_INPUTS` (they are the only readers, guarded below).
 - `apps/web/**`, TS packages, `pnpm-lock.yaml` -> web. The API suite is added only for
   the web files it reads (`API_DECLARED_INPUTS`).
-- compose files, `.env.example`, `infra/**`, `scripts/**` -> API suite (tests read
+- `deploy/**`, `infra/patroni/**`, `infra/ops/**`, `infra/keycloak/tools.Dockerfile`,
+  `infra/keycloak/patch-realm-urls.sh` -> static (`DEPLOY_INPUTS`): `make deploy-validate`
+  renders both overlays, runs `kubeconform -strict` against the vendored schemas in
+  `deploy/schemas/`, `conftest` against `deploy/policy/`, and `deploy/tests/`. The tools
+  are pinned in `scripts/ci/deploy_tools.sh`; `make deploy-tools` installs them into `.venv/bin`
+  (linux/darwin, amd64/arm64). `make deploy-dryrun` adds a server-side
+  dry-run on a local kind cluster (not in CI).
+- compose files, `.env.example`, other `infra/**`, `scripts/**` -> API suite (tests read
   several of them; there is no dedicated ops lane).
 - `pg` follows every whole-suite API reason (`api-owner`, `sdk-py`, `python-lock`,
   `ops-input`, `PG_REASONS` in `plan.py`), never the narrow ones (guides, web files

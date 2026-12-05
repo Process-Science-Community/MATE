@@ -36,7 +36,7 @@ def test_owner(path: str) -> tuple[str, str | None] | None:
     parts = path.split("/")
     if len(parts) > 3 and parts[0] == "modules" and parts[2] == "tests":
         return ("modules", parts[1])
-    if path == "scripts/ci/test_plan.py":
+    if path == "scripts/ci/test_plan.py" or path.startswith("deploy/tests/"):
         return ("static", None)
     return None
 

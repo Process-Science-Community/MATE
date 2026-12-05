@@ -1,0 +1,44 @@
+# The only place image digests live (07-k8s.md §3.3, 06-images-ci.md §3.1.3). Both overlays
+# include this component, so prod runs exactly the digests staging ran at the promoted commit.
+# Rendered images must be name@sha256:<digest>; tags are rejected (deploy/policy).
+#
+# PLACEHOLDERS: the registry is a neutral name and every digest is all zeros until the image
+# pipeline (06 I10+) writes real ones. Nothing pulls these: only `--dry-run=server` and the
+# render checks use them. The real registry and digests are set on the cluster side.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+images:
+  - name: api
+    newName: registry.example.invalid/mate/api
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - name: web
+    newName: registry.example.invalid/mate/web
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - name: landing
+    newName: registry.example.invalid/mate/landing
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - name: keycloak
+    newName: registry.example.invalid/mate/keycloak
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - name: kc-tools
+    newName: registry.example.invalid/mate/kc-tools
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - name: patroni
+    newName: registry.example.invalid/mate/patroni
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - name: ops
+    newName: registry.example.invalid/mate/ops
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - name: neo4j
+    newName: registry.example.invalid/mate/neo4j
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+patches:
+  # Keycloak rollout strategy; promotion rewrites it to Recreate when
+  # `kc.sh update-compatibility check` exits 3 (06-images-ci.md §3.7). No-op until K9 adds
+  # the keycloak Deployment.
+  - path: keycloak-strategy.yaml
+    target:
+      kind: Deployment
+      name: keycloak
