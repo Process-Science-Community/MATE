@@ -209,12 +209,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.images_api != ''
     runs-on: ubuntu-latest
-    # Measured cold: 342 s build + 80 s smoke (docs/ci/README.md §8); ~3x headroom.
+    # Measured cold build + smoke: 422 s and 530 s (docs/ci/README.md §8); 3.4x the slower.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      # No disk cleanup: ubuntu-latest has 87 GB free and the api build + smoke peaks at
-      # +19 GB (§8). df is printed before and after each image to catch a shrinking disk.
+      # No disk cleanup: ubuntu-latest has 87 GB free and the api build + smoke leaves
+      # +19 GB on / (§8). df is printed before and after each image to catch a shrinking disk.
       # Same command per kind as run_lanes.py; time and disk printed for docs/ci/README.md.
       - env:
           IMAGES: ${{ needs.plan.outputs.images_api }}
