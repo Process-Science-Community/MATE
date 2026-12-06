@@ -264,8 +264,8 @@ uid, `cap-drop ALL`, tmpfs only at the emptyDir paths (HA spec
   I10, I12, I13), each with an `image_smoke.py` kind; `scripts/ci/image_*.py` is CI
   contract already (full suite).
 - **Jobs:** `IMAGE_JOBS` in `plan.py`. `image_api` (the ~8 GB image, the long build)
-  runs alone and first deletes preinstalled toolchains to free disk; `image_small`
-  builds web and landing. Each job builds every kind the plan gave it and fails at the
+  runs alone; `image_small` builds web and landing. No disk cleanup step (measured
+  below: not needed, and it cost 110 s). Each job builds every kind the plan gave it and fails at the
   end if any failed. `test_plan.py` checks that every image kind has exactly one job and
   that the gate's `needs` are exactly the gating lanes.
 - **No layer cache, no push.** Every run is a cold build: the api image alone would fill
@@ -276,3 +276,34 @@ uid, `cap-drop ALL`, tmpfs only at the emptyDir paths (HA spec
 - **Locally** `make check-changed` runs the same commands; without a docker daemon the
   lane is NOT RUN. On arm64 Macs the api build fails in `pcomp`'s `wasserstein` build
   (a known local failure); the amd64 runners are the reference.
+
+**Measured on GitHub** (run [47500261296](https://github.com/Process-Science-Community/MATE/actions/runs/47500261296),
+`workflow_dispatch` on `k8s/ha-foundation` @ `2feb8fb`, full suite, ubuntu-latest, cold
+image builds, 2026-12-05). That run still had the disk-cleanup step; it was dropped after.
+
+| Job | Wall | Build | Smoke | Image (disk / compressed) | Disk used on `/` |
+|---|---|---|---|---|---|
+| `image_api` | 537 s (427 s without cleanup) | 342 s | 80 s (`/health` 200 after 6.2 s PG, 6.7 s SQLite; SIGTERM exit 0.4 s; peak mem 575 MiB) | 7.68 GB / 1.79 GB | +19 GB (docker: 20 GB images, 14 GB build cache) |
+| `image_small` | 132 s | landing 4 s, web 112 s | landing <1 s, web 3 s | landing 105 MB, web 339 MB | +2 GB |
+
+- **Disk:** ubuntu-latest now has a 145 GB root disk with 87 GB free at job start
+  (not the ~14 GB the HA spec assumed). The cleanup step (Android, .NET, GHC, CodeQL,
+  boost, docker prune) freed 26 GB in 110 s, 20% of the job, for headroom nothing used:
+  without it ~68 GB stay free at the api peak. Each job prints `df` before and after
+  every image, so a shrinking runner disk shows in the log before it fails a build.
+- **Feedback time:** unchanged. `CI gate` does not wait for the image jobs: in that run
+  it passed 4 min 0 s after the dispatch (critical path plan → pg 222 s → gate), while
+  `image_api` finished 5 min later. A full run is now ~9 min wall to the last job.
+- **Compute:** full run 1265 runner-s (21 min) with the image lane, of which image jobs
+  669 s; ~1155 s / 19 min without the cleanup step. The last full run before it
+  ([46452128959](https://github.com/Process-Science-Community/MATE/actions/runs/46452128959),
+  2026-11-30, no `pg` lane yet) was 323 runner-s, 138 s wall. A PR that selects only web
+  or landing image inputs adds ~2 min of one runner; an api image input adds ~7 min.
+  Public repo: free runners, so the cost is queue share, not money.
+- **Correctness:** planner selection unchanged (`backtest.py`: owner recall 429/429 over
+  207 commits; the image lane is selected on 44 of them, 21%). Both image jobs green on
+  the first run; no layer cache, so every number above is a cold build.
+- **Timeouts:** `image_api` 30 min, `image_small` 15 min (~3x / ~7x the measured cold time).
+- **Gate entry:** two green weeks of the image jobs on `main` (push + weekly), then add
+  `image_api`/`image_small` to the gate's `needs` and drop `image` from `NON_GATING_LANES`
+  (`test_plan.py` checks the two together).

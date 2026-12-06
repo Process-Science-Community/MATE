@@ -209,23 +209,18 @@ jobs:
     needs: plan
     if: needs.plan.outputs.images_api != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    # Measured cold: 342 s build + 80 s smoke (docs/ci/README.md §8); ~3x headroom.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      # The build needs the 7.7 GB image plus its builder stages on disk; ubuntu-latest
-      # does not have that free. Delete preinstalled toolchains no step here uses.
-      - name: Free disk
-        run: |
-          df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
-          docker image prune --all --force > /dev/null
-          df -h /
+      # No disk cleanup: ubuntu-latest has 87 GB free and the api build + smoke peaks at
+      # +19 GB (§8). df is printed before and after each image to catch a shrinking disk.
       # Same command per kind as run_lanes.py; time and disk printed for docs/ci/README.md.
       - env:
           IMAGES: ${{ needs.plan.outputs.images_api }}
         run: |
           set -uo pipefail
+          df -h /
           failed=""
           for kind in $IMAGES; do
             start=$SECONDS
@@ -241,7 +236,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.images_small != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       # Same command per kind as run_lanes.py; time and disk printed for docs/ci/README.md.
@@ -249,6 +244,7 @@ jobs:
           IMAGES: ${{ needs.plan.outputs.images_small }}
         run: |
           set -uo pipefail
+          df -h /
           failed=""
           for kind in $IMAGES; do
             start=$SECONDS
