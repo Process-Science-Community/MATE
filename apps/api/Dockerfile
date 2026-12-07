@@ -8,6 +8,8 @@ ENV PYTHONUNBUFFERED=1 \
 
 # git - required by the module install + AI-refactor flows when the source is a
 #       git URL (shell-out via `asyncio.create_subprocess_exec("git", ...)`).
+# graphviz - `dot` renders Graphviz results of Ocelescope plugins
+#       (modules/ocelescope_bridge) to SVG; without it they show as source.
 # postgresql-client-16 - pg_dump/pg_restore for the metadata backup
 #       (storage/db_backup.py). The MAJOR VERSION MUST MATCH THE SERVER: a newer
 #       pg_dump emits directives an older server cannot execute (18 writes
@@ -19,6 +21,7 @@ ENV PYTHONUNBUFFERED=1 \
 #       together.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
+    graphviz \
     ca-certificates \
     curl \
     gnupg \

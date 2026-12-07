@@ -27,7 +27,16 @@ panel ──HTTP──▶ module.py (MATE API process)
 - Runs, their views and their output files (base64) are stored in `ctx.cache`,
   so a log's data change clears them and resource chaining works across runs.
 - The runtime is built by the `POST /setup` job with `uv` (needs network
-  access to fetch Python 3.13 and the packages).
+  access to fetch Python 3.13 and the packages; in Docker, uv's Pythons live
+  in `UV_PYTHON_INSTALL_DIR=/app/data/uv-python`, so the venv survives
+  container rebuilds).
+- Administration (`ctx.is_admin`, the platform's `admin` realm role): setting
+  up the runtime, `POST /plugins` (upload a `.zip`; size, zip structure and
+  paths are checked, and a plugin that does not load is rolled back) and
+  `DELETE /plugins/{name}`. Everyone else can only run installed plugins.
+- A run is killed with its whole process group on timeout (module setting
+  *Run time limit*) or job cancel. Memory is bounded by the container's limit.
+- Graphviz (`dot`, in the API image) renders `DotVis` results to SVG.
 
 ## Known upstream issues (ocelescope 0.13.0)
 

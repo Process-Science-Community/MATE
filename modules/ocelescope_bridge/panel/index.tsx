@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Download, Loader2, Play, Puzzle, Trash2, Wrench } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Download, Loader2, Play, Puzzle, Trash2, Upload, Wrench } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState } from "@/components/empty-state";
@@ -18,8 +18,10 @@ import {
   errorText,
   useComputed,
   useDeleteRun,
+  useInstallPlugin,
   useInvalidate,
   useOcelOptions,
+  useRemovePlugin,
   usePlugins,
   useRun,
   useRuns,
@@ -60,7 +62,17 @@ export default function OcelescopeBridgePanel({ logId }: { logId: string; module
 
   if (status.isLoading) return <Skeleton className="h-48 w-full" />;
   if (status.isError) return <p className="text-sm text-destructive">{errorText(status.error)}</p>;
-  if (!ready) return <SetupCard logId={logId} />;
+  if (!ready) {
+    return status.data?.is_admin ? (
+      <SetupCard logId={logId} />
+    ) : (
+      <EmptyState
+        icon={Wrench}
+        title="Ocelescope is not set up yet"
+        description="An administrator sets up the Ocelescope runtime once, on this page. Until then no plugin can run."
+      />
+    );
+  }
   if (plugins.isLoading) return <Skeleton className="h-48 w-full" />;
   if (plugins.isError) {
     return (
@@ -71,8 +83,10 @@ export default function OcelescopeBridgePanel({ logId }: { logId: string; module
   }
   const list = plugins.data?.plugins ?? [];
   const errors = plugins.data?.errors ?? [];
+  const isAdmin = Boolean(status.data?.is_admin);
   return (
     <div className="space-y-6">
+      {isAdmin && <PluginManager logId={logId} installed={status.data?.installed ?? []} />}
       {errors.length > 0 && (
         <Card className="border-amber-500/40">
           <CardContent className="space-y-1 pt-6 text-sm">
@@ -91,12 +105,98 @@ export default function OcelescopeBridgePanel({ logId }: { logId: string; module
         <EmptyState
           icon={Puzzle}
           title="No Ocelescope plugins installed"
-          description={`An administrator installs plugins on the server: put a plugin .zip (from the plugin's releases, or built with \`ocelescope build\`) into ${status.data?.plugin_dir}. It shows up here without a restart.`}
+          description={
+            isAdmin
+              ? "Install a plugin .zip above: from a plugin's releases, or built with `ocelescope build`."
+              : "An administrator installs Ocelescope plugins on this page. Ask one to add the plugin you need."
+          }
         />
       ) : (
         <Workspace logId={logId} plugins={list} />
       )}
     </div>
+  );
+}
+
+/** Administrators install and remove plugins here. */
+function PluginManager({ logId, installed }: { logId: string; installed: string[] }) {
+  const install = useInstallPlugin(logId);
+  const remove = useRemovePlugin(logId);
+  const input = useRef<HTMLInputElement>(null);
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const onFile = (file: File | undefined) => {
+    if (!file) return;
+    install.mutate(file, {
+      onSuccess: (r) => toast.success(`Installed ${r.plugins.map((p) => `${p.label} v${p.version}`).join(", ")}`),
+      onError: (e) => toast.error(errorText(e)),
+      onSettled: () => {
+        if (input.current) input.current.value = "";
+      },
+    });
+  };
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+        <div className="space-y-1">
+          <CardTitle className="text-base">Installed plugins</CardTitle>
+          <CardDescription>
+            Visible to administrators only. Plugins run on the server; install only plugins you trust.
+          </CardDescription>
+        </div>
+        <input
+          ref={input}
+          type="file"
+          accept=".zip,application/zip"
+          className="sr-only"
+          aria-label="Plugin .zip file"
+          onChange={(e) => onFile(e.target.files?.[0])}
+        />
+        <Button size="sm" variant="outline" disabled={install.isPending} onClick={() => input.current?.click()}>
+          {install.isPending ? (
+            <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />
+          ) : (
+            <Upload className="mr-1.5 h-3.5 w-3.5" aria-hidden />
+          )}
+          {install.isPending ? "Installing…" : "Install plugin (.zip)"}
+        </Button>
+      </CardHeader>
+      {installed.length > 0 && (
+        <CardContent>
+          <ul className="divide-y rounded-md border text-sm">
+            {installed.map((name) => (
+              <li key={name} className="flex items-center justify-between gap-2 px-3 py-1.5">
+                <span className="truncate font-mono text-xs">{name}</span>
+                {confirm === name ? (
+                  <span className="flex items-center gap-1">
+                    <Button size="sm" variant="ghost" onClick={() => setConfirm(null)}>
+                      Keep
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      disabled={remove.isPending}
+                      onClick={() =>
+                        remove.mutate(name, {
+                          onSuccess: () => toast.success(`Removed ${name}`),
+                          onError: (e) => toast.error(errorText(e)),
+                          onSettled: () => setConfirm(null),
+                        })
+                      }
+                    >
+                      Remove
+                    </Button>
+                  </span>
+                ) : (
+                  <Button size="sm" variant="ghost" aria-label={`Remove ${name}`} onClick={() => setConfirm(name)}>
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </CardContent>
+      )}
+    </Card>
   );
 }
 

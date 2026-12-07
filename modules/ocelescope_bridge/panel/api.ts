@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { api, rawFetch } from "@/lib/api";
+import { api, apiUpload, rawFetch } from "@/lib/api";
 
 export const MODULE_ID = "ocelescope_bridge";
 
@@ -95,7 +95,9 @@ export interface PluginsResponse {
 
 export interface Status {
   runtime_ready: boolean;
-  plugin_dir: string;
+  is_admin: boolean;
+  /** Server path of the plugin folder - administrators only. */
+  plugin_dir: string | null;
   installed: string[];
 }
 
@@ -266,6 +268,29 @@ export function useStartRun(logId: string) {
 export function useSetup(logId: string) {
   return useMutation<{ job_id: string }, Error, void>({
     mutationFn: () => api(url("/setup", logId), { method: "POST" }),
+  });
+}
+
+/** Install (admins only): uploads a plugin .zip; the server rejects one that does not load. */
+export function useInstallPlugin(logId: string) {
+  const qc = useQueryClient();
+  return useMutation<{ installed: string; plugins: { label: string; version: string }[] }, Error, File>({
+    mutationFn: (file) => apiUpload(url("/plugins", logId), file),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.status(logId) });
+      void qc.invalidateQueries({ queryKey: keys.plugins(logId) });
+    },
+  });
+}
+
+export function useRemovePlugin(logId: string) {
+  const qc = useQueryClient();
+  return useMutation<unknown, Error, string>({
+    mutationFn: (name) => api(url(`/plugins/${encodeURIComponent(name)}`, logId), { method: "DELETE" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.status(logId) });
+      void qc.invalidateQueries({ queryKey: keys.plugins(logId) });
+    },
   });
 }
 

@@ -36,7 +36,7 @@ import structlog
 from fastapi import APIRouter, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
-from mate.api.auth import CurrentUser, CurrentUserDep
+from mate.api.auth import ADMIN_ROLE, CurrentUser, CurrentUserDep
 from mate.api.config import get_settings
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import EventLog, ModuleConfig
@@ -1239,7 +1239,11 @@ class ModuleLoader:
                 user: CurrentUser = kwargs.pop("__ff_user")
                 filter_override = _decode_event_filter_header(kwargs.pop("__ff_event_filter", None))
                 ctx = await self._make_context(
-                    module_id, log_id or "", user.id, filter_override=filter_override
+                    module_id,
+                    log_id or "",
+                    user.id,
+                    filter_override=filter_override,
+                    is_admin=ADMIN_ROLE in user.roles,
                 )
                 return await self._invoke_handler(handler, ctx, **kwargs)
 
@@ -1271,6 +1275,7 @@ class ModuleLoader:
                     cancellation=_JobCancellation(handle),
                     filter_override=handle.payload.get("_filter_override"),
                     job_id=handle.id,
+                    is_admin=bool(handle.payload.get("_is_admin")),
                 )
                 # Tag the ctx with its job id so a subprocess bridge can map
                 # the per-call RPC token → job id and target the soft cancel.
@@ -1336,6 +1341,7 @@ class ModuleLoader:
                         "log_id": ctx_log_id,
                         "_extras": serialized_extras,
                         "_filter_override": filter_override,
+                        "_is_admin": ADMIN_ROLE in user.roles,
                     },
                     priority=job_spec.priority,
                 )
@@ -1661,6 +1667,7 @@ class ModuleLoader:
         filter_override: list[dict[str, Any]] | None = None,
         job_id: str | None = None,
         restrict_event_log: bool = False,
+        is_admin: bool = False,
     ) -> ModuleContext:
         # workdir is per-invocation; for v1 we use a temp dir scoped to the
         # process. A future enhancement: clean up after the call returns
@@ -1833,6 +1840,7 @@ class ModuleLoader:
             config=_ModuleConfigAdapter(cfg_json),
             progress=progress or _NoopProgress(),
             cancellation=cancellation or _NOOP_CANCELLATION,  # type: ignore[arg-type]
+            is_admin=is_admin,
             logger=_BusForwardingLogger(  # type: ignore[arg-type]
                 log.bind(module_id=module_id, log_id=log_id, user_id=user_id),
                 self.bus,

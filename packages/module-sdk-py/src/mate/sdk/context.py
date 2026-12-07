@@ -226,6 +226,9 @@ class ModuleContext:
     # never-cancelled no-op so contexts built outside a cancellable job - or by
     # an older platform that doesn't wire one in - keep working unchanged.
     cancellation: CancellationProtocol = field(default_factory=_NoopCancellation)
+    # Whether the requesting user holds the platform's admin role - for module
+    # routes that manage server-wide state (e.g. installing extensions).
+    is_admin: bool = False
 
     def is_cancelled(self) -> bool:
         """Whether the running job has been asked to stop (non-blocking)."""

@@ -13,6 +13,7 @@ from typing import Any
 
 import pandas as pd
 import pytest
+import structlog
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(_REPO_ROOT) not in sys.path:
@@ -105,6 +106,8 @@ class FakeCtx:
         self.log_id = "log-1"
         self.user_id = "user-1"
         self.module_id = "ocelescope_bridge"
+        self.is_admin = False
+        self.logger = structlog.get_logger("test")
         self._n = 0
 
     def is_cancelled(self) -> bool:

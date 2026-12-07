@@ -72,8 +72,14 @@ def _extract_zip(zip_path: Path, plugin_dir: Path) -> list[Path]:
     return sorted(p for p in target.iterdir() if (p / "__init__.py").is_file())
 
 
-def find_plugins(plugin_dir: Path) -> tuple[dict[str, Path], list[dict[str, str]]]:
-    """``{plugin_id: package_dir}`` for every plugin in *plugin_dir*."""
+def find_plugins(
+    plugin_dir: Path, *, prune: bool = False
+) -> tuple[dict[str, Path], list[dict[str, str]]]:
+    """``{plugin_id: package_dir}`` for every plugin in *plugin_dir*.
+
+    ``prune`` deletes unpacked copies of zips that were replaced or removed
+    (only from ``describe``, never while a run may still be reading one).
+    """
     found: dict[str, Path] = {}
     errors: list[dict[str, str]] = []
     if not plugin_dir.is_dir():
@@ -89,6 +95,12 @@ def find_plugins(plugin_dir: Path) -> tuple[dict[str, Path], list[dict[str, str]
                     found[_safe_id(f"{entry.stem}__{pkg.name}")] = pkg
             except Exception as exc:  # a broken zip must not hide the others
                 errors.append({"id": entry.name, "error": f"{type(exc).__name__}: {exc}"})
+    if prune:
+        in_use = {p.parent for p in found.values()}
+        extracted = plugin_dir / _EXTRACT_DIR
+        for old in extracted.iterdir() if extracted.is_dir() else ():
+            if old not in in_use and not old.name.endswith(".tmp"):
+                shutil.rmtree(old, ignore_errors=True)
     return found, errors
 
 
@@ -174,7 +186,7 @@ def _io(io: Any) -> dict[str, Any]:
 
 
 def describe(req: dict[str, Any]) -> dict[str, Any]:
-    plugins, errors = find_plugins(Path(req["plugin_dir"]))
+    plugins, errors = find_plugins(Path(req["plugin_dir"]), prune=True)
     out: list[dict[str, Any]] = []
     for plugin_id, pkg in plugins.items():
         try:

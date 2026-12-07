@@ -58,6 +58,32 @@ def _read_ocel(path: Path, flavor: str) -> Any:
         return pm4py.read_ocel_json(spath)
 
 
+def _with_initial_attribute_values(
+    objects: pd.DataFrame, changes: pd.DataFrame | None, cols: dict[str, str]
+) -> pd.DataFrame:
+    """Fill each object's attribute columns from OCEL 2.0 attribute changes.
+
+    pm4py's OCEL 2.0 readers keep the objects table's attribute columns empty and
+    put every value - the initial one included - into ``object_changes``. MATE
+    keeps only the objects table, so without this the values were lost. Each
+    attribute gets its earliest recorded value; later changes are not kept.
+    """
+    field_col = "ocel:field"
+    oid = cols["object_id"]
+    if changes is None or changes.empty or field_col not in changes.columns:
+        return objects
+    ts = "ocel:timestamp" if "ocel:timestamp" in changes.columns else None
+    ordered = changes.sort_values(ts, kind="stable") if ts else changes
+    objects = objects.copy()
+    for field, rows in ordered.groupby(field_col, sort=False):
+        if field not in rows.columns:
+            continue
+        first = rows.dropna(subset=[field]).drop_duplicates(oid).set_index(oid)[field]
+        current = objects[field] if field in objects.columns else pd.Series(index=objects.index)
+        objects[field] = current.where(current.notna(), objects[oid].map(first))
+    return objects
+
+
 def _ocel_version(flavor: str) -> str:
     if flavor == "sqlite":
         return "2.0"
@@ -96,6 +122,8 @@ def parse_ocel(path: Path, *, flavor: str = "json") -> OcelParseResult:
 
     if events.empty:
         raise ValueError("OCEL file contained zero events.")
+
+    objects = _with_initial_attribute_values(objects, getattr(ocel, "object_changes", None), cols)
 
     object_types = pm4py.ocel_get_object_types(ocel)
     # Total objects per type, taken straight from the objects table (pm4py's

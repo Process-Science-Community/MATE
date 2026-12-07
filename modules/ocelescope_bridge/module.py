@@ -35,14 +35,17 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
+import signal
 import sys
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -57,6 +60,11 @@ RUNNER_PYTHON_SPEC = "3.13"  # what Ocelescope itself ships on (python:3.13 imag
 # A stored output file above this size is not kept (no chaining / download).
 MAX_STORED_FILE_BYTES = 64 * 1024 * 1024
 MAX_RUNS_KEPT = 50
+MAX_PLUGIN_ZIP_BYTES = 200 * 1024 * 1024
+
+# One runtime install at a time; one writer of a log's run index at a time.
+_install_lock = asyncio.Lock()
+_index_lock = asyncio.Lock()
 
 
 def plugin_dir() -> Path:
@@ -115,6 +123,8 @@ async def invoke_runner(
             stderr=asyncio.subprocess.STDOUT,
             cwd=tmp,
             env={**_runner_env(), "PYTHONUNBUFFERED": "1"},
+            # Own process group, so a kill also reaches what the plugin spawned.
+            start_new_session=True,
         )
         try:
             out = await _wait(proc, timeout, ctx)
@@ -147,20 +157,33 @@ async def _wait(
             if done:
                 return reader.result()[0] or b""
             if ctx is not None and ctx.is_cancelled():
-                proc.kill()
+                _kill(proc)
                 await ctx.check_cancelled()
             if time.monotonic() > deadline:
-                proc.kill()
+                _kill(proc)
                 raise TimeoutError
     finally:
+        if proc.returncode is None:
+            _kill(proc)
+
+
+def _kill(proc: asyncio.subprocess.Process) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, AttributeError):
         if proc.returncode is None:
             proc.kill()
 
 
 async def install_runtime(progress: Any = None) -> str:
     """Create ``runner/.venv`` with ``requirements.txt`` (idempotent)."""
-    if runtime_ready():
-        return "already set up"
+    async with _install_lock:
+        if runtime_ready():
+            return "already set up"
+        return await _install(progress)
+
+
+async def _install(progress: Any) -> str:
     uv = shutil.which("uv")
     if uv is None:
         raise RunnerError("The 'uv' binary is not on PATH; it is needed to build the runtime.")
@@ -284,19 +307,82 @@ class OcelescopeBridge(Module):
         )
         return {
             "runtime_ready": runtime_ready(),
-            "plugin_dir": str(d),
+            "is_admin": ctx.is_admin,
+            # The server path is only of use (and only shown) to administrators.
+            "plugin_dir": str(d) if ctx.is_admin else None,
             "installed": installed,
         }
 
     @route.post("/setup")
     @job(progress=True, title="Ocelescope Bridge - set up runtime", cancellable=False)
     async def setup(self, ctx: ModuleContext) -> dict[str, Any]:
+        _require_admin(ctx)
         try:
             result = await install_runtime(ctx.progress)
         except RunnerError as exc:
             raise RuntimeError(f"{exc}\n{exc.trace or ''}") from exc
         await ctx.progress.update(1.0, "Ready")
         return {"status": result}
+
+    @route.post("/plugins")
+    async def install_plugin(self, ctx: ModuleContext, file: UploadFile) -> dict[str, Any]:
+        """Install an Ocelescope plugin .zip (administrators only)."""
+        _require_admin(ctx)
+        name = _plugin_file_name(file.filename or "")
+        data = await file.read(MAX_PLUGIN_ZIP_BYTES + 1)
+        if len(data) > MAX_PLUGIN_ZIP_BYTES:
+            raise HTTPException(413, "The plugin file is larger than 200 MB.")
+        _check_plugin_zip(data)
+        d = plugin_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        target = d / name
+        backup = target.read_bytes() if target.exists() else None
+        tmp = d / f".upload-{name}"
+        tmp.write_bytes(data)
+        tmp.replace(target)
+        _describe_cache.clear()
+        try:
+            described = await describe_plugins()
+        except RunnerError as exc:
+            _restore(target, backup)
+            raise _http_error(exc) from exc
+        stem = Path(name).stem
+        errors = [
+            e for e in described["errors"] if e["id"] == name or e["id"].startswith(f"{stem}__")
+        ]
+        loaded = [p for p in described["plugins"] if p["id"].startswith(f"{_safe_id(stem)}__")]
+        if errors or not loaded:
+            _restore(target, backup)
+            _describe_cache.clear()
+            detail = (
+                "; ".join(e["error"] for e in errors) or "the archive contains no Ocelescope plugin"
+            )
+            raise HTTPException(422, f"Plugin not installed: {detail}")
+        ctx.logger.info(
+            "ocelescope.plugin_installed", file=name, plugins=[p["label"] for p in loaded]
+        )
+        return {
+            "installed": name,
+            "plugins": [{"label": p["label"], "version": p["version"]} for p in loaded],
+        }
+
+    @route.delete("/plugins/{name}")
+    async def remove_plugin(self, ctx: ModuleContext, name: str) -> dict[str, Any]:
+        """Remove an installed plugin file or folder (administrators only)."""
+        _require_admin(ctx)
+        d = plugin_dir()
+        target = d / name
+        if name.startswith(".") or "/" in name or "\\" in name or not target.exists():
+            raise HTTPException(404, "No such plugin.")
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+        for extracted in (d / ".extracted").glob(f"{Path(name).stem}-*"):
+            shutil.rmtree(extracted, ignore_errors=True)
+        _describe_cache.clear()
+        ctx.logger.info("ocelescope.plugin_removed", file=name)
+        return {"removed": name}
 
     @route.get("/ocel-options")
     async def ocel_options(self, ctx: ModuleContext) -> dict[str, Any]:
@@ -423,6 +509,7 @@ class OcelescopeBridge(Module):
             "error": None,
         }
         await _upsert_summary(ctx, summary)
+        started = time.monotonic()
         try:
             with tempfile.TemporaryDirectory(prefix="ocelescope-run-") as tmp:
                 work = Path(tmp)
@@ -461,6 +548,9 @@ class OcelescopeBridge(Module):
                         )
                     outputs.append(out)
         except RunnerError as exc:
+            ctx.logger.warning(
+                "ocelescope.run_failed", plugin=plugin["label"], method=meth["name"], error=str(exc)
+            )
             summary.update(status="failed", error=str(exc))
             await ctx.cache.set(
                 f"run:{run_id}", {**summary, "config": body.config, "trace": exc.trace}
@@ -483,6 +573,13 @@ class OcelescopeBridge(Module):
             {**summary, "config": body.config, "inputs": body.resources, "outputs": outputs},
         )
         await _upsert_summary(ctx, summary)
+        ctx.logger.info(
+            "ocelescope.run_done",
+            plugin=plugin["label"],
+            method=meth["name"],
+            seconds=round(time.monotonic() - started, 1),
+            outputs=len(outputs),
+        )
         await ctx.progress.update(1.0, "Done")
         return {"run_id": run_id}
 
@@ -495,8 +592,14 @@ def _safe(run_id: str) -> str:
 
 
 async def _upsert_summary(ctx: ModuleContext, summary: dict[str, Any]) -> None:
-    # shortcut: read-modify-write of one index key; two runs finishing in the
-    # same instant can drop one summary (its result stays readable by id).
+    async with _index_lock:
+        await _upsert_summary_locked(ctx, summary)
+
+
+async def _upsert_summary_locked(ctx: ModuleContext, summary: dict[str, Any]) -> None:
+    # shortcut: the lock is per API process; with several API workers two runs
+    # finishing in the same instant could still drop one summary (its result
+    # stays readable by id). Move the index to the database if that happens.
     runs = [r for r in (await ctx.cache.get("runs") or []) if r["id"] != summary["id"]]
     runs.insert(0, summary)
     for old in runs[MAX_RUNS_KEPT:]:
@@ -547,3 +650,56 @@ async def _materialize_inputs(
             items.append({"schema_hash": output["schema_hash"], "path": str(path)})
         out[io["name"]] = items
     return out
+
+
+def _require_admin(ctx: ModuleContext) -> None:
+    if not ctx.is_admin:
+        raise HTTPException(
+            403, "Only an administrator can manage the Ocelescope runtime and plugins."
+        )
+
+
+def _safe_id(name: str) -> str:
+    # Must match run.py's plugin ids.
+    return re.sub(r"[^A-Za-z0-9_]", "_", name)
+
+
+def _plugin_file_name(filename: str) -> str:
+    name = Path(filename).name
+    if (
+        not name.lower().endswith(".zip")
+        or not re.fullmatch(r"[A-Za-z0-9._ -]+", name)
+        or name.startswith(".")
+    ):
+        raise HTTPException(
+            400, "Upload an Ocelescope plugin as a .zip file (letters, digits, . _ - in its name)."
+        )
+    return name
+
+
+def _check_plugin_zip(data: bytes) -> None:
+    """Reject anything that is not a plugin archive before it touches the plugin folder."""
+    import io
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = zf.namelist()
+            total = sum(i.file_size for i in zf.infolist())
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(400, "The file is not a valid zip archive.") from exc
+    if total > 1024 * 1024 * 1024:
+        raise HTTPException(413, "The plugin unpacks to more than 1 GB.")
+    for n in names:
+        if n.startswith("/") or ".." in Path(n).parts:
+            raise HTTPException(400, f"Unsafe path in the archive: {n}")
+    if not any(len(Path(n).parts) == 2 and Path(n).name == "__init__.py" for n in names):
+        raise HTTPException(
+            400, "The archive has no plugin package (a top-level folder with __init__.py)."
+        )
+
+
+def _restore(target: Path, backup: bytes | None) -> None:
+    if backup is None:
+        target.unlink(missing_ok=True)
+    else:
+        target.write_bytes(backup)

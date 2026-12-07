@@ -190,3 +190,84 @@ def test_object_attribute_columns_become_attribute_values() -> None:
         t["objects"].drop(columns=["price"]), t["events"]["ocel:timestamp"].dtype
     )
     assert len(empty) == 0 and "ocel:timestamp" in empty.columns
+
+
+def _zip_of(folder: Path, dest: Path, inner: str = "bridge_probe") -> Path:
+    import zipfile
+
+    with zipfile.ZipFile(dest, "w") as zf:
+        for f in folder.rglob("*.py"):
+            zf.write(f, f"{inner}/{f.relative_to(folder)}")
+    return dest
+
+
+class _Upload:
+    """Stand-in for FastAPI's UploadFile."""
+
+    def __init__(self, path: Path, name: str | None = None) -> None:
+        self.filename = name or path.name
+        self._data = path.read_bytes()
+
+    async def read(self, n: int = -1) -> bytes:
+        return self._data if n < 0 else self._data[:n]
+
+
+@pytest.mark.asyncio
+async def test_plugin_management_is_admin_only(
+    bridge: Any, ctx: FakeCtx, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .conftest import FIXTURE_PLUGINS
+
+    monkeypatch.setenv("MATE_OCELESCOPE_PLUGIN_DIR", str(tmp_path / "plugins"))
+    bridge._describe_cache.clear()
+    m = _mod(bridge)
+    archive = _zip_of(FIXTURE_PLUGINS / "bridge_probe", tmp_path / "probe.zip")
+
+    for call in (
+        m.install_plugin(ctx, _Upload(archive)),
+        m.remove_plugin(ctx, "probe.zip"),
+        m.setup(ctx),
+    ):
+        with pytest.raises(HTTPException) as e:
+            await call
+        assert e.value.status_code == 403
+    assert (await m.status(ctx))["plugin_dir"] is None
+
+    ctx.is_admin = True
+    res = await m.install_plugin(ctx, _Upload(archive))
+    assert res == {
+        "installed": "probe.zip",
+        "plugins": [{"label": "Bridge probe", "version": "0.1.0"}],
+    }
+    assert (await m.status(ctx))["installed"] == ["probe.zip"]
+    assert [p["id"] for p in (await m.plugins(ctx))["plugins"]] == ["probe__bridge_probe"]
+
+    # Not a zip, no plugin package, and a package that does not import are all refused
+    # and leave nothing behind.
+    junk = tmp_path / "junk.zip"
+    junk.write_bytes(b"not a zip")
+    broken_dir = tmp_path / "broken"
+    broken_dir.mkdir()
+    (broken_dir / "__init__.py").write_text("raise ImportError('missing dependency')\n")
+    flat = tmp_path / "flat.zip"
+    import zipfile
+
+    with zipfile.ZipFile(flat, "w") as zf:
+        zf.writestr("plugin.py", "x = 1\n")
+    for bad, code in (
+        (junk, 400),
+        (flat, 400),
+        (_zip_of(broken_dir, tmp_path / "broken.zip", "broken"), 422),
+    ):
+        with pytest.raises(HTTPException) as e:
+            await m.install_plugin(ctx, _Upload(bad))
+        assert e.value.status_code == code, (bad, e.value.detail)
+    assert (await m.status(ctx))["installed"] == ["probe.zip"]
+    # A path in the file name never leaves the plugin folder.
+    res = await m.install_plugin(ctx, _Upload(archive, "../evil.zip"))
+    assert res["installed"] == "evil.zip" and not (tmp_path / "evil.zip").exists()
+    await m.remove_plugin(ctx, "evil.zip")
+
+    await m.remove_plugin(ctx, "probe.zip")
+    assert (await m.status(ctx))["installed"] == []
+    assert (await m.plugins(ctx))["plugins"] == []
