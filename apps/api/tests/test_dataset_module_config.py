@@ -199,3 +199,90 @@ async def test_admin_lock_beats_dataset_override(
         await c.put(
             f"/api/v1/admin/controls/items/card/{_MID}:config", json={"control_mode": "user"}
         )
+
+
+@pytest.mark.asyncio
+async def test_user_default_change_clears_inheriting_logs(
+    admin_client_with_sample_cards: AsyncClient,
+) -> None:
+    """The per-user value is the default of every log without its own: changing
+    it must drop those logs' results, but not the results of a log that overrides."""
+    from mate.api.modules.cache import ResultCache
+
+    c = admin_client_with_sample_cards
+    inheriting = await _seed_sample_log(c)
+    overriding = await _seed_sample_log(c)
+    await _put_user(c, {"threshold": 0.3, "mode": "fast"})
+    await c.put(_ds(overriding), json={"overrides": {"threshold": 0.8}})
+    for log_id in (inheriting, overriding):
+        await ResultCache(log_id, _MID, TEST_USER_ID).set("result", {"stale": True})
+
+    # A per-user-only key changes nothing for the platform cache.
+    await _put_user(c, {"threshold": 0.3, "mode": "slow"})
+    assert await ResultCache(inheriting, _MID, TEST_USER_ID).get("result") is not None
+
+    await _put_user(c, {"threshold": 0.4, "mode": "slow"})
+    assert await ResultCache(inheriting, _MID, TEST_USER_ID).get("result") is None
+    assert await ResultCache(overriding, _MID, TEST_USER_ID).get("result") is not None
+
+
+@pytest.mark.asyncio
+async def test_invalid_values_are_rejected(admin_client_with_sample_cards: AsyncClient) -> None:
+    c = admin_client_with_sample_cards
+    log_id = await _seed_sample_log(c)
+
+    bad = await c.put(_ds(log_id), json={"overrides": {"threshold": "high"}})
+    assert bad.status_code == 422, bad.text
+    assert "threshold" in bad.json()["detail"]
+    bad = await c.put(_ds(log_id), json={"overrides": {"window": 2.5}})
+    assert bad.status_code == 422, bad.text
+
+    bad = await c.put(
+        f"/api/v1/modules/{_MID}/config", json={"config": {"mode": 3}, "enabled": True}
+    )
+    assert bad.status_code == 422, bad.text
+    assert (await c.get(_ds(log_id))).json()["overrides"] == {}
+
+
+@pytest.mark.asyncio
+async def test_override_equal_to_inherited_is_not_stored(
+    admin_client_with_sample_cards: AsyncClient,
+) -> None:
+    """Saving the inherited value must not pin the log to it."""
+    c = admin_client_with_sample_cards
+    log_id = await _seed_sample_log(c)
+    await _put_user(c, {"threshold": 0.3})
+
+    put = await c.put(_ds(log_id), json={"overrides": {"threshold": 0.3, "window": 10}})
+    assert put.json()["overrides"] == {}  # 0.3 = owner default, 10 = schema default
+
+    await _put_user(c, {"threshold": 0.6})
+    assert (await _echo(c, log_id))["threshold"] == 0.6
+
+
+@pytest.mark.asyncio
+async def test_admin_lock_change_clears_result_cache(
+    admin_client_with_sample_cards: AsyncClient,
+) -> None:
+    from mate.api.modules.cache import ResultCache
+
+    c = admin_client_with_sample_cards
+    log_id = await _seed_sample_log(c)
+    url = f"/api/v1/admin/controls/items/card/{_MID}:config"
+    await ResultCache(log_id, _MID, TEST_USER_ID).set("result", {"stale": True})
+    try:
+        await c.put(url, json={"control_mode": "admin", "admin_value": {"threshold": 0.95}})
+        assert await ResultCache(log_id, _MID, TEST_USER_ID).get("result") is None
+    finally:
+        await c.put(url, json={"control_mode": "user"})
+
+
+@pytest.mark.asyncio
+async def test_admin_lock_value_is_validated(admin_client_with_sample_cards: AsyncClient) -> None:
+    c = admin_client_with_sample_cards
+    url = f"/api/v1/admin/controls/items/card/{_MID}:config"
+    try:
+        bad = await c.put(url, json={"control_mode": "admin", "admin_value": {"threshold": "x"}})
+        assert bad.status_code == 422, bad.text
+    finally:
+        await c.put(url, json={"control_mode": "user"})

@@ -63,6 +63,7 @@ from mate.api.modules.cards import (
     derive_cards,
     parse_card_key,
 )
+from mate.api.modules.dataset_config import invalidate_module_everywhere, validate_config
 from mate.api.policy import (
     MODE_ADMIN,
     MODE_USER,
@@ -337,6 +338,10 @@ async def set_item(
         else:
             admin_value = await _validate_admin_value(scope, key, body.admin_value, session)
 
+    prev = await get_policy(session, scope, key)
+    prev_effective = (
+        prev.admin_value_json if prev is not None and prev.control_mode == MODE_ADMIN else None
+    )
     row = await set_policy(
         session,
         scope,
@@ -346,6 +351,18 @@ async def set_item(
         updated_by=user.id,
     )
     await session.commit()
+
+    # A locked config card overrides analysis settings on every log: results
+    # computed with the previous (or no) admin value are now stale.
+    new_effective = admin_value if body.control_mode == MODE_ADMIN else None
+    if scope == SCOPE_CARD and new_effective != prev_effective:
+        parsed_card = parse_card_key(key)
+        try:
+            loaded_mod = get_module_loader().loaded.get(parsed_card[0]) if parsed_card else None
+        except HTTPException:  # loader not ready
+            loaded_mod = None
+        if parsed_card and parsed_card[1] == CARD_CONFIG and loaded_mod is not None:
+            await invalidate_module_everywhere(session, loaded_mod.manifest)
 
     # worker_concurrency owns live state in routes/system.py - delegate, don't
     # fork: apply the locked value immediately so the pool resizes now.
@@ -537,6 +554,17 @@ async def _validate_admin_value(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Select a model to lock; the shared value must name a model.",
             )
+        if card_id == CARD_CONFIG:
+            try:
+                loaded = get_module_loader().loaded.get(_module_id)
+            except HTTPException:  # loader not ready
+                loaded = None
+            errors = validate_config(loaded.manifest, value) if loaded is not None else []
+            if errors:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Invalid settings: " + "; ".join(errors),
+                )
         return value
 
     return value

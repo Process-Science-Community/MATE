@@ -383,7 +383,7 @@ if not await ctx.cache.exists("kpis"):
 return await ctx.cache.get("kpis")
 ```
 
-What the platform clears for you: when the log's data changes (reimport/remap, a committed filter, a cell edit) it empties this module's cache **before re-running its precompute** – but only for modules that have a precompute and were already computed on the log (see *Precompute* below). Saving a log's **dataset settings** (see `ctx.config`) also empties it and re-runs an existing precompute, unless every changed key says `ui.invalidates: false`. It does **not** watch per-user config, and a module that computes inline on a cache miss gets no clearing on data changes, so put everything your result depends on (config values, filter, granularity…) into the cache *key*. Keys starting with `__` are reserved for the platform (the stored AI guidance) – never write them.
+What the platform clears for you: when the log's data changes (reimport/remap, a committed filter, a cell edit) it empties this module's cache **before re-running its precompute** – but only for modules that have a precompute and were already computed on the log (see *Precompute* below). Changing a **dataset setting** (see `ctx.config`) also empties it and re-runs an existing precompute, unless every changed key says `ui.invalidates: false` – on the log's own Settings tab, on the owner's "Dataset defaults" (for every log that inherits them) and when an admin locks or changes the module's configuration card. It does **not** watch per-user (non-dataset) config, and a module that computes inline on a cache miss gets no clearing on data changes, so put everything your result depends on (config values, filter, granularity…) into the cache *key*. Keys starting with `__` are reserved for the platform (the stored AI guidance) – never write them.
 
 ### `ctx.config`
 
@@ -394,7 +394,7 @@ Each `config_schema` property lives in one of two places, chosen with `ui.scope`
 - `user` (default): one value per user – display and layout options, credentials, connection settings. Edited on the module's settings page.
 - `dataset`: one value per event log – thresholds and other analysis parameters that should differ between logs. Edited on the log's *Settings → Module settings* section (or `PUT /api/v1/modules/{id}/datasets/{log_id}/config`). A log without its own value falls back to the log owner's value from the settings page ("Dataset defaults"), then to your schema `default`. Everyone reading the log, including shared-dashboard viewers, gets the owner's values.
 
-`ctx.config` merges both into one flat dict, so the module code does not change. Changing a dataset value clears the module's result cache for that log; set `ui.invalidates: false` on a key that is already part of your cache keys to skip that (discovery's heuristics thresholds).
+`ctx.config` merges both into one flat dict, so the module code does not change. Saved values are validated against the property's JSON Schema (type, `minimum`/`maximum`, `enum`, …) and rejected with 422 otherwise; a per-log value equal to what the log would inherit is not stored, so later default changes still reach it. Changing a dataset value clears the module's result cache for that log; set `ui.invalidates: false` on a key that is already part of your cache keys to skip that (discovery's heuristics thresholds).
 
 ```yaml
 config_schema:

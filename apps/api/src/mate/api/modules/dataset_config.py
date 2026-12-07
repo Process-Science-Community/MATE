@@ -88,3 +88,126 @@ async def apply_dataset_config(
     out.update(defaults)
     out.update(overrides)
     return out
+
+
+def validate_config(manifest: Manifest, values: dict[str, Any]) -> list[str]:
+    """Problems with *values* against *manifest*'s ``config_schema`` properties.
+
+    Only keys the schema declares are checked (``ai`` / model-store slices and
+    unknown keys pass through); ``None`` means "unset" and is always allowed.
+    """
+    from jsonschema import Draft202012Validator
+
+    props = (manifest.config_schema or {}).get("properties")
+    if not isinstance(props, dict):
+        return []
+    errors: list[str] = []
+    for key, value in values.items():
+        spec = props.get(key)
+        if value is None or not isinstance(spec, dict):
+            continue
+        # `ui` is a MATE extension, not JSON Schema; strip it so it never trips a keyword.
+        schema = {k: v for k, v in spec.items() if k != "ui"}
+        for err in Draft202012Validator(schema).iter_errors(value):
+            errors.append(f"{key}: {err.message}")
+    return errors
+
+
+def drop_inherited(
+    manifest: Manifest, overrides: dict[str, Any], defaults: dict[str, Any]
+) -> dict[str, Any]:
+    """*overrides* without the keys equal to what the log would inherit anyway.
+
+    Storing such a value would silently pin the log: a later change of the
+    owner's default would no longer reach it, with nothing in the UI to show why.
+    """
+    props = (manifest.config_schema or {}).get("properties") or {}
+    out: dict[str, Any] = {}
+    for key, value in overrides.items():
+        spec = props.get(key) if isinstance(props, dict) else None
+        inherited = defaults.get(key, spec.get("default") if isinstance(spec, dict) else None)
+        if value is not None and value != inherited:
+            out[key] = value
+    return out
+
+
+async def invalidate_inheriting_logs(
+    session: AsyncSession,
+    manifest: Manifest,
+    owner_id: str,
+    changed: set[str],
+) -> int:
+    """Refresh the owner's logs that inherit a changed per-user dataset default.
+
+    A log that overrides every changed key computes with its own values and is
+    left alone. Returns how many logs were invalidated.
+    """
+    from sqlalchemy import select
+
+    from mate.api.modules.processing import get_coordinator
+
+    keys = changed & invalidating_keys(manifest)
+    coordinator = get_coordinator()
+    if not keys or coordinator is None:
+        return 0
+    log_ids = (await session.scalars(select(EventLog.id).where(EventLog.user_id == owner_id))).all()
+    overrides = {
+        row.log_id: set(row.config_json or {})
+        for row in await session.scalars(
+            select(LogModuleConfig).where(
+                LogModuleConfig.module_id == manifest.id,
+                LogModuleConfig.log_id.in_(log_ids),
+            )
+        )
+    }
+    n = 0
+    for log_id in log_ids:
+        if keys <= overrides.get(log_id, set()):
+            continue
+        if await invalidate_log(session, manifest.id, owner_id, log_id):
+            n += 1
+    return n
+
+
+async def invalidate_module_everywhere(session: AsyncSession, manifest: Manifest) -> int:
+    """Refresh the module's results on every log (an admin lock changed its config).
+
+    Walks all logs, not just precompute runs, so modules that compute inline on
+    a cache miss are covered too; ``invalidate_log`` skips logs without results.
+    """
+    from sqlalchemy import select
+
+    if not invalidating_keys(manifest):
+        return 0
+    rows = (await session.execute(select(EventLog.id, EventLog.user_id))).all()
+    n = 0
+    for log_id, user_id in rows:
+        if await invalidate_log(session, manifest.id, user_id, log_id):
+            n += 1
+    return n
+
+
+async def invalidate_log(
+    session: AsyncSession, module_id: str, user_id: str, log_id: str, *, has_run: bool = False
+) -> bool:
+    """Drop and re-run one module's results for one log; ``False`` if there were none."""
+    import contextlib
+
+    from mate.api.config import get_settings
+    from mate.api.db.models import LogModuleRun
+    from mate.api.modules.processing import get_coordinator
+
+    coordinator = get_coordinator()
+    if coordinator is None:
+        return False
+    # Skip logs the module never touched - ResultCache() would create empty dirs.
+    cache_dir = get_settings().module_results_dir_for(user_id) / log_id / module_id
+    if not has_run and not cache_dir.exists():
+        has_run = await session.get(LogModuleRun, (log_id, module_id)) is not None
+        if not has_run:
+            return False
+    # LookupError: the module is no longer available for this log.
+    with contextlib.suppress(LookupError):
+        await coordinator.invalidate(user_id, log_id, module_id)
+        return True
+    return False

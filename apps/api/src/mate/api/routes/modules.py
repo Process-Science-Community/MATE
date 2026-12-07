@@ -7,7 +7,6 @@ router; this router covers the platform's own module-meta surface.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import tempfile
 from pathlib import Path
@@ -34,7 +33,15 @@ from mate.api.modules.cards import (
     derive_cards,
     resolve_card_overlays,
 )
-from mate.api.modules.dataset_config import dataset_keys, dataset_parts, invalidating_keys
+from mate.api.modules.dataset_config import (
+    dataset_keys,
+    dataset_parts,
+    drop_inherited,
+    invalidate_inheriting_logs,
+    invalidate_log,
+    invalidating_keys,
+    validate_config,
+)
 from mate.api.modules.defaults import (
     DEFAULTS_SEEDED_KEY,
     get_admin_default_ids,
@@ -47,7 +54,6 @@ from mate.api.modules.installs import (
     user_module_ids,
     user_owns_module,
 )
-from mate.api.modules.processing import get_coordinator
 from mate.api.modules.uninstall import uninstall_for_user
 from mate.api.policy import SCOPE_CARD, resolve
 from mate.api.schemas.event_logs import LogModel
@@ -491,6 +497,9 @@ async def put_config(
                     result.pop(k, None)
     # The loader-runtime sentinel is never persisted, even if a client echoes it.
     result.pop(MODEL_LOCK_SENTINEL, None)
+    if loaded is not None:
+        # Only what this request changes: a stale stored value must not block a save.
+        _reject_invalid(loaded.manifest, {k: v for k, v in result.items() if existing.get(k) != v})
 
     if row is None:
         row = ModuleConfig(
@@ -507,6 +516,10 @@ async def put_config(
 
     if loaded is None:
         return ModuleConfigPayload(config=result, enabled=payload.enabled)
+    # Dataset keys here are the defaults of every log of this user that sets none:
+    # those logs' cached results were computed with the old value.
+    changed = {k for k in existing.keys() | result.keys() if existing.get(k) != result.get(k)}
+    await invalidate_inheriting_logs(session, loaded.manifest, user.id, changed)
     cfg, controlled = await resolve_card_overlays(session, loaded.manifest, result, user.id)
     return ModuleConfigPayload(
         config=cfg,
@@ -514,6 +527,13 @@ async def put_config(
         controlled_by_admin=bool(controlled) and all(controlled.values()),
         controlled_cards=controlled,
     )
+
+
+def _reject_invalid(manifest: Any, values: dict[str, Any]) -> None:
+    """422 when *values* break the module's ``config_schema`` (type, range, enum)."""
+    errors = validate_config(manifest, values)
+    if errors:
+        raise HTTPException(status_code=422, detail="Invalid settings: " + "; ".join(errors))
 
 
 class DatasetConfigPayload(BaseModel):
@@ -587,7 +607,13 @@ async def put_dataset_config(
     before = dict(row.config_json) if (row is not None and row.config_json) else {}
     # An admin-locked settings card is read-only: keep what the log stores.
     _, locked = await resolve(session, SCOPE_CARD, card_key(module_id, "config"), user.id)
-    after = before if locked else {k: v for k, v in payload.overrides.items() if k in keys}
+    if locked:
+        after = before
+    else:
+        incoming = {k: v for k, v in payload.overrides.items() if k in keys}
+        _reject_invalid(loaded.manifest, incoming)
+        defaults, _ = await dataset_parts(session, loaded.manifest, log)
+        after = drop_inherited(loaded.manifest, incoming, defaults)
 
     if after != before:
         if row is None:
@@ -597,11 +623,8 @@ async def put_dataset_config(
         await session.commit()
         # Results are not keyed by config: drop (and re-run) what the old values made.
         changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
-        coordinator = get_coordinator()
-        if coordinator is not None and changed & invalidating_keys(loaded.manifest):
-            # LookupError: module no longer available for this log - nothing to refresh.
-            with contextlib.suppress(LookupError):
-                await coordinator.invalidate(user.id, log_id, module_id)
+        if changed & invalidating_keys(loaded.manifest):
+            await invalidate_log(session, module_id, user.id, log_id)
     return await _dataset_config_payload(session, module_id, log, user.id)
 
 

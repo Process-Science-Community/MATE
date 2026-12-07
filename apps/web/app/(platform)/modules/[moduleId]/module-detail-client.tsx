@@ -474,7 +474,8 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
                       <h3 className="text-sm font-medium">Dataset defaults</h3>
                       <p className="text-xs text-muted-foreground">
                         Analysis settings that apply per event log. These values are used for
-                        every log that doesn&apos;t override them in its Settings tab.
+                        every log that doesn&apos;t override them in its Settings tab; changing
+                        one recomputes those logs.
                       </p>
                     </div>
                     <ModuleConfigForm

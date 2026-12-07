@@ -484,8 +484,10 @@ async def set_module_config(
 ) -> dict[str, Any]:
     """Update a module's per-user configuration and/or enabled flag.
 
-    Omitted fields keep their current value. Fails with [forbidden] when an
-    administrator controls this module's configuration platform-wide.
+    ``config`` is merged onto the current values; omitted keys and fields keep
+    their current value. Keys of an administrator-locked settings card are
+    ignored (the admin value applies). Values outside the module's schema
+    (wrong type, out of range) are rejected.
 
     With ``log_id``, ``config`` instead updates that event log's dataset
     settings (the analysis thresholds the module's schema marks per dataset),
@@ -517,10 +519,12 @@ async def set_module_config(
                     )
                     return {"module_id": module_id, "log_id": log_id, "config": saved_ds.config}
                 # Same internals as GET/PUT /modules/{id}/config: per-user
-                # ownership gate (404) + the admin config lock (403).
+                # ownership gate (404) + admin card locks (locked keys kept).
                 current = await get_config(module_id, session, p.user)
                 merged = ModuleConfigPayload(
-                    config=current.config if config is None else config,
+                    # Merge, don't replace: PUT stores the whole dict, so a
+                    # partial ``config`` would otherwise wipe every other key.
+                    config={**current.config, **(config or {})},
                     enabled=current.enabled if enabled is None else enabled,
                 )
                 saved = await put_config(module_id, merged, session, p.user)
