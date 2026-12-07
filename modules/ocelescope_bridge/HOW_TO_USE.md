@@ -1,0 +1,69 @@
+# How to use Ocelescope Bridge
+
+Ocelescope Bridge runs Ocelescope plugins on your object-centric log. Ocelescope is a web framework for object-centric event logs whose analyses ship as plugins, for example object-centric discovery, conformance checks or attribute charts. You pick an installed plugin and one of its methods, fill in its settings, and get its results as graphs, tables, charts or images, without leaving MATE.
+
+## When to use it
+
+- An analysis you need exists as an Ocelescope plugin but not as a MATE module, for example the Object-Centric Inductive Miner.
+- You want to compare an Ocelescope method with the MATE module that answers the same question on the same log.
+- Use the regular MATE modules when one covers your question: they are faster, update with filters and edits, and offer richer views. Object-Centric Discovery covers OC-DFGs and object-centric Petri nets.
+
+## Before you start
+
+- The module needs an object-centric (OCEL) log with at least 1 event. On a case-centric log it shows an **Unavailable** badge.
+- An administrator sets it up once: the first time, the panel shows **Set up runtime**, which downloads Python 3.13 and the Ocelescope library into a separate environment (about 800 MB, a few minutes). Until then nothing else is available.
+- An administrator installs the plugins on the server. A plugin is a `.zip` file from the plugin's releases, or one built with `ocelescope build`. It goes into the plugin folder the panel names when none is installed. New plugins show up without a restart. Users cannot upload plugins, because a plugin is code that runs on the server.
+
+## Settings
+
+The module page has one setting:
+
+| Setting | Default | What it changes |
+| --- | --- | --- |
+| Run time limit (minutes) | 30 | A plugin run that takes longer is stopped and marked as failed. |
+
+Every plugin method brings its own settings, shown in the **Run a plugin method** card once you choose the **Method**:
+
+| Setting | Default | What it changes |
+| --- | --- | --- |
+| Method | The first method of the first plugin | Which plugin method runs. Methods are grouped by plugin, with the plugin's version. |
+| Object type and activity lists | The most frequent values, as the plugin asks | Which object types or activities the method uses. **All** and **None** select everything or nothing. |
+| Earlier results | None | Methods that build on another method's result list your earlier results of the right type. |
+| Method settings | The plugin's defaults | Sliders, choices, numbers and text fields the plugin defines. A field the form cannot draw is a JSON field. |
+
+**Run** stays disabled until every required setting is filled in; the list below it names what is missing.
+
+## Reading the results
+
+### The run list
+
+Each run appears as a tab above the results, newest first, with its age. A spinning icon marks a running method, a warning icon a failed one. The bin icon deletes a run. The 50 most recent runs per log are kept.
+
+### Graphs
+
+Process models, process trees and directly-follows graphs appear on a canvas you can zoom, pan and enter in fullscreen. Petri net places are circles, with a dot for an initial token and a double ring for a final place; silent transitions are thin dark bars. In object-centric nets each object type has its own colour, and thick arcs are variable arcs.
+
+### Tables, charts and images
+
+Tables sort by a click on a column heading and show 100 rows at first, with **Show more** for the rest. Bar, line, scatter, histogram and pie charts are drawn in MATE; another chart type is shown as its data. Images a plugin draws itself appear as they are.
+
+### Event logs and downloads
+
+When a method returns an event log, the card names its number of events and objects. **OCEL 2.0** downloads it as an SQLite file, which you can import as a new log. **Download** saves any other result in Ocelescope's own file format.
+
+### Failed runs
+
+A failed run shows the plugin's error message. **Technical details** shows the full error report, which helps the plugin's authors.
+
+## Tips and limits
+
+- Each run starts the plugin in its own process and hands it the log, which adds a few seconds before the method itself runs. Choice lists the plugin computes (for example the activities of a chosen object type) take a few seconds to fill as well.
+- Results belong to the log. When the log's data changes (reimport, a committed filter, an edit), they are cleared, like every module's results.
+- MATE keeps no object attribute history, and its import does not yet carry the attribute values of OCEL 2.0 files. Plugins that read object attributes therefore see none on such logs.
+- A plugin written for an older Ocelescope version can fail on part of its output. The card then shows the error for that output, and the result can still be downloaded.
+- Results above 64 MB are shown but not kept for downloads or as input for other methods.
+- Plugins are third-party code. Whether one sends data to an outside service depends on the plugin, so check a plugin before using it on confidential logs.
+
+## Method
+
+The bridge hands the log's events, objects and relations to the plugin in Ocelescope's own OCEL format and calls the chosen method exactly as Ocelescope would, with the same settings model and the same chaining of results. It then translates the result's Ocelescope visualization into MATE's views. Ocelescope is developed by the Process and Data Science group at RWTH Aachen University; each plugin cites its own method.

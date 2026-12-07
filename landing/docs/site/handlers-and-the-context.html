@@ -874,6 +874,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <li><a class="side-link" href="guide-discovery.html">Discovery</a></li>
         <li><a class="side-link" href="guide-log-evolution.html">Log Evolution</a></li>
         <li><a class="side-link" href="guide-ocel-discovery.html">Object-Centric Discovery</a></li>
+        <li><a class="side-link" href="guide-ocelescope-bridge.html">Ocelescope Bridge</a></li>
         <li><a class="side-link" href="guide-pcomp.html">Pcomp</a></li>
         <li><a class="side-link" href="guide-performance.html">Performance</a></li>
         <li><a class="side-link" href="guide-performance-java.html">Performance Metrics (Java)</a></li>
@@ -960,7 +961,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 </figure>
 <p><code>Cancelled</code> derives from <code>BaseException</code> on purpose, so a broad <code>except Exception</code> cannot swallow a cancellation request. Progress is optional but a job that runs for minutes should emit something — the UI flags a silent job as stalled after three minutes.</p>
 <h2 id="configuration">Configuration<a class="h-anchor" href="#configuration" aria-label="Link to this section">#</a></h2>
-<p><code>config_schema</code> is JSON-Schema-flavoured with a <code>ui</code> hint the form renderer understands: <code>enum</code> becomes a select, bounded numbers a slider, booleans a switch, arrays repeating inputs, and <code>ui: { widget: textarea }</code> a text area. Values are per user and per module, so a fresh account has none — always pass defaults to <code>ctx.config.get</code>. Configuration changes do not invalidate caches automatically: delete the keys whose values they affect.</p>
+<p><code>config_schema</code> is JSON-Schema-flavoured with a <code>ui</code> hint the form renderer understands: <code>enum</code> becomes a select, bounded numbers a slider, booleans a switch, arrays repeating inputs, and <code>ui: { widget: textarea }</code> a text area. Values are per user and per module, so a fresh account has none — always pass defaults to <code>ctx.config.get</code>. Mark analysis parameters (thresholds and the like) <code>ui: { scope: dataset }</code> to store them per event log instead: a log without its own value uses the owner's per-user value, then the schema default, and <code>ctx.config</code> merges both into one dict. Changing a dataset value empties the module's result cache for that log (opt out per key with <code>ui: { invalidates: false }</code> when the value is already in your cache keys). Per-user configuration changes do not invalidate caches automatically: delete the keys whose values they affect.</p>
 <figure class="codeblock" data-lang="python">
   <figcaption class="cb-head"><span class="cb-title">Invalidating on a configuration change</span></figcaption>
   <pre><code>@route.put(&quot;/config-hook&quot;)

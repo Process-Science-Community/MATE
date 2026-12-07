@@ -1,0 +1,60 @@
+# Ocelescope Bridge – developer notes
+
+Runs [Ocelescope](https://www.ocelescope.org) plugins unchanged on MATE's
+object-centric logs. The user guide is `HOW_TO_USE.md`.
+
+## How it works
+
+```
+panel ──HTTP──▶ module.py (MATE API process)
+                  │ exports the log's 4 OCEL tables as parquet
+                  ▼
+                runner/.venv/bin/python -I runner/run.py <cmd> req.json res.json
+                  │ Python 3.13 + ocelescope[plugin] (runner/requirements.txt)
+                  ▼
+                plugin package (plugins/*.zip or folders)
+```
+
+- `module.py` never imports `ocelescope` or plugin code. Ocelescope pins
+  pm4py, duckdb, polars and pandas versions of its own, and plugins are
+  third-party code; a separate interpreter keeps both away from the platform.
+  The runner gets a minimal environment (no platform secrets).
+- `runner/run.py` mirrors Ocelescope's own backend: plugin discovery (package
+  folder with `__init__.py`, optional `wheels/`), `Plugin.method_map()`,
+  `configuration_input(**config)`, resource loading by schema hash, and
+  `COMPUTED_SELECTION` providers. Results are translated into the view kinds
+  the panel draws (`graph`, `table`, `plotly`, `svg`, `dot`, `json`).
+- Runs, their views and their output files (base64) are stored in `ctx.cache`,
+  so a log's data change clears them and resource chaining works across runs.
+- The runtime is built by the `POST /setup` job with `uv` (needs network
+  access to fetch Python 3.13 and the packages).
+
+## Known upstream issues (ocelescope 0.13.0)
+
+- `OCEL.write` calls `r4pm.bindings.read_consolidated_ocel_from_duckdb`, which
+  r4pm-full 0.7.1 (the pinned version) lacks. OCEL outputs are written with
+  `pm4py.write_ocel2_sqlite` instead.
+- `OCEL.from_pm4py` fails on pm4py's default empty `object_changes` (untyped
+  timestamp column); the runner always passes a typed frame.
+- Plugins built against older Ocelescope versions may use renamed classes in
+  `visualize()` (e.g. pm4py-discovery's token-based replay result uses `Table`
+  where 0.13 expects `TableViz`); the bridge shows that output's error and
+  keeps the result downloadable.
+
+## Verification
+
+`tests/` runs the real runner against `tests/fixtures/plugins/bridge_probe`
+(resource chaining, list inputs, computed selections with dependencies, OCEL
+output re-imported by MATE's own OCEL parser, plugin errors, validation).
+The tests skip when the runtime is not installed.
+
+Checked by hand against the official plugins OCIM (Object-Centric Inductive
+Miner), pm4py-discovery and OCEL Analysis on the Order Management OCEL 2.0 log
+(21,008 events, 10,840 objects): every method runs and renders.
+
+## Licensing
+
+The bridge is MIT and contains no Ocelescope code; it installs the
+`ocelescope` package into its own environment at runtime. The Ocelescope
+repository is licensed AGPL-3.0, and pm4py (also used by MATE itself) is
+AGPL-3.0 as well – check what that means for your deployment.

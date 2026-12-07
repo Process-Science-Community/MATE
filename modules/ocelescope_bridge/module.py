@@ -1,0 +1,549 @@
+"""Ocelescope Bridge - run any Ocelescope plugin on a MATE object-centric log.
+
+Ocelescope (https://www.ocelescope.org) plugins are Python packages whose
+``Plugin`` class exposes ``@plugin_method`` functions: OCEL (and earlier
+results) in, Ocelescope resources out. This module runs them unchanged.
+
+Process model
+    Plugin code never runs inside the MATE API process. ``runner/run.py`` is
+    started per request in the bridge's own venv (``runner/.venv``, Python
+    3.13 + ``ocelescope[plugin]``, set up by the *Set up runtime* job). That
+    keeps Ocelescope's dependency pins (pm4py, duckdb, polars, ...) away from
+    the platform's, and a crashing or leaking plugin only takes its own
+    process down.
+
+Plugins
+    Installed by the operator: a plugin ``.zip`` (as ``ocelescope build``
+    produces it) or an unpacked plugin package in the plugin directory
+    (``MATE_OCELESCOPE_PLUGIN_DIR``, default ``modules/ocelescope_bridge/plugins``).
+    There is deliberately no upload route: a plugin is arbitrary code that
+    runs with the server's file access, so only someone with access to the
+    server installs one.
+
+Results
+    Each run is stored in ``ctx.cache`` (per user and log) with its views and
+    the exchange files of its outputs, so a later method can take an earlier
+    result as input (Ocelescope's resource chaining) and an OCEL output can be
+    downloaded as OCEL 2.0 SQLite. A data change of the log clears them like
+    any other module result.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi import HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+from mate.sdk import Module, ModuleContext, job, route
+
+MODULE_DIR = Path(__file__).resolve().parent
+RUNNER_DIR = MODULE_DIR / "runner"
+RUNNER_SCRIPT = RUNNER_DIR / "run.py"
+REQUIREMENTS = RUNNER_DIR / "requirements.txt"
+RUNNER_PYTHON_SPEC = "3.13"  # what Ocelescope itself ships on (python:3.13 image)
+
+# A stored output file above this size is not kept (no chaining / download).
+MAX_STORED_FILE_BYTES = 64 * 1024 * 1024
+MAX_RUNS_KEPT = 50
+
+
+def plugin_dir() -> Path:
+    return Path(os.environ.get("MATE_OCELESCOPE_PLUGIN_DIR") or MODULE_DIR / "plugins")
+
+
+def _venv_dir() -> Path:
+    return RUNNER_DIR / ".venv"
+
+
+def runner_python() -> Path:
+    bindir = "Scripts" if sys.platform == "win32" else "bin"
+    return _venv_dir() / bindir / ("python.exe" if sys.platform == "win32" else "python")
+
+
+def _requirements_hash() -> str:
+    return hashlib.sha256(REQUIREMENTS.read_bytes() + RUNNER_PYTHON_SPEC.encode()).hexdigest()
+
+
+def _hash_file() -> Path:
+    return _venv_dir() / ".bridge-installed-hash"
+
+
+def runtime_ready() -> bool:
+    hf = _hash_file()
+    return (
+        runner_python().exists() and hf.exists() and hf.read_text().strip() == _requirements_hash()
+    )
+
+
+class RunnerError(Exception):
+    def __init__(self, message: str, trace: str | None = None) -> None:
+        super().__init__(message)
+        self.trace = trace
+
+
+async def invoke_runner(
+    command: str, request: dict[str, Any], *, timeout: float, ctx: ModuleContext | None = None
+) -> dict[str, Any]:
+    """Run ``run.py <command>`` in the runner venv and return its JSON response."""
+    if not runtime_ready():
+        raise RunnerError(
+            "The Ocelescope runtime is not set up yet. Run 'Set up runtime' on the module page."
+        )
+    with tempfile.TemporaryDirectory(prefix="ocelescope-req-") as tmp:
+        req_path, res_path = Path(tmp) / "request.json", Path(tmp) / "response.json"
+        req_path.write_text(json.dumps(request))
+        proc = await asyncio.create_subprocess_exec(
+            str(runner_python()),
+            "-I",  # isolated: never import from the CWD or user site
+            str(RUNNER_SCRIPT),
+            command,
+            str(req_path),
+            str(res_path),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            cwd=tmp,
+            env={**_runner_env(), "PYTHONUNBUFFERED": "1"},
+        )
+        try:
+            out = await _wait(proc, timeout, ctx)
+        except TimeoutError as exc:
+            raise RunnerError(f"Ocelescope plugin timed out after {int(timeout)} s") from exc
+        if not res_path.exists():
+            tail = out.decode(errors="replace")[-4000:]
+            raise RunnerError(f"Ocelescope runner exited with code {proc.returncode}", tail)
+        res = json.loads(res_path.read_text())
+    if not res.get("ok"):
+        raise RunnerError(res.get("error") or "Ocelescope runner failed", res.get("trace"))
+    return res
+
+
+def _runner_env() -> dict[str, str]:
+    # Only what a Python process needs: the plugin gets no platform secrets.
+    keep = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TZ", "SYSTEMROOT")
+    return {k: v for k, v in os.environ.items() if k in keep}
+
+
+async def _wait(
+    proc: asyncio.subprocess.Process, timeout: float, ctx: ModuleContext | None
+) -> bytes:
+    """Wait for *proc*; kill it on timeout or when the job is cancelled."""
+    reader = asyncio.ensure_future(proc.communicate())
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            done, _ = await asyncio.wait({reader}, timeout=1.0)
+            if done:
+                return reader.result()[0] or b""
+            if ctx is not None and ctx.is_cancelled():
+                proc.kill()
+                await ctx.check_cancelled()
+            if time.monotonic() > deadline:
+                proc.kill()
+                raise TimeoutError
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+
+
+async def install_runtime(progress: Any = None) -> str:
+    """Create ``runner/.venv`` with ``requirements.txt`` (idempotent)."""
+    if runtime_ready():
+        return "already set up"
+    uv = shutil.which("uv")
+    if uv is None:
+        raise RunnerError("The 'uv' binary is not on PATH; it is needed to build the runtime.")
+    venv = _venv_dir()
+    shutil.rmtree(venv, ignore_errors=True)
+    steps = [
+        [uv, "venv", str(venv), "--python", RUNNER_PYTHON_SPEC],
+        [uv, "pip", "install", "--python", str(venv), "-r", str(REQUIREMENTS)],
+    ]
+    for n, cmd in enumerate(steps):
+        if progress is not None:
+            await progress.update(
+                n / len(steps), "Creating Python environment" if n == 0 else "Installing Ocelescope"
+            )
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+        )
+        out, _ = await proc.communicate()
+        if proc.returncode != 0:
+            raise RunnerError(f"{' '.join(cmd[:3])} failed", out.decode(errors="replace")[-4000:])
+    _hash_file().write_text(_requirements_hash())
+    return "installed"
+
+
+# Describe results are reused until the plugin directory or runtime changes.
+_describe_cache: dict[str, Any] = {}
+
+
+def _plugin_dir_fingerprint() -> str:
+    d = plugin_dir()
+    parts = [_requirements_hash()]
+    if d.is_dir():
+        for p in sorted(d.iterdir()):
+            if p.name.startswith("."):
+                continue
+            st = p.stat()
+            parts.append(f"{p.name}:{st.st_size}:{st.st_mtime_ns}")
+            if p.is_dir():  # an edited plugin file changes the folder's newest mtime
+                newest = max((f.stat().st_mtime_ns for f in p.rglob("*.py")), default=0)
+                parts.append(str(newest))
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()
+
+
+async def describe_plugins() -> dict[str, Any]:
+    fp = _plugin_dir_fingerprint()
+    if _describe_cache.get("fp") != fp:
+        plugin_dir().mkdir(parents=True, exist_ok=True)
+        res = await invoke_runner("describe", {"plugin_dir": str(plugin_dir())}, timeout=300)
+        _describe_cache.update(fp=fp, value={"plugins": res["plugins"], "errors": res["errors"]})
+    return _describe_cache["value"]
+
+
+def _find_method(described: dict[str, Any], plugin_id: str, method: str) -> tuple[dict, dict]:
+    plugin = next((p for p in described["plugins"] if p["id"] == plugin_id), None)
+    if plugin is None:
+        raise HTTPException(404, f"Ocelescope plugin {plugin_id!r} is not installed.")
+    meth = next((m for m in plugin["methods"] if m["name"] == method), None)
+    if meth is None:
+        raise HTTPException(404, f"Plugin {plugin['label']!r} has no method {method!r}.")
+    return plugin, meth
+
+
+async def export_ocel(ctx: ModuleContext, target: Path) -> None:
+    """Write the log's four OCEL tables (pm4py layout) as parquet into *target*."""
+    if ctx.object_log is None:
+        raise HTTPException(400, "Ocelescope plugins need an object-centric (OCEL) log.")
+    target.mkdir(parents=True, exist_ok=True)
+    async with ctx.object_log as ol:
+        tables = {
+            "events": await ol.events_pandas(),
+            "objects": await ol.objects_pandas(),
+            "relations": await ol.relations_pandas(),
+            "o2o": await ol.o2o_pandas(),
+        }
+
+    def _write() -> None:
+        for name, df in tables.items():
+            if df is not None:
+                df.to_parquet(target / f"{name}.parquet", index=False)
+
+    await asyncio.to_thread(_write)
+
+
+def _http_error(exc: RunnerError) -> HTTPException:
+    return HTTPException(502, {"message": str(exc), "trace": exc.trace})
+
+
+# --------------------------------------------------------------------------
+# Request models
+# --------------------------------------------------------------------------
+
+
+class ComputedRequest(BaseModel):
+    plugin_id: str
+    method: str
+    providers: list[str]
+    input: dict[str, Any] = Field(default_factory=dict)
+
+
+class RunRequest(BaseModel):
+    plugin_id: str
+    method: str
+    config: dict[str, Any] = Field(default_factory=dict)
+    # input name -> earlier outputs, each "<run_id>:<output index>"
+    resources: dict[str, list[str]] = Field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------
+# Module
+# --------------------------------------------------------------------------
+
+
+class OcelescopeBridge(Module):
+    id = "ocelescope_bridge"
+
+    @route.get("/status")
+    async def status(self, ctx: ModuleContext) -> dict[str, Any]:
+        d = plugin_dir()
+        installed = (
+            sorted(p.name for p in d.iterdir() if not p.name.startswith(".")) if d.is_dir() else []
+        )
+        return {
+            "runtime_ready": runtime_ready(),
+            "plugin_dir": str(d),
+            "installed": installed,
+        }
+
+    @route.post("/setup")
+    @job(progress=True, title="Ocelescope Bridge - set up runtime", cancellable=False)
+    async def setup(self, ctx: ModuleContext) -> dict[str, Any]:
+        try:
+            result = await install_runtime(ctx.progress)
+        except RunnerError as exc:
+            raise RuntimeError(f"{exc}\n{exc.trace or ''}") from exc
+        await ctx.progress.update(1.0, "Ready")
+        return {"status": result}
+
+    @route.get("/ocel-options")
+    async def ocel_options(self, ctx: ModuleContext) -> dict[str, Any]:
+        """Choices for Ocelescope's OCEL_FIELD inputs (object types, activities, ...)."""
+        if ctx.object_log is None:
+            raise HTTPException(400, "Ocelescope plugins need an object-centric (OCEL) log.")
+        async with ctx.object_log as ol:
+            objects = await ol.objects_pandas()
+            events = await ol.events_pandas()
+            relations = await ol.relations_pandas()
+            o2o = await ol.o2o_pandas()
+
+        def _counts(series: Any) -> list[dict[str, Any]]:
+            vc = series.astype(str).value_counts()
+            total = int(vc.sum()) or 1
+            return [{"value": k, "share": int(v) / total} for k, v in vc.items()]
+
+        def _attrs(df: Any) -> list[dict[str, Any]]:
+            return [
+                {"value": c, "share": 1.0} for c in df.columns if not str(c).startswith("ocel:")
+            ]
+
+        def _qualifiers(df: Any) -> list[dict[str, Any]]:
+            if df is None or "ocel:qualifier" not in df.columns:
+                return []
+            return _counts(df["ocel:qualifier"].dropna())
+
+        ts = events["ocel:timestamp"] if "ocel:timestamp" in events.columns else None
+        return {
+            "object_type": _counts(objects["ocel:type"]),
+            "event_type": _counts(events["ocel:activity"]),
+            "event_attribute": _attrs(events),
+            "object_attribute": _attrs(objects),
+            "e2o_qualifier": _qualifiers(relations),
+            "o2o_qualifier": _qualifiers(o2o),
+            "time_range": [str(ts.min()), str(ts.max())] if ts is not None and len(ts) else None,
+        }
+
+    @route.get("/plugins")
+    async def plugins(self, ctx: ModuleContext) -> dict[str, Any]:
+        if not runtime_ready():
+            raise HTTPException(409, "The Ocelescope runtime is not set up yet.")
+        try:
+            return await describe_plugins()
+        except RunnerError as exc:
+            raise _http_error(exc) from exc
+
+    @route.post("/computed")
+    async def computed(self, ctx: ModuleContext, body: ComputedRequest) -> dict[str, Any]:
+        """Options for COMPUTED_SELECTION fields, computed by the plugin on this log."""
+        try:
+            _find_method(await describe_plugins(), body.plugin_id, body.method)
+            with tempfile.TemporaryDirectory(prefix="ocelescope-ocel-") as tmp:
+                await export_ocel(ctx, Path(tmp))
+                res = await invoke_runner(
+                    "computed",
+                    {
+                        "plugin_dir": str(plugin_dir()),
+                        "plugin_id": body.plugin_id,
+                        "method": body.method,
+                        "providers": body.providers,
+                        "input": body.input,
+                        "ocel_dir": tmp,
+                    },
+                    timeout=300,
+                )
+        except RunnerError as exc:
+            raise _http_error(exc) from exc
+        return {"values": res["values"], "errors": res.get("errors", {})}
+
+    @route.get("/runs")
+    async def runs(self, ctx: ModuleContext) -> dict[str, Any]:
+        return {"runs": await ctx.cache.get("runs") or []}
+
+    @route.get("/runs/{run_id}")
+    async def run_detail(self, ctx: ModuleContext, run_id: str) -> dict[str, Any]:
+        run = await ctx.cache.get(f"run:{_safe(run_id)}")
+        if run is None:
+            raise HTTPException(404, "Run not found (it is cleared when the log's data changes).")
+        return run
+
+    @route.delete("/runs/{run_id}")
+    async def delete_run(self, ctx: ModuleContext, run_id: str) -> dict[str, Any]:
+        run_id = _safe(run_id)
+        await _forget_run(ctx, run_id)
+        await ctx.cache.set(
+            "runs", [r for r in (await ctx.cache.get("runs") or []) if r["id"] != run_id]
+        )
+        return {"deleted": run_id}
+
+    @route.get("/runs/{run_id}/outputs/{index}/download")
+    async def download(self, ctx: ModuleContext, run_id: str, index: int) -> Response:
+        run = await ctx.cache.get(f"run:{_safe(run_id)}")
+        if run is None or not 0 <= index < len(run["outputs"]):
+            raise HTTPException(404, "Output not found.")
+        out = run["outputs"][index]
+        data = await ctx.cache.get(f"file:{_safe(run_id)}:{index}")
+        if data is None:
+            raise HTTPException(404, "This output was too large to keep.")
+        ext = out.get("suffix") or (".sqlite" if out["kind"] == "ocel" else ".ocelescope")
+        name = f"{run['plugin_label']}-{run['method_label']}-{index}{ext}".replace(" ", "_")
+        return Response(
+            base64.b64decode(data),
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        )
+
+    @route.post("/run")
+    @job(progress=True, title="Ocelescope plugin run", cancellable=True)
+    async def run(self, ctx: ModuleContext, body: RunRequest) -> dict[str, Any]:
+        run_id = _safe(str(getattr(ctx, "_ff_job_id", "") or f"r{int(time.time() * 1000)}"))
+        described = await describe_plugins()
+        plugin, meth = _find_method(described, body.plugin_id, body.method)
+        summary = {
+            "id": run_id,
+            "plugin_id": plugin["id"],
+            "plugin_label": plugin["label"],
+            "plugin_version": plugin["version"],
+            "method": meth["name"],
+            "method_label": meth["label"],
+            "created_at": time.time(),
+            "status": "running",
+            "outputs": [],
+            "error": None,
+        }
+        await _upsert_summary(ctx, summary)
+        try:
+            with tempfile.TemporaryDirectory(prefix="ocelescope-run-") as tmp:
+                work = Path(tmp)
+                await ctx.progress.update(0.05, "Exporting the event log")
+                needs_ocel = any(i["type"] == "ocel" for i in meth["inputs"])
+                if needs_ocel:
+                    await export_ocel(ctx, work / "ocel")
+                resources = await _materialize_inputs(ctx, meth, body.resources, work / "in")
+                await ctx.progress.update(0.2, f"Running {meth['label']}")
+                timeout = float(ctx.config.get("run_timeout_minutes", 30)) * 60
+                res = await invoke_runner(
+                    "run",
+                    {
+                        "plugin_dir": str(plugin_dir()),
+                        "plugin_id": body.plugin_id,
+                        "method": body.method,
+                        "config": body.config,
+                        "ocel_dir": str(work / "ocel"),
+                        "resources": resources,
+                        "out_dir": str(work / "out"),
+                    },
+                    timeout=timeout,
+                    ctx=ctx,
+                )
+                await ctx.progress.update(0.9, "Storing results")
+                outputs = []
+                for n, out in enumerate(res["outputs"]):
+                    path = Path(out.pop("file"))
+                    size = path.stat().st_size if path.is_file() else 0
+                    out["stored"] = 0 < size <= MAX_STORED_FILE_BYTES
+                    out["size"] = size
+                    out["suffix"] = path.suffix
+                    if out["stored"]:
+                        await ctx.cache.set(
+                            f"file:{run_id}:{n}", base64.b64encode(path.read_bytes()).decode()
+                        )
+                    outputs.append(out)
+        except RunnerError as exc:
+            summary.update(status="failed", error=str(exc))
+            await ctx.cache.set(
+                f"run:{run_id}", {**summary, "config": body.config, "trace": exc.trace}
+            )
+            await _upsert_summary(ctx, summary)
+            raise RuntimeError(str(exc)) from exc
+        except HTTPException as exc:
+            summary.update(status="failed", error=str(exc.detail))
+            await _upsert_summary(ctx, summary)
+            raise RuntimeError(str(exc.detail)) from exc
+        summary.update(
+            status="done",
+            outputs=[
+                {"kind": o["kind"], "label": o["label"], "schema_hash": o.get("schema_hash")}
+                for o in outputs
+            ],
+        )
+        await ctx.cache.set(
+            f"run:{run_id}",
+            {**summary, "config": body.config, "inputs": body.resources, "outputs": outputs},
+        )
+        await _upsert_summary(ctx, summary)
+        await ctx.progress.update(1.0, "Done")
+        return {"run_id": run_id}
+
+
+def _safe(run_id: str) -> str:
+    cleaned = "".join(c for c in run_id if c.isalnum() or c in "-_")
+    if not cleaned:
+        raise HTTPException(400, "Invalid run id.")
+    return cleaned[:64]
+
+
+async def _upsert_summary(ctx: ModuleContext, summary: dict[str, Any]) -> None:
+    # shortcut: read-modify-write of one index key; two runs finishing in the
+    # same instant can drop one summary (its result stays readable by id).
+    runs = [r for r in (await ctx.cache.get("runs") or []) if r["id"] != summary["id"]]
+    runs.insert(0, summary)
+    for old in runs[MAX_RUNS_KEPT:]:
+        await _forget_run(ctx, old["id"])
+    await ctx.cache.set("runs", runs[:MAX_RUNS_KEPT])
+
+
+async def _forget_run(ctx: ModuleContext, run_id: str) -> None:
+    run = await ctx.cache.get(f"run:{run_id}")
+    for n in range(len((run or {}).get("outputs", []))):
+        await ctx.cache.delete(f"file:{run_id}:{n}")
+    await ctx.cache.delete(f"run:{run_id}")
+
+
+async def _materialize_inputs(
+    ctx: ModuleContext, meth: dict[str, Any], given: dict[str, list[str]], target: Path
+) -> dict[str, list[dict[str, str]]]:
+    """Write the chosen earlier outputs to disk for the runner, type-checked."""
+    target.mkdir(parents=True, exist_ok=True)
+    out: dict[str, list[dict[str, str]]] = {}
+    for io in meth["inputs"]:
+        if io["type"] != "resource":
+            continue
+        refs = given.get(io["name"]) or []
+        if not io["is_list"] and len(refs) > 1:
+            raise HTTPException(400, f"Input {io['label']!r} takes one result.")
+        if not refs and not io["is_optional"] and not io["is_list"]:
+            raise HTTPException(400, f"Input {io['label']!r} needs an earlier result.")
+        items = []
+        for ref in refs:
+            run_id, _, idx = ref.partition(":")
+            run = await ctx.cache.get(f"run:{_safe(run_id)}")
+            if run is None or not idx.isdigit() or int(idx) >= len(run.get("outputs", [])):
+                raise HTTPException(400, f"Earlier result {ref!r} no longer exists.")
+            output = run["outputs"][int(idx)]
+            if output.get("schema_hash") not in io["schema_hashes"]:
+                raise HTTPException(400, f"{output['label']!r} does not fit input {io['label']!r}.")
+            data = await ctx.cache.get(f"file:{_safe(run_id)}:{idx}")
+            if data is None:
+                raise HTTPException(
+                    400, f"{output['label']!r} was too large to keep; run it again."
+                )
+            suffix = "".join(
+                c for c in output.get("suffix") or ".ocelescope" if c.isalnum() or c == "."
+            )
+            path = target / f"{_safe(run_id)}_{idx}{suffix}"
+            path.write_bytes(base64.b64decode(data))
+            items.append({"schema_hash": output["schema_hash"], "path": str(path)})
+        out[io["name"]] = items
+    return out

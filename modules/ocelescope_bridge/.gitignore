@@ -1,0 +1,8 @@
+.venv/
+.dist/
+node_modules/
+__pycache__/
+runner/.venv/
+# Installed plugins are deployment state, not source.
+plugins/*
+!plugins/README.md

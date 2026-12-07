@@ -1,0 +1,66 @@
+id: ocelescope_bridge
+name: Ocelescope Bridge
+version: 0.1.0
+category: other
+description: >-
+  Runs Ocelescope plugins on object-centric (OCEL) logs: pick an installed
+  plugin and method, fill in its settings, and see its results in MATE.
+about: >-
+  Ocelescope is an extendable web framework for object-centric event logs whose
+  analyses ship as plugins. This module runs those plugins unchanged inside
+  MATE: every installed plugin's methods appear with their own settings form,
+  results show as graphs, tables, charts or images, earlier results can feed
+  later methods, and an event log a plugin returns can be downloaded as OCEL
+  2.0. Plugins run in their own Python environment, separate from MATE.
+keywords: ["ocelescope", "plugin", "object-centric", "ocel", "ocpm", "bridge", "extension"]
+source:
+  - title: "Ocelescope: An Extendable Web Framework for Object-Centric Event Logs"
+    fullCitation: >-
+      Ocelescope - an extendable web framework for object-centric event logs,
+      PADS group, RWTH Aachen University / promi4s, https://www.ocelescope.org
+    url: https://www.ocelescope.org
+artifacts:
+  - name: Ocelescope (source code)
+    url: https://github.com/promi4s/ocelescope
+  - name: Ocelescope plugin template
+    url: https://github.com/promi4s/plugin-template
+license: MIT
+default_enabled: false
+# Plugins are third-party code; whether one sends data elsewhere depends on the
+# plugin, so the bridge cannot promise confidentiality for all of them.
+isConfidentialSafe: false
+
+requirements:
+  event_log:
+    log_model: object_centric
+    min_events: 1
+
+consumes: []
+provides: []
+
+dependencies:
+  python:
+    requires-python: ">=3.12"
+    packages: []
+    inherit:
+      - pandas
+      - pyarrow
+    isolation: in_process
+
+config_schema:
+  type: object
+  properties:
+    run_timeout_minutes:
+      type: integer
+      title: Run time limit (minutes)
+      description: A plugin run that takes longer is stopped.
+      default: 30
+      minimum: 1
+      maximum: 720
+
+frontend:
+  panel: ./panel/index.tsx
+
+permissions:
+  - read:event_log
+  - write:module_results

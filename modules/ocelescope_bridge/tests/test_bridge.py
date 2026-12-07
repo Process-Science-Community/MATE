@@ -1,0 +1,192 @@
+"""End-to-end: MATE route handlers -> real runner process -> probe plugin."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import pytest
+from fastapi import HTTPException
+
+from .conftest import FakeCtx, sample_tables
+
+PID = "bridge_probe"
+
+
+def _mod(bridge: Any) -> Any:
+    return bridge.OcelescopeBridge()
+
+
+async def _run(
+    bridge: Any,
+    ctx: FakeCtx,
+    method: str,
+    config: dict | None = None,
+    resources: dict | None = None,
+) -> dict:
+    run_id = ctx.next_job()
+    await _mod(bridge).run(
+        ctx,
+        bridge.RunRequest(
+            plugin_id=PID, method=method, config=config or {}, resources=resources or {}
+        ),
+    )
+    return await _mod(bridge).run_detail(ctx, run_id)
+
+
+@pytest.mark.asyncio
+async def test_describe_lists_methods_inputs_and_providers(bridge: Any, ctx: FakeCtx) -> None:
+    res = await _mod(bridge).plugins(ctx)
+    assert res["errors"] == []
+    (plugin,) = res["plugins"]
+    assert plugin["id"] == PID and plugin["label"] == "Bridge probe"
+    methods = {m["name"]: m for m in plugin["methods"]}
+    assert set(methods) == {"count", "chain", "merge", "filter_log", "chart", "boom"}
+    assert (
+        methods["count"]["configuration_schema"]["properties"]["top"]["x-ui-meta"]["type"]
+        == "slider"
+    )
+    assert methods["filter_log"]["providers"] == ["acts_of_type", "types"]
+    chain_in = methods["chain"]["inputs"][0]
+    assert chain_in["type"] == "resource" and chain_in["resource_label"] == "Activity counts"
+    assert methods["merge"]["inputs"][0]["is_list"] is True
+
+
+@pytest.mark.asyncio
+async def test_ocel_options(bridge: Any, ctx: FakeCtx) -> None:
+    opts = await _mod(bridge).ocel_options(ctx)
+    assert {o["value"] for o in opts["object_type"]} == {"order", "item"}
+    assert {o["value"] for o in opts["event_type"]} == {"create order", "add item", "pay", "ship"}
+    assert opts["object_attribute"] == [{"value": "price", "share": 1.0}]
+    assert opts["o2o_qualifier"][0]["value"] == "contains"
+
+
+@pytest.mark.asyncio
+async def test_computed_selection_with_dependency(bridge: Any, ctx: FakeCtx) -> None:
+    m = _mod(bridge)
+    res = await m.computed(
+        ctx, bridge.ComputedRequest(plugin_id=PID, method="filter_log", providers=["types"])
+    )
+    assert sorted(res["values"]["types"]) == ["item", "order"]
+    res = await m.computed(
+        ctx,
+        bridge.ComputedRequest(
+            plugin_id=PID,
+            method="filter_log",
+            providers=["acts_of_type"],
+            input={"pick": {"object_type": "item"}},
+        ),
+    )
+    assert res["values"]["acts_of_type"] == ["add item", "ship"]
+
+
+@pytest.mark.asyncio
+async def test_run_chain_merge_and_ocel_output(bridge: Any, ctx: FakeCtx, tmp_path: Path) -> None:
+    count = await _run(bridge, ctx, "count", {"object_types": ["item"], "top": 5})
+    assert count["status"] == "done"
+    (out,) = count["outputs"]
+    assert out["views"][0]["type"] == "table"
+    assert {r["activity"]: r["n"] for r in out["views"][0]["rows"]} == {"add item": 2, "ship": 1}
+
+    # Resource chaining: the stored Counts result feeds `chain`, four outputs back.
+    chain = await _run(bridge, ctx, "chain", resources={"counts": [f"{count['id']}:0"]})
+    kinds = [o["views"][0]["type"] for o in chain["outputs"]]
+    assert kinds == ["graph", "svg", "dot", "json"]
+    graph = chain["outputs"][0]["views"][0]
+    assert [n["id"] for n in graph["nodes"]] == ["add item", "ship"] and len(graph["edges"]) == 1
+
+    # A list input takes several earlier results.
+    merged = await _run(
+        bridge, ctx, "merge", resources={"chains": [f"{chain['id']}:0", f"{chain['id']}:0"]}
+    )
+    # Graph node ids repeat, so the merged chain shows up as its edge count.
+    assert len(merged["outputs"][0]["views"][0]["edges"]) == 3
+
+    # An OCEL output downloads as an OCEL 2.0 SQLite file MATE can import again.
+    filtered = await _run(
+        bridge, ctx, "filter_log", {"pick": {"object_type": "order", "activity": "pay"}}
+    )
+    (ocel_out,) = filtered["outputs"]
+    assert ocel_out["kind"] == "ocel" and ocel_out["summary"] == {"events": 4, "objects": 1}
+    resp = await _mod(bridge).download(ctx, filtered["id"], 0)
+    path = tmp_path / "out.sqlite"
+    path.write_bytes(resp.body)
+    from mate.api.ingest.ocel import parse_ocel
+
+    parsed = parse_ocel(path, flavor="sqlite")
+    assert set(parsed.objects["ocel:type"]) == {"order"} and len(parsed.events) == 4
+
+    runs = (await _mod(bridge).runs(ctx))["runs"]
+    assert [r["method"] for r in runs] == ["filter_log", "merge", "chain", "count"]
+    assert all(r["status"] == "done" for r in runs)
+
+
+@pytest.mark.asyncio
+async def test_plotly_arrays_arrive_as_plain_lists(bridge: Any, ctx: FakeCtx) -> None:
+    """plotly >= 6 stores arrays as base64 typed arrays; the panel needs lists."""
+    run = await _run(bridge, ctx, "chart")
+    fig = run["outputs"][0]["views"][0]["figure"]
+    (trace,) = fig["data"]
+    assert trace["type"] == "bar"
+    assert dict(zip(trace["x"], trace["y"], strict=True)) == {
+        "add item": 2,
+        "ship": 1,
+        "create order": 1,
+        "pay": 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_wrong_resource_type_and_missing_input_are_rejected(
+    bridge: Any, ctx: FakeCtx
+) -> None:
+    count = await _run(bridge, ctx, "count", {"object_types": ["order"], "top": 3})
+    with pytest.raises(RuntimeError, match="does not fit"):
+        await _run(bridge, ctx, "merge", resources={"chains": [f"{count['id']}:0"]})
+    with pytest.raises(RuntimeError, match="needs an earlier result"):
+        await _run(bridge, ctx, "chain")
+
+
+@pytest.mark.asyncio
+async def test_plugin_error_and_invalid_config_are_recorded(bridge: Any, ctx: FakeCtx) -> None:
+    with pytest.raises(RuntimeError, match="plugin exploded"):
+        await _run(bridge, ctx, "boom")
+    with pytest.raises(RuntimeError, match="ValidationError"):
+        await _run(bridge, ctx, "count", {"object_types": ["order"], "top": 999})
+    runs = (await _mod(bridge).runs(ctx))["runs"]
+    assert [r["status"] for r in runs] == ["failed", "failed"]
+    assert "plugin exploded" in runs[1]["error"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_plugin_and_deleted_run(bridge: Any, ctx: FakeCtx) -> None:
+    with pytest.raises(HTTPException) as e:
+        await _mod(bridge).run(ctx, bridge.RunRequest(plugin_id="nope", method="x"))
+    assert e.value.status_code == 404
+    count = await _run(bridge, ctx, "count", {"object_types": ["order"], "top": 3})
+    await _mod(bridge).delete_run(ctx, count["id"])
+    assert (await _mod(bridge).runs(ctx))["runs"] == []
+    assert not any(k.startswith(f"file:{count['id']}") for k in ctx.cache.d)
+
+
+def test_object_attribute_columns_become_attribute_values() -> None:
+    """MATE keeps object attributes as columns; Ocelescope wants change rows."""
+    spec = importlib.util.spec_from_file_location(
+        "bridge_run", Path(__file__).parents[1] / "runner" / "run.py"
+    )
+    run = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(run)
+    t = sample_tables()
+    changes = run.object_changes_from_columns(t["objects"], t["events"]["ocel:timestamp"].dtype)
+    assert changes[["ocel:oid", "ocel:field", "price"]].to_dict("records") == [
+        {"ocel:oid": "i1", "ocel:field": "price", "price": 2.5},
+        {"ocel:oid": "i2", "ocel:field": "price", "price": 4.0},
+    ]
+    assert (changes["ocel:timestamp"] == pd.Timestamp(0, tz="UTC")).all()
+    empty = run.object_changes_from_columns(
+        t["objects"].drop(columns=["price"]), t["events"]["ocel:timestamp"].dtype
+    )
+    assert len(empty) == 0 and "ocel:timestamp" in empty.columns
