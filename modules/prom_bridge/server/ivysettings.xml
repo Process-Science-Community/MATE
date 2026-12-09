@@ -2,7 +2,7 @@
      package jars and their ivy.xml come from github.com/promworkbench/Releases,
      third-party libraries from there or Maven Central. -->
 <ivysettings>
-    <settings defaultResolver="default" />
+    <settings defaultResolver="maven2" />
     <caches defaultCacheDir="${ivy.cache.dir}" />
     <resolvers>
         <url name="prom-svn" checkmodified="true">
@@ -15,10 +15,17 @@
             <artifact pattern="https://github.com/promworkbench/Releases/raw/main/Libraries/[module]/[revision]/[artifact]_[revision].[ext]" />
         </url>
         <ibiblio name="maven2" m2compatible="true" root="https://repo1.maven.org/maven2/" />
-        <chain name="default" returnFirst="true">
-            <resolver ref="prom-svn" />
+        <!-- prom-libs falls back to Maven Central: some packages declare
+             Maven artifacts under the prom-libs organisation. -->
+        <chain name="libs" returnFirst="true">
             <resolver ref="prom-libs" />
             <resolver ref="maven2" />
         </chain>
     </resolvers>
+    <!-- Route by organisation, so a Maven library is never looked up on
+         GitHub (and vice versa); that lookup is slow and times out. -->
+    <modules>
+        <module organisation="prom" resolver="prom-svn" />
+        <module organisation="prom-libs" resolver="libs" />
+    </modules>
 </ivysettings>

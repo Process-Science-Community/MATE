@@ -195,6 +195,11 @@ services:
     profiles: ["graph"]
     ports: !reset []
 
+  # ProM engine: internal-only in prod; the api reaches it as http://prom:8095.
+  prom:
+    profiles: ["prom"]
+    ports: !reset []
+
   keycloak:
     env_file: !reset []
     # Heap is already capped at -Xmx512m (our Temurin base gets kc.sh's

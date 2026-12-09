@@ -172,6 +172,10 @@ services:
       MATE_NEO4J_URI: ${MATE_NEO4J_URI:-bolt://neo4j:7687}
       MATE_NEO4J_PASSWORD: ${NEO4J_PASSWORD:-mate-graph-dev}
       MATE_NEO4J_IMPORT_DIR: /app/data/neo4j-import
+      # ProM engine sidecar (profile "prom", modules/prom_bridge). Fallbacks
+      # when the module's own settings leave URL/token empty.
+      MATE_PROM_URL: ${MATE_PROM_URL:-http://prom:8095}
+      MATE_PROM_TOKEN: ${MATE_PROM_TOKEN:-}
     ports:
       - "8000:8000"
     depends_on:
@@ -233,6 +237,27 @@ services:
       timeout: 10s
       retries: 10
       start_period: 120s
+    restart: unless-stopped
+
+  # Optional ProM engine (compose profile "prom") for modules/prom_bridge:
+  # ProM 6 plugins (Java 8) behind a small HTTP API. Enable with
+  # COMPOSE_PROFILES=prom. First build resolves ~220 MB of ProM packages.
+  # Holds uploaded logs in memory only, per session, expiring when idle.
+  prom:
+    build:
+      context: ./modules/prom_bridge/server
+    image: mate-prom:latest
+    container_name: mate-prom
+    profiles: ["prom"]
+    environment:
+      MATE_PROM_TOKEN: ${MATE_PROM_TOKEN:-}
+      MATE_PROM_JAVA_OPTS: ${MATE_PROM_JAVA_OPTS:--XX:MaxRAMPercentage=75}
+      MATE_PROM_SESSION_IDLE_MINUTES: ${MATE_PROM_SESSION_IDLE_MINUTES:-120}
+    mem_limit: ${MATE_PROM_MEMORY:-6g}
+    ports:
+      # Loopback-only so host-mode `make dev` reaches http://localhost:8095.
+      # The prod overlay resets this.
+      - "127.0.0.1:8095:8095"
     restart: unless-stopped
 
   web:

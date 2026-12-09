@@ -407,6 +407,27 @@ Facts worth knowing:
 - Host-mode dev without the compose stack: see `modules/actor_performance/README.md`
   for the single `docker run` command.
 
+## 4b-2. ProM engine (optional)
+
+The `prom_bridge` module runs ProM 6 plugins in a Java 8 sidecar. Optional compose
+**profile** `prom`; profiles combine (`COMPOSE_PROFILES=graph,prom`).
+
+```dotenv
+# .env
+COMPOSE_PROFILES=prom
+MATE_PROM_TOKEN=<openssl rand -hex 16>   # optional; the api gets the same value
+MATE_PROM_MEMORY=6g                      # container limit; the JVM uses 75 % of it
+```
+
+- First `docker compose build prom` resolves ~220 MB of ProM packages from
+  github.com/promworkbench/Releases and Maven Central (needs outbound network).
+- Port 8095 is loopback-only in the base file (host-mode `make dev`) and not published
+  in prod; the api uses `http://prom:8095` (`MATE_PROM_URL`).
+- The engine holds uploaded logs and intermediate results in memory only, per user
+  session, dropped after 2 h idle (`MATE_PROM_SESSION_IDLE_MINUTES`). Nothing is
+  written to disk; results land in the per-user module cache.
+- Packages are listed in `modules/prom_bridge/server/ivy.xml`; see the module README.
+
 ## 4c. S3 storage backend (optional – keep the VM volume small)
 
 By default every event log and module result lives on the `./data` bind-mount,
