@@ -33,6 +33,7 @@ import hashlib
 import importlib.util
 import inspect
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -53,14 +54,14 @@ def _safe_id(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", name)
 
 
-def _extract_zip(zip_path: Path, plugin_dir: Path) -> list[Path]:
-    """Unpack a plugin zip once (keyed by content hash); returns its package dirs."""
-    digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()[:12]
-    target = plugin_dir / _EXTRACT_DIR / f"{zip_path.stem}-{digest}"
-    if not target.exists():
-        tmp = target.with_name(target.name + ".tmp")
-        shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir(parents=True)
+def _safe_extract(zip_path: Path, target: Path) -> None:
+    """Unpack *zip_path* into *target* once, atomically, refusing paths that escape it."""
+    if target.exists():
+        return
+    tmp = target.with_name(f"{target.name}.tmp{os.getpid()}")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    try:
         with zipfile.ZipFile(zip_path) as zf:
             for member in zf.infolist():
                 # Zip-slip guard: every member must stay inside the target.
@@ -69,6 +70,18 @@ def _extract_zip(zip_path: Path, plugin_dir: Path) -> list[Path]:
                     raise ValueError(f"unsafe path in {zip_path.name}: {member.filename}")
             zf.extractall(tmp)
         tmp.rename(target)
+    except OSError:
+        if not target.exists():  # a concurrent runner may have won the rename
+            raise
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _extract_zip(zip_path: Path, plugin_dir: Path) -> list[Path]:
+    """Unpack a plugin zip once (keyed by content hash); returns its package dirs."""
+    digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()[:12]
+    target = plugin_dir / _EXTRACT_DIR / f"{zip_path.stem}-{digest}"
+    _safe_extract(zip_path, target)
     return sorted(p for p in target.iterdir() if (p / "__init__.py").is_file())
 
 
@@ -99,7 +112,7 @@ def find_plugins(
         in_use = {p.parent for p in found.values()}
         extracted = plugin_dir / _EXTRACT_DIR
         for old in extracted.iterdir() if extracted.is_dir() else ():
-            if old not in in_use and not old.name.endswith(".tmp"):
+            if old not in in_use and not re.search(r"\.tmp\d+$", old.name):
                 shutil.rmtree(old, ignore_errors=True)
     return found, errors
 
@@ -117,11 +130,11 @@ def _load_wheels(pkg_dir: Path) -> None:
         if not set(parse_wheel_filename(whl.name)[3]) & supported:
             continue
         target = pkg_dir.parent / f".wheel-{whl.stem}"
-        if not target.exists():
-            with zipfile.ZipFile(whl) as zf:
-                zf.extractall(target)
+        _safe_extract(whl, target)
+        # Appended, so the runtime's own packages win, as in Ocelescope: a bundled
+        # copy of e.g. pandas must not replace the one the bridge runs on.
         if str(target) not in sys.path:
-            sys.path.insert(0, str(target))
+            sys.path.append(str(target))
 
 
 def load_plugin_class(plugin_id: str, pkg_dir: Path) -> type:

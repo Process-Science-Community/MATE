@@ -271,3 +271,108 @@ async def test_plugin_management_is_admin_only(
     await m.remove_plugin(ctx, "probe.zip")
     assert (await m.status(ctx))["installed"] == []
     assert (await m.plugins(ctx))["plugins"] == []
+
+
+_WHEEL_PLUGIN = """
+from typing import Annotated
+
+import bridge_dep
+import tzdata
+from ocelescope import OCEL, OCELAnnotation, Plugin, Resource, TableColumn, TableViz, plugin_method
+
+
+class Found(Resource):
+    label = "Found"
+    values: dict[str, str]
+
+    def visualize(self) -> TableViz:
+        return TableViz(
+            columns=[TableColumn(id="k"), TableColumn(id="v")],
+            rows=[{"k": k, "v": v} for k, v in sorted(self.values.items())],
+        )
+
+
+class WheelProbe(Plugin):
+    label = "Wheel probe"
+    version = "1.0.0"
+
+    @plugin_method(label="Which")
+    def which(self, ocel: Annotated[OCEL, OCELAnnotation(label="Log")]) -> Found:
+        try:
+            import bridge_dep_win  # noqa: F401
+
+            win = "loaded"
+        except ImportError:
+            win = "skipped"
+        return Found(values={
+            "dep": bridge_dep.helper(len(ocel.events.df)),
+            "tzdata": "bundled" if getattr(tzdata, "FAKE", False) else "runtime",
+            "win": win,
+        })
+"""
+
+
+def _wheel(dest: Path, dist: str, tag: str, pkg: str, code: str) -> Path:
+    import zipfile
+
+    whl = dest / f"{dist}-1.0-{tag}.whl"
+    info = f"{dist}-1.0.dist-info"
+    with zipfile.ZipFile(whl, "w") as zf:
+        zf.writestr(f"{pkg}/__init__.py", code)
+        zf.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: {dist}\nVersion: 1.0\n")
+        zf.writestr(f"{info}/WHEEL", f"Wheel-Version: 1.0\nTag: {tag}\n")
+        zf.writestr(f"{info}/RECORD", "")
+    return whl
+
+
+@pytest.mark.asyncio
+async def test_plugin_with_bundled_wheels(
+    bridge: Any, ctx: FakeCtx, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wheels in ``<pkg>/wheels`` load like in Ocelescope: compatible ones only, and
+    never in place of a package the runtime already has."""
+    import zipfile
+
+    src = tmp_path / "src"
+    wheels = src / "wheels"
+    wheels.mkdir(parents=True)
+    (src / "__init__.py").write_text(_WHEEL_PLUGIN)
+    _wheel(
+        wheels,
+        "bridge_dep",
+        "py3-none-any",
+        "bridge_dep",
+        "def helper(n):\n    return f'from wheel: {n} events'\n",
+    )
+    _wheel(wheels, "bridge_dep_win", "cp27-cp27m-win32", "bridge_dep_win", "")
+    # tzdata ships with the runtime (pandas needs it) but is not imported yet.
+    _wheel(wheels, "tzdata", "py3-none-any", "tzdata", "FAKE = True\n")
+    archive = tmp_path / "wheely.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for f in src.rglob("*"):
+            if f.is_file():
+                zf.write(f, f"wheel_probe/{f.relative_to(src)}")
+
+    plugin_dir = tmp_path / "plugins"
+    monkeypatch.setenv("MATE_OCELESCOPE_PLUGIN_DIR", str(plugin_dir))
+    bridge._describe_cache.clear()
+    ctx.is_admin = True
+    m = _mod(bridge)
+    assert (await m.install_plugin(ctx, _Upload(archive)))["plugins"] == [
+        {"label": "Wheel probe", "version": "1.0.0"}
+    ]
+
+    run_id = ctx.next_job()
+    await m.run(ctx, bridge.RunRequest(plugin_id="wheely__wheel_probe", method="which"))
+    run = await m.run_detail(ctx, run_id)
+    assert run["status"] == "done", run
+    rows = {r["k"]: r["v"] for r in run["outputs"][0]["views"][0]["rows"]}
+    assert rows == {"dep": "from wheel: 5 events", "tzdata": "runtime", "win": "skipped"}
+
+    # Each wheel is unpacked once, next to the plugin, and nothing is left half-done.
+    (extracted,) = (plugin_dir / ".extracted").iterdir()
+    assert sorted(p.name for p in extracted.iterdir() if p.name.startswith(".wheel-")) == [
+        ".wheel-bridge_dep-1.0-py3-none-any",
+        ".wheel-tzdata-1.0-py3-none-any",
+    ]
+    assert not [p for p in extracted.iterdir() if ".tmp" in p.name]
