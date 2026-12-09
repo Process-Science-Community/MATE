@@ -1,0 +1,30 @@
+<!-- The ProM packages baked into the mate-prom image. Every package here (and
+     everything it depends on) is resolved from github.com/promworkbench/Releases
+     at build time; its plugins then show up in MATE's ProM Bridge.
+
+     To add a package: add a line with its folder name from
+     https://github.com/promworkbench/Releases/tree/main/Packages and rebuild
+     the image (make prom-image). Packages that need native libraries (lp_solve:
+     ILPMiner, HybridILPMiner, DataPetriNets) are left out on purpose. -->
+<ivy-module version="2.0">
+    <info organisation="mate" module="mate-prom-server" revision="latest" />
+    <configurations>
+        <conf name="default" extends="lib" />
+        <conf name="lib" />
+    </configurations>
+    <dependencies defaultconf="default">
+        <dependency org="prom" name="ProM-Contexts" rev="latest" changing="true" transitive="true" />
+        <!-- discovery -->
+        <dependency org="prom" name="InductiveMiner" rev="latest" changing="true" transitive="true" />
+        <dependency org="prom" name="AlphaMiner" rev="latest" changing="true" transitive="true" />
+        <dependency org="prom" name="HeuristicsMiner" rev="latest" changing="true" transitive="true" />
+        <dependency org="prom" name="TransitionSystems" rev="latest" changing="true" transitive="true" />
+        <dependency org="prom" name="BPMNConversions" rev="latest" changing="true" transitive="true" />
+        <!-- conformance -->
+        <dependency org="prom" name="PNetReplayer" rev="latest" changing="true" transitive="true" />
+        <!-- organisational mining -->
+        <dependency org="prom" name="SocialNetwork" rev="latest" changing="true" transitive="true" />
+        <!-- server's own JSON library -->
+        <dependency conf="lib->default" org="com.google.code.gson" name="gson" rev="2.10.1" transitive="false" />
+    </dependencies>
+</ivy-module>

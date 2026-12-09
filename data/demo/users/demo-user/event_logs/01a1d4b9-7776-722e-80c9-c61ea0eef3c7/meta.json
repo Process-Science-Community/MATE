@@ -1,0 +1,91 @@
+{
+  "log_id": "01a1d4b9-7776-722e-80c9-c61ea0eef3c7",
+  "source_format": "xes",
+  "source_filename": "original.xes",
+  "imported_at": "2026-11-13T11:44:47.779147+00:00",
+  "log_model": "case_centric",
+  "events_count": 36796,
+  "cases_count": 6886,
+  "variants_count": 89,
+  "date_min": "2017-01-09T08:17:18+00:00",
+  "date_max": "2019-08-08T12:57:18+00:00",
+  "detected_schema": {
+    "trace_attributes": [
+      "Cost Type",
+      "OrganizationalEntity",
+      "Project",
+      "RequestedAmount",
+      "RfpActivity",
+      "RfpNumber",
+      "RfpTask",
+      "Rfp_id",
+      "concept:name"
+    ],
+    "event_attributes": [
+      "concept:name",
+      "id",
+      "org:resource",
+      "org:role",
+      "time:timestamp"
+    ],
+    "canonical_columns": [
+      "activity",
+      "case_id",
+      "resource",
+      "role",
+      "timestamp"
+    ],
+    "columns": [
+      "Rfp_id",
+      "Project",
+      "RfpTask",
+      "case_id",
+      "OrganizationalEntity",
+      "cost",
+      "RequestedAmount",
+      "RfpActivity",
+      "RfpNumber",
+      "id",
+      "resource",
+      "activity",
+      "timestamp",
+      "role"
+    ],
+    "source_columns": [
+      "Rfp_id",
+      "Project",
+      "RfpTask",
+      "case_id",
+      "OrganizationalEntity",
+      "Cost Type",
+      "RequestedAmount",
+      "RfpActivity",
+      "RfpNumber",
+      "id",
+      "resource",
+      "activity",
+      "timestamp",
+      "role"
+    ],
+    "row_count": 36796,
+    "rows_dropped_invalid_timestamp": 0,
+    "column_roles": {
+      "case_id": "case_id",
+      "activity": "activity",
+      "timestamp": "timestamp",
+      "resource": "resource",
+      "role": "role",
+      "cost": "Cost Type"
+    },
+    "column_role_quality": {
+      "case_id": "exact",
+      "activity": "exact",
+      "timestamp": "exact",
+      "resource": "exact",
+      "role": "exact",
+      "cost": "fuzzy"
+    },
+    "mapping_needs_review": false
+  },
+  "mapping": null
+}

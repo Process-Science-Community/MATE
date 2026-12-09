@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "i": "intro",
+      "kind": "text",
+      "mapping": {},
+      "x": 0,
+      "y": 0,
+      "w": 12,
+      "h": 3,
+      "config": {
+        "markdown": "## Activity summary\nEvents and cases per activity. Pick how many activities to show, or recount on the job queue."
+      }
+    },
+    {
+      "i": "params",
+      "kind": "controls",
+      "module_id": "activity_summary",
+      "mapping": {},
+      "title": "Parameters",
+      "x": 0,
+      "y": 3,
+      "w": 9,
+      "h": 4,
+      "config": {
+        "source": "params",
+        "keys": [
+          "top"
+        ]
+      }
+    },
+    {
+      "i": "recount",
+      "kind": "action",
+      "module_id": "activity_summary",
+      "mapping": {},
+      "title": "Recount",
+      "x": 9,
+      "y": 3,
+      "w": 3,
+      "h": 4,
+      "config": {
+        "route": "/recount",
+        "label": "Recount"
+      }
+    },
+    {
+      "i": "summary-table",
+      "kind": "viz",
+      "module_id": "activity_summary",
+      "dataset_ref": {
+        "module_id": "activity_summary",
+        "dataset_id": "summary"
+      },
+      "viz_id": "table",
+      "mapping": {},
+      "title": "Activity summary",
+      "x": 0,
+      "y": 7,
+      "w": 6,
+      "h": 16,
+      "config": {}
+    },
+    {
+      "i": "d1b0b693-5946-48b0-b9c0-84aef61d7c5b",
+      "kind": "viz",
+      "dataset_ref": {
+        "module_id": "activity_summary",
+        "dataset_id": "summary"
+      },
+      "viz_id": "bar",
+      "mapping": {},
+      "title": "Activity summary",
+      "x": 6,
+      "y": 7,
+      "w": 6,
+      "h": 16,
+      "config": {}
+    }
+  ]
+}

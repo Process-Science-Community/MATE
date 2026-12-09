@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "i": "intro",
+      "kind": "text",
+      "mapping": {},
+      "x": 0,
+      "y": 0,
+      "w": 12,
+      "h": 3,
+      "config": {
+        "markdown": "## Activity summary\nEvents and cases per activity. Pick how many activities to show, or recount on the job queue."
+      }
+    },
+    {
+      "i": "84a119d3-1c7e-4e34-b101-6655d8ffc737",
+      "kind": "viz",
+      "module_id": "test_1",
+      "viz_id": "kpi-grid",
+      "mapping": {},
+      "title": "KPI grid",
+      "x": 0,
+      "y": 3,
+      "w": 4,
+      "h": 8,
+      "config": {}
+    },
+    {
+      "i": "76c9d71f-b0c9-47c5-a7d6-1527bc09d49d",
+      "kind": "viz",
+      "module_id": "test_1",
+      "viz_id": "kpi-grid",
+      "mapping": {},
+      "title": "KPI strip",
+      "x": 4,
+      "y": 3,
+      "w": 4,
+      "h": 8,
+      "config": {
+        "layout": "strip"
+      }
+    },
+    {
+      "i": "735639fd-5145-4157-8d25-ef60bd2a01b2",
+      "kind": "viz",
+      "module_id": "test_1",
+      "dataset_ref": {
+        "module_id": "test_1",
+        "dataset_id": "summary"
+      },
+      "viz_id": "line",
+      "mapping": {},
+      "title": "Activity summary",
+      "x": 8,
+      "y": 3,
+      "w": 4,
+      "h": 8,
+      "config": {}
+    }
+  ]
+}

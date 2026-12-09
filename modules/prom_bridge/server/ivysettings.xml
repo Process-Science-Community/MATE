@@ -1,0 +1,24 @@
+<!-- Resolvers of the official ProM build (promworkbench/*/ivysettings.xml):
+     package jars and their ivy.xml come from github.com/promworkbench/Releases,
+     third-party libraries from there or Maven Central. -->
+<ivysettings>
+    <settings defaultResolver="default" />
+    <caches defaultCacheDir="${ivy.cache.dir}" />
+    <resolvers>
+        <url name="prom-svn" checkmodified="true">
+            <ivy pattern="https://github.com/promworkbench/Releases/raw/main/Packages/[module]/[revision]/ivy.xml" />
+            <artifact pattern="https://github.com/promworkbench/Releases/raw/main/Packages/[module]/[revision]/[artifact]-[revision].[ext]" />
+        </url>
+        <url name="prom-libs">
+            <ivy pattern="https://github.com/promworkbench/Releases/raw/main/Libraries/[module]/[revision]/ivy.xml" />
+            <artifact pattern="https://github.com/promworkbench/Releases/raw/main/Libraries/[module]/[revision]/[artifact]-[revision].[ext]" />
+            <artifact pattern="https://github.com/promworkbench/Releases/raw/main/Libraries/[module]/[revision]/[artifact]_[revision].[ext]" />
+        </url>
+        <ibiblio name="maven2" m2compatible="true" root="https://repo1.maven.org/maven2/" />
+        <chain name="default" returnFirst="true">
+            <resolver ref="prom-svn" />
+            <resolver ref="prom-libs" />
+            <resolver ref="maven2" />
+        </chain>
+    </resolvers>
+</ivysettings>
