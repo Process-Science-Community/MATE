@@ -33,6 +33,7 @@ dev: preflight ## Run the API and the web dev server together (no docker)
 	trap 'kill 0' INT; \
 	(uv run uvicorn mate.api.main:app --reload --reload-dir apps/api/src --reload-dir packages/module-sdk-py/src --app-dir apps/api/src --host 127.0.0.1 --port $(PORT) --timeout-graceful-shutdown 3) & \
 	(cd apps/web && pnpm dev) & \
+	if [ -n "$$MATE_PROM_JAVA8" ]; then (JAVA8="$$MATE_PROM_JAVA8" modules/prom_bridge/server/run-local.sh) & fi; \
 	wait
 
 api: preflight ## Run only the API (with --reload)

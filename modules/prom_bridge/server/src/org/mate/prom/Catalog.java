@@ -209,11 +209,16 @@ public final class Catalog {
 
 	/** The Java method behind variant *j*, or null (ProM keeps the accessor package-private). */
 	private static String methodName(PluginDescriptor p, int j) {
+		java.lang.reflect.Method method = method(p, j);
+		return method == null ? null : method.getName();
+	}
+
+	private static java.lang.reflect.Method method(PluginDescriptor p, int j) {
 		try {
 			java.lang.reflect.Method m = p.getClass().getDeclaredMethod("getMethod", int.class);
 			m.setAccessible(true);
 			Object method = m.invoke(p, j);
-			return method instanceof java.lang.reflect.Method ? ((java.lang.reflect.Method) method).getName() : null;
+			return method instanceof java.lang.reflect.Method ? (java.lang.reflect.Method) method : null;
 		} catch (ReflectiveOperationException | RuntimeException e) {
 			return null;
 		}
@@ -510,6 +515,10 @@ public final class Catalog {
 		}
 		try {
 			URL url = p.getURL();
+			java.lang.reflect.Method m = method(p, 0);
+			if (url == null && m != null && m.getDeclaringClass().getProtectionDomain().getCodeSource() != null) {
+				url = m.getDeclaringClass().getProtectionDomain().getCodeSource().getLocation();
+			}
 			if (url != null) {
 				String path = url.getPath();
 				int bang = path.indexOf("!/");

@@ -9,12 +9,18 @@ import java.io.StringWriter;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -24,6 +30,9 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
+import java.util.zip.ZipInputStream;
 
 import org.processmining.acceptingpetrinet.models.impl.AcceptingPetriNetFactory;
 import org.processmining.framework.boot.Boot;
@@ -57,6 +66,10 @@ import com.sun.net.httpserver.HttpServer;
  * DELETE /sessions/{sid}/objects/{key}       drop one object
  * POST   /sessions/{sid}/cancel               cancel what runs, keep the objects
  * DELETE /sessions/{sid}                      cancel what runs and drop every object
+ * GET    /extensions                          uploaded plugin jars, whether a restart is due
+ * PUT    /extensions/{name}                   upload a .jar, or a .zip of jars (raw body)
+ * DELETE /extensions/{name}                   remove an uploaded jar
+ * POST   /restart                             exit, so the supervisor starts a fresh engine
  * </pre>
  *
  * A session is the ProM workspace of one MATE user and log: it holds the
@@ -79,6 +92,12 @@ public class Server {
 	private final Map<String, Session> sessions = new ConcurrentHashMap<>();
 	private final String token = env("MATE_PROM_TOKEN", "");
 	private volatile String catalogJson;
+	private JsonObject healthInfo;
+	private static final Pattern EXT_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._+-]{0,120}\\.(jar|zip)");
+	private static final long MAX_EXTENSION_BYTES = 200L * 1024 * 1024;
+	// Uploaded plugin jars; start.sh puts them on the class path, so they load at the next start.
+	private final Path extDir = Paths.get(env("MATE_PROM_EXTENSIONS_DIR", "extensions"));
+	private Map<String, Long> bootExtensions;
 	private final java.util.concurrent.ExecutorService runPool = Executors.newCachedThreadPool(r -> {
 		Thread t = new Thread(r, "mate-run");
 		t.setDaemon(true);
@@ -123,6 +142,13 @@ public class Server {
 		int port = Integer.parseInt(env("MATE_PROM_PORT", "8095"));
 		String bind = env("MATE_PROM_BIND", "0.0.0.0");
 		catalogJson = GSON.toJson(Catalog.describe(global.getPluginManager()));
+		JsonObject catalog = JsonParser.parseString(catalogJson).getAsJsonObject();
+		healthInfo = new JsonObject();
+		healthInfo.addProperty("plugins", catalog.getAsJsonArray("plugins").size());
+		healthInfo.addProperty("runnable_variants", catalog.get("runnable_variants").getAsInt());
+		healthInfo.addProperty("catalog_hash", sha256(catalogJson));
+		Files.createDirectories(extDir);
+		bootExtensions = extensionFiles();
 
 		HttpServer http = HttpServer.create(new InetSocketAddress(bind, port), 0);
 		http.createContext("/", this::handle);
@@ -131,6 +157,7 @@ public class Server {
 
 		ScheduledExecutorService sweeper = Executors.newSingleThreadScheduledExecutor();
 		sweeper.scheduleAtFixedRate(this::expireSessions, 1, 1, TimeUnit.MINUTES);
+		Files.deleteIfExists(extDir.resolve(".booting")); // start.sh: this start succeeded
 		System.out.println("[mate-prom] listening on " + bind + ":" + port);
 		return null;
 	}
@@ -161,6 +188,14 @@ public class Server {
 				health(ex);
 			} else if (parts.length == 1 && "plugins".equals(parts[0]) && "GET".equals(method)) {
 				send(ex, 200, "application/json", catalogJson.getBytes(StandardCharsets.UTF_8));
+			} else if (parts.length == 1 && "extensions".equals(parts[0]) && "GET".equals(method)) {
+				sendJson(ex, 200, extensions());
+			} else if (parts.length == 2 && "extensions".equals(parts[0]) && "PUT".equals(method)) {
+				installExtension(ex, extName(parts[1]));
+			} else if (parts.length == 2 && "extensions".equals(parts[0]) && "DELETE".equals(method)) {
+				removeExtension(ex, extName(parts[1]));
+			} else if (parts.length == 1 && "restart".equals(parts[0]) && "POST".equals(method)) {
+				restart(ex);
 			} else if (parts.length >= 2 && "sessions".equals(parts[0])) {
 				String sid = safeId(parts[1]);
 				if (parts.length == 2 && "DELETE".equals(method)) {
@@ -217,11 +252,142 @@ public class Server {
 		o.addProperty("status", "ok");
 		o.addProperty("java", System.getProperty("java.version"));
 		o.addProperty("sessions", sessions.size());
-		JsonObject catalog = JsonParser.parseString(catalogJson).getAsJsonObject();
-		o.addProperty("plugins", catalog.getAsJsonArray("plugins").size());
-		o.addProperty("runnable_variants", catalog.get("runnable_variants").getAsInt());
-		o.addProperty("catalog_hash", sha256(catalogJson));
+		for (Map.Entry<String, JsonElement> e : healthInfo.entrySet()) {
+			o.add(e.getKey(), e.getValue());
+		}
 		sendJson(ex, 200, o);
+	}
+
+	// ------------------------------------------------------------------ extensions
+
+	private Map<String, Long> extensionFiles() throws IOException {
+		Map<String, Long> out = new TreeMap<>();
+		try (DirectoryStream<Path> ds = Files.newDirectoryStream(extDir, "*.jar")) {
+			for (Path f : ds) {
+				out.put(f.getFileName().toString(), Files.size(f));
+			}
+		}
+		return out;
+	}
+
+	private JsonObject extensions() throws IOException {
+		JsonObject o = new JsonObject();
+		JsonArray files = new JsonArray();
+		Map<String, Long> now = extensionFiles();
+		for (Map.Entry<String, Long> e : now.entrySet()) {
+			JsonObject f = new JsonObject();
+			f.addProperty("name", e.getKey());
+			f.addProperty("size", e.getValue());
+			f.addProperty("loaded", e.getValue().equals(bootExtensions.get(e.getKey())));
+			files.add(f);
+		}
+		o.add("files", files);
+		JsonArray disabled = new JsonArray();
+		Path dis = extDir.resolve("disabled");
+		if (Files.isDirectory(dis)) {
+			try (DirectoryStream<Path> ds = Files.newDirectoryStream(dis, "*.jar")) {
+				for (Path f : ds) {
+					disabled.add(f.getFileName().toString());
+				}
+			}
+		}
+		o.add("disabled", disabled);
+		o.addProperty("restart_needed", !now.equals(bootExtensions));
+		o.addProperty("supervised", !env("MATE_PROM_SUPERVISED", "").isEmpty());
+		return o;
+	}
+
+	private static String extName(String name) throws ClientError {
+		if (!EXT_NAME.matcher(name).matches()) {
+			throw new ClientError(400, "File names may contain letters, digits and . _ + - and must end in .jar or .zip.");
+		}
+		return name;
+	}
+
+	/** A .jar is stored as is; of a .zip (a ProM package download) every .jar inside is stored. */
+	private void installExtension(HttpExchange ex, String name) throws Exception {
+		byte[] data = readAll(ex.getRequestBody(), MAX_EXTENSION_BYTES);
+		Map<String, byte[]> jars = new TreeMap<>();
+		if (name.endsWith(".jar")) {
+			jars.put(name, data);
+		} else {
+			try (ZipInputStream zin = new ZipInputStream(new java.io.ByteArrayInputStream(data))) {
+				ZipEntry e;
+				while ((e = zin.getNextEntry()) != null) {
+					String base = e.getName().substring(e.getName().lastIndexOf('/') + 1);
+					if (!e.isDirectory() && base.endsWith(".jar")) {
+						jars.put(extName(base), readAll(zin, MAX_EXTENSION_BYTES));
+					}
+				}
+			} catch (ZipException e) {
+				throw new ClientError(422, name + " is not a valid .zip archive.");
+			}
+			if (jars.isEmpty()) {
+				throw new ClientError(422, name + " contains no .jar file.");
+			}
+		}
+		for (Map.Entry<String, byte[]> j : jars.entrySet()) {
+			checkJar(j.getKey(), j.getValue());
+			if (Files.exists(Paths.get("packages", j.getKey())) || Files.exists(Paths.get("lib", j.getKey()))) {
+				throw new ClientError(409, j.getKey() + " already ships with the engine.");
+			}
+		}
+		JsonArray installed = new JsonArray();
+		for (Map.Entry<String, byte[]> j : jars.entrySet()) {
+			Path tmp = extDir.resolve(".upload-" + j.getKey());
+			Files.write(tmp, j.getValue());
+			Files.move(tmp, extDir.resolve(j.getKey()), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			Files.deleteIfExists(extDir.resolve("disabled").resolve(j.getKey()));
+			installed.add(j.getKey());
+		}
+		JsonObject o = extensions();
+		o.add("installed", installed);
+		sendJson(ex, 200, o);
+	}
+
+	private static void checkJar(String name, byte[] data) throws ClientError, IOException {
+		int classes = 0;
+		try (ZipInputStream zin = new ZipInputStream(new java.io.ByteArrayInputStream(data))) {
+			ZipEntry e;
+			while ((e = zin.getNextEntry()) != null) {
+				if (e.getName().endsWith(".class")) {
+					classes++;
+				}
+			}
+		} catch (ZipException e) {
+			throw new ClientError(422, name + " is not a valid .jar file.");
+		}
+		if (classes == 0) {
+			throw new ClientError(422, name + " contains no Java classes.");
+		}
+	}
+
+	private void removeExtension(HttpExchange ex, String name) throws Exception {
+		boolean removed = Files.deleteIfExists(extDir.resolve(name))
+				| Files.deleteIfExists(extDir.resolve("disabled").resolve(name));
+		if (!removed) {
+			throw new ClientError(404, "No such extension.");
+		}
+		sendJson(ex, 200, extensions());
+	}
+
+	private void restart(HttpExchange ex) throws Exception {
+		if (env("MATE_PROM_SUPERVISED", "").isEmpty()) {
+			throw new ClientError(409, "This engine runs without a supervisor (start.sh under run-local.sh or Docker's restart policy); restart it by hand.");
+		}
+		JsonObject o = new JsonObject();
+		o.addProperty("restarting", true);
+		sendJson(ex, 200, o);
+		System.out.println("[mate-prom] restart requested");
+		Thread t = new Thread(() -> {
+			try {
+				Thread.sleep(500);
+			} catch (InterruptedException ignored) {
+				// exit anyway
+			}
+			System.exit(75);
+		});
+		t.start();
 	}
 
 	// ------------------------------------------------------------------ sessions

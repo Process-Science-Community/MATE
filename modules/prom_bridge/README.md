@@ -44,12 +44,18 @@ panel ──HTTP──▶ module.py (MATE API process)
 Docker: `COMPOSE_PROFILES=prom` in `.env`, then `docker compose up -d prom`.
 The first build resolves about 220 MB of ProM packages.
 
-Without Docker (needs a Java 8 runtime, and a JDK for `javac`/Ivy):
+Without Docker (needs a Java 8 runtime, and a JDK for `javac`/Ivy): set
+`MATE_PROM_JAVA8=/path/to/java8/bin/java` in `.env` and `make dev` starts the
+engine too. By hand:
 
 ```bash
 JAVA8=/path/to/java8/bin/java modules/prom_bridge/server/run-local.sh
 python3 modules/prom_bridge/server/smoke.py [log.xes]   # end-to-end check
 ```
+
+`run-local.sh` restarts the engine whenever it exits (crash, or `POST /restart`);
+in Docker the compose `restart: unless-stopped` policy does the same. Both set
+`MATE_PROM_SUPERVISED=1`, which the restart route requires.
 
 Engine environment: `MATE_PROM_PORT` (8095), `MATE_PROM_BIND`,
 `MATE_PROM_TOKEN`, `MATE_PROM_HTTP_THREADS` (8),
@@ -62,6 +68,17 @@ Add a `<dependency org="prom" name="<Package>" rev="latest" />` to
 `server/ivy.xml` (names as in promworkbench/Releases `Packages/`), rebuild,
 and check `GET /plugins`. `build.sh` re-resolves only when `ivy.xml` or
 `ivysettings.xml` change. Packages that need native lp_solve are left out.
+
+Without a rebuild, administrators upload jars in the panel (**Plugin
+packages**): a plugin `.jar`, or a ProM package `.zip` whose jars are all
+added. The engine stores them in `MATE_PROM_EXTENSIONS_DIR` (`extensions/`,
+a compose volume `prom-extensions`) and `start.sh` puts them on the class path,
+so they load at the next start (**Restart engine**, about 10 s). Uploads must
+be valid jars with classes and may not shadow a bundled jar. When a start dies
+before the server listens, the next start moves the uploaded jars to
+`extensions/disabled`, so a broken jar cannot keep the engine down. A jar is
+arbitrary code running with every user's data: admin-only, upload only trusted
+ones.
 
 ## Tests
 

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import base64
+import io
 from typing import Any
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from modules.prom_bridge import module as bridge
 
 from .conftest import FakeCtx
@@ -51,6 +52,30 @@ async def test_health_reports_unreachable_engine() -> None:
     res = await bridge.ProMBridge().health(ctx)
     assert res["status"] == "unreachable"
     assert "run-local.sh" in res["detail"]
+
+
+def _upload(name: str, data: bytes) -> UploadFile:
+    return UploadFile(io.BytesIO(data), filename=name)
+
+
+@pytest.mark.asyncio
+async def test_extension_routes_need_an_admin_and_a_safe_name() -> None:
+    ctx = FakeCtx("http://127.0.0.1:9")
+    b = bridge.ProMBridge()
+    for call in (
+        b.extensions(ctx),
+        b.install_extension(ctx, _upload("x.jar", b"PK")),
+        b.remove_extension(ctx, "x.jar"),
+        b.restart(ctx),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await call
+        assert exc.value.status_code == 403
+    ctx.is_admin = True
+    for name in ("a b.jar", "x.exe", ".hidden.jar"):
+        with pytest.raises(HTTPException) as exc:
+            await b.install_extension(ctx, _upload(name, b"PK"))
+        assert exc.value.status_code == 400, name
 
 
 # ---------------------------------------------------------------- end-to-end
@@ -185,3 +210,15 @@ async def test_failures_are_recorded_and_wrong_inputs_rejected(ctx: FakeCtx) -> 
 def test_b64_roundtrip_helper_is_stdlib() -> None:
     # Stored exchange files are base64 strings in the module cache.
     assert base64.b64decode(base64.b64encode(b"<pnml/>").decode()) == b"<pnml/>"
+
+
+@pytest.mark.asyncio
+async def test_extension_upload_rejects_what_is_no_jar(ctx: FakeCtx) -> None:
+    ctx.is_admin = True
+    b = bridge.ProMBridge()
+    before = await b.extensions(ctx)
+    for name, data in (("broken.jar", b"not a zip"), ("empty.zip", b"PK\x05\x06" + b"\0" * 18)):
+        with pytest.raises(HTTPException) as exc:
+            await b.install_extension(ctx, _upload(name, data))
+        assert exc.value.status_code == 422, name
+    assert (await b.extensions(ctx))["files"] == before["files"]

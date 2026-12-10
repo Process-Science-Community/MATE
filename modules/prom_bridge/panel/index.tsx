@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowRight, Download, Loader2, Play, Server, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowRight, Download, Loader2, Package, Play, RotateCw, Server, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState } from "@/components/empty-state";
@@ -19,6 +19,8 @@ import {
   errorText,
   fits,
   useDeleteRun,
+  useExtensionAction,
+  useExtensions,
   useHealth,
   useInvalidate,
   usePlugins,
@@ -63,11 +65,12 @@ function useJob(onDone: (ok: boolean, error?: string) => void) {
 export default function ProMBridgePanel({ logId }: { logId: string; moduleId: string }) {
   const health = useHealth(logId);
   const ok = health.data?.status === "ok";
-  const plugins = usePlugins(logId, ok);
+  const plugins = usePlugins(logId, ok, health.data?.catalog_hash);
 
   if (health.isLoading) return <Skeleton className="h-48 w-full" />;
   if (health.isError) return <p className="text-sm text-destructive">{errorText(health.error)}</p>;
-  if (!ok) return <SetupCard health={health.data!} />;
+  // Once the plugins are loaded, an engine that goes away (restart, crash) only shows a banner, so the form keeps its state.
+  if (!ok && !plugins.data) return <SetupCard health={health.data!} />;
   if (plugins.isLoading) return <Skeleton className="h-48 w-full" />;
   if (plugins.isError) {
     return (
@@ -76,7 +79,117 @@ export default function ProMBridgePanel({ logId }: { logId: string; moduleId: st
       </Card>
     );
   }
-  return <Workspace logId={logId} plugins={plugins.data?.plugins ?? []} />;
+  return (
+    <div className="space-y-6">
+      {!ok && (
+        <div role="status" className="flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+          The ProM engine is restarting or not reachable. This page reconnects by itself; runs started now fail.
+        </div>
+      )}
+      <Workspace logId={logId} plugins={plugins.data?.plugins ?? []} />
+      {health.data?.is_admin && <ExtensionsCard logId={logId} plugins={plugins.data?.plugins ?? []} engineUp={ok} />}
+    </div>
+  );
+}
+
+function ExtensionsCard({ logId, plugins, engineUp }: { logId: string; plugins: ProMPlugin[]; engineUp: boolean }) {
+  const ext = useExtensions(logId, engineUp);
+  const { install, remove, restart } = useExtensionAction(logId);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const data = ext.data;
+  const countFor = (jar: string) => {
+    const stem = jar.replace(/(-latest)?\.jar$/, "");
+    return plugins.filter((p) => p.package === stem).length;
+  };
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Package className="h-4 w-4" aria-hidden />
+          Plugin packages (administrators)
+        </CardTitle>
+        <CardDescription>
+          Add ProM plugins that do not ship with the engine: upload a plugin .jar, or a ProM package .zip (every .jar
+          inside is added). Jars are Java code that runs with every user&apos;s data, so upload only what you trust. New
+          jars load when the engine restarts.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {ext.isError && <p className="text-destructive">{errorText(ext.error)}</p>}
+        {data && data.files.length === 0 && <p className="text-muted-foreground">No uploaded packages yet.</p>}
+        {data && data.files.length > 0 && (
+          <ul className="divide-y rounded-md border">
+            {data.files.map((f) => (
+              <li key={f.name} className="flex items-center gap-2 px-3 py-2">
+                <span className="min-w-0 flex-1 truncate font-mono text-xs">{f.name}</span>
+                <span className="text-xs text-muted-foreground">{(f.size / 1024 / 1024).toFixed(1)} MB</span>
+                {f.loaded ? (
+                  <Badge variant="secondary">{countFor(f.name)} plugins</Badge>
+                ) : (
+                  <Badge variant="outline">loads after restart</Badge>
+                )}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Remove ${f.name}`}
+                  disabled={remove.isPending}
+                  onClick={() => remove.mutate(f.name, { onError: (e) => toast.error(errorText(e)) })}
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {data && data.disabled.length > 0 && (
+          <p className="flex items-start gap-2 text-amber-700 dark:text-amber-400">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+            The engine failed to start with these jars, so they were set aside: {data.disabled.join(", ")}. Upload a fixed
+            version, or remove them from the engine&apos;s extensions/disabled folder.
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <input
+            ref={fileInput}
+            type="file"
+            accept=".jar,.zip"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (!file) return;
+              install.mutate(file, {
+                onSuccess: (r) => toast.success(`Added ${r.installed.join(", ")}. Restart the engine to load it.`),
+                onError: (err) => toast.error(errorText(err)),
+              });
+            }}
+          />
+          <Button variant="outline" disabled={!engineUp || install.isPending} onClick={() => fileInput.current?.click()}>
+            {install.isPending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Upload className="h-4 w-4" aria-hidden />}
+            Upload .jar / .zip
+          </Button>
+          <Button
+            variant={data?.restart_needed ? "default" : "outline"}
+            disabled={!engineUp || restart.isPending || data?.supervised === false}
+            title={data?.supervised === false ? "The engine runs without a supervisor; restart it by hand." : undefined}
+            onClick={() =>
+              restart.mutate(undefined, {
+                onSuccess: () => toast.info("The ProM engine is restarting. This takes about a minute."),
+                onError: (e) => toast.error(errorText(e)),
+              })
+            }
+          >
+            <RotateCw className="h-4 w-4" aria-hidden />
+            Restart engine{data?.restart_needed ? " to load changes" : ""}
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          A restart ends running ProM jobs. Results stay; the next run sends its inputs to the engine again.
+        </p>
+      </CardContent>
+    </Card>
+  );
 }
 
 function SetupCard({ health }: { health: Health }) {

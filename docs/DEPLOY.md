@@ -427,6 +427,8 @@ MATE_PROM_MEMORY=6g                      # container limit; the JVM uses 75 % of
   session, dropped after 2 h idle (`MATE_PROM_SESSION_IDLE_MINUTES`). Nothing is
   written to disk; results land in the per-user module cache.
 - Packages are listed in `modules/prom_bridge/server/ivy.xml`; see the module README.
+  Admins can also upload plugin jars in the panel; they are kept in the
+  `prom-extensions` volume and load on the engine restart the panel triggers.
 
 ## 4c. S3 storage backend (optional – keep the VM volume small)
 

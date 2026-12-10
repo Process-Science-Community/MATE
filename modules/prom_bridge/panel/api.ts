@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { api, rawFetch } from "@/lib/api";
+import { api, apiUpload, rawFetch } from "@/lib/api";
 
 export const MODULE_ID = "prom_bridge";
 
@@ -57,6 +57,17 @@ export interface Health {
   plugins?: number;
   variants?: number;
   java?: string;
+  /** Changes when the engine's plugin set changes (after a restart with new jars). */
+  catalog_hash?: string;
+}
+
+/** Uploaded plugin jars (administrators only). */
+export interface Extensions {
+  files: { name: string; size: number; loaded: boolean }[];
+  /** Moved aside after an engine start failed with them on the class path. */
+  disabled: string[];
+  restart_needed: boolean;
+  supervised: boolean;
 }
 
 export interface GraphNodeView {
@@ -150,20 +161,22 @@ const keys = {
   plugins: (logId: string) => ["modules", MODULE_ID, "plugins", logId] as const,
   runs: (logId: string) => ["modules", MODULE_ID, "runs", logId] as const,
   run: (logId: string, id: string) => ["modules", MODULE_ID, "run", logId, id] as const,
+  extensions: (logId: string) => ["modules", MODULE_ID, "extensions", logId] as const,
 };
 
 export function useHealth(logId: string) {
   return useQuery<Health>({
     queryKey: keys.health(logId),
     queryFn: () => api(url("/health", logId)),
-    // Poll while the engine is down, so the panel comes alive once it has booted.
-    refetchInterval: (q) => (q.state.data?.status === "ok" ? false : 5_000),
+    // Poll fast while the engine is down (it comes alive once booted), slowly while up (to notice it going away).
+    refetchInterval: (q) => (q.state.data?.status === "ok" ? 30_000 : 5_000),
   });
 }
 
-export function usePlugins(logId: string, enabled: boolean) {
+export function usePlugins(logId: string, enabled: boolean, catalogHash?: string) {
   return useQuery<{ plugins: ProMPlugin[] }>({
-    queryKey: keys.plugins(logId),
+    queryKey: [...keys.plugins(logId), catalogHash],
+    placeholderData: (prev) => prev,
     queryFn: () => api(url("/plugins", logId)),
     enabled,
     staleTime: 5 * 60_000,
@@ -194,6 +207,37 @@ export function useDeleteRun(logId: string) {
     mutationFn: (id) => api(url(`/runs/${id}`, logId), { method: "DELETE" }),
     onSuccess: () => qc.invalidateQueries({ queryKey: keys.runs(logId) }),
   });
+}
+
+export function useExtensions(logId: string, enabled: boolean) {
+  return useQuery<Extensions>({
+    queryKey: keys.extensions(logId),
+    queryFn: () => api(url("/extensions", logId)),
+    enabled,
+  });
+}
+
+export function useExtensionAction(logId: string) {
+  const qc = useQueryClient();
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: keys.extensions(logId) });
+    void qc.invalidateQueries({ queryKey: keys.health(logId) });
+  };
+  return {
+    install: useMutation<Extensions & { installed: string[] }, Error, File>({
+      mutationFn: (file) => apiUpload(url("/extensions", logId), file),
+      onSuccess: refresh,
+    }),
+    remove: useMutation<Extensions, Error, string>({
+      mutationFn: (name) => api(url(`/extensions/${encodeURIComponent(name)}`, logId), { method: "DELETE" }),
+      onSuccess: refresh,
+    }),
+    restart: useMutation<unknown, Error, void>({
+      mutationFn: () => api(url("/restart", logId), { method: "POST" }),
+      // The engine exits half a second after answering; ask again once it is gone.
+      onSuccess: () => setTimeout(refresh, 1_500),
+    }),
+  };
 }
 
 export function useInvalidate(logId: string) {

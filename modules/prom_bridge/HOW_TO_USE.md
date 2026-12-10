@@ -68,6 +68,8 @@ A failed run shows ProM's error message. **Technical details** shows the full Ja
 - Results belong to the log. When the log's data changes, they are cleared, like every module's results.
 - Results above 64 MB are shown but not kept for downloads or as input for later runs.
 - Plugins that only have a ProM dialog and no MATE adapter are not listed.
+- Administrators can add plugins that are not built in: under **Plugin packages**, upload a plugin `.jar` or a ProM package `.zip`, then click **Restart engine**. After about 10 seconds the new plugins appear in the list. A restart ends running ProM jobs; results stay.
+- If the engine stops, it starts again by itself. The page shows a notice meanwhile and reconnects.
 - The log is sent to the ProM engine service, so the module is not marked as safe for confidential logs.
 
 ## Method

@@ -258,6 +258,8 @@ services:
       # Loopback-only so host-mode `make dev` reaches http://localhost:8095.
       # The prod overlay resets this.
       - "127.0.0.1:8095:8095"
+    volumes:
+      - prom-extensions:/prom/extensions
     restart: unless-stopped
 
   web:
@@ -328,3 +330,4 @@ volumes:
   app-db-data:
   kc-data:
   neo4j-data:
+  prom-extensions:

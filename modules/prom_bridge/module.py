@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -50,6 +50,7 @@ ENV_TOKEN = "MATE_PROM_TOKEN"
 MAX_STORED_FILE_BYTES = 64 * 1024 * 1024
 MAX_RUNS_KEPT = 50
 MAX_DOT_BYTES = 2 * 1024 * 1024
+MAX_EXTENSION_BYTES = 200 * 1024 * 1024
 
 # One writer of a log's run index (and of its session's log import) at a time.
 _index_lock = asyncio.Lock()
@@ -170,6 +171,25 @@ class ProMClient:
     async def delete_object(self, sid: str, key: str) -> None:
         await self._request("DELETE", f"/sessions/{sid}/objects/{key}", timeout=10.0)
 
+    async def extensions(self) -> dict[str, Any]:
+        return (await self._request("GET", "/extensions", timeout=10.0)).json()
+
+    async def install_extension(self, name: str, data: bytes) -> dict[str, Any]:
+        res = await self._request(
+            "PUT",
+            f"/extensions/{name}",
+            content=data,
+            headers={"Content-Type": "application/octet-stream"},
+            timeout=300.0,
+        )
+        return res.json()
+
+    async def remove_extension(self, name: str) -> dict[str, Any]:
+        return (await self._request("DELETE", f"/extensions/{name}", timeout=10.0)).json()
+
+    async def restart(self) -> dict[str, Any]:
+        return (await self._request("POST", "/restart", timeout=10.0)).json()
+
 
 START_HINT = (
     "Start the ProM sidecar: COMPOSE_PROFILES=prom with docker compose, or "
@@ -288,7 +308,62 @@ class ProMBridge(Module):
             "plugins": h.get("plugins"),
             "variants": h.get("runnable_variants"),
             "java": h.get("java"),
+            "catalog_hash": h.get("catalog_hash"),
         }
+
+    # Plugin jars (administrators only). A jar is arbitrary Java code that runs
+    # in the engine with every user's data, so only admins may add one; it
+    # loads at the engine's next start (POST /restart).
+    @route.get("/extensions")
+    async def extensions(self, ctx: ModuleContext) -> dict[str, Any]:
+        _require_admin(ctx)
+        async with client_for(ctx) as client:
+            try:
+                return await client.extensions()
+            except ProMError as exc:
+                raise _http(exc) from exc
+
+    @route.post("/extensions")
+    async def install_extension(self, ctx: ModuleContext, file: UploadFile) -> dict[str, Any]:
+        _require_admin(ctx)
+        name = Path(file.filename or "").name
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}\.(jar|zip)", name):
+            raise HTTPException(
+                400, "Upload a .jar or .zip whose name has only letters, digits and . _ + -"
+            )
+        data = await file.read(MAX_EXTENSION_BYTES + 1)
+        if len(data) > MAX_EXTENSION_BYTES:
+            raise HTTPException(413, "The file is larger than 200 MB.")
+        async with client_for(ctx) as client:
+            try:
+                out = await client.install_extension(name, data)
+            except ProMError as exc:
+                raise _http(exc) from exc
+        ctx.logger.info("prom.extension_installed", file=name, jars=out.get("installed"))
+        return out
+
+    @route.delete("/extensions/{name}")
+    async def remove_extension(self, ctx: ModuleContext, name: str) -> dict[str, Any]:
+        _require_admin(ctx)
+        async with client_for(ctx) as client:
+            try:
+                out = await client.remove_extension(name)
+            except ProMError as exc:
+                raise _http(exc) from exc
+        ctx.logger.info("prom.extension_removed", file=name)
+        return out
+
+    @route.post("/restart")
+    async def restart(self, ctx: ModuleContext) -> dict[str, Any]:
+        """Restart the engine so it loads changed jars. Sessions are lost; runs re-import their inputs."""
+        _require_admin(ctx)
+        async with client_for(ctx) as client:
+            try:
+                out = await client.restart()
+            except ProMError as exc:
+                raise _http(exc) from exc
+        ctx.logger.info("prom.engine_restart")
+        return out
 
     @route.get("/plugins")
     async def plugins(self, ctx: ModuleContext) -> dict[str, Any]:
@@ -575,6 +650,11 @@ async def render_dot(dot: str) -> str | None:
 # --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
+
+
+def _require_admin(ctx: ModuleContext) -> None:
+    if not ctx.is_admin:
+        raise HTTPException(403, "Only an administrator can manage the ProM engine's plugin jars.")
 
 
 def _http(exc: ProMError) -> HTTPException:
