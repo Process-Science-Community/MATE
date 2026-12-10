@@ -12,6 +12,7 @@ import org.processmining.acceptingpetrinet.models.impl.AcceptingPetriNetFactory;
 import org.processmining.acceptingpetrinet.models.impl.AcceptingPetriNetImpl;
 import org.processmining.models.graphbased.directed.petrinet.Petrinet;
 import org.processmining.models.graphbased.directed.petrinet.impl.PetrinetImpl;
+import org.processmining.models.semantics.petrinet.Marking;
 
 /**
  * The object kinds that cross the wire between MATE and ProM: an event log
@@ -55,6 +56,11 @@ public final class Kinds {
 		if (type.getName().startsWith("java.")) {
 			return out; // Object, List, Collection: too generic to be an exchange object
 		}
+		if (type == Marking.class) {
+			// Results carry nets with their markings; a Marking parameter takes the initial one.
+			out.add(ACCEPTING_PETRINET);
+			return out;
+		}
 		for (Map.Entry<String, Class<?>> e : IMPL.entrySet()) {
 			if (type.isAssignableFrom(e.getValue())) {
 				out.add(e.getKey());
@@ -77,6 +83,9 @@ public final class Kinds {
 	public static Object coerce(Object value, Class<?> type) {
 		if (type.isInstance(value)) {
 			return value;
+		}
+		if (value instanceof AcceptingPetriNet && type == Marking.class) {
+			return ((AcceptingPetriNet) value).getInitialMarking();
 		}
 		if (value instanceof AcceptingPetriNet && type.isAssignableFrom(PetrinetImpl.class)) {
 			return ((AcceptingPetriNet) value).getNet();

@@ -20,6 +20,7 @@ import org.deckfour.xes.extension.std.XConceptExtension;
 import org.deckfour.xes.in.XUniversalParser;
 import org.deckfour.xes.model.XEvent;
 import org.deckfour.xes.model.XLog;
+import org.processmining.models.graphbased.directed.petrinet.analysis.NetAnalysisInformation;
 import org.deckfour.xes.model.XTrace;
 import org.deckfour.xes.out.XesXmlSerializer;
 import org.processmining.acceptingpetrinet.models.AcceptingPetriNet;
@@ -183,7 +184,16 @@ public final class Views {
 			}
 			return b.toString();
 		}
-		return String.valueOf(o);
+		if (o instanceof NetAnalysisInformation) {
+			NetAnalysisInformation<?> info = (NetAnalysisInformation<?>) o;
+			return info.getLabel() + ": " + info.getValue();
+		}
+		String s = String.valueOf(o);
+		// Object.toString(): no text form, so name the type instead of printing a hash.
+		if (s.startsWith(o.getClass().getName() + "@")) {
+			return "A ProM " + o.getClass().getSimpleName() + " object without a text form. Pass it on to another plugin.";
+		}
+		return s;
 	}
 
 	private static JsonObject logView(XLog log) {

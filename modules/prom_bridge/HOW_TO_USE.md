@@ -27,9 +27,10 @@ Every plugin brings its own inputs and settings, shown in the **Run a ProM plugi
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Search and **Plugin** | The first recommended plugin | Finds a plugin by name or keyword. Plugins are grouped: **Recommended** (MATE adapters for the Inductive Miner and alignments), Discovery, Conformance, Organisational, Event log, Model conversion, Other. A plugin with several variants lists each one. |
+| Search and **Plugin** | The first recommended plugin | Finds a plugin by name or keyword. Plugins are grouped: **Recommended** (MATE adapters for the Inductive Miner and alignments), Discovery, Conformance, Organisational, Event log, Model conversion, Other. |
+| **Variant** | The first variant that works on this log or a Petri net | Shown when ProM offers the plugin in several forms: for other net types (reset or inhibitor nets), with extra inputs, or as different algorithms (Alpha classic, Alpha plus, …). Variants that need results you do not have yet are marked. |
 | Event log inputs | This event log | **This event log**, or an event log an earlier run returned. |
-| Model and other inputs | None | An earlier result of the right type, for example a Petri net for alignments or a heuristics net for its conversion. If none exists yet, the field names the type to produce first. |
+| Model and other inputs | The newest fitting result | An earlier result of the right type, for example a Petri net for alignments or a heuristics net for its conversion. A **Marking** input takes the initial marking of a Petri net result. If none exists yet, the field names the type to produce first. |
 | Plugin settings | ProM's defaults | Choices, numbers, switches and text fields the plugin defines. **Classifier** chooses how events are grouped: by activity name, by activity and lifecycle, or by resource. |
 
 **Run** stays disabled until every input is chosen; the list below it names what is missing.
@@ -46,7 +47,11 @@ Petri nets appear on a canvas you can zoom, pan and enter in fullscreen. Places 
 
 ### Tables and text
 
-An event log result is summarised as a table of activities with their event and case counts. Alignments show one row per group of traces with fitness and moves, and the overall fitness above the table. Results MATE cannot draw are shown as ProM's text description.
+An event log result is summarised as a table of activities with their event and case counts. Alignments show one row per group of traces with fitness and moves, and the overall fitness above the table. Analysis results are shown as ProM's text, for example `Net is live: False`. Intermediate ProM objects without a text form say so; they exist to be passed on.
+
+### Chaining plugins
+
+Many ProM plugins do not show anything themselves: they convert, filter or prepare an object for the next plugin. Below every result, **Continue with this result** lists the plugins that take it as an input. Picking one selects it in the **Run a ProM plugin** card with this result already filled in; check the other inputs and settings, then **Run**.
 
 ### Downloads
 
@@ -58,7 +63,7 @@ A failed run shows ProM's error message. **Technical details** shows the full Ja
 
 ## Tips and limits
 
-- Results build on each other: mine a heuristics net, then run **Convert Heuristics net into Petri net** on it, then alignments on that net.
+- Results build on each other: mine a heuristics net, then continue with **Convert Heuristics net into Petri net**, then with **Conformance checking with alignments** or **Analyze Liveness**.
 - The engine keeps intermediate results only for a while (2 hours idle by default) and loses them on a restart. Petri nets and event logs are re-sent automatically; for other result types run the producing plugin again.
 - Results belong to the log. When the log's data changes, they are cleared, like every module's results.
 - Results above 64 MB are shown but not kept for downloads or as input for later runs.

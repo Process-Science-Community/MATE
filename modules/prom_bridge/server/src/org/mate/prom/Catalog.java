@@ -8,8 +8,10 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.deckfour.xes.classification.XEventClassifier;
@@ -76,7 +78,8 @@ public final class Catalog {
 		int runnable = 0;
 		int skipped = 0;
 		for (PluginDescriptor p : all) {
-			JsonArray variants = new JsonArray();
+			List<JsonObject> found = new ArrayList<>();
+			List<Integer> methods = new ArrayList<>();
 			for (int j = 0; j < p.getNumberOfMethods(); j++) {
 				if (!p.getContextType(j).isAssignableFrom(MateContexts.Plugin.class)) {
 					continue; // a Swing wizard variant
@@ -88,9 +91,12 @@ public final class Catalog {
 					skipped++;
 					continue;
 				}
-				runnable++;
-				variants.add(v);
+				found.add(v);
+				methods.add(j);
 			}
+			JsonArray variants = disambiguate(p, found, methods);
+			runnable += variants.size();
+			skipped += found.size() - variants.size();
 			if (variants.size() == 0) {
 				continue;
 			}
@@ -109,6 +115,108 @@ public final class Catalog {
 		out.addProperty("runnable_variants", runnable);
 		out.addProperty("skipped_variants", skipped);
 		return out;
+	}
+
+	/**
+	 * ProM labels most variants of a plugin alike; they differ by parameter
+	 * types (Petri net / reset net / ...) or by the Java method (Alpha classic /
+	 * plus / ...). Give same-labelled variants a suffix naming what differs, drop
+	 * exact duplicates, and list variants that need no earlier result first.
+	 */
+	static JsonArray disambiguate(PluginDescriptor p, List<JsonObject> found, List<Integer> methods) {
+		Map<String, Integer> labelCount = new HashMap<>();
+		for (JsonObject v : found) {
+			labelCount.merge(v.get("label").getAsString(), 1, Integer::sum);
+		}
+		Map<String, Set<String>> sigsPerLabel = new HashMap<>();
+		Map<String, Set<String>> namesPerLabel = new HashMap<>();
+		List<String> sigs = new ArrayList<>();
+		List<String> names = new ArrayList<>();
+		for (int i = 0; i < found.size(); i++) {
+			String label = found.get(i).get("label").getAsString();
+			String sig = signature(found.get(i));
+			String name = methodName(p, methods.get(i));
+			sigs.add(sig);
+			names.add(name);
+			sigsPerLabel.computeIfAbsent(label, k -> new HashSet<>()).add(sig);
+			namesPerLabel.computeIfAbsent(label, k -> new HashSet<>()).add(String.valueOf(name));
+		}
+		List<JsonObject> kept = new ArrayList<>();
+		Set<String> seen = new HashSet<>();
+		for (int i = 0; i < found.size(); i++) {
+			JsonObject v = found.get(i);
+			String label = v.get("label").getAsString();
+			if (labelCount.get(label) > 1) {
+				// The method name when it tells the variants apart, else their input types.
+				String suffix = null;
+				if (namesPerLabel.get(label).size() == labelCount.get(label) && names.get(i) != null) {
+					String n = names.get(i).replaceFirst("^(apply|run|execute|mine)(?=[A-Z]|$)", "");
+					suffix = n.isEmpty() ? (hasSettingsBean(v) ? "With parameters" : null) : words(n);
+				}
+				if (suffix == null && sigsPerLabel.get(label).size() > 1) {
+					suffix = inputTypes(v);
+				}
+				if (suffix != null) {
+					v.addProperty("label", label + " · " + suffix);
+				}
+			}
+			if (seen.add(v.get("label").getAsString() + "|" + sigs.get(i))) {
+				kept.add(v);
+			}
+		}
+		kept.sort((a, b) -> Boolean.compare(a.get("needs_results").getAsBoolean(), b.get("needs_results").getAsBoolean()));
+		JsonArray out = new JsonArray();
+		kept.forEach(out::add);
+		return out;
+	}
+
+	private static boolean hasSettingsBean(JsonObject v) {
+		for (JsonElement e : v.getAsJsonArray("params")) {
+			JsonObject setting = e.getAsJsonObject().getAsJsonObject("setting");
+			if (setting != null && "object".equals(setting.get("type").getAsString())) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static String signature(JsonObject v) {
+		StringBuilder sb = new StringBuilder();
+		for (JsonElement e : v.getAsJsonArray("params")) {
+			sb.append(e.getAsJsonObject().get("java_type").getAsString()).append(',');
+		}
+		return sb.toString();
+	}
+
+	/** "Reset net, Marking" - the non-setting parameter types of a variant. */
+	private static String inputTypes(JsonObject v) {
+		List<String> types = new ArrayList<>();
+		for (JsonElement e : v.getAsJsonArray("params")) {
+			JsonObject param = e.getAsJsonObject();
+			if (!"setting".equals(param.get("role").getAsString())) {
+				String t = param.get("java_type").getAsString();
+				types.add(words(t.substring(Math.max(t.lastIndexOf('.'), t.lastIndexOf('$')) + 1)));
+			}
+		}
+		return types.isEmpty() ? "with settings" : String.join(", ", types);
+	}
+
+	/** "applyAlphaPlus" -> "Apply alpha plus". */
+	static String words(String camel) {
+		String s = camel.replaceAll("([a-z0-9])([A-Z])", "$1 $2").replace('_', ' ').toLowerCase();
+		return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
+	}
+
+	/** The Java method behind variant *j*, or null (ProM keeps the accessor package-private). */
+	private static String methodName(PluginDescriptor p, int j) {
+		try {
+			java.lang.reflect.Method m = p.getClass().getDeclaredMethod("getMethod", int.class);
+			m.setAccessible(true);
+			Object method = m.invoke(p, j);
+			return method instanceof java.lang.reflect.Method ? ((java.lang.reflect.Method) method).getName() : null;
+		} catch (ReflectiveOperationException | RuntimeException e) {
+			return null;
+		}
 	}
 
 	/**

@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Download, Loader2, Play, Server, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, ArrowRight, Download, Loader2, Play, Server, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState } from "@/components/empty-state";
@@ -27,6 +27,7 @@ import {
   useStartRun,
   type Health,
   type InputValue,
+  type OutputSummary,
   type Param,
   type ProMPlugin,
   type RunSummary,
@@ -121,18 +122,30 @@ function SetupCard({ health }: { health: Health }) {
   );
 }
 
+/** What the run form starts with: a variant and, from "Continue with", an earlier result. */
+interface FormStart {
+  n: number;
+  variantId: string;
+  ref?: string;
+}
+
 function Workspace({ logId, plugins }: { logId: string; plugins: ProMPlugin[] }) {
   const runs = useRuns(logId);
   const [selected, setSelected] = useState<string | null>(null);
+  const [start, setStart] = useState<FormStart>({ n: 0, variantId: plugins[0]?.variants[0]?.id ?? "" });
   const runList = runs.data?.runs ?? [];
   const current = selected ?? runList[0]?.id ?? null;
+  const onContinue = useCallback(
+    (variantId: string, ref: string) => setStart((s) => ({ n: s.n + 1, variantId, ref })),
+    [],
+  );
   return (
     <div className="grid gap-6 xl:grid-cols-[minmax(320px,420px)_1fr]">
-      <RunForm logId={logId} plugins={plugins} runs={runList} onStarted={setSelected} />
+      <RunForm key={start.n} start={start} logId={logId} plugins={plugins} runs={runList} onStarted={setSelected} />
       <div className="min-w-0 space-y-4">
         <RunHistory logId={logId} runs={runList} selected={current} onSelect={setSelected} />
         {current ? (
-          <RunResult logId={logId} runId={current} />
+          <RunResult logId={logId} runId={current} plugins={plugins} onContinue={onContinue} />
         ) : (
           <EmptyState
             icon={Play}
@@ -153,34 +166,72 @@ function settingDefault(s: Setting): unknown {
   return s.default ?? 0;
 }
 
-function defaultInputs(params: Param[]): InputValue[] {
+/** Finished outputs that fit *param*, newest first, as "<run id>:<output index>" refs. */
+function fittingResults(param: Param, runs: RunSummary[]) {
+  return runs.flatMap((r) =>
+    r.status === "done"
+      ? r.outputs.map((o, i) => ({ ref: `${r.id}:${i}`, run: r, o })).filter((x) => fits(param, x.o))
+      : [],
+  );
+}
+
+/** Settings at their defaults; inputs from *preferRef* if it fits, else this log, else the newest fitting result. */
+function defaultInputs(params: Param[], runs: RunSummary[], preferRef?: string): InputValue[] {
+  let preferUsed = false;
   return params.map((p) => {
     if (p.role === "setting" && p.setting) return { source: "value", value: settingDefault(p.setting) };
+    const options = fittingResults(p, runs);
+    // The handed-over result fills the first parameter it fits, and every Marking next to its net.
+    if (preferRef && options.some((x) => x.ref === preferRef) && (!preferUsed || p.java_type.endsWith(".Marking"))) {
+      preferUsed = true;
+      return { source: "result", ref: preferRef };
+    }
     if (p.role === "input" && p.kinds?.includes("log")) return { source: "log" };
-    return { source: "result", ref: "" };
+    return { source: "result", ref: options[0]?.ref ?? "" };
   });
 }
 
+/** "Alpha Miner · Alpha plus" -> "Alpha plus" under the plugin "Alpha Miner". */
+function variantName(plugin: ProMPlugin, label: string): string {
+  return label.startsWith(`${plugin.name} · `) ? label.slice(plugin.name.length + 3) : label;
+}
+
 function RunForm({
+  start,
   logId,
   plugins,
   runs,
   onStarted,
 }: {
+  start: FormStart;
   logId: string;
   plugins: ProMPlugin[];
   runs: RunSummary[];
   onStarted: (runId: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [variantId, setVariantId] = useState(plugins[0]?.variants[0]?.id ?? "");
+  const [variantId, setVariantId] = useState(start.variantId);
   const found = useMemo(() => {
     for (const p of plugins) for (const v of p.variants) if (v.id === variantId) return { plugin: p, variant: v };
     return null;
   }, [plugins, variantId]);
   const variant = found?.variant;
-  const [inputs, setInputs] = useState<InputValue[]>(() => defaultInputs(variant?.params ?? []));
-  useEffect(() => setInputs(defaultInputs(variant?.params ?? [])), [variant]);
+  const [inputs, setInputs] = useState<InputValue[]>(() => defaultInputs(variant?.params ?? [], runs, start.ref));
+  // Inputs reset when the variant changes, not when the run list refreshes.
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
+  const mounted = useRef(false);
+  useEffect(() => {
+    if (!mounted.current) {
+      mounted.current = true;
+      return;
+    }
+    setInputs(defaultInputs(variant?.params ?? [], runsRef.current, start.ref));
+  }, [variant, start.ref]);
+  const card = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (start.ref) card.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [start.ref]);
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -193,7 +244,7 @@ function RunForm({
     return [...out.entries()];
   }, [plugins, query]);
 
-  const start = useStartRun(logId);
+  const startRun = useStartRun(logId);
   const inv = useInvalidate(logId);
   const onDone = useCallback(
     (ok: boolean, error?: string) => {
@@ -204,7 +255,7 @@ function RunForm({
     [inv],
   );
   const { jobId, setJobId } = useJob(onDone);
-  const busy = Boolean(jobId) || start.isPending;
+  const busy = Boolean(jobId) || startRun.isPending;
 
   const missing = (variant?.params ?? [])
     .filter((p, i) => inputs[i]?.source === "result" && !(inputs[i] as { ref: string }).ref)
@@ -212,7 +263,7 @@ function RunForm({
 
   const run = () =>
     variant &&
-    start.mutate(
+    startRun.mutate(
       { variant: variant.id, inputs },
       {
         onSuccess: (r) => {
@@ -227,7 +278,7 @@ function RunForm({
   const setInput = (i: number, v: InputValue) => setInputs((xs) => xs.map((x, j) => (j === i ? v : x)));
 
   return (
-    <Card className="h-fit">
+    <Card ref={card} className="h-fit scroll-mt-4">
       <CardHeader>
         <CardTitle className="text-base">Run a ProM plugin</CardTitle>
         <CardDescription>{plugins.length} plugins available in the ProM engine</CardDescription>
@@ -243,7 +294,10 @@ function RunForm({
             aria-label="Search plugins"
             className="h-9 w-full rounded-md border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
-          <Select value={variantId} onValueChange={setVariantId}>
+          <Select
+            value={found?.plugin.name ?? ""}
+            onValueChange={(name) => setVariantId(plugins.find((p) => p.name === name)?.variants[0]?.id ?? "")}
+          >
             <SelectTrigger id="prom-plugin" className="w-full">
               <SelectValue placeholder="Choose a plugin…" />
             </SelectTrigger>
@@ -251,14 +305,11 @@ function RunForm({
               {groups.map(([group, ps]) => (
                 <SelectGroup key={group}>
                   <SelectLabel>{group}</SelectLabel>
-                  {ps.flatMap((p) =>
-                    p.variants.map((v) => (
-                      <SelectItem key={v.id} value={v.id}>
-                        {p.name}
-                        {p.variants.length > 1 && <span className="text-muted-foreground"> · {v.label}</span>}
-                      </SelectItem>
-                    )),
-                  )}
+                  {ps.map((p) => (
+                    <SelectItem key={p.name} value={p.name}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
                 </SelectGroup>
               ))}
               {groups.length === 0 && <p className="px-2 py-1.5 text-sm text-muted-foreground">No plugin matches.</p>}
@@ -267,6 +318,28 @@ function RunForm({
           {found?.plugin.help && <p className="text-xs text-muted-foreground">{found.plugin.help}</p>}
           {found?.plugin.package && <p className="text-xs text-muted-foreground">ProM package: {found.plugin.package}</p>}
         </div>
+
+        {found && found.plugin.variants.length > 1 && (
+          <div className="space-y-1.5">
+            <Label htmlFor="prom-variant">Variant</Label>
+            <Select value={variantId} onValueChange={setVariantId}>
+              <SelectTrigger id="prom-variant" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {found.plugin.variants.map((v) => (
+                  <SelectItem key={v.id} value={v.id}>
+                    {variantName(found.plugin, v.label)}
+                    {v.needs_results && <span className="text-muted-foreground"> · needs earlier results</span>}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              ProM offers this plugin for different inputs or algorithms. Variants that work on this log or a Petri net come first.
+            </p>
+          </div>
+        )}
 
         {variant?.params.map((p, i) =>
           p.role === "setting" && p.setting ? (
@@ -310,13 +383,10 @@ function InputPicker({
   onChange: (v: InputValue) => void;
 }) {
   const acceptsLog = param.role === "input" && param.kinds?.includes("log");
-  const options = runs.flatMap((r) =>
-    r.status === "done"
-      ? r.outputs
-          .map((o, i) => ({ ref: `${r.id}:${i}`, label: `${o.label} - ${r.plugin_label}, ${timeAgo(r.created_at)}`, o }))
-          .filter((x) => fits(param, x.o))
-      : [],
-  );
+  const options = fittingResults(param, runs).map((x) => ({
+    ref: x.ref,
+    label: `${x.o.label} - ${x.run.plugin_label}, ${timeAgo(x.run.created_at)}`,
+  }));
   const current = value?.source === "log" ? "log" : value?.source === "result" ? value.ref : "";
   const typeName = param.type_label ?? param.kinds?.map((k) => KIND_LABEL[k] ?? k).join(" / ") ?? param.java_type;
   return (
@@ -479,7 +549,17 @@ function RunHistory({
   );
 }
 
-function RunResult({ logId, runId }: { logId: string; runId: string }) {
+function RunResult({
+  logId,
+  runId,
+  plugins,
+  onContinue,
+}: {
+  logId: string;
+  runId: string;
+  plugins: ProMPlugin[];
+  onContinue: (variantId: string, ref: string) => void;
+}) {
   const runs = useRuns(logId);
   const summary = runs.data?.runs.find((r) => r.id === runId);
   // Only ask for the details once the run is listed as finished.
@@ -539,9 +619,53 @@ function RunResult({ logId, runId }: { logId: string; runId: string }) {
               )}
             </div>
           </CardHeader>
-          <CardContent>{o.view ? <ViewRenderer view={o.view} /> : <p className="text-sm text-muted-foreground">No preview.</p>}</CardContent>
+          <CardContent className="space-y-4">
+            {o.view ? <ViewRenderer view={o.view} /> : <p className="text-sm text-muted-foreground">No preview.</p>}
+            <ContinueWith plugins={plugins} output={o} onPick={(variantId) => onContinue(variantId, `${r.id}:${i}`)} />
+          </CardContent>
         </Card>
       ))}
+    </div>
+  );
+}
+
+/** Plugins that take *output* as an input: one entry per plugin, its first fitting variant. */
+function ContinueWith({
+  plugins,
+  output,
+  onPick,
+}: {
+  plugins: ProMPlugin[];
+  output: OutputSummary;
+  onPick: (variantId: string) => void;
+}) {
+  const next = useMemo(
+    () =>
+      plugins.flatMap((p) => {
+        const v = p.variants.find((v) => v.params.some((param) => param.role !== "setting" && fits(param, output)));
+        return v ? [{ plugin: p, variant: v }] : [];
+      }),
+    [plugins, output],
+  );
+  if (next.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+      <ArrowRight className="h-4 w-4 text-muted-foreground" aria-hidden />
+      <span className="text-sm text-muted-foreground">
+        {output.kind === "other" ? "Intermediate ProM result - process it further:" : "Continue with this result:"}
+      </span>
+      <Select value="" onValueChange={onPick}>
+        <SelectTrigger className="h-8 w-64" aria-label={`Continue with ${output.label}`}>
+          <SelectValue placeholder={`${next.length} fitting plugins…`} />
+        </SelectTrigger>
+        <SelectContent>
+          {next.map(({ plugin, variant }) => (
+            <SelectItem key={variant.id} value={variant.id}>
+              {plugin.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
   );
 }
