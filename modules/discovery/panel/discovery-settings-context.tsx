@@ -137,13 +137,13 @@ export function useResetPositions() {
   return (viz?: VizKey) => reset(logId, scope, viz);
 }
 
-// -- Heuristics thresholds (dataset-scoped module config) --------------------
+// -- Mining thresholds (dataset-scoped module config) --------------------
 //
 // Mining parameters, not render settings: they live on the event log
 // (`ui.scope: dataset` in the manifest), so every view of the log - panel,
 // dashboard cards, shared boards - mines with the same values. Written only on
 // slider commit; the server keeps the discovery cache (the thresholds are part
-// of the heuristics cache key, `ui.invalidates: false`).
+// of the result cache keys, `ui.invalidates: false`).
 
 interface DatasetConfig {
   config: Record<string, unknown>;
@@ -152,29 +152,33 @@ interface DatasetConfig {
   locked: boolean;
 }
 
-export interface HeuristicsThresholdSettings {
+export interface MiningThresholds {
   dependencyThreshold: number;
   andThreshold: number;
   loopTwoThreshold: number;
+  /** Infrequent Inductive Miner, shared by the Petri net and the process tree. */
+  noiseThreshold: number;
 }
 
-const THRESHOLD_KEYS: Record<keyof HeuristicsThresholdSettings, string> = {
+const THRESHOLD_KEYS: Record<keyof MiningThresholds, string> = {
   dependencyThreshold: "heuristics_dependency_threshold",
   andThreshold: "heuristics_and_threshold",
   loopTwoThreshold: "heuristics_loop_two_threshold",
+  noiseThreshold: "imf_noise_threshold",
 };
 
 // Mirrors the manifest defaults / `_HEURISTICS_DEFAULTS` in module.py.
-const DEFAULT_THRESHOLDS: HeuristicsThresholdSettings = {
+const DEFAULT_THRESHOLDS: MiningThresholds = {
   dependencyThreshold: 0.5,
   andThreshold: 0.65,
   loopTwoThreshold: 0.5,
+  noiseThreshold: 0.2,
 };
 
-export function useHeuristicsThresholds(): {
+export function useMiningThresholds(): {
   /** `null` until the log's settings have loaded - don't mine with guesses. */
-  thresholds: HeuristicsThresholdSettings | null;
-  set: (patch: Partial<HeuristicsThresholdSettings>) => void;
+  thresholds: MiningThresholds | null;
+  set: (patch: Partial<MiningThresholds>) => void;
   /** Only the log owner may change them. */
   editable: boolean;
 } {
@@ -192,25 +196,25 @@ export function useHeuristicsThresholds(): {
   const update = useMutation({
     mutationFn: (overrides: Record<string, unknown>) =>
       api<DatasetConfig>(url, { method: "PUT", json: { overrides } }),
-    // Only the cache entry: the heuristics query key carries the thresholds, so
-    // the net refetches by itself and nothing else needs to.
+    // Only the cache entry: the query keys carry the thresholds, so
+    // the model refetches by itself and nothing else needs to.
     onSuccess: (saved) => qc.setQueryData(queryKey, saved),
   });
 
   const thresholds = useMemo(() => {
     if (!data) return isError ? DEFAULT_THRESHOLDS : null;
     const out = { ...DEFAULT_THRESHOLDS };
-    for (const [k, key] of Object.entries(THRESHOLD_KEYS) as [keyof HeuristicsThresholdSettings, string][]) {
+    for (const [k, key] of Object.entries(THRESHOLD_KEYS) as [keyof MiningThresholds, string][]) {
       const v = data.config[key];
       if (typeof v === "number") out[k] = v;
     }
     return out;
   }, [data, isError]);
 
-  const set = (patch: Partial<HeuristicsThresholdSettings>) => {
+  const set = (patch: Partial<MiningThresholds>) => {
     if (!data?.editable) return;
     const overrides = { ...data.overrides };
-    for (const [k, v] of Object.entries(patch) as [keyof HeuristicsThresholdSettings, number][]) {
+    for (const [k, v] of Object.entries(patch) as [keyof MiningThresholds, number][]) {
       overrides[THRESHOLD_KEYS[k]] = v;
     }
     update.mutate(overrides, {

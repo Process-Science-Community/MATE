@@ -38,7 +38,7 @@ Cards you drag stay where you drop them until you press **Reset layout** and con
 | Setting | Default | What it changes |
 | --- | --- | --- |
 | **Algorithm** | Inductive Miner | Which algorithm mines the net: **Inductive Miner**, **IM Infrequent**, **ILP Miner (heavy)**, **Alpha Miner** or **Alpha+ Miner**. |
-| **Noise threshold** | 0.2 | Only shown for **IM Infrequent**. A slider from 0 to 1 in steps of 0.05; higher values drop more infrequent behaviour. The net is mined again when you release the slider. |
+| **Noise threshold** | 0.2 | Only shown for **IM Infrequent**. A slider from 0 to 1 in steps of 0.05; higher values drop more infrequent behaviour. The net is mined again when you release the slider. Saved for this event log and shared with the process tree. |
 | **Layout** | LR | Reading direction: **LR** (left to right) or **TB** (top to bottom). Switching clears moved nodes. |
 | **Merge arcs** | Off | Arcs leaving a place share a trunk and branch late, instead of each leaving on its own. |
 | **Show invisible (τ)** | On | Shows or hides the silent transitions together with their arcs. Hiding them can leave parts of the net looking disconnected. |
@@ -52,7 +52,7 @@ Cards you drag stay where you drop them until you press **Reset layout** and con
 | Setting | Default | What it changes |
 | --- | --- | --- |
 | **Algorithm** | Inductive Miner | **Inductive Miner** or **IM Infrequent**. |
-| **Noise threshold** | 0.2 | Only shown for **IM Infrequent**. A slider from 0 to 1 in steps of 0.05, applied when you release it. |
+| **Noise threshold** | 0.2 | Only shown for **IM Infrequent**. A slider from 0 to 1 in steps of 0.05, applied when you release it. Saved for this event log and shared with the Petri net. |
 | **Orientation** | Vertical | **Vertical** or **Horizontal** layout of the tree. |
 | **Fold τ leaves** | Off | Hides the silent τ leaves. |
 | **Max depth** | All | Shows the root and this many levels below it: **All**, 2, 3, 4, 6 or 8. |
@@ -168,7 +168,7 @@ Below the diagram a note points to Conformance Checking for your own reference m
 - The Backbone and Layered layouts refuse more than 400 nodes or 4,000 connections in view (the Start and End markers count too). MATE then shows "Server layout failed — showing Process flow (Celonis) instead." Lower the sliders to get under the limit.
 - Changing the **Noise threshold** or the **Frequency filter** mines the model again. The previous model stays on screen with a short "Working…" or "Re-mining…" notice.
 - If the ILP Miner is refused, the error replaces the net, and the settings button disappears with it. Switch to another view and back to return to the Inductive Miner.
-- Algorithm choices, noise thresholds and the BPMN controls are forgotten when you leave a view. Everything else under **Graph settings**, and the nodes you moved, is remembered per log for your account.
+- The **Noise threshold** and the heuristics thresholds belong to the event log: every view of the log uses them, and only the log's owner can change them. Algorithm choices and the BPMN controls are forgotten when you leave a view. Everything else under **Graph settings**, and the nodes you moved, is remembered per log for your account.
 - An activity's count on the DFG, its **Events** figure in the details and the bars of the Activity frequency card come from the graph: they count the times another activity follows it, raised to the number of cases that start or end with it when that is higher. For an activity that both ends some cases and is followed by others, they are lower than its number of events. Performance counts events exactly.
 - Long activity names are cut at 32 characters on Petri net, process tree and heuristics net nodes. The DFG wraps them over two lines and shows the full name on hover.
 - A filter bar above the panel limits every view to the matching events (column filters and a time range). It is temporary: reloading the page clears it.

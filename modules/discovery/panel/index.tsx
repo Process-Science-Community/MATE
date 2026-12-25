@@ -19,7 +19,7 @@ import { PrefixTreeCanvas } from "./canvases/PrefixTreeCanvas";
 import { ProcessTreeCanvas } from "./canvases/ProcessTreeCanvas";
 import { ProcessTreeCanvasSettings, type TreeAlgo } from "./process-tree-canvas-controls";
 import { DfgDetailsPanel } from "./dfg-details-panel";
-import { DiscoverySettingsProvider, useHeuristicsThresholds } from "./discovery-settings-context";
+import { DiscoverySettingsProvider, useMiningThresholds } from "./discovery-settings-context";
 
 import {
   downloadBpmn,
@@ -190,7 +190,8 @@ function DfgTab({ logId }: { logId: string }) {
 
 function PetriTab({ logId }: { logId: string }) {
   const [algo, setAlgo] = useState<PetriAlgo>("inductive");
-  const [noiseThreshold, setNoiseThreshold] = useState(0.2);
+  const { thresholds, set: setThresholds } = useMiningThresholds();
+  const noiseThreshold = thresholds?.noiseThreshold ?? null;
 
   const alpha = useDiscoveryPetriAlpha(logId);
   const alphaPlus = useDiscoveryPetriAlphaPlus(logId);
@@ -211,7 +212,7 @@ function PetriTab({ logId }: { logId: string }) {
       algo={algo}
       onAlgoChange={setAlgo}
       noiseThreshold={noiseThreshold}
-      onNoiseThresholdChange={setNoiseThreshold}
+      onNoiseThresholdChange={(v) => setThresholds({ noiseThreshold: v })}
     />
   );
 
@@ -227,7 +228,8 @@ function PetriTab({ logId }: { logId: string }) {
 
 function ProcessTreeTab({ logId }: { logId: string }) {
   const [algo, setAlgo] = useState<TreeAlgo>("inductive");
-  const [noiseThreshold, setNoiseThreshold] = useState(0.2);
+  const { thresholds, set: setThresholds } = useMiningThresholds();
+  const noiseThreshold = thresholds?.noiseThreshold ?? null;
 
   const inductive = useDiscoveryProcessTree(logId);
   const imf = useDiscoveryProcessTreeImf(logId, noiseThreshold);
@@ -240,7 +242,7 @@ function ProcessTreeTab({ logId }: { logId: string }) {
       algo={algo}
       onAlgoChange={setAlgo}
       noiseThreshold={noiseThreshold}
-      onNoiseThresholdChange={setNoiseThreshold}
+      onNoiseThresholdChange={(v) => setThresholds({ noiseThreshold: v })}
     />
   );
 
@@ -268,9 +270,9 @@ function PrefixTreeTab({ logId }: { logId: string }) {
 }
 
 function HeuristicsTab({ logId }: { logId: string }) {
-  // Dataset-scoped module config (see `useHeuristicsThresholds`). Sent as query
+  // Dataset-scoped module config (see `useMiningThresholds`). Sent as query
   // params so a commit changes the query key and refetches just this net.
-  const { thresholds } = useHeuristicsThresholds();
+  const { thresholds } = useMiningThresholds();
   const queryThresholds: HeuristicsThresholds = thresholds
     ? {
         dependency_threshold: thresholds.dependencyThreshold,

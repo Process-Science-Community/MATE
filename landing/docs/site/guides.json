@@ -9,7 +9,7 @@
   "guide-concept-drift-explainer": "c1f7a015dcfd7ce9653a73b4b6d16bd305e62c0bb4201d6d9edae626f16a824c",
   "guide-conformance": "8ef4bdd4db42c55c9b7218ecf0daa62d564c05c486b51e8f9cc5aa784f791a64",
   "guide-cv4cdd": "6c12c7bb0cd0275122777514202f5770f060a81e70e2d8e844fececaf4f65c58",
-  "guide-discovery": "bce1171d4d6b453a783ff499228677dd86c9e4f9fc067bbbe3b5fde917daeee3",
+  "guide-discovery": "66cceef2e89a1386b269cce10ccd6552050cac8a8e1021f9cc91d17d4302ca3d",
   "guide-log-evolution": "6faa03bbbac2939ae04bb8caa90173e986adf377437217b29161f175e6996707",
   "guide-ocel-discovery": "337033542c505b65a4faff366f34101487299067379daa74bea92feade93fb93",
   "guide-ocelescope-bridge": "fd85629f7283e446ca9e9e75c21173898af21ee6d307ae9818672c107e15939f",
@@ -19,6 +19,5 @@
   "guide-performance-over-time": "0ae9ec70616ed5476e430c7fdf76f5b2fd286950f7b38e6c64aa01b36605894f",
   "guide-process-comparison": "f2c68664ac5b621da1c48b0c7b91e727da80b1318ea6ac2bcaa48cb560d18386",
   "guide-prom-bridge": "6ea65c3ad8770e571a02c686f6311bd8c8042228ee28272967e4f78541f55436",
-  "guide-temporal-mapper": "3bb8fd8e57586e004b897a89fadeb6a0bec784d495abf8fc73ae077ddd2470e5",
-  "guide-test-1": "82e504b064db9d99723d9b7c2bc20acf9eac30a79fad42c820fb9d39f197cb46"
+  "guide-temporal-mapper": "92572e921282ce8d0ec4ed9bbb88ece38188cc28e50f7f2190b3073192613935"
 }

@@ -51,3 +51,59 @@ dependencies:
 frontend:
   panel: ./panel/index.tsx
 permissions: [read:event_log]
+# All of these decide what is computed, so they belong to the event log. The
+# display controls (layout, palette, sizes) stay in the panel.
+config_schema:
+  properties:
+    time_unit:
+      type: string
+      title: Time unit
+      description: Size of a period. Dates use UTC and weeks start on Monday.
+      enum: [day, week, month, year]
+      default: day
+      ui: {scope: dataset, invalidates: false, widget: select}
+    similarity_threshold:
+      type: number
+      title: Similarity
+      description: Cosine similarity two periods need to be connected.
+      minimum: 0
+      maximum: 1
+      step: 0.01
+      default: 0.85
+      ui: {scope: dataset, invalidates: false, widget: slider}
+    method:
+      type: string
+      title: Clustering
+      description: Average linkage (hclust) or a pairwise threshold (heuristic).
+      enum: [hclust, heuristic]
+      default: hclust
+      ui: {scope: dataset, invalidates: false, widget: select}
+    temporal_edges:
+      type: string
+      title: Temporal links across gaps
+      description: Link consecutive observed periods, or only adjacent calendar periods.
+      enum: [consecutive, adjacent]
+      default: consecutive
+      ui: {scope: dataset, invalidates: false, widget: select}
+    loop_size:
+      type: integer
+      title: Loop size
+      description: How aggressively periods merge into one state. At 1 nothing merges.
+      minimum: 1
+      maximum: 20
+      default: 2
+      ui: {scope: dataset, invalidates: false}
+    pca_enabled:
+      type: boolean
+      title: Enable PCA
+      description: Project the period vectors onto principal components first.
+      default: false
+      ui: {scope: dataset, invalidates: false, widget: switch}
+    pca_variance:
+      type: number
+      title: Retained variance (%)
+      description: Share of variance the kept components must explain. Only used with PCA.
+      minimum: 0
+      maximum: 100
+      default: 95
+      ui: {scope: dataset, invalidates: false}

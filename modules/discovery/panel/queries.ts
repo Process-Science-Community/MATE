@@ -83,22 +83,22 @@ export function useDiscoveryPetriIlp(logId: string, enabled: boolean) {
   });
 }
 
-export function useDiscoveryPetriImf(logId: string, noiseThreshold: number) {
+export function useDiscoveryPetriImf(logId: string, noiseThreshold: number | null) {
   return useQuery<PetriNetData>({
     queryKey: ["modules", "discovery", "petri-imf", logId, noiseThreshold],
     queryFn: () =>
       api<PetriNetData>(discoveryUrl("/petri-net/imf", logId, { noise_threshold: noiseThreshold })),
-    enabled: Boolean(logId),
+    enabled: Boolean(logId) && noiseThreshold !== null,
     staleTime: STALE_TIME,
   });
 }
 
-export function useDiscoveryProcessTreeImf(logId: string, noiseThreshold: number) {
+export function useDiscoveryProcessTreeImf(logId: string, noiseThreshold: number | null) {
   return useQuery<ProcessTreeData>({
     queryKey: ["modules", "discovery", "process-tree-imf", logId, noiseThreshold],
     queryFn: () =>
       api<ProcessTreeData>(discoveryUrl("/process-tree/imf", logId, { noise_threshold: noiseThreshold })),
-    enabled: Boolean(logId),
+    enabled: Boolean(logId) && noiseThreshold !== null,
     staleTime: STALE_TIME,
   });
 }

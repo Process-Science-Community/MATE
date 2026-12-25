@@ -19,7 +19,7 @@ Temporal Mapper groups calendar periods (days, weeks, months or years) whose act
 
 ### Building the map
 
-These controls sit above the map. Changing one hides the distance heatmap and clears the selected state, but the map on screen stays as it was until you press **Build map** again.
+These controls sit above the map. They are saved for this event log when you press **Build map**, so another log keeps its own values; you also find them on the log's **Settings** tab under **Module settings**. If the log is not yours, your changes apply to your view only. Changing one hides the distance heatmap and clears the selected state, but the map on screen stays as it was until you press **Build map** again.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |

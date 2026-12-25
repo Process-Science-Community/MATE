@@ -1,6 +1,8 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { CanvasBusyChip, CanvasControlCluster, CanvasSettings, CanvasSettingsSwitch } from "@/components/visualizations/canvases/shared/canvas-toolbar";
 import { useFullscreen } from "@/components/visualizations/canvases/shared/canvas-controls";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -10,6 +12,10 @@ import { api } from "@/lib/api";
 
 type StateNode = { id: string; size: number; time: number; members: string[]; patterns: { name: string; count: number }[] };
 type Result = { nodes: StateNode[]; edges: { source: string; target: string }[]; periods: string[]; n_features: number; n_gaps: number; dropped_events: number; pca: { components: number; retained_variance_percent: number; note: string | null } | null };
+
+/** The parameters that decide what is computed: dataset settings of this log. */
+type Settings = { time_unit: string; similarity_threshold: number; method: string; temporal_edges: string; loop_size: number; pca_enabled: boolean; pca_variance: number };
+type DatasetConfig = { config: Partial<Settings>; overrides: Partial<Settings>; editable: boolean; locked: boolean };
 
 export default function TemporalMapperPanel({ logId }: { logId: string; moduleId: string }) {
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -34,6 +40,24 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
   const [pcaEnabled, setPcaEnabled] = useState(false);
   const [pcaVariance, setPcaVariance] = useState("95");
   const [loop, setLoop] = useState("2");
+  const qc = useQueryClient();
+  const configUrl = `/api/v1/modules/temporal_mapper/datasets/${logId}/config`;
+  const configKey = ["modules", "temporal_mapper", "datasets", logId, "config"];
+  const saved = useQuery<DatasetConfig>({ queryKey: configKey, queryFn: () => api<DatasetConfig>(configUrl) });
+  const seeded = useRef(false);
+  useEffect(() => {
+    if (seeded.current || !saved.data) return;
+    seeded.current = true;
+    const c = saved.data.config;
+    if (c.time_unit !== undefined) setUnit(c.time_unit);
+    if (c.similarity_threshold !== undefined) setSimilarity(String(c.similarity_threshold));
+    if (c.method !== undefined) setMethod(c.method);
+    if (c.temporal_edges !== undefined) setMode(c.temporal_edges);
+    if (c.loop_size !== undefined) setLoop(String(c.loop_size));
+    if (c.pca_enabled !== undefined) setPcaEnabled(c.pca_enabled);
+    if (c.pca_variance !== undefined) setPcaVariance(String(c.pca_variance));
+  }, [saved.data]);
+  const canSave = !!saved.data?.editable && !saved.data.locked;
   const [result, setResult] = useState<Result | null>(null);
   const [selected, setSelected] = useState<StateNode | null>(null);
   const [busy, setBusy] = useState(false);
@@ -45,6 +69,12 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
       const params = new URLSearchParams({ log_id: logId, time_unit: unit, similarity_threshold: similarity, method, temporal_edges: mode, loop_size: loop, pca_enabled: String(pcaEnabled), pca_variance: pcaEnabled ? pcaVariance : "95" });
       const data = await api<Result>(`/api/v1/modules/temporal_mapper/graph?${params}`);
       setResult(data); setSelected(data.nodes[0] ?? null);
+      if (canSave) {
+        const overrides: Partial<Settings> = { ...saved.data?.overrides, time_unit: unit, similarity_threshold: Number(similarity), method, temporal_edges: mode, loop_size: Number(loop), pca_enabled: pcaEnabled, ...(pcaEnabled ? { pca_variance: Number(pcaVariance) } : {}) };
+        api<DatasetConfig>(configUrl, { method: "PUT", json: { overrides } })
+          .then(next => qc.setQueryData(configKey, next))
+          .catch(e => toast.error(`Could not save the settings for this log: ${e instanceof Error ? e.message : String(e)}`));
+      }
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
@@ -119,9 +149,9 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
       <label className="grid gap-2 text-sm">Loop size<input className={field + " w-24"} type="number" min="1" max="20" required value={loop} disabled={busy} onChange={e => { setLoop(e.target.value); clear(); }}/></label>
       <label className="flex items-center gap-2 py-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-primary" checked={pcaEnabled} disabled={busy} onChange={e => { setPcaEnabled(e.target.checked); clear(); }}/>Enable PCA</label>
       {pcaEnabled && <label className="grid gap-2 text-sm">Retained variance (%)<input className={field + " w-28"} type="number" min="0" max="100" step="0.1" required value={pcaVariance} disabled={busy} onChange={e => { setPcaVariance(e.target.value); clear(); }}/></label>}
-      <button type="submit" disabled={busy} className="rounded-md bg-primary px-5 py-2.5 font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">{busy ? "Building…" : "Build map"}</button>
+      <button type="submit" disabled={busy || saved.isLoading} className="rounded-md bg-primary px-5 py-2.5 font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">{busy ? "Building…" : "Build map"}</button>
     </form>
-    <p className="text-xs text-muted-foreground">Activity and transition counts are normalized separately before analysis. <a href="https://doi.org/10.1162/netn_a_00301" target="_blank" rel="noopener noreferrer" className="underline">Temporal Mapper: Zhang, Chowdhury &amp; Saggar (2023)</a>. See “How to use” in the top bar for details.</p>
+    <p className="text-xs text-muted-foreground">{canSave ? "Build map saves these settings for this event log. " : ""}Activity and transition counts are normalized separately before analysis. <a href="https://doi.org/10.1162/netn_a_00301" target="_blank" rel="noopener noreferrer" className="underline">Temporal Mapper: Zhang, Chowdhury &amp; Saggar (2023)</a>. See “How to use” in the top bar for details.</p>
     {error && <div role="alert" className="rounded-lg border border-red-400 p-4 text-red-600">{error}</div>}
     {!result && !busy && !error && <div className="rounded-xl border border-dashed p-12 text-center text-muted-foreground">Choose your parameters and build a map from this event log.</div>}
     {result && <>

@@ -220,6 +220,22 @@ config_schema:
         widget: slider
         group: heuristics miner
         affects: compute
+    imf_noise_threshold:
+      type: number
+      title: Noise threshold
+      description: >-
+        Share of infrequent behaviour the Infrequent Inductive Miner drops, for
+        the Petri net and the process tree. 0 keeps everything.
+      minimum: 0
+      maximum: 1
+      step: 0.05
+      default: 0.2
+      ui:
+        scope: dataset
+        invalidates: false
+        widget: slider
+        group: inductive miner
+        affects: compute
     layout_solver_time_limit_s:
       type: number
       title: Layout solver time limit

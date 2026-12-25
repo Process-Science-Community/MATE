@@ -8,7 +8,7 @@ import {
   CanvasSettingsSwitch,
 } from "@/components/visualizations/canvases/shared/canvas-toolbar";
 
-import { useHeuristicsRenderSettings, useHeuristicsThresholds } from "./discovery-settings-context";
+import { useHeuristicsRenderSettings, useMiningThresholds } from "./discovery-settings-context";
 
 /**
  * Heuristics-net settings – popover body of the canvas control cluster.
@@ -20,7 +20,7 @@ import { useHeuristicsRenderSettings, useHeuristicsThresholds } from "./discover
  */
 export function HeuristicsCanvasSettings() {
   const [heur, setHeur] = useHeuristicsRenderSettings();
-  const { thresholds, set: setThresholds, editable } = useHeuristicsThresholds();
+  const { thresholds, set: setThresholds, editable } = useMiningThresholds();
   const hint = editable ? "Saved for this event log." : "Only the log owner can change these.";
 
   return (
