@@ -165,9 +165,10 @@ Two things must line up or login fails:
 
 The realm imports from `infra/keycloak/realm-export/flows-funds-realm.json`
 **only on the first boot** (empty Keycloak DB). On a re-deploy the import is
-skipped – change realm settings in the admin console at
-`https://mate.uni-muenster.de/auth/admin` (login = `KEYCLOAK_ADMIN` /
-`KEYCLOAK_ADMIN_PASSWORD`) instead.
+skipped – change realm settings in the admin console (login = `KEYCLOAK_ADMIN` /
+`KEYCLOAK_ADMIN_PASSWORD`) instead. The console is **not reachable from the
+internet**; open it through an SSH tunnel, see
+[Keycloak admin console](#keycloak-admin-console-ssh-tunnel-only).
 
 <details>
 <summary>Manual alternative (no script)</summary>
@@ -545,15 +546,16 @@ Then in a browser:
    data. Finally try a provider whose email an existing account already has: it must stop
    on the "already exists" page, not sign in.
 
-> **Staged rollout — internal OIDC back-channel (removes the TLS bypass).** The
-> web container sets `NODE_TLS_REJECT_UNAUTHORIZED=0` to tolerate the cert-name
-> mismatch on the server-side Keycloak hop. To remove it, in order: (1) uncomment
-> `KEYCLOAK_INTERNAL_URL: http://keycloak:8080/auth/realms/flows-funds` on the web
-> service, `$DC up -d`; (2) verify a full login **and** a token refresh (leave a
-> tab idle past the access-token expiry, then click — must not bounce to `/login`)
-> both succeed; (3) only then delete `NODE_TLS_REJECT_UNAUTHORIZED`. A wrong
-> internal URL breaks login, and dropping the bypass first removes the fallback —
-> never combine the steps.
+> **Internal OIDC back-channel (no TLS bypass).** The web service sets
+> `KEYCLOAK_INTERNAL_URL: http://keycloak:8080/auth/realms/flows-funds`, so its
+> server-side Keycloak calls stay on the Docker network, and `apps/web/auth.ts`
+> gives Auth.js all endpoints explicitly so it never fetches the public hostname
+> (whose certificate the container cannot verify). The former
+> `NODE_TLS_REJECT_UNAUTHORIZED=0` workaround is removed; do not add it back. After
+> any change here verify a full login **and** a token refresh (leave a tab idle
+> past the access-token expiry, then click — must not bounce to `/login`). A
+> `[auth][error]` with a certificate or `fetch failed` cause in `logs web` means
+> something is calling the public hostname server-side again.
 
 ## Updating a running deployment
 
@@ -841,6 +843,77 @@ codex mcp add mate -- npx mcp-remote https://mate.uni-muenster.de/mcp \
   tool unregistration), rate/concurrency/timeout numbers. Live, no restart:
   enable/disable, read-only, mint policy (admin UI).
 
+## Publishing a dataset (the course log)
+
+The dataset hub (`/datasets`, `HUB_DATASETS_ENABLED`, default `true`) lets an admin publish
+one of their own event logs as a catalogued, immutable dataset. Each user who clicks **Use this
+dataset** gets their own copy (Parquet + the shipped module results, about 18 MB for the
+1.2 M-event course log), so the 579 MB XES is parsed once, on the admin's account. Design and
+decisions: [`strategy/dataset-hub-plan.md`](strategy/dataset-hub-plan.md).
+
+Revisions live under `data/datasets/{id}/r{n}/` (in S3 mode mirrored like `users/`). Back it up
+with the rest of `data/`. Students never write there.
+
+**Step by step (prod, as an admin account that is not a `reviewer`):**
+
+1. **Deploy** the release (`make deploy`). The api runs migration `0018_hub_datasets` on boot.
+   Check `GET /api/v1/hub/status` returns `"enabled": true, "can_curate": true` for you.
+2. **Import** the XES on `/processes` as your own log (peak about 2 GB RSS for the 2025 log;
+   do it when nobody else is importing). Wait for `ready`; check the activity column on the
+   Settings tab (26 activities for the 2025 log, not 5). For the 2020 log, note whether the
+   `W_` activities have English or Dutch names: the modification note below must say so.
+3. **Warm the shipped modules.** Open each course module that precomputes on import
+   (`discovery`, `complexity`, `performance_over_time`, …) on the log and wait until it shows
+   results. Keep the module settings at their defaults and leave no committed filter (Events tab).
+   Only these results ship; `performance`, `conformance`, `process_comparison` compute per
+   student on first open.
+4. **Publish.** Settings tab → **Publish as dataset…**, with the card below. **External AI**:
+   allowed. **Visibility: `private`** for now. The dialog lists the module results that will
+   ship; a warning there means your settings differ from the defaults – reset and rerun first.
+
+   | Field | 2020 log | 2025 log |
+   |---|---|---|
+   | Namespace / name | `process-thinking` / `credit-loan-application-2020` | `process-thinking` / `credit-loan-application-2025` |
+   | Title | Process Thinking: Credit Loan Application 2020 | Process Thinking: Credit Loan Application 2025 |
+   | Source URL | https://data.4tu.nl/articles/dataset/BPI_Challenge_2012/12689204 | https://data.4tu.nl/articles/dataset/BPI_Challenge_2017/12696884 |
+   | Source DOI | `10.4121/uuid:3926db30-f712-4394-aebc-75976070e91f` | `10.4121/uuid:5f3067df-f10b-45da-b98b-86ae4c7a310b` |
+   | License URL (4TU terms) | https://doi.org/10.4121/resource:terms_of_use | same |
+   | Publisher | Eindhoven University of Technology (4TU.Centre for Research Data), `https://data.4tu.nl` | same |
+   | License | 4TU General Terms of Use | same |
+   | Tags | `process-thinking`, `loan-application`, `bpi-challenge-2012`, `course-variant` | same with `bpi-challenge-2017` |
+
+   Summary: "Course variant of BPI Challenge 2012 (2017), adapted by the Chair of Information
+   Systems and Business Process Management, University of Münster." Description starts with
+   the modification note: "Course variant for *Process Thinking*. Timestamps were shifted to make
+   the process more recent [2020 only, if the file has English `W_` names: and the workflow
+   activities were translated to English]. This is not the original BPI Challenge data: cite
+   the original when you publish results, and do not compare results with analyses of the
+   original log." Citation (the 4TU page's own text, plus the course variant):
+   "van Dongen, Boudewijn (2012): BPI Challenge 2012. Version 1. 4TU.ResearchData. dataset.
+   https://doi.org/10.4121/uuid:3926db30-f712-4394-aebc-75976070e91f. Process Thinking course
+   variant, Chair of Information Systems and Business Process Management, University of
+   Münster, 2026." For 2025: `(2017)`, `BPI Challenge 2017` and
+   `https://doi.org/10.4121/uuid:5f3067df-f10b-45da-b98b-86ae4c7a310b`.
+5. **QA** with two other accounts: one ordinary user (Use → their copy opens; module pages open
+   without a compute; a license banner shows on the process and module pages) and one
+   `reviewer` (must get 404 on the dataset page: 4TU terms are not an open license).
+6. **Set visibility to `public`** on the dataset page (curator panel). The chair agreed
+   (2026-11-19) to publish both logs to every MATE account as clearly marked course variants;
+   `reviewer` accounts still do not see them (4TU terms are not an open license). `restricted`
+   (one team) stays available for other datasets.
+7. **Announce** `https://mate.uni-muenster.de/datasets/process-thinking/credit-loan-application-2025`
+   (and `-2020`).
+
+**Takedown.** Curator panel → **Disable** (reason required): the dataset and every copy answer
+`410` at once, jobs on copies are cancelled; **Enable** restores. **Purge** (only after disable,
+type the slug) deletes the revision files for good; copies stay blocked and their owners can
+delete them.
+
+**Rollback.** `HUB_DATASETS_ENABLED=false` in `.env` + recreate the api container (`up -d api`;
+the web reads the flag from `/api/v1/hub/status`): the hub routes and nav disappear, existing
+copies stay governed (410/egress gates keep working). A schema rollback (`alembic downgrade
+0017_rename_module_outputs`) refuses while any copy exists – delete the copies first.
+
 ## Admin user deletion (removing the Keycloak account)
 
 Admin → **Users** lists every account; opening one shows everything it owns and
@@ -877,7 +950,76 @@ also guarantees the realm never loses its last admin here). For a **WWU-brokered
 user, deleting the Keycloak account is clean but not a permanent ban — a later
 university login mints a **new** `sub` = a fresh empty account.
 
+## Keycloak admin console (SSH tunnel only)
+
+Caddy answers 404 for `/auth/admin*` and `/auth/realms/master*` unless the
+request enters through the VM's own loopback (`@kcAdminPublic` in
+`infra/caddy/Caddyfile`). The admin login controls every account, so it is not
+exposed to password guessing from outside. The app is unaffected: the API and the
+`keycloak-config` job talk to `keycloak:8080` on the internal network.
+
+To open the console from your laptop:
+
+```bash
+# Terminal 1 – forward a local port to the VM's :443 (leave it running; with -N
+# it prints nothing after the password, that is the open tunnel)
+ssh -p "$DEPLOY_PORT" -N -L 8443:127.0.0.1:443 "$DEPLOY_USER@$DEPLOY_HOST"
+```
+
+If SSH answers `Too many authentication failures`, your agent offered several
+keys before the password prompt; add
+`-o PubkeyAuthentication=no -o PreferredAuthentications=password`. Repeated
+failures get your address banned for an hour by fail2ban on the VM
+(`sudo fail2ban-client set sshd unbanip <ip>` from an open session).
+
+```bash
+# Terminal 2 (macOS) – a separate Chrome window that sends the site's hostname
+# through the tunnel, so Keycloak's redirects keep working
+open -na "Google Chrome" --args --user-data-dir=/tmp/mate-kc-admin \
+  --host-resolver-rules="MAP mate.uni-muenster.de 127.0.0.1:8443" \
+  "https://mate.uni-muenster.de/auth/admin/"
+```
+
+The console opens in that new window (verified 2026-11-18). If the VM's
+certificate does not match the hostname, the browser warns once; that hop is your
+own SSH tunnel. Close the window and stop the `ssh` command when done.
+
+Check from the VM that the block and the tunnel path both work:
+
+```bash
+curl -s -o /dev/null -w 'public:  %{http_code} (want 404)\n' https://mate.uni-muenster.de/auth/realms/master
+curl -sk -o /dev/null -w 'loopback: %{http_code} (want 200)\n' --resolve mate.uni-muenster.de:443:127.0.0.1 https://mate.uni-muenster.de/auth/realms/master
+```
+
+If `loopback` is also 404, the Docker network's gateway is outside
+`172.16.0.0/12`: read it with
+`docker network inspect mate_default -f '{{(index .IPAM.Config 0).Gateway}}'` and
+put that address into the `not remote_ip` line.
+
 ## Backup
+
+**Databases (hosted instance, Postgres).** `scripts/backup-db.sh` dumps the app
+database and the Keycloak database to `~/backups` (owner-only, 14 days kept).
+Install it once as a nightly job:
+
+```bash
+(crontab -l 2>/dev/null; echo '17 3 * * * $HOME/mate/scripts/backup-db.sh >> $HOME/backups/backup.log 2>&1') | crontab -
+```
+
+Restore one with
+`gunzip -c ~/backups/mate-<stamp>.sql.gz | docker exec -i mate-app-db psql -U mate mate`
+(into an empty database). The dumps hold personal data; keep them off the repo
+and copy them off the VM regularly, since a backup on the same disk does not
+survive losing the VM.
+
+**Uploaded module sources.** Before any change to the module model
+(`docs/strategy/module-model-plan.md`, stages 3 and 4), archive the folder next
+to the database dump (sources only, the venvs are rebuilt):
+
+```bash
+tar czf ~/backups/uploaded-modules-$(date +%F).tgz --exclude=.venv --exclude=.dist -C ~/mate/data uploaded_modules
+```
+
 
 `./data/` (SQLite metadata + Parquet logs + module results + cached runtimes)
 is bind-mounted – back it up by copying the directory. Keycloak users live in

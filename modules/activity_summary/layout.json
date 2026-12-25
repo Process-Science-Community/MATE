@@ -49,9 +49,9 @@
       "i": "summary-table",
       "kind": "viz",
       "module_id": "activity_summary",
-      "dataset_ref": {
+      "output_ref": {
         "module_id": "activity_summary",
-        "dataset_id": "summary"
+        "output_id": "summary"
       },
       "viz_id": "table",
       "mapping": {},
@@ -65,9 +65,9 @@
     {
       "i": "d1b0b693-5946-48b0-b9c0-84aef61d7c5b",
       "kind": "viz",
-      "dataset_ref": {
+      "output_ref": {
         "module_id": "activity_summary",
-        "dataset_id": "summary"
+        "output_id": "summary"
       },
       "viz_id": "bar",
       "mapping": {},

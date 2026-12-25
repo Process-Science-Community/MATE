@@ -81,7 +81,7 @@ async def _foreign_log(*, owner_threshold: float, log_threshold: float | None, s
                     name="shared",
                     event_log_id=log_id,
                     log_model="case_centric",
-                    layout_json={},
+                    layout_json={"items": [{"module_id": _MID}]},
                     created_at=_now(),
                     updated_at=_now(),
                 )
@@ -173,6 +173,30 @@ async def test_dataset_config_foreign_log(admin_client_with_sample_cards: AsyncC
     assert got["defaults"] == {"threshold": 0.7}
     assert got["editable"] is False
     assert (await c.put(_ds(shared), json={"overrides": {"threshold": 0.1}})).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_log_override_is_part_of_the_published_fingerprint(
+    admin_client_with_sample_cards: AsyncClient,
+) -> None:
+    """Results published with a dataset were computed with the log's own values, so
+    a copy on default settings must recompute instead of adopting them."""
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import EventLog
+    from mate.api.modules import get_module_loader
+
+    c = admin_client_with_sample_cards
+    log_id = await _seed_sample_log(c)
+    loader = get_module_loader()
+
+    async def fingerprint() -> str:
+        async with get_sessionmaker()() as session:
+            log = await session.get(EventLog, log_id)
+            return await loader.config_fingerprint(session, _MID, TEST_USER_ID, log)
+
+    before = await fingerprint()
+    await c.put(_ds(log_id), json={"overrides": {"threshold": 0.8}})
+    assert await fingerprint() != before
 
 
 @pytest.mark.asyncio

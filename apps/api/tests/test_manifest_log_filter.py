@@ -26,6 +26,7 @@ from mate.sdk.manifest import Manifest
 # manifest edit that silently re-enables one is a test failure, not a surprise
 # in the UI.
 OPTED_OUT = {
+    "activity_summary",  # layout.json page, no panel to filter
     "agentsimulator",
     "concept_drift_explainer",
     "conformance",

@@ -67,6 +67,8 @@ data/.multi_user_migrated
 data/metadata*.db
 data/metadata*.db-wal
 data/metadata*.db-shm
+data/demo/metadata.db-wal
+data/demo/metadata.db-shm
 data/*.bak
 # Lite dev mode runtime tree (scripts/lite.sh; wipe with `make reset`)
 data/lite/

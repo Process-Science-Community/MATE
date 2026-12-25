@@ -23,6 +23,7 @@ from mate.api.auth.dependencies import ensure_not_sandboxed
 from mate.api.config import get_settings
 from mate.api.db.models import EventLog, LogModuleConfig, ModuleConfig, ModuleLayout, UserSetting
 from mate.api.db.session import SessionDep
+from mate.api.hub.gate import ensure_log_usable
 from mate.api.jobs.runtime import get_job_runtime
 from mate.api.modules import ModuleLoader, get_module_loader
 from mate.api.modules.availability import Availability
@@ -57,7 +58,7 @@ from mate.api.modules.installs import (
 from mate.api.modules.uninstall import uninstall_for_user
 from mate.api.policy import SCOPE_CARD, resolve
 from mate.api.schemas.event_logs import LogModel
-from mate.api.sharing import user_can_access_log
+from mate.api.sharing import user_can_access_log_module
 from mate.sdk.layout import LAYOUT_FILENAME
 from mate.sdk.layout import ModuleLayout as FileModuleLayout
 from mate.sdk.manifest import Artifact, Source
@@ -580,12 +581,13 @@ async def _dataset_config_payload(
 async def get_dataset_config(
     module_id: str, log_id: str, session: SessionDep, user: CurrentUserDep
 ) -> DatasetConfigPayload:
-    # Readable by anyone who can read the log (a shared board's viewer sees the
-    # values the owner's results were computed with).
-    if not await user_can_access_log(session, log_id, user.id):
+    # Readable by anyone who can read this module's results on the log (a shared
+    # board's viewer sees the values the owner's results were computed with).
+    if not await user_can_access_log_module(session, log_id, user.id, module_id):
         raise HTTPException(status_code=404, detail="Event log not found.")
     log = await session.get(EventLog, log_id)
-    assert log is not None  # user_can_access_log checked it
+    assert log is not None  # user_can_access_log_module checked it
+    await ensure_log_usable(session, log)
     return await _dataset_config_payload(session, module_id, log, user.id)
 
 
@@ -640,6 +642,28 @@ def _has_allowed_upload_suffix(name: str) -> bool:
     return any(lowered.endswith(s) for s in _ALLOWED_UPLOAD_SUFFIXES)
 
 
+MODULE_UPLOAD_DISABLED_DETAIL = (
+    "Module upload is turned off on this platform. Modules ship through a reviewed "
+    "pull request into the MATE repository; to run an unpublished module, use lite "
+    "mode locally (docs/DEV_LITE.md)."
+)
+
+
+class ModuleUploadStatus(BaseModel):
+    enabled: bool
+    detail: str | None = None
+
+
+@router.get("/install/status", response_model=ModuleUploadStatus)
+async def install_upload_status(user: CurrentUserDep) -> ModuleUploadStatus:
+    """Whether this instance accepts module archive uploads (MODULE_UPLOAD_ENABLED),
+    so the web app can explain the alternative instead of offering a dead form."""
+    enabled = get_settings().module_upload_enabled
+    return ModuleUploadStatus(
+        enabled=enabled, detail=None if enabled else MODULE_UPLOAD_DISABLED_DETAIL
+    )
+
+
 @router.post("/install", response_model=InstallJobResponse, status_code=status.HTTP_202_ACCEPTED)
 async def install_from_upload(
     user: CurrentUserDep, file: Annotated[UploadFile, File()]
@@ -647,7 +671,13 @@ async def install_from_upload(
     """Accept a zip / tar.gz, persist it to a staging dir, and submit a job
     that unpacks and registers the module. Returns the job id so the dock can
     stream progress (`GET /api/v1/events` SSE filtered by `job.*`).
+
+    Off unless MODULE_UPLOAD_ENABLED (see config): uploaded code is not sandboxed.
     """
+    if not get_settings().module_upload_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=MODULE_UPLOAD_DISABLED_DETAIL
+        )
     # Uploaded module code runs in the API process and can read every account's
     # data, so sandboxed accounts (SANDBOXED_ROLES, e.g. `reviewer`) may use the
     # installed modules but not add their own.

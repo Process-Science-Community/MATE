@@ -72,7 +72,7 @@ Filtering, editing, and organising logs after the first import.
 | --- | --- | --- | --- |
 | Column filter | Events tab | The log | Persisted, and **re-runs the modules you have already opened** on commit; the rest compute when opened. |
 | Board filter | Dashboard filter bar | One board | Scopes every card without touching module caches. |
-| Card options | Card inspector | One card | Options the widget or dataset declares. |
+| Card options | Card inspector | One card | Options the widget or module output declares. |
 
 Operators are deliberately few: `contains`, `equals`, `gte`, `lte`, `is_null`, `is_not_null`, `in`. Time ranges apply to the timestamp column.
 
@@ -119,6 +119,7 @@ A watched folder turns a directory — or an S3 prefix — into an import source
 | Modes | `manual` (scan on demand), `interval` (every N seconds), `continuous`. |
 | Deduplication | `watched_folder_files` records size plus mtime (local) or ETag (S3), so each file imports once. |
 | Source files | Never moved, renamed, or deleted. |
+| Custom path | Admins only. A custom local path or S3 prefix is read with the API's full access (other accounts' data included), so every other account gets the managed per-account folder. |
 | Mapping | A per-format default mapping is required — there is no wizard for an unattended file. |
 
 The card per folder shows mode, interval, last scan, and a status badge (`active`, `paused`, `error`), with scan, pause/resume, and delete actions. For a local path, the directory must exist **inside the API container** — bind-mount it.
@@ -133,6 +134,42 @@ The card per folder shows mode, interval, last scan, and a status badge (`active
 | Source & schema | Original filename, format, import time, time bounds, per-column labels. |
 | Edit history | Every cell edit with its timestamp. |
 | Maintenance | Re-run import, delete. |
+| Publish as dataset | Admins only: publish the log to the dataset catalog. |
+
+# Datasets
+
+A dataset is a published, read-only event log in the catalog at **Datasets** (`/datasets`). Admins publish them; everyone uses them the same way.
+
+## Finding a dataset
+
+Search matches title, summary, `namespace/name` and tags; filter by license, sort by last update or by number of users. You see a dataset only if its visibility includes you:
+
+| Visibility | Who sees it |
+| --- | --- |
+| Private | Admins (a draft). |
+| Restricted | Members of one team. |
+| Public | Every signed-in account. Reviewer accounts see only openly licensed public datasets. |
+
+A dataset you cannot see answers "not found". The page shows the card (license, citation, publisher, source), statistics (cases, events, activities, variants, time span, columns), the top activities and variants, and the first 50 rows.
+
+## Using a dataset
+
+**Use this dataset** copies it into your own processes – the event data and the module results that were precomputed for it, never the original upload. Your copy is an ordinary log: filter it, edit cells, build dashboards. Nothing you do changes the dataset.
+
+| Aspect | Behaviour |
+| --- | --- |
+| Repeat clicks | Open your existing copy. **Add another copy** makes a fresh one. |
+| Precomputed modules | Open instantly on your copy as long as you keep that module's default settings and have not filtered or edited the data. Other modules compute on first open. |
+| Attribution | A banner on the process and module pages names the dataset, its license and citation; dashboards on a copy carry the same footer. Cite the dataset when you publish results. |
+| Not available | Re-import and column remapping (there is no original file). |
+| External AI | Allowed unless the dataset's license forbids it; then MATE AI and MCP clients refuse the copy. |
+| Withdrawn | If an admin withdraws the dataset, your copy stops serving data and shows why; you can still delete it. |
+
+## Publishing (admins)
+
+Settings tab of your own log → **Publish as dataset**. The log must be ready, case-centric, not itself a copy, and have no committed filter. Fill in the card: namespace and name (the URL), title, license (a curated list; `other` needs a name and URL), citation and publisher (required beyond private), source URL or DOI, tags, and whether external AI is allowed. Start **private**, check the page, then widen visibility from the curator panel on the dataset page, where **Disable**, **Enable** and **Purge** also live.
+
+Only results of modules that precompute on import, up to date for the log, ship with a dataset; the dialog lists them. Run those modules with default settings before publishing.
 
 # Exploring a process
 
@@ -212,10 +249,10 @@ Each module name links to its guide, the same text the app shows behind the modu
 
 | Module | Id | Category | Needs | Produces |
 | --- | --- | --- | --- | --- |
-| [Discovery](guide-discovery.html) | `discovery` | foundation | `case_id`, `activity`, `timestamp`; ≥50 events, ≥2 cases | DFG, Petri nets, process tree, heuristics net, BPMN; datasets + 3 widgets |
+| [Discovery](guide-discovery.html) | `discovery` | foundation | `case_id`, `activity`, `timestamp`; ≥50 events, ≥2 cases | DFG, Petri nets, process tree, heuristics net, BPMN; outputs + 3 widgets |
 | [Performance](guide-performance.html) | `performance` | foundation | case, activity, timestamp | Throughput, cycle and lead times, P90, bottleneck ranking; 3 widgets |
 | [OCEL discovery](guide-ocel-discovery.html) | `ocel_discovery` | foundation | object-centric log | OC-DFG, object-centric Petri net, per-type summaries; 4 widgets |
-| [Performance (JVM)](guide-performance-java.html) | `performance_java` | foundation | case, activity, timestamp; a JRE | Timing metrics computed in Java; 3 datasets |
+| [Performance (JVM)](guide-performance-java.html) | `performance_java` | foundation | case, activity, timestamp; a JRE | Timing metrics computed in Java; 3 outputs |
 | [Complexity](guide-complexity.html) | `complexity` | advanced | ≥50 events, ≥2 cases | Entropy, Lempel-Ziv, affinity, structure, Pentland metrics; 2 widgets |
 | [Complexity v2](guide-complexity-v2.html) | `complexity_v2` | advanced | ≥50 events, ≥2 cases | A 28-metric suite plus a transition-probability matrix |
 | [Complexity over time](guide-complexity-over-time.html) | `complexity_over_time` | advanced | ≥50 events, ≥2 cases | Complexity metrics per time slice |
@@ -231,7 +268,7 @@ Each module name links to its guide, the same text the app shows behind the modu
 | [PComp](guide-pcomp.html) | `pcomp` | comparison | two logs | Two-sample hypothesis test on Earth Mover's Distance |
 | [Process comparison](guide-process-comparison.html) | `process_comparison` | comparison | two logs | Side-by-side DFG diff, variant differences, EMD similarity |
 
-Three modules have notable behaviour: **Discovery** can derive Petri nets (Alpha, Alpha+, Inductive, ILP, IMF), process trees, heuristics nets, and BPMN, and publishes its models as datasets other modules can render. **Performance** declares an optional dependency on Discovery so graphs arrive labelled, and runs in a killable worker because its native work can be long. **Concept drift explainer** is the reference for a module with an external dependency chain and an `ai_models` block that renders its own model pickers.
+Three modules have notable behaviour: **Discovery** can derive Petri nets (Alpha, Alpha+, Inductive, ILP, IMF), process trees, heuristics nets, and BPMN, and publishes its models as outputs other modules can render. **Performance** declares an optional dependency on Discovery so graphs arrive labelled, and runs in a killable worker because its native work can be long. **Concept drift explainer** is the reference for a module with an external dependency chain and an `ai_models` block that renders its own model pickers.
 
 ## Ownership
 
@@ -290,7 +327,7 @@ A dashboard is a canvas of cards from any module, scoped by one filter bar and s
 
 :::steps
 1. Open **Dashboards** and choose **New dashboard**, **Start from template**, or **Import** a JSON snapshot.
-2. Switch to edit mode: the palette lists widgets modules ship and datasets the platform renders.
+2. Switch to edit mode: the palette lists widgets modules ship and module outputs the platform renders.
 3. Drag a card onto the grid, move it by its body, resize it by its corner.
 4. Select a card to open the inspector: title, and the options the card declares.
 5. Leave edit mode — changes autosave, there is no save button.
@@ -310,7 +347,7 @@ Card filtering is deliberately not per card: filtering belongs to the board or t
 | Kind | Source | When to use it |
 | --- | --- | --- |
 | Widget | A React component the module ships, declared in `manifest.frontend.widgets` | The visual is the point: a bespoke chart or layout. |
-| Dataset | A typed data output (`table`, `graph`, `kpi`, `tree`, `blob`) rendered by the platform | The result is data: you get the platform's table, graph, or KPI rendering for free. |
+| Output | A typed data output (`table`, `graph`, `kpi`, `tree`, `blob`) the module declares under `outputs:`, rendered by the platform | The result is data: you get the platform's table, graph, or KPI rendering for free. |
 
 ## Sharing
 

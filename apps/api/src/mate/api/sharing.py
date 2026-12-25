@@ -19,7 +19,14 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mate.api.db.models import Dashboard, DashboardShare, EventLog, TeamMember, User
+from mate.api.db.models import (
+    Dashboard,
+    DashboardShare,
+    EventLog,
+    HubDatasetRevision,
+    TeamMember,
+    User,
+)
 
 
 def user_label(u: User | None) -> str:
@@ -98,6 +105,20 @@ async def can_share_with_user(session: AsyncSession, target_user_id: str, user_i
     return (await session.execute(stmt)).first() is not None
 
 
+async def _dataset_audience_ok(session: AsyncSession, log_id: str, user_id: str) -> bool:
+    """A log copied from a non-public dataset is readable through a share only by
+    someone who may read the dataset itself (``hub.access``)."""
+    row = await session.get(EventLog, log_id)
+    if row is None or row.dataset_revision_id is None:
+        return True
+    rev = await session.get(HubDatasetRevision, row.dataset_revision_id)
+    from mate.api.hub.access import recipient_may_read_derived_log
+
+    return await recipient_may_read_derived_log(
+        session, rev.dataset_id if rev is not None else None, user_id
+    )
+
+
 async def user_can_read_log(session: AsyncSession, log_id: str, user_id: str) -> bool:
     """Does *user_id* have read access to *log_id*'s data via a shared dashboard?
 
@@ -116,7 +137,9 @@ async def user_can_read_log(session: AsyncSession, log_id: str, user_id: str) ->
         )
         .limit(1)
     )
-    return (await session.execute(dash_stmt)).first() is not None
+    if (await session.execute(dash_stmt)).first() is None:
+        return False
+    return await _dataset_audience_ok(session, log_id, user_id)
 
 
 async def user_can_access_log(session: AsyncSession, log_id: str, user_id: str) -> bool:
@@ -126,3 +149,72 @@ async def user_can_access_log(session: AsyncSession, log_id: str, user_id: str) 
     if row is None or row.deleted_at is not None:
         return False
     return row.user_id == user_id or await user_can_read_log(session, log_id, user_id)
+
+
+def _dashboard_module_ids(layout_json: object) -> set[str]:
+    """Module ids referenced by the cards of a dashboard ``layout_json`` blob.
+
+    A card names its module via top-level ``module_id`` and, for a viz card, via
+    ``output_ref.module_id`` (a viz card is valid with only ``output_ref``, e.g. one
+    saved through MCP ``create_dashboard``); both count.
+
+    Decoded in Python (portable across Postgres/SQLite). Tolerant of shape drift:
+    anything that isn't a list of dict items with a string module id is ignored.
+    """
+    ids: set[str] = set()
+    items = layout_json.get("items") if isinstance(layout_json, dict) else None
+    if isinstance(items, list):
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            ref = it.get("output_ref")
+            for mid in (
+                it.get("module_id"),
+                ref.get("module_id") if isinstance(ref, dict) else None,
+            ):
+                if isinstance(mid, str) and mid:
+                    ids.add(mid)
+    return ids
+
+
+async def user_can_read_log_module(
+    session: AsyncSession, log_id: str, user_id: str, module_id: str
+) -> bool:
+    """Cross-account read of ONE module's outputs for ``log_id`` via sharing.
+
+    Tighter than :func:`user_can_read_log`: a shared dashboard grants the
+    recipient read access only to the modules it actually places as cards, not to
+    every module's outputs for the whole log. The owner case is handled by the
+    caller. See the security note in ``user_can_access_log_module``.
+    """
+    team_ids = await user_team_ids(session, user_id)
+    rows = (
+        await session.execute(
+            select(Dashboard.layout_json)
+            .join(DashboardShare, DashboardShare.dashboard_id == Dashboard.id)
+            .where(
+                Dashboard.event_log_id == log_id,
+                _share_target_clause(user_id, team_ids),
+            )
+        )
+    ).all()
+    if not any(module_id in _dashboard_module_ids(layout_json) for (layout_json,) in rows):
+        return False
+    return await _dataset_audience_ok(session, log_id, user_id)
+
+
+async def user_can_access_log_module(
+    session: AsyncSession, log_id: str, user_id: str, module_id: str
+) -> bool:
+    """Owner, or a share recipient for a board that actually places ``module_id``.
+
+    The module-scoped read gate: a dashboard shared with the user exposes only the
+    modules it shows, not the log's every module output (which ``user_can_read_log``
+    would otherwise grant). Raw event rows stay owner-only regardless.
+    """
+    row = await session.get(EventLog, log_id)
+    if row is None or row.deleted_at is not None:
+        return False
+    if row.user_id == user_id:
+        return True
+    return await user_can_read_log_module(session, log_id, user_id, module_id)

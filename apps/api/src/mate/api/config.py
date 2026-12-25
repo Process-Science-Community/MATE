@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -104,6 +104,27 @@ class Settings(BaseSettings):
     sample_content_manifest: str = Field(
         default="",
         description="SAMPLE_CONTENT_MANIFEST - path to a sample-content manifest seeded at start.",
+    )
+
+    # In-platform module upload (POST /modules/install). Off by default: an
+    # uploaded module runs inside the API process (or a subprocess that inherits
+    # its full environment) and can read every account's data and the server's
+    # secrets - there is no sandbox yet. Modules ship to a hosted instance through
+    # a reviewed pull request into modules/; authors run unpublished modules
+    # locally in lite mode (docs/DEV_LITE.md), which turns this on for itself.
+    # See docs/strategy/hub-roadmap.md for the sandbox plan that would let
+    # community modules run on a hosted instance again.
+    module_upload_enabled: bool = Field(
+        default=False,
+        description="MODULE_UPLOAD_ENABLED - allow uploading module archives in the UI/API.",
+    )
+
+    # Dataset hub (published event logs, copy-on-use; mate.api.hub). Off hides
+    # the /hub routes and the web nav; the takedown / external-AI gates on logs
+    # already derived from a dataset stay active either way.
+    hub_datasets_enabled: bool = Field(
+        default=True,
+        description="HUB_DATASETS_ENABLED - show the dataset hub (/datasets).",
     )
 
     # Realm roles kept inside their own account (default `reviewer`, the role
@@ -450,6 +471,22 @@ class Settings(BaseSettings):
         """Dev router + Studio writes: only on a local dev box with the demo bypass."""
         return self.env == "dev" and self.demo_mode
 
+    @model_validator(mode="after")
+    def _refuse_demo_in_prod(self) -> Settings:
+        """Fail closed: the demo bypass accepts a fixed, signature-less sentinel
+        token as a (optionally admin) user, so it must never run in a prod
+        deployment. A stray DEMO_MODE in the operator's .env (e.g. copied from
+        .env.example) would otherwise hand anyone admin with no credentials.
+        The prod compose also hard-pins DEMO_MODE/DEMO_ADMIN off; this is the
+        belt-and-braces guard inside the app itself."""
+        if self.env == "prod" and self.demo_mode:
+            raise ValueError(
+                "DEMO_MODE must not be enabled when ENV=prod: the demo bypass "
+                "accepts an unauthenticated sentinel token. Set DEMO_MODE=false "
+                "(and DEMO_ADMIN=false) for any hosted deployment."
+            )
+        return self
+
     @property
     def users_dir(self) -> Path:
         return self.data_dir / "users"
@@ -474,6 +511,16 @@ class Settings(BaseSettings):
         (``_staging_sweep`` in ``main.py``).
         """
         return self.data_dir / "staging"
+
+    @property
+    def datasets_dir(self) -> Path:
+        """Root of the published dataset revisions (``{dataset_id}/r{n}/``).
+
+        Written only by ``mate.api.hub.storage`` (created lazily there). Lives
+        outside ``users/`` so cache eviction and user deletion never touch it;
+        ``local_cache_bytes`` does not count it.
+        """
+        return self.data_dir / "datasets"
 
     def event_logs_dir_for(self, user_id: str) -> Path:
         return self.users_dir / user_id / "event_logs"

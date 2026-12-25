@@ -20,12 +20,12 @@ source:
     fullCitation: >-
       B. F. van Dongen, A. K. A. de Medeiros, H. M. W. Verbeek, A. J. M. M. Weijters,
       W. M. P. van der Aalst: The ProM Framework: A New Era in Process Mining Tool
-      Support. Applications and Theory of Petri Nets 2005, LNCS 3536, Springer.
+      Support. Applications and Theory of Petri Nets 2005, LNCS 3536, Springer
     url: https://doi.org/10.1007/11494744_25
   - title: "ProM4Py - A Python Wrapper For The ProM Framework"
     fullCitation: >-
       H. Kaemmerling, E. Goulart Rocha, W. M. P. van der Aalst: ProM4Py - A Python
-      Wrapper For The ProM Framework. ICPM 2024 Demo Track, CEUR-WS Vol-3783.
+      Wrapper For The ProM Framework. ICPM 2024 Demo Track, CEUR-WS Vol-3783
     url: https://ceur-ws.org/Vol-3783/paper_367.pdf
 artifacts:
   - name: ProM Tools

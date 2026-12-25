@@ -29,6 +29,8 @@ make api        # API only – runs alembic upgrade head first, then uvicorn
 make web        # web only
 make test           # uv run --extra dev pytest apps/api/tests -v
 make typecheck      # cd apps/web && pnpm typecheck (tsc --noEmit)
+make check-changed  # run the CI lanes this diff selects (vs origin/main) – do this before pushing
+make ci             # every CI lane (static, api, modules, web, jvm); `make ci-plan` shows the selection
 make fmt            # ruff check --fix . && ruff format .
 make codegen        # regenerate apps/web/lib/api-types.ts from the running API's /openapi.json
 make up / up-dev    # docker compose (prod-style / dev overlay with hot reload)
@@ -64,6 +66,7 @@ Modules are the extension mechanism – process-discovery, performance, complexi
 - **Modules don't have to be Python.** A manifest `runtime:` block (`kind: jvm`, self-contained fat jar, JRE baked into the api image) mounts the module through the same bridge; the wire contract is `modules/PROTOCOL.md`, per-runtime materialise/launch lives in `modules/runtimes/`, and `modules/performance_java` is the reference. Node/R kinds are design-reserved (rejected today). Worker crashes auto-respawn with backoff (`test_bridge_respawn.py`); cross-runtime conformance in `test_worker_conformance.py` (JVM cases need `make jvm` + a JDK, else they skip).
 - **Per-user ownership** is reference-counted via the `module_installs` table – modules are shared in-process code but each user owns their install (gates list/upload/delete). Don't assume a module is globally enabled.
 - **Frontend panels** are bundled separately by `apps/web/scripts/bundle-modules.mjs` (runs on `predev`/`build` and watches in dev), NOT by the Next build. Panels may only import `@/` paths listed in `apps/web/lib/runtime-externals.json` – other imports break the esbuild bundle.
+- **Module outputs** are a module's named, typed data results, declared under manifest `outputs:` (`table`/`graph`/`kpi`/`tree`/`blob`, each an existing GET route) and drawn by the platform's generic viz cards (`output_ref` in `layout.json` and dashboards; catalog `GET /api/v1/module-outputs/catalog`, package `mate/api/module_outputs/`; MCP `list_module_outputs` / `get_module_output_data`). Never call them "datasets": that word is reserved for published event logs (`docs/strategy/dataset-hub-plan.md`), and a manifest with `datasets:` fails validation.
 - **Every module ships `HOW_TO_USE.md`** (fixed format, validated by `mate.sdk.guide`; spec in `modules/README.md` §2). One file feeds the topbar **How to use** panel (`GET /api/v1/modules/{id}/guide`, `has_guide` on `ModuleSummary`) and the manual's *Module guides* group. Upload rejects a missing/invalid guide; boot and hot reload only warn. Check with `uv run python -m mate.sdk.guide modules`, rebuild the manual with `make docs`. Changing a module's controls, defaults or limits means updating its guide in the same change.
 
 When working on a module, never edit `apps/api` or `apps/web` to ship it, and never touch `apps/api/pyproject.toml` / `apps/web/package.json` from a module – its deps belong in its manifest.
@@ -89,6 +92,15 @@ Upload XES / XES.gz / CSV → parsed (`apps/api/src/mate/api/ingest/`) → store
 
 ### Web app
 Next.js App Router under `apps/web/app/`: `(auth)/` for login, `(platform)/` for the authed app (`processes`, `models`, `dashboards`, `settings`, `admin`, `profile`). Data fetching via TanStack Query (`lib/queries.ts`, `lib/*-queries.ts`); client state via Zustand (`lib/stores/`). The typed fetch wrapper is `lib/api.ts` (browser) / `lib/api-server.ts` (server). `@/*` → `apps/web/`, `@modules/*` → `modules/`.
+
+## Current direction (read before module, security or hub work)
+
+- Plan, decisions and open items: [`docs/strategy/hub-roadmap.md`](./docs/strategy/hub-roadmap.md) (MATE as "the Hugging Face for process science"; Hugging Face comparison; staged roadmap; tracking/privacy and large-log follow-ups).
+- Module code is **not sandboxed**: `in_process` runs in the API, `subprocess` inherits the API's full env. Never add a path that runs user-supplied code on a shared instance.
+- Module archive upload is off unless `MODULE_UPLOAD_ENABLED=true` (lite mode sets it). Modules ship by reviewed PR into `modules/`; unpublished modules run locally via `make lite`.
+- Custom watched-folder paths are admin-only (`auth/dependencies.py:may_watch_custom_path`).
+- Every DuckDB connection must call `duckdb/pool.py:apply_resource_limits`.
+- Production DB is Postgres; tests and lite run SQLite. Raw SQL functions must work on both (see the helpers in `routes/admin_insights.py`).
 
 ## Conventions
 - Python: ruff (line length 100, formatter-enforced) + pyright strict. Alembic version files are exempt from lint.

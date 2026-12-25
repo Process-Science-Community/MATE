@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
 import structlog
@@ -78,9 +78,10 @@ def _with_initial_attribute_values(
     for field, rows in ordered.groupby(field_col, sort=False):
         if field not in rows.columns:
             continue
-        first = rows.dropna(subset=[field]).drop_duplicates(oid).set_index(oid)[field]
+        known = rows.dropna(subset=[field]).drop_duplicates(oid)
+        first = pd.Series(known[field].to_numpy(), index=known[oid])
         current = objects[field] if field in objects.columns else pd.Series(index=objects.index)
-        objects[field] = current.where(current.notna(), objects[oid].map(first))
+        objects[field] = current.where(current.notna(), cast(pd.Series, objects[oid]).map(first))
     return objects
 
 

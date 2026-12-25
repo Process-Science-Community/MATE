@@ -97,19 +97,20 @@ services:
       # Server-side OIDC calls (esp. the code→token POST) must NOT hairpin out
       # through the uni proxy – that retried the POST and invalidated the
       # single-use code ("Code not valid"). The proxy service carries a docker
-      # network alias for the public hostname (see below), so these calls
-      # resolve to our Caddy on the internal network instead. Caddy serves the
-      # pm-mate-vm cert (the VM's own name, so a mismatch for mate) → skip
-      # verify on this hop.
+      # network alias for the public hostname (see below), so a call to it
+      # resolves to our Caddy on the internal network. Caddy serves the
+      # pm-mate-vm cert there (the VM's own name, a mismatch for mate), so the
+      # web container must not make server-side HTTPS calls to the public name
+      # at all: every Keycloak call goes to KEYCLOAK_INTERNAL_URL instead
+      # (token, userinfo, refresh, logout, account API), and auth.ts gives
+      # Auth.js the authorization endpoint explicitly so it never runs OIDC
+      # discovery against the public issuer.
       #
-      # Staged replacement for the line below (see auth.ts KEYCLOAK_INTERNAL_URL):
-      # route the server-side OIDC back-channel straight to Keycloak over the
-      # internal network so there is no HTTPS cert-name-mismatch hop to bypass.
-      # Roll out in order: (1) uncomment the next line + redeploy; (2) verify a
-      # full login AND a token refresh succeed; (3) only THEN delete the
-      # NODE_TLS_REJECT_UNAUTHORIZED line.
-      # KEYCLOAK_INTERNAL_URL: http://keycloak:8080/auth/realms/flows-funds
-      NODE_TLS_REJECT_UNAUTHORIZED: "0"
+      # Do NOT bring back NODE_TLS_REJECT_UNAUTHORIZED=0 to "fix" a TLS error
+      # here: it turns off certificate checks for every HTTPS call this
+      # container makes. A TLS error means some code is fetching the public
+      # hostname server-side; point it at the internal URL.
+      KEYCLOAK_INTERNAL_URL: http://keycloak:8080/auth/realms/flows-funds
       # Server-side session store (Option 3): the Auth.js session cookie carries
       # ONLY an opaque id; the access+refresh JWT lives on disk under
       # SESSION_STORE_DIR (the ./data/web-sessions volume below). Re-enabled
@@ -145,6 +146,11 @@ services:
       # prod box reloads modules mid-job and can self-loop on build-artifact
       # writes (`.installed-hash`, `__pycache__`). Never run the VM in dev.
       ENV: prod
+      # Hard-pin the demo bypass off on the VM, regardless of the operator's
+      # .env. The demo sentinel token is unauthenticated; the API also refuses
+      # to boot with ENV=prod + DEMO_MODE (config._refuse_demo_in_prod).
+      DEMO_MODE: "false"
+      DEMO_ADMIN: "false"
       CORS_ORIGINS: '["https://mate.uni-muenster.de"]'
       KEYCLOAK_ISSUER: https://mate.uni-muenster.de/auth/realms/flows-funds
       # Internal (container -> container) fetch of the signing keys. Note the
@@ -166,10 +172,11 @@ services:
       #  - pool 2 (default is `nproc` = 4 on the VM) + 1 offload per user,
       #    so at most two heavy children can coexist instead of four.
       #  - DuckDB otherwise takes its default limit of 80% of *host* RAM,
-      #    per connection, with a thread per core. CAVEAT: only DuckDBPool
-      #    reads these; the raw `duckdb.connect(":memory:")` in
-      #    modules/event_log_access.py sets no PRAGMAs and still takes the
-      #    default — that needs a code fix, not an env var.
+      #    per connection, with a thread per core. Every connection the API
+      #    opens (DuckDBPool, the per-request EventLogAccess behind the
+      #    Events/Variants tabs, OCEL access, module-output transforms) applies
+      #    these via duckdb.pool.apply_resource_limits; the limit is per
+      #    connection, and a query over it spills to ./data/duckdb-tmp.
       #  - glibc keeps up to 8 arenas per core and never returns them, which
       #    is a good part of why the API drifts to ~6 GiB RSS over days.
       MODULE_PROCESS_POOL_SIZE: "2"
