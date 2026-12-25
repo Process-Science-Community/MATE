@@ -64,9 +64,9 @@ data/module-uploads/
 data/sample-content/
 data/uv-python/
 data/.multi_user_migrated
-data/metadata.db
-data/metadata.db-wal
-data/metadata.db-shm
+data/metadata*.db
+data/metadata*.db-wal
+data/metadata*.db-shm
 data/*.bak
 # Lite dev mode runtime tree (scripts/lite.sh; wipe with `make reset`)
 data/lite/
