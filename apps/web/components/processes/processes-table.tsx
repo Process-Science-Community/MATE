@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   FolderClosed,
   FolderOpen,
   FolderPlus,
@@ -42,6 +43,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 
+import { downloadBlob } from "@/lib/download";
 import { toastError } from "@/lib/toast";
 import { cn } from "@/lib/cn";
 import { formatDateRange, formatNumber, formatRelative } from "@/lib/format";
@@ -841,6 +843,12 @@ function LogRow({
     }
   };
 
+  const onDownload = () =>
+    void downloadBlob(
+      `/api/v1/event-logs/${row.id}/original`,
+      `${row.name}.${row.source_format}`,
+    ).catch((err: Error) => toastError(`Download failed: ${err.message}`));
+
   const onDuplicate = async () => {
     try {
       const dup = await duplicate.mutateAsync(row.id);
@@ -973,6 +981,7 @@ function LogRow({
                 onRename={() => setRenameOpen(true)}
                 onDuplicate={onDuplicate}
                 onReimport={() => setReimportOpen(true)}
+                onDownload={onDownload}
                 onMoveTo={onMoveTo}
                 onDelete={() => setConfirmOpen(true)}
               />
@@ -995,6 +1004,13 @@ function LogRow({
           >
             <RefreshCcw className="mr-2 h-3.5 w-3.5" />
             Re-run import
+          </ContextMenuItem>
+          <ContextMenuItem
+            disabled={busy || !row.source_format || !!row.source_dataset}
+            onSelect={onDownload}
+          >
+            <Download className="mr-2 h-3.5 w-3.5" />
+            Download original
           </ContextMenuItem>
           <ContextMenuSub>
             <ContextMenuSubTrigger disabled={busy}>
@@ -1107,6 +1123,7 @@ function LogActionsDropdown({
   onRename,
   onDuplicate,
   onReimport,
+  onDownload,
   onMoveTo,
   onDelete,
 }: {
@@ -1119,6 +1136,7 @@ function LogActionsDropdown({
   onRename: () => void;
   onDuplicate: () => void;
   onReimport: () => void;
+  onDownload: () => void;
   onMoveTo: (folderId: string | null) => void;
   onDelete: () => void;
 }) {
@@ -1149,6 +1167,14 @@ function LogActionsDropdown({
         >
           <RefreshCcw className="mr-2 h-3.5 w-3.5" />
           Re-run import
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={disabled || !hasSourceFormat}
+          onSelect={onDownload}
+          className="cursor-pointer"
+        >
+          <Download className="mr-2 h-3.5 w-3.5" />
+          Download original
         </DropdownMenuItem>
         <DropdownMenuSub>
           <DropdownMenuSubTrigger disabled={disabled} className="cursor-pointer">

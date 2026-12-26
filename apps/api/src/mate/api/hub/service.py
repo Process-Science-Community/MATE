@@ -601,13 +601,13 @@ async def _derived_log_ids(session: AsyncSession, ds: HubDataset) -> list[str]:
 
 
 async def disable(
-    session: AsyncSession, ds: HubDataset, actor: CurrentUser, reason: str
+    session: AsyncSession, ds: HubDataset, actor_id: str | None, reason: str
 ) -> HubDataset:
     from mate.api.jobs.runtime import get_job_runtime
 
     ds.status = "disabled"
     ds.disabled_at = _utcnow()
-    ds.disabled_by = actor.id
+    ds.disabled_by = actor_id
     ds.disabled_reason = reason.strip()
     ds.updated_at = _utcnow()
     await session.commit()
@@ -620,11 +620,38 @@ async def disable(
     return ds
 
 
+async def disable_expired(session: AsyncSession) -> int:
+    """Withdraw every active dataset whose ``retention_until`` has passed.
+
+    Reversible on purpose: deleting the files stays a curator's decision (purge).
+    """
+    expired = (
+        (
+            await session.execute(
+                select(HubDataset).where(
+                    HubDataset.status == "active",
+                    HubDataset.retention_until < _utcnow().date(),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for ds in expired:
+        await disable(session, ds, None, f"Retention date {ds.retention_until} has passed.")
+    return len(expired)
+
+
 async def enable(session: AsyncSession, ds: HubDataset) -> HubDataset:
     rev = await current_revision(session, ds)
     if rev.purged_at is not None:
         raise HTTPException(
             status_code=409, detail="The dataset's data was purged; it cannot be re-enabled."
+        )
+    if ds.retention_until is not None and ds.retention_until < _utcnow().date():
+        raise HTTPException(
+            status_code=409,
+            detail="The dataset's retention date has passed. Set a later date on its card first.",
         )
     ds.status = "active"
     ds.disabled_at = None

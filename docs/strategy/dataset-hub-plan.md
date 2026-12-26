@@ -72,7 +72,8 @@ from the plan text, all from the post-implementation reviews:
   automatic purge, the structured `declaration` with per-attribute dispositions, status
   `deprecated`, `hub.cli`, the admin page `admin/datasets`. Publishing starts from the log's
   Settings tab; card edit, disable, enable and purge are on the dataset page.
-- `retention_until` is a field of the card form; nothing acts on it.
+- `retention_until`: a daily check disables the dataset (and blocks its copies) the day after the
+  date. Purging stays manual, and enabling again needs a later date.
 - Tags, `search_text` and namespace pages came early (planned for Stage 3); there are no facets.
 - Only case-centric logs can be published, and only revision 1: there is no route that adds a
   revision to an existing dataset.

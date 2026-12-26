@@ -129,8 +129,10 @@ Legend: **W** = write (needs the write scope; blocked in read-only mode) · **D*
 | `get_column_schema` | Column list with roles/types — never cell values |
 | `get_ocel_overview` / `get_ocel_object_types` | OCEL aggregates (object-centric logs only) |
 | `list_folders` | Folder tree |
+| `search_datasets` / `get_dataset` | Published datasets you may read (needs `HUB_DATASETS_ENABLED`): card, license, citation, counts. Never the preview rows; no statistics when the dataset forbids external AI |
 | **W** `import_process_from_url` | Import from a public http(s) URL (XES/CSV/XML/JSON/OCEL) → job |
 | **W** `update_process` | Rename / describe / move between folders |
+| **W** `use_dataset` | Copy a published dataset into your processes, or return the copy you already have |
 | **W** `duplicate_process` | Clone a ready log |
 | **WD** `set_committed_filter` | Commit the dataset filter — re-runs the modules already computed for this process (the rest stay lazy) → jobs |
 | **WD** `remap_columns` | Force column-role mapping, re-import → job |

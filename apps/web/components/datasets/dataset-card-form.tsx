@@ -335,7 +335,7 @@ export function DatasetCardForm({
         <Field
           id="ds-retention"
           label="Retain until"
-          hint="Optional; shown on the dataset page."
+          hint="Optional. The day after, the dataset is withdrawn and copies stop working."
         >
           <Input
             id="ds-retention"

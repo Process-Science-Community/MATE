@@ -58,6 +58,7 @@ Fixable problems are repaired rather than rejected — case-insensitive duplicat
 | --- | --- | --- |
 | Re-run import | Row menu, or *Maintenance* in the log's settings | Rebuilds from the retained original upload. |
 | Remap columns | Log settings → *Column roles* | Forces new roles and re-runs the import. |
+| Download original | Row menu | Saves the file as you uploaded it, without filters or cell edits. Not offered for a copy of a published dataset. |
 | Duplicate | Row menu | Clones the log row and directory — useful for comparing filtered views. |
 | Rename | Row menu → *Rename* (dialog) | Display name only; URLs keep the log id. |
 | Delete | Row menu | Cancels its jobs, removes the data on disk and the S3 prefix. |
@@ -165,7 +166,7 @@ A dataset you cannot see answers "not found". The page shows the card (license, 
 | Attribution | A banner on the process and module pages names the dataset, its license and citation; dashboards on a copy carry the same footer. Cite the dataset when you publish results. |
 | Not available | Re-import and column remapping (there is no original file). |
 | External AI | Allowed unless the dataset's license forbids it; then MATE AI and MCP clients refuse the copy. |
-| Withdrawn | If an admin withdraws the dataset, your copy stops serving data and shows why; you can still delete it. |
+| Withdrawn | If an admin withdraws the dataset, or its *Retain until* date has passed, your copy stops serving data and shows why; you can still delete it. |
 
 ## Publishing (admins)
 

@@ -62,6 +62,7 @@ The table is generated from that schema: after changing a route, a request model
 | Log data | `PATCH /event-logs/{log_id}/events/{row_index}` | `{"field":"…","value":null}` | `200` `{"row":null,"row_index":25,"new_row_index":25,"header":{…}}` |
 | Log data | `GET /event-logs/{log_id}/module-runs` | — | `200` `[{"module_id":"018f2c9a…","status":"idle","job_id":"018f2c9a…","precompute":"eager",…}]` |
 | Log data | `POST /event-logs/{log_id}/module-runs/{module_id}` | `{"force":false}` | `200` `[{"module_id":"018f2c9a…","status":"idle","job_id":"018f2c9a…","precompute":"eager",…}]` |
+| Log data | `GET /event-logs/{log_id}/original` | — | `200` `null` |
 | Log data | `POST /event-logs/{log_id}/reimport` | — | `202` `{"log_id":"018f2c9a…","job_id":"018f2c9a…"}` |
 | Log data | `POST /event-logs/{log_id}/remap` | `{"case_id":"018f2c9a…","activity":"…","timestamp":"2026-01-01T00:00:00Z",…}` | `202` `{"log_id":"018f2c9a…","job_id":"018f2c9a…"}` |
 | Log data | `GET /event-logs/{log_id}/time-bounds` | — | `200` `{"field":"…","min_ts":"…","max_ts":"…"}` |
@@ -115,17 +116,6 @@ The table is generated from that schema: after changing a route, a request model
 | Module outputs | `GET /module-outputs/catalog` | — | `200` `[{"module_id":"018f2c9a…","module_name":"…","output_id":"018f2c9a…",…}]` |
 | Module outputs | `GET /module-outputs/{module_id}/{output_id}` | `?log_id=018f2c9a…` | `200` `{"shape":"table","schema":{"columns":[{…}]},"data":{"columns":[{…}],…},"meta":{…}}` |
 | Module outputs | `POST /module-outputs/{module_id}/{output_id}/transform` | `{"log_id":"018f2c9a…","transforms":["…"]}` | `200` `{"shape":"table","schema":{"columns":[{…}]},"data":{"columns":[{…}],…},"meta":{…}}` |
-| Dataset hub | `GET /hub/datasets` | `?limit=24&offset=0&q=…` | `200` `{"items":[{"id":"018f2c9a…","namespace":"…",…}],"total":25,"limit":25,"offset":25}` |
-| Dataset hub | `POST /hub/datasets` | `{"title":"nightly import","summary":"…","description_md":"…","license_id":"018f2c9a…",…}` | `201` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
-| Dataset hub | `GET /hub/datasets/{namespace}/{name}` | — | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
-| Dataset hub | `PATCH /hub/datasets/{namespace}/{name}` | `{"title":"nightly import","summary":"…","description_md":"…","license_id":"018f2c9a…",…}` | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
-| Dataset hub | `POST /hub/datasets/{namespace}/{name}/disable` | `{"reason":"…"}` | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
-| Dataset hub | `POST /hub/datasets/{namespace}/{name}/enable` | — | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
-| Dataset hub | `POST /hub/datasets/{namespace}/{name}/purge` | `{"confirm":"…"}` | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
-| Dataset hub | `POST /hub/datasets/{namespace}/{name}/use` | `{"new_copy":false}` | `200` `{"log":{"id":"018f2c9a…","name":"nightly import","status":"importing",…},"created":false}` |
-| Dataset hub | `GET /hub/licenses` | — | `200` `[{"id":"018f2c9a…","spdx":"…","name":"nightly import",…}]` |
-| Dataset hub | `GET /hub/publish-candidates/{log_id}` | — | `200` `[{"module_id":"018f2c9a…","name":"nightly import","config_is_default":false}]` |
-| Dataset hub | `GET /hub/status` | — | `200` `{"enabled":false,"can_curate":false}` |
 | Dashboards | `POST /dashboards/import` | `{"name":"nightly import","description":"…","log_model":"case_centric","items":[{…}],…}` | `201` `{"id":"018f2c9a…","name":"nightly import","description":"…","event_log_id":"018f2c9a…",…}` |
 | Dashboards | `GET /dashboards` | — | `200` `[{"id":"018f2c9a…","name":"nightly import","description":"…",…}]` |
 | Dashboards | `POST /dashboards` | `{"name":"nightly import","description":"…","event_log_id":"018f2c9a…",…}` | `201` `{"id":"018f2c9a…","name":"nightly import","description":"…","event_log_id":"018f2c9a…",…}` |
@@ -137,6 +127,17 @@ The table is generated from that schema: after changing a route, a request model
 | Dashboards | `GET /dashboards/{dashboard_id}/shares` | — | `200` `[{"id":"018f2c9a…","dashboard_id":"018f2c9a…","kind":"user","target_id":"018f2c9a…",…}]` |
 | Dashboards | `POST /dashboards/{dashboard_id}/shares` | `{"target_user_id":"018f2c9a…","target_team_id":"018f2c9a…"}` | `201` `{"id":"018f2c9a…","dashboard_id":"018f2c9a…","kind":"user","target_id":"018f2c9a…",…}` |
 | Dashboards | `DELETE /dashboards/{dashboard_id}/shares/{share_id}` | — | `204` — |
+| Dataset hub | `GET /hub/datasets` | `?limit=24&offset=0&q=…` | `200` `{"items":[{"id":"018f2c9a…","namespace":"…",…}],"total":25,"limit":25,"offset":25}` |
+| Dataset hub | `POST /hub/datasets` | `{"title":"nightly import","summary":"…","description_md":"…","license_id":"018f2c9a…",…}` | `201` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
+| Dataset hub | `GET /hub/datasets/{namespace}/{name}` | — | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
+| Dataset hub | `PATCH /hub/datasets/{namespace}/{name}` | `{"title":"nightly import","summary":"…","description_md":"…","license_id":"018f2c9a…",…}` | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
+| Dataset hub | `POST /hub/datasets/{namespace}/{name}/disable` | `{"reason":"…"}` | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
+| Dataset hub | `POST /hub/datasets/{namespace}/{name}/enable` | — | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
+| Dataset hub | `POST /hub/datasets/{namespace}/{name}/purge` | `{"confirm":"…"}` | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
+| Dataset hub | `POST /hub/datasets/{namespace}/{name}/use` | `{"new_copy":false}` | `200` `{"log":{"id":"018f2c9a…","name":"nightly import","status":"importing",…},"created":false}` |
+| Dataset hub | `GET /hub/licenses` | — | `200` `[{"id":"018f2c9a…","spdx":"…","name":"nightly import",…}]` |
+| Dataset hub | `GET /hub/publish-candidates/{log_id}` | — | `200` `[{"module_id":"018f2c9a…","name":"nightly import","config_is_default":false}]` |
+| Dataset hub | `GET /hub/status` | — | `200` `{"enabled":false,"can_curate":false}` |
 | Sharing | `GET /sharing/shared-with-me` | — | `200` `[{"id":"018f2c9a…","name":"nightly import","description":"…",…}]` |
 | Sharing | `GET /sharing/targets` | — | `200` `[{"kind":"user","id":"018f2c9a…","label":"nightly import","sublabel":"…"}]` |
 | AI | `POST /ai/chat` | `{"messages":[{"role":"user","content":"…"}],"context":{…},"nav_hint":{…}}` | `200` `null` |
@@ -396,6 +397,7 @@ For an OAuth-capable client, omit the header and point it at the same URL: the f
 | Task | Tools behind it |
 | --- | --- |
 | Orient | `get_server_info`, `whoami`, `list_processes` |
+| Start from a published dataset | `search_datasets` → `get_dataset` → `use_dataset` |
 | Import and wait | `import_process_from_url` → `wait_for_job` |
 | Understand a process | `get_process`, `get_process_overview`, then `get_bottlenecks` / `get_drifts` / `get_conformance` |
 | Drill into detail | `get_variants` → `get_variant` → `get_variant_cases` |

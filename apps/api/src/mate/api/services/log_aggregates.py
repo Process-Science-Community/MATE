@@ -24,6 +24,7 @@ import aiofiles
 import httpx
 import structlog
 from fastapi import HTTPException
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,7 +42,7 @@ from mate.api.modules.event_filters import validate_filters
 from mate.api.modules.event_log_access import EventLogAccess, file_identity
 from mate.api.modules.object_centric_log_access import ObjectCentricLogAccess
 from mate.api.modules.processing import log_imported_payload
-from mate.api.net_guard import assert_public_url
+from mate.api.net_guard import PublicOnlyTransport
 from mate.api.path_segments import safe_segment
 from mate.api.schemas.common import utc_isoformat
 from mate.api.schemas.event_log_data import (
@@ -809,16 +810,16 @@ async def _download(url: str, dest: Path) -> None:
     with no bound, so a few KB of gzip or brotli from a hostile server could
     inflate to gigabytes before a single byte reached the disk.
 
-    SSRF guard: every URL — the original and each redirect hop — is validated by
-    ``assert_public_url`` before the request, and redirects are followed manually
-    so an external URL can't 302 to an internal one. See mate.api.net_guard.
+    SSRF guard: ``PublicOnlyTransport`` checks every URL, the original and each
+    redirect hop. See mate.api.net_guard.
     """
     limit = get_settings().ingest_max_decompressed_bytes
     current = url
     try:
-        async with httpx.AsyncClient(timeout=120, follow_redirects=False) as client:
+        async with httpx.AsyncClient(
+            timeout=120, follow_redirects=False, transport=PublicOnlyTransport()
+        ) as client:
             for _hop in range(_MAX_DOWNLOAD_REDIRECTS + 1):
-                await assert_public_url(current)
                 async with client.stream(
                     "GET", current, headers={"Accept-Encoding": "identity"}
                 ) as resp:
@@ -1000,6 +1001,22 @@ def reimport_preflight(row: EventLog) -> str:
             status_code=409, detail="No source format on record - cannot re-run import."
         )
     return row.source_format
+
+
+async def original_file(row: EventLog) -> FileResponse:
+    """The upload as the owner sent it (``original.{ext}``), not the Parquet."""
+    # On a cold cache the upload may live only in S3 (no-op in local mode).
+    await storage_sync.hydrate_original(row.user_id, row.id)
+    located = log_paths(row.id, row.user_id).find_original()
+    if located is None or not located.exists():
+        raise HTTPException(
+            status_code=409, detail="Original upload is not available for this log."
+        )
+    return FileResponse(
+        located,
+        media_type="application/octet-stream",
+        filename=row.source_filename or located.name,
+    )
 
 
 async def reimport_log(

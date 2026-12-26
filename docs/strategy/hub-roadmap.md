@@ -354,8 +354,9 @@ pagination, CORS reflection, MCP scopes and PAT privilege, AI key read-back.
 - [ ] API, web and proxy containers run as root inside the container.
 - [ ] CSP is `Report-Only` (`infra/caddy/Caddyfile`); enforcing needs a policy
       that still allows module panels (`new Function`).
-- [ ] SSRF guard: DNS-rebinding race (resolve, then connect) is not closed; a
-      self-hosted AI provider on a private address is now refused and would need
+- [x] SSRF guard: requests connect to the address that was checked
+      (`net_guard.PublicOnlyTransport`), so DNS rebinding reaches nothing.
+- [ ] A self-hosted AI provider on a private address is refused and would need
       an operator allowlist.
 - [ ] AI chat shared-log context still uses the log-wide share check (bounded by
       the AI data wall).

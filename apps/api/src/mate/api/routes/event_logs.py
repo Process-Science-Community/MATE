@@ -15,6 +15,7 @@ from typing import Annotated, Any
 import aiofiles
 import structlog
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, HttpUrl
 from sqlalchemy import select
 
@@ -730,6 +731,12 @@ async def get_event_log(log_id: str, session: SessionDep, user: CurrentUserDep) 
     # panel from `source_dataset.status`.
     row = await get_owned_event_log(session, log_id, user.id, allow_unavailable=True)
     return await hub_service.log_detail(session, row, user)
+
+
+@router.get("/{log_id}/original")
+async def download_original(log_id: str, session: SessionDep, user: CurrentUserDep) -> FileResponse:
+    """Download your own log as it was uploaded, without filters or cell edits."""
+    return await log_aggregates.original_file(await get_owned_event_log(session, log_id, user.id))
 
 
 @router.delete("/{log_id}", status_code=status.HTTP_204_NO_CONTENT)

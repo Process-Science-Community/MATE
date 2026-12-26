@@ -14,12 +14,10 @@ endpoint — and use the server as a proxy (SSRF), reading back internal respons
   rejected if it is loopback, private, link-local (incl. ``169.254.0.0/16`` /
   ``fd00::/8`` / cloud metadata), unspecified, reserved or multicast.
 
-Because DNS is resolved here and the set of IPs is returned, the caller connects
-with redirects disabled and re-checks every hop, which closes the
-"external URL 302-redirects to an internal one" bypass. A residual DNS-rebinding
-race (resolve public here, connect to a re-pointed record) is not fully closed
-without pinning the socket to a vetted IP; that is noted as a follow-up. This
-guard blocks every static internal target, which is the exploitable case.
+Use ``PublicOnlyTransport`` for the request itself. It runs that check on every
+request, redirect hops included, and connects to the address it has just checked.
+A name that resolves to a public address for the check and to an internal one for
+the connection (DNS rebinding) therefore reaches nothing.
 """
 
 from __future__ import annotations
@@ -29,6 +27,7 @@ import ipaddress
 import socket
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import HTTPException
 
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
@@ -60,8 +59,7 @@ async def assert_public_url(url: str) -> list[str]:
     """Validate ``url`` for a server-side fetch; return its resolved public IPs.
 
     Raises ``HTTPException(400)`` on a non-http(s) scheme, an unresolvable host,
-    or any address that is not public. The returned IPs let the caller connect
-    to a vetted target and re-validate after each redirect hop.
+    or any address that is not public.
     """
     parts = urlsplit(url)
     if parts.scheme.lower() not in _ALLOWED_SCHEMES:
@@ -94,4 +92,27 @@ async def assert_public_url(url: str) -> list[str]:
     for ip in ips:
         if not _is_public(ip):
             raise _reject("That host resolves to a non-public address and is not allowed.")
-    return sorted(ips)
+    # IPv4 first: a container often has no IPv6 route.
+    return sorted(ips, key=lambda ip: (":" in ip, ip))
+
+
+class PublicOnlyTransport(httpx.AsyncHTTPTransport):
+    """Connects only to addresses ``assert_public_url`` has accepted."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        ips = await assert_public_url(str(request.url))
+        for ip in ips:
+            # The Host header is already set; TLS still names and verifies the host.
+            pinned = httpx.Request(
+                request.method,
+                request.url.copy_with(host=ip),
+                headers=request.headers,
+                stream=request.stream,
+                extensions={**request.extensions, "sni_hostname": request.url.host},
+            )
+            try:
+                return await super().handle_async_request(pinned)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if ip == ips[-1]:
+                    raise
+        raise AssertionError("assert_public_url returns at least one address")

@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
+import { useEventLog } from "@/lib/queries";
 import { dashboardKeys, dashboardsListPath, dashboardPath } from "@/lib/query-keys";
 import type { ColumnSpec, EventsPage, FilterEntry, LogModel, SourceDataset } from "@/lib/api-types";
 
@@ -486,6 +487,11 @@ export function useDeleteDashboard() {
   });
 }
 
+/** Both queries below answer 409 for an object-centric log. */
+function useIsCaseCentric(logId: string | null): boolean {
+  return useEventLog(logId).data?.log_model === "case_centric";
+}
+
 /** Earliest/latest timestamp in a log – seeds the time-range slider. */
 export interface TimeBounds {
   field: string | null;
@@ -494,10 +500,11 @@ export interface TimeBounds {
 }
 
 export function useTimeBounds(logId: string | null) {
+  const caseCentric = useIsCaseCentric(logId);
   return useQuery({
     queryKey: ["event-log-time-bounds", logId],
     queryFn: () => api<TimeBounds>(`/api/v1/event-logs/${logId}/time-bounds`),
-    enabled: !!logId,
+    enabled: !!logId && caseCentric,
     staleTime: 5 * 60_000,
   });
 }
@@ -505,13 +512,14 @@ export function useTimeBounds(logId: string | null) {
 /** Column specs for a log – backs the dashboard's global filter bar. Reuses
  * the events endpoint (one row) since it returns the inferred `columns`. */
 export function useEventColumns(logId: string | null) {
+  const caseCentric = useIsCaseCentric(logId);
   return useQuery({
     queryKey: ["event-log-columns", logId],
     queryFn: async () => {
       const page = await api<EventsPage>(`/api/v1/event-logs/${logId}/events?limit=1`);
       return page.columns.filter((c) => !c.name.startsWith("_"));
     },
-    enabled: !!logId,
+    enabled: !!logId && caseCentric,
     staleTime: 5 * 60_000,
   });
 }

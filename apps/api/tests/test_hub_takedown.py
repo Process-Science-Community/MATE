@@ -322,3 +322,35 @@ async def test_enable_restores_access_and_purge_blocks_permanently(
 
         be(state, CURATOR)
         assert (await c.post(f"/api/v1/hub/datasets/{slug}/enable")).status_code == 409
+
+
+async def test_dataset_is_withdrawn_after_its_retention_date(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.hub.service import disable_expired
+
+    async with multi_user_client(HUB_USERS, mods=(), tmp_path=tmp_path) as (c, state):
+        log_id = await import_log(c, state)
+        ds = await publish(c, state, log_id)
+        url = f"/api/v1/hub/datasets/{ds['slug']}"
+        today = datetime.now(UTC).date()
+
+        async def sweep(until: Any) -> str:
+            be(state, CURATOR)
+            r = await c.patch(url, json={"retention_until": str(until)})
+            assert r.status_code == 200, r.text
+            async with get_sessionmaker()() as session:
+                await disable_expired(session)
+            return (await c.get(url)).json()["status"]
+
+        assert await sweep(today) == "active"
+        assert await sweep(today - timedelta(days=1)) == "disabled"
+        be(state, STUDENT)
+        assert (await c.get(url)).status_code == 404
+
+        # The next sweep would withdraw it again, so enabling needs a later date.
+        be(state, CURATOR)
+        assert (await c.post(f"{url}/enable")).status_code == 409
+        await c.patch(url, json={"retention_until": str(today)})
+        assert (await c.post(f"{url}/enable")).status_code == 200

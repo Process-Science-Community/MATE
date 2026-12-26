@@ -35,6 +35,7 @@ from mate.api.db.engine import dispose_engine, get_sessionmaker
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
 from mate.api.duckdb.pool import get_duckdb_pool
 from mate.api.events import EventBus, set_event_bus
+from mate.api.hub.service import disable_expired
 from mate.api.ingest.dispatch import register_import_handler
 from mate.api.ingest.staging import sweep_staging
 from mate.api.ingest.watch import scan_watch
@@ -73,9 +74,10 @@ _RETENTION_INTERVAL_SECONDS = 24 * 60 * 60
 
 
 async def _retention_loop() -> None:
-    """Periodically prune expired analytics rows + terminal jobs.
+    """Periodically prune expired analytics rows + terminal jobs, withdraw datasets
+    past their retention date.
 
-    Both no-op when their retention window is unset (forever); a deployment that
+    The prunes no-op when their retention window is unset (forever); a deployment that
     keeps everything pays nothing. Errors are swallowed so a transient DB hiccup
     never tears down the loop.
     """
@@ -84,7 +86,6 @@ async def _retention_loop() -> None:
     job_retention_days = get_settings().job_retention_days
     while True:
         try:
-            await asyncio.sleep(_RETENTION_INTERVAL_SECONDS)
             async with sm() as session:
                 pruned = await prune_expired(session)
                 if pruned:
@@ -94,6 +95,10 @@ async def _retention_loop() -> None:
                     removed = await prune_old_jobs(session, job_retention_days)
                     if removed:
                         log.info("retention.jobs_pruned", jobs=removed)
+            async with sm() as session:
+                withdrawn = await disable_expired(session)
+                if withdrawn:
+                    log.info("retention.datasets_disabled", datasets=withdrawn)
             # Uploads staged by the import wizard and never confirmed (the user
             # closed the tab on the mapping step) are pure garbage after the TTL.
             swept = await asyncio.to_thread(sweep_staging)
@@ -103,6 +108,8 @@ async def _retention_loop() -> None:
             raise
         except Exception as exc:
             log.warning("retention.failed", error=str(exc))
+        # Work first, then sleep: a server restarted daily would never get to it.
+        await asyncio.sleep(_RETENTION_INTERVAL_SECONDS)
 
 
 async def _job_event_recorder_loop(bus: EventBus) -> None:

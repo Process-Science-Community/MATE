@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useState } from "react";
+import { Suspense, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 import { Database, FolderPlus, Inbox, Plus, RefreshCw, Upload } from "lucide-react";
 
@@ -55,6 +55,8 @@ export function ProcessesClient() {
     </PageContainer>
   );
 }
+
+const subscribeNever = () => () => {};
 
 function ListSkeleton() {
   return (
@@ -112,7 +114,11 @@ function ProcessList({ model }: { model: ModelFilter }) {
   const { data, isLoading, isError, error } = useEventLogs({ q, status });
   const hubEnabled = useHubStatus().data?.enabled === true;
 
-  if (isLoading) return <ListSkeleton />;
+  // The server always renders the skeleton. A warmed cache may already hold the
+  // list when this boundary hydrates, which would not match that markup.
+  const hydrated = useSyncExternalStore(subscribeNever, () => true, () => false);
+
+  if (!hydrated || isLoading) return <ListSkeleton />;
   if (isError) {
     return (
       <EmptyState

@@ -420,7 +420,7 @@ async def test_restore_default_modules_reports_restored(client: AsyncClient) -> 
 
 @pytest.mark.asyncio
 async def test_mcp_refuses_no_egress_derived_log_but_allows_delete(tmp_path: Any) -> None:
-    from mate.api.mcp.toolsets import processes
+    from mate.api.mcp.toolsets import datasets, processes
 
     from .conftest import multi_user_client
     from .hub_support import HUB_USERS, STUDENT, import_log, publish, use
@@ -433,6 +433,19 @@ async def test_mcp_refuses_no_egress_derived_log_but_allows_delete(tmp_path: Any
         closed_id = (await use(c, st, STUDENT, closed_ds["slug"])).json()["log"]["id"]
         await _seed_log(closed_id, STUDENT)  # egress consent for the principal
         ctx = _ctx(_principal(STUDENT))
+
+        # The dataset tools find both and hand out the existing copy, but never
+        # preview rows, nor statistics of the one that forbids external AI.
+        found = await datasets.search_datasets(ctx, q=open_ds["namespace"])
+        assert [d["slug"] for d in found["items"]] == [open_ds["slug"]]
+        assert "stats" in (await datasets.get_dataset(ctx, open_ds["slug"]))["revision"]
+        closed_card = await datasets.get_dataset(ctx, closed_ds["slug"])
+        assert not {"stats", "preview"} & closed_card["revision"].keys()
+        reused = await datasets.use_dataset(ctx, open_ds["slug"])
+        assert (reused["log_id"], reused["created"]) == (open_id, False)
+        private = await publish(c, st, log_id, visibility="private")
+        with pytest.raises(MCPToolError, match=r"\[not_found\]"):
+            await datasets.use_dataset(ctx, private["slug"])
 
         for call in (
             processes.get_process(ctx, closed_id),

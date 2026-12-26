@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+
+import httpx
 import pytest
 from fastapi import HTTPException
 
-from mate.api.net_guard import assert_public_url
+from mate.api.net_guard import PublicOnlyTransport, assert_public_url
 
 
 @pytest.mark.asyncio
@@ -39,3 +43,34 @@ async def test_public_ip_literal_is_allowed() -> None:
 async def test_localhost_hostname_resolving_to_loopback_is_blocked() -> None:
     with pytest.raises(HTTPException):
         await assert_public_url("http://localhost/a.csv")
+
+
+@pytest.mark.asyncio
+async def test_request_connects_to_the_checked_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DNS rebinding: a second lookup must not be able to pick another address."""
+    lookups: list[str] = []
+
+    async def fake_dns(host: str, port: int, **_k: Any) -> list[Any]:
+        lookups.append(host)
+        ip = "93.184.216.34" if len(lookups) == 1 else "127.0.0.1"
+        return [(2, 1, 6, "", (ip, port))]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fake_dns)
+    sent: list[httpx.Request] = []
+
+    async def record(_self: Any, request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", record)
+    async with httpx.AsyncClient(transport=PublicOnlyTransport()) as client:
+        resp = await client.get("https://rebind.example/log.xes")
+        # Redirects resolve against the name, not the address.
+        assert str(resp.url) == "https://rebind.example/log.xes"
+        assert sent[0].url.host == "93.184.216.34"
+        assert sent[0].headers["host"] == "rebind.example"
+        assert sent[0].extensions["sni_hostname"] == "rebind.example"
+
+        with pytest.raises(HTTPException):
+            await client.get("https://rebind.example/again")
+    assert len(sent) == 1

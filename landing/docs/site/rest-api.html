@@ -1133,7 +1133,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
     <span class="j-key">&quot;job_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
     <span class="j-key">&quot;precompute&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;eager&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
   <span class="j-pun">}</span>
-<span class="j-pun">]</span></pre></td></tr><tr><td>Log data</td><td><span class="mchip m-post">POST</span><code>/event-logs/{log_id}/reimport</code></td><td>—</td><td><code>202</code> <pre class="jblock"><span class="j-pun">{</span>
+<span class="j-pun">]</span></pre></td></tr><tr><td>Log data</td><td><span class="mchip m-get">GET</span><code>/event-logs/{log_id}/original</code></td><td>—</td><td><code>200</code> <code>null</code></td></tr><tr><td>Log data</td><td><span class="mchip m-post">POST</span><code>/event-logs/{log_id}/reimport</code></td><td>—</td><td><code>202</code> <pre class="jblock"><span class="j-pun">{</span>
   <span class="j-key">&quot;log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
   <span class="j-key">&quot;job_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span>
 <span class="j-pun">}</span></pre></td></tr><tr><td>Log data</td><td><span class="mchip m-post">POST</span><code>/event-logs/{log_id}/remap</code></td><td><pre class="jblock"><span class="j-pun">{</span>
@@ -1394,7 +1394,77 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
     <span class="j-pun">]</span><span class="j-pun">,</span> <span class="j-ell">…</span>
   <span class="j-pun">}</span><span class="j-pun">,</span>
   <span class="j-key">&quot;meta&quot;</span><span class="j-pun">:</span> <span class="j-pun">{</span><span class="j-ell">…</span><span class="j-pun">}</span>
-<span class="j-pun">}</span></pre></td></tr><tr><td>Dataset hub</td><td><span class="mchip m-get">GET</span><code>/hub/datasets</code></td><td><code>?limit=24&amp;offset=0&amp;q=…</code></td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-post">POST</span><code>/dashboards/import</code></td><td><pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;log_model&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;case_centric&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;items&quot;</span><span class="j-pun">:</span> <span class="j-pun">[</span>
+    <span class="j-pun">{</span><span class="j-ell">…</span><span class="j-pun">}</span>
+  <span class="j-pun">]</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+<span class="j-pun">}</span></pre></td><td><code>201</code> <pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;event_log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-get">GET</span><code>/dashboards</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
+  <span class="j-pun">{</span>
+    <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+  <span class="j-pun">}</span>
+<span class="j-pun">]</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-post">POST</span><code>/dashboards</code></td><td><pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;event_log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+<span class="j-pun">}</span></pre></td><td><code>201</code> <pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;event_log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-get">GET</span><code>/dashboards/templates</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
+  <span class="j-pun">{</span>
+    <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+  <span class="j-pun">}</span>
+<span class="j-pun">]</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-get">GET</span><code>/dashboards/{dashboard_id}</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;event_log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-patch">PATCH</span><code>/dashboards/{dashboard_id}</code></td><td><pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;event_log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;items&quot;</span><span class="j-pun">:</span> <span class="j-pun">[</span>
+    <span class="j-pun">{</span><span class="j-ell">…</span><span class="j-pun">}</span>
+  <span class="j-pun">]</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+<span class="j-pun">}</span></pre></td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;event_log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-delete">DELETE</span><code>/dashboards/{dashboard_id}</code></td><td>—</td><td><code>204</code> —</td></tr><tr><td>Dashboards</td><td><span class="mchip m-get">GET</span><code>/dashboards/{dashboard_id}/export</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;kind&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;version&quot;</span><span class="j-pun">:</span> <span class="j-num">1</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-get">GET</span><code>/dashboards/{dashboard_id}/shares</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
+  <span class="j-pun">{</span>
+    <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;dashboard_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;kind&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;user&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;target_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+  <span class="j-pun">}</span>
+<span class="j-pun">]</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-post">POST</span><code>/dashboards/{dashboard_id}/shares</code></td><td><pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;target_user_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;target_team_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span>
+<span class="j-pun">}</span></pre></td><td><code>201</code> <pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;dashboard_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;kind&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;user&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;target_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-delete">DELETE</span><code>/dashboards/{dashboard_id}/shares/{share_id}</code></td><td>—</td><td><code>204</code> —</td></tr><tr><td>Dataset hub</td><td><span class="mchip m-get">GET</span><code>/hub/datasets</code></td><td><code>?limit=24&amp;offset=0&amp;q=…</code></td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
   <span class="j-key">&quot;items&quot;</span><span class="j-pun">:</span> <span class="j-pun">[</span>
     <span class="j-pun">{</span>
       <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
@@ -1466,77 +1536,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 <span class="j-pun">]</span></pre></td></tr><tr><td>Dataset hub</td><td><span class="mchip m-get">GET</span><code>/hub/status</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
   <span class="j-key">&quot;enabled&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span><span class="j-pun">,</span>
   <span class="j-key">&quot;can_curate&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span>
-<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-post">POST</span><code>/dashboards/import</code></td><td><pre class="jblock"><span class="j-pun">{</span>
-  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;log_model&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;case_centric&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;items&quot;</span><span class="j-pun">:</span> <span class="j-pun">[</span>
-    <span class="j-pun">{</span><span class="j-ell">…</span><span class="j-pun">}</span>
-  <span class="j-pun">]</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-<span class="j-pun">}</span></pre></td><td><code>201</code> <pre class="jblock"><span class="j-pun">{</span>
-  <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;event_log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-get">GET</span><code>/dashboards</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
-  <span class="j-pun">{</span>
-    <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
-    <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
-    <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-  <span class="j-pun">}</span>
-<span class="j-pun">]</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-post">POST</span><code>/dashboards</code></td><td><pre class="jblock"><span class="j-pun">{</span>
-  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;event_log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-<span class="j-pun">}</span></pre></td><td><code>201</code> <pre class="jblock"><span class="j-pun">{</span>
-  <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;event_log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-get">GET</span><code>/dashboards/templates</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
-  <span class="j-pun">{</span>
-    <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
-    <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
-    <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-  <span class="j-pun">}</span>
-<span class="j-pun">]</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-get">GET</span><code>/dashboards/{dashboard_id}</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
-  <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;event_log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-patch">PATCH</span><code>/dashboards/{dashboard_id}</code></td><td><pre class="jblock"><span class="j-pun">{</span>
-  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;event_log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;items&quot;</span><span class="j-pun">:</span> <span class="j-pun">[</span>
-    <span class="j-pun">{</span><span class="j-ell">…</span><span class="j-pun">}</span>
-  <span class="j-pun">]</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-<span class="j-pun">}</span></pre></td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
-  <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;event_log_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-delete">DELETE</span><code>/dashboards/{dashboard_id}</code></td><td>—</td><td><code>204</code> —</td></tr><tr><td>Dashboards</td><td><span class="mchip m-get">GET</span><code>/dashboards/{dashboard_id}/export</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
-  <span class="j-key">&quot;kind&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;version&quot;</span><span class="j-pun">:</span> <span class="j-num">1</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;description&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-get">GET</span><code>/dashboards/{dashboard_id}/shares</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
-  <span class="j-pun">{</span>
-    <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
-    <span class="j-key">&quot;dashboard_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
-    <span class="j-key">&quot;kind&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;user&quot;</span><span class="j-pun">,</span>
-    <span class="j-key">&quot;target_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-  <span class="j-pun">}</span>
-<span class="j-pun">]</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-post">POST</span><code>/dashboards/{dashboard_id}/shares</code></td><td><pre class="jblock"><span class="j-pun">{</span>
-  <span class="j-key">&quot;target_user_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;target_team_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span>
-<span class="j-pun">}</span></pre></td><td><code>201</code> <pre class="jblock"><span class="j-pun">{</span>
-  <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;dashboard_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;kind&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;user&quot;</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;target_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-<span class="j-pun">}</span></pre></td></tr><tr><td>Dashboards</td><td><span class="mchip m-delete">DELETE</span><code>/dashboards/{dashboard_id}/shares/{share_id}</code></td><td>—</td><td><code>204</code> —</td></tr><tr><td>Sharing</td><td><span class="mchip m-get">GET</span><code>/sharing/shared-with-me</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Sharing</td><td><span class="mchip m-get">GET</span><code>/sharing/shared-with-me</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
   <span class="j-pun">{</span>
     <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
     <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>

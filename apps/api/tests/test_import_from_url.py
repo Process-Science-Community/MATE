@@ -9,7 +9,6 @@ from __future__ import annotations
 import gzip
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
@@ -17,16 +16,11 @@ from fastapi import HTTPException
 
 from mate.api.services import log_aggregates
 
-_RealAsyncClient = httpx.AsyncClient
-
 
 def _serve(
     monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]
 ) -> None:
-    def client(**kwargs: Any) -> httpx.AsyncClient:
-        return _RealAsyncClient(transport=httpx.MockTransport(handler), **kwargs)
-
-    monkeypatch.setattr(log_aggregates.httpx, "AsyncClient", client)
+    monkeypatch.setattr(log_aggregates, "PublicOnlyTransport", lambda: httpx.MockTransport(handler))
 
 
 @pytest.mark.asyncio
