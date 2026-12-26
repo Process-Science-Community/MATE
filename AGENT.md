@@ -96,8 +96,8 @@ Next.js App Router under `apps/web/app/`: `(auth)/` for login, `(platform)/` for
 ## Current direction (read before module, security or hub work)
 
 - Plan, decisions and open items: [`docs/strategy/hub-roadmap.md`](./docs/strategy/hub-roadmap.md) (MATE as "the Hugging Face for process science"; Hugging Face comparison; staged roadmap; tracking/privacy and large-log follow-ups).
-- Module code is **not sandboxed**: `in_process` runs in the API, `subprocess` inherits the API's full env. Never add a path that runs user-supplied code on a shared instance.
-- Module archive upload is off unless `MODULE_UPLOAD_ENABLED=true` (lite mode sets it). Modules ship by reviewed PR into `modules/`; unpublished modules run locally via `make lite`.
+- Code under `modules/` is reviewed and **not sandboxed**: `in_process` runs in the API, `subprocess` inherits the API's full env. Code under `data/uploaded_modules/` is unreviewed and **always** runs through `SandboxBridge` (`modules/sandbox.py`): never import it, unpickle its output, run its SQL or read its files on the host. Run `make sandbox-check` after changing `sandbox*.py`, the worker bridge or the `module-sandbox` service.
+- Module upload needs `MODULE_UPLOAD_ENABLED=true` and a sandbox (`MODULE_SANDBOX_DIR`, compose profile `sandbox`; lite mode runs a plain child process instead). An upload is private until an admin approves it (`modules/reviews.py`, Admin → Modules).
 - Custom watched-folder paths are admin-only (`auth/dependencies.py:may_watch_custom_path`).
 - Every DuckDB connection must call `duckdb/pool.py:apply_resource_limits`.
 - Production DB is Postgres; tests and lite run SQLite. Raw SQL functions must work on both (see the helpers in `routes/admin_insights.py`).

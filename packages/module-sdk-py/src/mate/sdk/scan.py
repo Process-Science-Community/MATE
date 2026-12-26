@@ -29,7 +29,7 @@ from mate.sdk.manifest import Manifest
 Severity = Literal["block", "review"]
 
 # Build artefacts the platform creates itself; an archive never ships them.
-SKIP_DIRS = frozenset({".venv", ".dist", "node_modules", "__pycache__", ".git"})
+SKIP_DIRS = frozenset({".venv", ".deps", ".dist", "node_modules", "__pycache__", ".git"})
 MAX_TEXT_BYTES = 2 * 1024 * 1024
 
 _EXECUTABLE_MAGIC = {
@@ -125,7 +125,7 @@ def scan_module(folder: Path, only: Collection[Path] | None = None) -> list[Find
     scan to these files (a checkout holds ignored build output that never ships)."""
     findings = [
         f
-        for path in _files(folder)
+        for path in module_files(folder)
         if only is None or path in only
         for f in _scan_file(folder, path)
     ]
@@ -148,13 +148,13 @@ def versioned_files(folder: Path) -> set[Path] | None:
     return {folder / name for name in out.decode().split("\0") if name}
 
 
-def _files(folder: Path) -> Iterator[Path]:
+def module_files(folder: Path) -> Iterator[Path]:
     for path in sorted(folder.iterdir()):
         if path.is_symlink():
             yield path
         elif path.is_dir():
             if path.name not in SKIP_DIRS:
-                yield from _files(path)
+                yield from module_files(path)
         else:
             yield path
 

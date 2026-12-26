@@ -333,7 +333,10 @@ async def test_jobs_list_filters(client: AsyncClient) -> None:
     for r in rows:
         assert r["type"] == "event_log.import"
 
-    await _wait(client, resp.json()["log_id"], target="ready")
+    # The log is ready a moment before its job row says "completed".
+    async with asyncio.timeout(10):
+        while (await client.get(f"/api/v1/jobs/{job_id}")).json()["status"] != "completed":
+            await asyncio.sleep(0.05)
     finished = await client.get("/api/v1/jobs", params={"status": "completed", "limit": 5})
     assert finished.status_code == 200
     assert any(r["id"] == job_id for r in finished.json())

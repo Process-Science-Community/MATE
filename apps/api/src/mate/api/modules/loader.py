@@ -28,7 +28,7 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Any, cast, get_type_hints
 
@@ -61,6 +61,14 @@ from mate.api.modules.job_worker import JobWorker
 from mate.api.modules.object_centric_log_access import ObjectCentricLogAccess
 from mate.api.modules.registry import CapabilityRegistry
 from mate.api.modules.runtimes import runtime_for
+from mate.api.modules.sandbox import (
+    SandboxBridge,
+    install_dependencies,
+    is_sandboxed,
+    remove_leftovers,
+    sandbox_manifest,
+    uploads_active,
+)
 from mate.api.modules.subprocess_host import SubprocessBridge
 from mate.api.sharing import user_can_read_log_module
 from mate.api.tasks import spawn
@@ -632,11 +640,11 @@ class ModuleLoader:
         self._id_locks_guard = asyncio.Lock()
 
     async def load_all(self) -> list[LoadedModule]:
-        # With MODULE_UPLOAD_ENABLED off, earlier uploads must not keep running:
-        # they are as unsandboxed as a new upload. Their folders and install rows
-        # stay (turning the switch back on restores them); they just don't load.
+        # Uploads load only while upload is on and there is a sandbox to run them in.
+        # Their folders and install rows stay otherwise; they just don't load.
         roots = [self.modules_dir]
-        if get_settings().module_upload_enabled:
+        if uploads_active():
+            remove_leftovers()
             roots.append(self.uploaded_modules_dir)
         elif self.uploaded_modules_dir.is_dir():
             skipped = sorted(
@@ -647,10 +655,14 @@ class ModuleLoader:
             if skipped:
                 log.warning(
                     "modules.loader.uploads_skipped",
-                    reason="MODULE_UPLOAD_ENABLED is off",
+                    reason="module upload is off or has no sandbox",
                     module_ids=skipped,
                 )
         discovered = keep_only(discover(*roots), get_settings().modules_only_ids)
+        discovered = [
+            replace(d, manifest=sandbox_manifest(d.manifest)) if is_sandboxed(d.folder) else d
+            for d in discovered
+        ]
         # Snapshot which ids are repo defaults by *root* (not manifest source):
         # an upload already present on disk at boot must not be mistaken for a
         # default just because it discovers as "filesystem".
@@ -663,17 +675,10 @@ class ModuleLoader:
             return []
 
         ordered = topo_sort(discovered)
-        finder = get_finder()
 
         for d in ordered:
             try:
-                site = await runtime_for(d.manifest).materialize(d.folder, d.manifest)
-                if site is not None:
-                    finder.register(
-                        d.manifest.id,
-                        site,
-                        inherit=d.manifest.dependencies.python.inherit,
-                    )
+                await self._materialize(d)
             except ModuleInstallError as exc:
                 # Expected environmental failures (missing toolchain, ABI
                 # mismatch, missing jar) skip the module with the actionable
@@ -773,16 +778,11 @@ class ModuleLoader:
         if existing is not None:
             await self.unload_one(manifest.id)
 
+        if is_sandboxed(folder):
+            manifest = sandbox_manifest(manifest)
         d = DiscoveredModule(folder=folder, manifest=manifest)
         try:
-            finder = get_finder()
-            site = await runtime_for(manifest).materialize(folder, manifest)
-            if site is not None:
-                finder.register(
-                    manifest.id,
-                    site,
-                    inherit=manifest.dependencies.python.inherit,
-                )
+            await self._materialize(d)
             instance = await self._instantiate(d)
         except Exception as exc:
             self.load_errors[d.id] = (d, f"{type(exc).__name__}: {exc}")
@@ -1137,9 +1137,28 @@ class ModuleLoader:
 
     # -- internal -----------------------------------------------------------
 
+    async def _materialize(self, d: DiscoveredModule) -> None:
+        """Install what the module needs before it can start."""
+        if is_sandboxed(d.folder):
+            # Never on the platform's import path: its packages stay with its worker.
+            await install_dependencies(d.folder, d.manifest)
+            return
+        site = await runtime_for(d.manifest).materialize(d.folder, d.manifest)
+        if site is not None:
+            get_finder().register(
+                d.manifest.id, site, inherit=d.manifest.dependencies.python.inherit
+            )
+
     async def _instantiate(self, d: DiscoveredModule) -> Module:
         """Build a `Module` instance - either in-process or via a subprocess
-        bridge depending on the manifest's `isolation` setting (§5.4)."""
+        bridge depending on the manifest's `isolation` setting (§5.4). An uploaded
+        module always gets the sandbox bridge, whatever its manifest says."""
+        if is_sandboxed(d.folder):
+            sandbox = SandboxBridge(d.manifest, d.folder)
+            stub = await sandbox.start()
+            self._bridges[d.id] = sandbox
+            # No `events.py`: importing it would run uploaded code in this process.
+            return stub  # type: ignore[return-value]
         if d.manifest.dependencies.python.isolation == "subprocess":
             launch = runtime_for(d.manifest).launch_spec(d.folder, d.manifest)
             bridge = SubprocessBridge(d.manifest, d.folder, launch)
@@ -1276,6 +1295,7 @@ class ModuleLoader:
                 handler = self._require_live_handler(module_id, attr_name)
                 log_id = kwargs.pop("log_id", None)
                 user: CurrentUser = kwargs.pop("__ff_user")
+                await self._require_usable(module_id, user.id)
                 filter_override = _decode_event_filter_header(kwargs.pop("__ff_event_filter", None))
                 ctx = await self._make_context(
                     module_id,
@@ -1341,6 +1361,7 @@ class ModuleLoader:
             async def _endpoint(**kwargs: Any) -> dict[str, str]:  # type: ignore[misc]
                 ctx_log_id = kwargs.pop("log_id", None) or ""
                 user: CurrentUser = kwargs.pop("__ff_user")
+                await self._require_usable(module_id, user.id)
                 filter_override = _decode_event_filter_header(kwargs.pop("__ff_event_filter", None))
                 # 404 rather than queueing a job that can only fail.
                 self._require_live_handler(module_id, attr_name)
@@ -1625,6 +1646,7 @@ class ModuleLoader:
         loaded = self.loaded.get(module_id)
         if loaded is None:
             raise ValueError(f"Module {module_id!r} is not loaded.")
+        await self._require_usable(module_id, user_id)
         inst = loaded.instance
         handler: Callable[..., Any] | None = None
         path_params: dict[str, Any] = {}
@@ -1662,13 +1684,26 @@ class ModuleLoader:
         worker execution (`dependencies.python.execution: worker`) - so its jobs
         run in a killable child rather than the uncancellable thread pool."""
         lm = self.loaded.get(module_id)
-        if lm is None:
+        if lm is None or is_sandboxed(lm.discovered.folder):
             return False
         py = lm.manifest.dependencies.python
         if get_settings().dev_force_thread:
             # Lite dev: keep jobs in the API process so debugger breakpoints bind.
             return False
         return py.isolation == "in_process" and getattr(py, "execution", "thread") == "worker"
+
+    async def _require_usable(self, module_id: str, user_id: str) -> None:
+        """404 for an uploaded module the user has not installed.
+
+        Repository modules skip this: a viewer of a shared dashboard calls their routes
+        without owning them. An upload is unreviewed code, private until approved."""
+        loaded = self.loaded.get(module_id)
+        if (
+            loaded is not None
+            and is_sandboxed(loaded.discovered.folder)
+            and not await self._user_owns(user_id, module_id)
+        ):
+            raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
 
     async def _user_owns(self, user_id: str, module_id: str) -> bool:
         """Whether *user_id* has *module_id* installed.

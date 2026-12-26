@@ -8,11 +8,14 @@ bottom-left dock and the jobs drawer just like an event-log import:
   (`POST /api/v1/modules/install`). The route writes the bytes to a staging
   tmpdir and submits a job carrying the file path.
 
-The handler normally ends with `loader.load_one(folder, manifest)` so the module
-becomes available without a restart. When another user already owns a
-byte-identical module under the same id, it instead reuses the loaded code and
-just records this user's ownership (content-addressed sharing - see
-`_stage_validated_upload`).
+The upload is untrusted. Before it replaces anything it is unpacked with size limits,
+validated, scanned (`mate.sdk.scan`), given its dependencies (wheels only, checked
+against osv.dev) and started once in the sandbox. Only then does it move into
+`data/uploaded_modules/` and load, private to the uploader (`modules/reviews.py`).
+
+When another user already owns a byte-identical module under the same id, the handler
+instead reuses the loaded code and just records this user's ownership
+(content-addressed sharing - see `_check_id`).
 """
 
 from __future__ import annotations
@@ -22,8 +25,9 @@ import shutil
 import tarfile
 import tempfile
 import zipfile
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -35,10 +39,19 @@ from mate.api.modules.content_hash import (
     write_content_hash,
 )
 from mate.api.modules.installs import module_owned_by_other, record_install
-from mate.api.storage.module_archive import archive_module_sync
+from mate.api.modules.reviews import installed_packages, record_upload, scan_packages
+from mate.api.modules.sandbox import (
+    install_dependencies,
+    require_sandboxable,
+    sandbox_manifest,
+    trial_start,
+)
+from mate.api.storage.module_archive import BUILD_ARTIFACT_NAMES, archive_module_sync
+from mate.sdk.cli import check_module
 from mate.sdk.errors import ModuleManifestError
 from mate.sdk.guide import require_guide
 from mate.sdk.manifest import Manifest
+from mate.sdk.scan import SKIP_DIRS, Finding, scan_module
 
 if TYPE_CHECKING:
     from mate.api.modules.loader import ModuleLoader
@@ -47,6 +60,12 @@ log = structlog.get_logger(__name__)
 
 
 JOB_TYPE_UPLOAD = "module.install.upload"
+
+Step = Callable[[int, str, str], Awaitable[None]]
+
+_STAGING = ".staging-"
+_MAX_UNPACKED_BYTES = 200 * 1024**2
+_MAX_FILES = 5000
 
 
 async def _record_owner(user_id: str, module_id: str, source: str) -> None:
@@ -68,6 +87,8 @@ def register_module_install_handlers(runtime: JobRuntime, loader: ModuleLoader) 
     """
     if JOB_TYPE_UPLOAD in runtime._handlers:  # type: ignore[attr-defined]
         return
+    for leftover in loader.uploaded_modules_dir.glob(f"{_STAGING}*"):  # a crash mid-install
+        shutil.rmtree(leftover, ignore_errors=True)
     runtime.register(JOB_TYPE_UPLOAD, _install_from_upload(loader))
 
 
@@ -80,47 +101,95 @@ def _install_from_upload(loader: ModuleLoader):
     async def handler(handle: JobHandle) -> None:
         archive_path = Path(handle.payload["archive_path"])
         original_name = handle.payload.get("original_name", archive_path.name)
+
+        async def step(percent: int, stage: str, message: str) -> None:
+            await handle.progress(percent, 100, stage=stage, message=message)
+
+        # Next to the installed modules, so the sandbox container sees it for the trial
+        # start. Discovery skips dot folders.
+        loader.uploaded_modules_dir.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=_STAGING, dir=loader.uploaded_modules_dir))
         try:
-            await handle.progress(5, 100, stage="extracting", message=f"Extracting {original_name}")
-            staging = Path(tempfile.mkdtemp(prefix="ff-install-"))
-            try:
-                await asyncio.to_thread(_extract_archive, archive_path, staging)
-                await handle.progress(35, 100, stage="validating", message="Validating manifest")
-                # Read the manifest up front so we can serialise the whole
-                # stage->load->record section behind this id's lock (two uploads
-                # of the same new id would otherwise race the folder/venv/mount).
-                inner, manifest = _read_staged_manifest(staging)
-                lock = await loader.id_lock(manifest.id)
-                async with lock:
-                    folder, reused = await _stage_validated_upload(
-                        loader, handle.user_id, inner, manifest
-                    )
-                    await handle.progress(
-                        60, 100, stage="installing", message="Resolving dependencies"
-                    )
-                    # `reused` means the identical module is already loaded (and
-                    # already archived) under this id by another owner - skip the
-                    # disruptive reload + re-archive and only grant ownership.
-                    if not reused:
-                        await loader.load_one(folder, manifest)
-                    await _record_owner(handle.user_id, manifest.id, "upload")
-                    if not reused:
-                        # S3 mode: archive the source so a fresh VM can
-                        # re-materialise it (best-effort + local-mode no-op).
-                        await asyncio.to_thread(archive_module_sync, folder, manifest.id)
-                await handle.progress(100, 100, stage="ready", message="Module installed")
-                handle.payload["module_id"] = manifest.id
-                await handle.bus.publish(
-                    "module.installed",
-                    {"id": manifest.id, "source": "upload", "user_id": handle.user_id},
-                )
-            finally:
-                shutil.rmtree(staging, ignore_errors=True)
+            await step(5, "extracting", f"Extracting {original_name}")
+            await asyncio.to_thread(_extract_archive, archive_path, staging)
+            await step(20, "validating", "Validating manifest")
+            # Read the manifest up front so we can serialise the whole
+            # stage->load->record section behind this id's lock (two uploads
+            # of the same new id would otherwise race the folder/venv/mount).
+            inner, manifest = _read_staged_manifest(staging)
+            lock = await loader.id_lock(manifest.id)
+            async with lock:
+                content_hash = await asyncio.to_thread(module_content_hash, inner)
+                target = loader.uploaded_modules_dir / manifest.id
+                # The identical module is already loaded (and archived) under this id by
+                # another owner - skip the disruptive reload and only grant ownership.
+                if not await _check_id(loader, handle.user_id, manifest, content_hash):
+                    report = await _vet(inner, manifest, step)
+                    await step(85, "installing", "Installing")
+                    _restage(inner, target, content_hash)
+                    await loader.load_one(target, manifest)
+                    async with get_sessionmaker()() as session:
+                        await record_upload(
+                            session,
+                            manifest=manifest,
+                            content_hash=content_hash,
+                            user_id=handle.user_id,
+                            report=report,
+                        )
+                        await session.commit()
+                    # S3 mode: archive the source so a fresh VM can re-materialise it
+                    # (best-effort + local-mode no-op).
+                    await asyncio.to_thread(archive_module_sync, target, manifest.id)
+                await _record_owner(handle.user_id, manifest.id, "upload")
+            await step(100, "ready", "Module installed")
+            handle.payload["module_id"] = manifest.id
+            await handle.bus.publish(
+                "module.installed",
+                {"id": manifest.id, "source": "upload", "user_id": handle.user_id},
+            )
         finally:
+            shutil.rmtree(staging, ignore_errors=True)
             # Always clean up the upload temp file regardless of outcome.
             archive_path.unlink(missing_ok=True)
 
     return handler
+
+
+async def _vet(folder: Path, manifest: Manifest, step: Step) -> dict[str, Any]:
+    """Check an unpacked upload and return the report its reviewer reads. Raises on
+    anything that must not be installed."""
+    problems = check_module(folder)
+    if problems:
+        raise ModuleManifestError("The module is not valid:\n" + "\n".join(problems))
+    sandboxed = sandbox_manifest(manifest)
+    notes = require_sandboxable(manifest)
+
+    await step(35, "scanning", "Scanning the code")
+    findings = await asyncio.to_thread(scan_module, folder)
+    _refuse_blocked(findings)
+
+    await step(45, "dependencies", "Installing dependencies")
+    await install_dependencies(folder, sandboxed)
+    packages = installed_packages(folder)
+    advisories = await scan_packages(packages)
+    _refuse_blocked(advisories)
+
+    await step(70, "testing", "Starting the module in the sandbox")
+    routes = await trial_start(folder, sandboxed)
+    return {
+        "findings": [f.as_dict() for f in [*findings, *advisories]],
+        "packages": packages,
+        "notes": notes,
+        "routes": routes,
+    }
+
+
+def _refuse_blocked(findings: list[Finding]) -> None:
+    blocked = [
+        f"{f.file or 'dependencies'}: {f.message}" for f in findings if f.severity == "block"
+    ]
+    if blocked:
+        raise ModuleManifestError("The security scan refused the module:\n" + "\n".join(blocked))
 
 
 # ---------------------------------------------------------------------------
@@ -135,8 +204,7 @@ def _extract_archive(archive_path: Path, dest: Path) -> None:
             _safe_extract(zf, dest)
         return
     if suffix in (".tar.gz", ".tgz") or archive_path.suffix.lower() in (".tar",):
-        mode = "r:gz" if suffix in (".tar.gz", ".tgz") else "r"
-        with tarfile.open(archive_path, mode=mode) as tf:
+        with tarfile.open(archive_path) as tf:  # detects the compression
             _safe_extract_tar(tf, dest)
         return
     raise ValueError(
@@ -144,8 +212,21 @@ def _extract_archive(archive_path: Path, dest: Path) -> None:
     )
 
 
+def _check_size(sizes: Iterable[int]) -> None:
+    """Refuse an archive bomb before anything is written."""
+    total = 0
+    for count, size in enumerate(sizes, start=1):
+        total += size
+        if total > _MAX_UNPACKED_BYTES or count > _MAX_FILES:
+            raise ValueError(
+                f"The archive is too large: at most {_MAX_FILES} files and "
+                f"{_MAX_UNPACKED_BYTES // 1024**2} MB unpacked."
+            )
+
+
 def _safe_extract(zf: zipfile.ZipFile, dest: Path) -> None:
     dest_resolved = dest.resolve()
+    _check_size(info.file_size for info in zf.infolist())
     for name in zf.namelist():
         target = (dest / name).resolve()
         try:
@@ -157,6 +238,7 @@ def _safe_extract(zf: zipfile.ZipFile, dest: Path) -> None:
 
 def _safe_extract_tar(tf: tarfile.TarFile, dest: Path) -> None:
     dest_resolved = dest.resolve()
+    _check_size(member.size for member in tf)  # reads on only while within the limit
     for member in tf.getmembers():
         target = (dest / member.name).resolve()
         try:
@@ -176,7 +258,27 @@ def _read_staged_manifest(staging: Path) -> tuple[Path, Manifest]:
     GitHub's tarball auto-names with a SHA). We unwrap one level if there's a
     single child directory containing the manifest.
     """
+    # What macOS adds to an archive, before it hides the module's own folder.
+    shutil.rmtree(staging / "__MACOSX", ignore_errors=True)
+    for path in [p for p in staging.rglob("._*") if p.is_file()]:
+        path.unlink()
     inner = _resolve_archive_root(staging)
+    # Build output is made here, never taken from the archive: the scan does not look
+    # into it, and Python would run a `.pyc` instead of the source next to it.
+    # Permissions from the archive are dropped: in the sandbox the module's own user reads
+    # these files, and the staging folder's name is what nobody else can guess.
+    staging.chmod(0o711)
+    for path in sorted(inner.rglob("*")):
+        if path.is_symlink():
+            raise ValueError(f"The archive contains a link: {path.name}")
+        if not path.exists():  # inside a folder removed below
+            continue
+        path.chmod(0o755 if path.is_dir() else 0o644)
+        if path.name in BUILD_ARTIFACT_NAMES | SKIP_DIRS:
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
     manifest_path = inner / "manifest.yaml"
     if not manifest_path.exists():
         raise ModuleManifestError(
@@ -190,63 +292,40 @@ def _read_staged_manifest(staging: Path) -> tuple[Path, Manifest]:
     return inner, manifest
 
 
-async def _stage_validated_upload(
-    loader: ModuleLoader, user_id: str, inner: Path, manifest: Manifest
-) -> tuple[Path, bool]:
-    """Validate a staged upload and decide reuse vs (re)stage.
+async def _check_id(
+    loader: ModuleLoader, user_id: str, manifest: Manifest, staged_hash: str
+) -> bool:
+    """Whether the byte-identical module is already loaded under this id by another
+    owner, so that the caller only records this user's ownership. This is
+    content-addressed sharing: module code is shared under a single id, so two users
+    can co-own the *same* code, but two *different* code bodies can't coexist.
 
-    Returns ``(folder, reused)``. ``reused=True`` means the byte-identical module
-    is already loaded under this id by another owner - the caller shares it (skips
-    ``load_one`` + archiving) and only records this user's ownership row. This is
-    content-addressed sharing: module code is shared in-process under a single id,
-    so two users can co-own the *same* code, but two *different* code bodies can't
-    coexist under one id.
-
-    Rejections (before mutating disk):
+    Rejections:
     - an id that collides with a built-in default (uploads must never shadow repo
       code);
     - an id owned by another user whose on-disk content *differs* from this upload
       (or can't be verified) - the uploader must rename. Once an id is co-owned,
       this also blocks the original owner from changing its code out from under the
-      co-owner (they must have the other owner(s) uninstall first).
+      co-owners. An approved module is co-owned by everyone: an admin withdraws it first.
 
-    Re-uploading an id the same user solely owns replaces it (hot-reload).
+    Re-uploading an id the same user solely owns replaces it.
     """
     if manifest.id in loader.default_module_ids:
         raise ModuleManifestError(
             f"Module id {manifest.id!r} is a built-in default module and cannot be "
             "overwritten by an upload. Choose a different id."
         )
-    target = loader.uploaded_modules_dir / manifest.id
-    # Hash the *pristine* staging tree, before any move/install synthesises a
-    # pyproject.toml into it - the persisted sidecar is pristine too, so every
-    # comparison is pristine-vs-pristine.
-    staged_hash = await asyncio.to_thread(module_content_hash, inner)
-
-    sm = get_sessionmaker()
-    async with sm() as session:
-        owned_by_other = await module_owned_by_other(session, user_id, manifest.id)
-
-    if owned_by_other:
-        existing_hash = read_content_hash(target)
-        if existing_hash is None or existing_hash != staged_hash:
-            raise ModuleManifestError(
-                f"Module id {manifest.id!r} is already used by a different module owned by "
-                "another user. Shared module code can't diverge under one id - rename yours "
-                "(change `id` in manifest.yaml), or have the other owner(s) uninstall it first."
-            )
-        # Verified-identical content owned by someone else.
-        if manifest.id in loader.loaded:
-            return target, True  # already loaded - just share it (caller records owner)
-        # Identical but not currently loaded (failed import, or missing after an
-        # S3 restore): materialise this user's copy to repair the shared install.
-        _restage(inner, target, staged_hash)
-        return target, False
-
-    # Not owned by another user: a brand-new id, or this user re-uploading their
-    # own module (hot-reload). Replace whatever is there with the fresh upload.
-    _restage(inner, target, staged_hash)
-    return target, False
+    async with get_sessionmaker()() as session:
+        if not await module_owned_by_other(session, user_id, manifest.id):
+            return False
+    if read_content_hash(loader.uploaded_modules_dir / manifest.id) != staged_hash:
+        raise ModuleManifestError(
+            f"Module id {manifest.id!r} is already used by a different module owned by "
+            "another user. Shared module code can't diverge under one id - rename yours "
+            "(change `id` in manifest.yaml). If it is your own approved module, ask an "
+            "administrator to withdraw it, then upload the new version."
+        )
+    return manifest.id in loader.loaded
 
 
 def _restage(inner: Path, target: Path, content_hash: str) -> None:

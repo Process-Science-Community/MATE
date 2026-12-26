@@ -14,6 +14,7 @@ import json
 import shutil
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -101,7 +102,12 @@ async def _fake_module(
 
     loader = cast(Any, get_module_loader())
     man = manifest or Manifest(id=module_id, name=module_id, version="0.0.1", category="other")
-    loader.loaded[module_id] = SimpleNamespace(id=module_id, manifest=man, instance=instance)
+    loader.loaded[module_id] = SimpleNamespace(
+        id=module_id,
+        manifest=man,
+        instance=instance,
+        discovered=SimpleNamespace(folder=Path(__file__).parent),
+    )
     loader._offload_meta_cache[module_id] = None
     sm = get_sessionmaker()
     if install_for is not None:

@@ -398,7 +398,9 @@ def test_dev_force_thread_keeps_worker_jobs_in_process(tmp_path: Path) -> None:
             "dependencies": {"python": {"execution": "worker"}},
         }
     )
-    loader.loaded["w"] = SimpleNamespace(manifest=manifest)  # type: ignore[assignment]
+    loader.loaded["w"] = SimpleNamespace(  # type: ignore[assignment]
+        manifest=manifest, discovered=SimpleNamespace(folder=Path(__file__).parent)
+    )
     with _env(DEV_FORCE_THREAD="false"):
         assert loader._uses_worker_execution("w") is True
     with _env(DEV_FORCE_THREAD="true"):

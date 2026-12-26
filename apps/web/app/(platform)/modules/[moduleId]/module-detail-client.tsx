@@ -19,6 +19,7 @@ import {
   ModuleConfigForm,
   type ConfigSchema,
 } from "@/components/modules/module-config-form";
+import { ModuleReviewCard } from "@/components/modules/module-review";
 import { ModuleAboutInfo } from "@/components/modules/module-about";
 import { splitByScope } from "@/components/schema-form/types";
 import {
@@ -324,6 +325,8 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
           <Section label="Consumes" items={m.consumes.length ? m.consumes : ["–"]} />
         </CardContent>
       </Card>
+
+      <ModuleReviewCard moduleId={moduleId} />
 
       {hasAiModels && aiManifest && (
         <Card>

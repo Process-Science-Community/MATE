@@ -431,6 +431,35 @@ MATE_PROM_MEMORY=6g                      # container limit; the JVM uses 75 % of
   Admins can also upload plugin jars in the panel; they are kept in the
   `prom-extensions` volume and load on the engine restart the panel triggers.
 
+## 4b-3. Module sandbox (optional)
+
+Lets users upload their own modules. An upload is unreviewed code, so it runs in the
+`module-sandbox` container and nowhere else. All three values belong together; with one
+missing, upload stays off and earlier uploads do not load.
+
+```dotenv
+# .env
+COMPOSE_PROFILES=sandbox              # combines: graph,prom,sandbox
+MODULE_SANDBOX_DIR=/sandbox
+MODULE_UPLOAD_ENABLED=true
+MODULE_SANDBOX_MEMORY=2g              # optional, shared by all uploaded modules
+```
+
+- The container has no network, a read-only root, none of the platform's environment, and
+  only `data/uploaded_modules` (read-only) and the `/sandbox` volume mounted. Each module
+  runs as its own system user. It uses the api image, so there is nothing extra to build.
+- The api hands a module a copy of the log it is asked about, in `/sandbox`, and deletes it
+  after the call. The volume never needs a backup.
+- `make sandbox-check` starts a throwaway copy of the container and tries to break out of
+  it. Run it before you turn this on and after every change to the sandbox.
+- What it does not do: limit one module's share of the container's memory and CPU, or stop
+  an attack on the Linux kernel. Keep the host patched.
+- Dependencies are installed by the api, which needs outbound access to pypi.org and, for
+  the vulnerability check, api.osv.dev. Without osv.dev the report says so and the
+  installation goes on.
+- Approve, reject and withdraw under *Admin → Modules*. The process:
+  [`MODULE_REVIEW.md`](./MODULE_REVIEW.md).
+
 ## 4c. S3 storage backend (optional – keep the VM volume small)
 
 By default every event log and module result lives on the `./data` bind-mount,

@@ -130,6 +130,7 @@ function ModuleRow({ m }: { m: ModuleSummary }) {
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="truncate text-sm font-semibold">{m.name}</h3>
           <span className="text-xs text-muted-foreground">{m.version}</span>
+          {m.is_uploaded && <Badge variant="outline">Uploaded</Badge>}
           {controlled && (
             <Badge
               variant="outline"

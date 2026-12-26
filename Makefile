@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: ci check-changed ci-plan ci-static ci-api ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy
+.PHONY: ci check-changed ci-plan ci-static ci-api ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy catalog sandbox-check
 
 # Tab indentation is required for Make recipes.
 
@@ -150,6 +150,9 @@ codegen: ## Regenerate TS types from the running API's /openapi.json
 
 catalog: ## Regenerate modules/CATALOG.md from every manifest
 	uv run mate-module list --markdown > modules/CATALOG.md.tmp && mv modules/CATALOG.md.tmp modules/CATALOG.md
+
+sandbox-check: ## Try to break out of the module sandbox (Docker; run after changing it)
+	uv run python scripts/sandbox_check.py
 
 docs: ## Rebuild the landing page's documentation site from landing/docs/content/*.md
 	node landing/docs/build.mjs

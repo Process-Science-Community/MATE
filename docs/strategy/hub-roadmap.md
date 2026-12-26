@@ -149,11 +149,10 @@ on the user's own machine, not in the Hub's own server process.
 
 ### Stage 1 – make the pull-request flow safe and usable
 
-- [ ] CI on pull requests: `make validate`, `mate-module test` for changed
-      modules, `make test`, `pnpm typecheck`. Only `.github/workflows/pages.yml`
-      exists today.
-- [ ] PR template and `CODEOWNERS` for `modules/`; a review checklist for module
-      code (network, filesystem, subprocess, dependency list).
+- [x] CI on pull requests (`docs/ci/README.md`), with version, changelog and
+      security-scan checks for changed modules (`scripts/ci/module_checks.py`).
+- [x] PR template and `CODEOWNERS` for `modules/`; a review checklist for module
+      code: [`MODULE_REVIEW.md`](../MODULE_REVIEW.md).
 - [ ] ~~Ownership check on module routes and assets~~ Superseded: with
       repo-only modules, per-user installs are a display preference, not access
       control, and enforcing them breaks shared dashboards, admin controls and
@@ -175,23 +174,28 @@ on the user's own machine, not in the Hub's own server process.
 - [ ] Module card and dataset card spec (fields in §4.7), validated by
       `mate-module validate`.
 - [ ] Migrate or drop the two production uploads `case_count` and `num_cases`
-      (they currently fail to load because of the removed `author:` field), then
-      plan deleting the upload code: `modules/install_jobs.py`, the upload route,
-      S3 module archive/restore/gc, admin-declared defaults, `/modules/import`.
+      (they currently fail to load because of the removed `author:` field). The
+      upload code stays, see stage 2.
 
 ### Stage 2 – sandboxed module runner (MATE's Spaces)
 
-- [ ] Every module run in its own container, as in principle 2. Builds this on
-      the T1 tier in `extensibility-strategy.md` and goes further (container,
-      not only rlimits).
-- [ ] No secrets in the worker environment; config secrets never cross to an
-      untrusted tier.
+- [x] Uploaded modules run in one `module-sandbox` container: no network, read-only
+      root, no capabilities, one system user per module (`modules/sandbox.py`,
+      `sandbox_supervisor.py`). Checked from inside by `make sandbox-check`. One
+      container for all of them, not one each: the kernel's user separation is the
+      only wall between two uploaded modules.
+- [x] No secrets in the worker environment; the bridge gives an uploaded module a copy
+      of the one log the caller may read, and takes back JSON.
+- [x] Scan before the installation, wheels only, packages checked against osv.dev.
+      Private to the uploader until an admin approves (`modules/reviews.py`).
 - [ ] Frontend bundles isolated (sandboxed iframe or a separate origin) instead
-      of `new Function` on the app origin.
-- [ ] Per-user quotas and per-run timeouts; failing modules suspended.
-- [ ] Then: community modules from external repositories, pinned by commit, with
-      scanning on publish (gitleaks or TruffleHog, pip-audit, ClamAV) and a report
-      button.
+      of `new Function` on the app origin. Until then uploads have no TSX panel, only
+      `layout.json`.
+- [ ] OCEL, AI models, network access on request, and JVM modules in the sandbox.
+- [ ] Per-user quotas and per-run timeouts; failing modules suspended. Today the
+      container's memory, CPU and process limits are shared by all uploads.
+- [ ] Then: community modules from external repositories, pinned by commit, and a
+      report button.
 
 ### Stage 3 – the hub
 
@@ -216,6 +220,7 @@ on the user's own machine, not in the Hub's own server process.
 | 2026-11-18 | Module upload off by default on shared instances | Uploaded code runs unsandboxed in the API; any user could read all data and secrets. |
 | 2026-11-18 | Modules ship by reviewed PR into `modules/` for now | Review is the only control until the sandbox exists. |
 | 2026-11-18 | Unpublished modules run locally (lite mode) | Same model as HF `trust_remote_code`. |
+| 2026-12-26 | Upload comes back: scan, then private in the sandbox, for everyone only after an admin approved it | Trying out a module must not need a pull request and a deploy. Supersedes "delete the upload code later" below. Still off by default: an operator turns it on together with the sandbox container. |
 | 2026-11-18 | Disable now, delete the upload code later | Disabling closes the hole immediately; deletion touches about 40 places across API, web, tests and docs. |
 
 ## 7. Open operational items from the 2026-11-18 session
@@ -278,8 +283,8 @@ role. Everyone else is tracked, including admins, and cannot opt out.
       the server's `~/.bashrc` sets `DC` accordingly.
 - [ ] Module routes triggered over HTTP skip `MAX_OFFLOADS_PER_USER`
       (`jobs/runtime.py`, `_CURRENT_USER` is only set inside jobs).
-- [ ] `docs/INSTRUCTIONS.md` documents git-URL and registry module installs that
-      do not exist.
+- [x] `docs/INSTRUCTIONS.md` documents git-URL and registry module installs that
+      do not exist (marked as such 2026-12-26).
 
 ### 7.4 Done in the same session (for context)
 

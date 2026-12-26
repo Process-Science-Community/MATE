@@ -67,8 +67,20 @@ export function JobsProvider() {
 
   useEffect(() => {
     const sub = subscribeBus<Record<string, unknown>>(
-      ["job.*", "log.imported", "log.ready", "module_run.updated"],
+      [
+        "job.*",
+        "log.imported",
+        "log.ready",
+        "module_run.updated",
+        "module.installed",
+        "module.uninstalled",
+      ],
       (env) => {
+        if (env.topic.startsWith("module.")) {
+          // An upload finished, or an admin released or withdrew a module.
+          void qc.invalidateQueries({ queryKey: ["modules"] });
+          return;
+        }
         const id = (env.payload.id as string | undefined) ?? "";
         // Read before `apply`: a cancelled job is deleted from the store by it, and
         // `job.completed` / `job.cancelled` carry no title of their own.

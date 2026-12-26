@@ -21,7 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mate.api.auth import CurrentUserDep, get_owned_event_log
 from mate.api.auth.dependencies import ensure_not_sandboxed
 from mate.api.config import get_settings
-from mate.api.db.models import EventLog, LogModuleConfig, ModuleConfig, ModuleLayout, UserSetting
+from mate.api.db.models import (
+    EventLog,
+    LogModuleConfig,
+    ModuleConfig,
+    ModuleLayout,
+    ModuleReview,
+    UserSetting,
+)
 from mate.api.db.session import SessionDep
 from mate.api.hub.gate import ensure_log_usable
 from mate.api.jobs.runtime import get_job_runtime
@@ -55,6 +62,8 @@ from mate.api.modules.installs import (
     user_module_ids,
     user_owns_module,
 )
+from mate.api.modules.reviews import ReviewPayload, require_review, review_payload
+from mate.api.modules.sandbox import is_sandboxed, sandbox_mode, uploads_active
 from mate.api.modules.uninstall import uninstall_for_user
 from mate.api.policy import SCOPE_CARD, resolve
 from mate.api.schemas.event_logs import LogModel
@@ -100,6 +109,11 @@ def _has_page(loader: ModuleLoader, module_id: str, has_panel: bool) -> bool:
     """A TSX panel or a declarative ``layout.json`` renders the module page."""
     folder = _module_folder(loader, module_id)
     return has_panel or (folder is not None and (folder / LAYOUT_FILENAME).is_file())
+
+
+def _is_uploaded(loader: ModuleLoader, module_id: str) -> bool:
+    folder = _module_folder(loader, module_id)
+    return folder is not None and is_sandboxed(folder)
 
 
 def _has_guide(loader: ModuleLoader, module_id: str) -> bool:
@@ -171,6 +185,9 @@ class ModuleSummary(BaseModel):
     provides: list[str]
     consumes: list[str]
     has_frontend: bool
+    # Uploaded here rather than shipped with the platform: runs in the sandbox, and
+    # `GET /modules/{id}/review` has its scan report and approval state.
+    is_uploaded: bool = False
     # Whether the module ships a `HOW_TO_USE.md` (the topbar's "How to use"
     # panel). Compulsory for new modules; false only for a module that was
     # installed before the rule - `GET /modules/{id}/guide` serves the text.
@@ -264,6 +281,7 @@ async def list_modules(
             provides=list(m.provides),
             consumes=list(m.consumes),
             has_frontend=bool(m.frontend.panel),
+            is_uploaded=_is_uploaded(loader, m.id),
             has_guide=_has_guide(loader, m.id),
             supports_log_filter=_has_page(loader, m.id, bool(m.frontend.panel))
             and m.frontend.log_filter,
@@ -647,6 +665,11 @@ MODULE_UPLOAD_DISABLED_DETAIL = (
     "pull request into the MATE repository; to run an unpublished module, use lite "
     "mode locally (docs/DEV_LITE.md)."
 )
+MODULE_UPLOAD_UNCONTAINED_DETAIL = (
+    "This is a development instance without the sandbox container: an uploaded module can "
+    "reach your files and the network. Only upload code you trust."
+)
+_MAX_ARCHIVE_BYTES = 50 * 1024**2
 
 
 class ModuleUploadStatus(BaseModel):
@@ -656,9 +679,12 @@ class ModuleUploadStatus(BaseModel):
 
 @router.get("/install/status", response_model=ModuleUploadStatus)
 async def install_upload_status(user: CurrentUserDep) -> ModuleUploadStatus:
-    """Whether this instance accepts module archive uploads (MODULE_UPLOAD_ENABLED),
-    so the web app can explain the alternative instead of offering a dead form."""
-    enabled = get_settings().module_upload_enabled
+    """Whether this instance accepts module archive uploads (MODULE_UPLOAD_ENABLED and
+    a sandbox to run them in), so the web app can explain the alternative instead of
+    offering a dead form."""
+    enabled = uploads_active()
+    if enabled and sandbox_mode() == "process":
+        return ModuleUploadStatus(enabled=True, detail=MODULE_UPLOAD_UNCONTAINED_DETAIL)
     return ModuleUploadStatus(
         enabled=enabled, detail=None if enabled else MODULE_UPLOAD_DISABLED_DETAIL
     )
@@ -672,15 +698,15 @@ async def install_from_upload(
     that unpacks and registers the module. Returns the job id so the dock can
     stream progress (`GET /api/v1/events` SSE filtered by `job.*`).
 
-    Off unless MODULE_UPLOAD_ENABLED (see config): uploaded code is not sandboxed.
+    The job scans the module, then installs it in the sandbox for this user only
+    (`modules/install_jobs.py`, `modules/sandbox.py`).
     """
-    if not get_settings().module_upload_enabled:
+    if not uploads_active():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail=MODULE_UPLOAD_DISABLED_DETAIL
         )
-    # Uploaded module code runs in the API process and can read every account's
-    # data, so sandboxed accounts (SANDBOXED_ROLES, e.g. `reviewer`) may use the
-    # installed modules but not add their own.
+    # Sandboxed accounts (SANDBOXED_ROLES, e.g. `reviewer`) may use the installed
+    # modules but not add code of their own.
     ensure_not_sandboxed(user, "Module upload")
     filename = file.filename or "upload"
     if not _has_allowed_upload_suffix(filename):
@@ -691,13 +717,20 @@ async def install_from_upload(
     settings = get_settings()
     staging_dir = settings.data_dir / "module-uploads"
     staging_dir.mkdir(parents=True, exist_ok=True)
-    fd, raw_path = tempfile.mkstemp(prefix="upload-", suffix=Path(filename).suffix, dir=staging_dir)
+    # `Path.suffix` of `x.tar.gz` is `.gz`, which the unpacker does not know.
+    suffix = next(s for s in _ALLOWED_UPLOAD_SUFFIXES if filename.lower().endswith(s))
+    fd, raw_path = tempfile.mkstemp(prefix="upload-", suffix=suffix, dir=staging_dir)
     archive_path = Path(raw_path)
     # Stream the upload to disk so we don't hold huge payloads in memory.
     try:
         with open(fd, "wb") as out:
             while chunk := await file.read(1024 * 1024):
                 out.write(chunk)
+                if out.tell() > _MAX_ARCHIVE_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"The archive is larger than {_MAX_ARCHIVE_BYTES // 1024**2} MB.",
+                    )
     except Exception:
         archive_path.unlink(missing_ok=True)
         raise
@@ -706,10 +739,42 @@ async def install_from_upload(
         type_=JOB_TYPE_UPLOAD,
         user_id=user.id,
         title=f"Install module - {filename}",
-        subtitle="Unpacking and registering",
+        subtitle="Checking and installing",
         payload={"archive_path": str(archive_path), "original_name": filename},
     )
     return InstallJobResponse(job_id=job_id)
+
+
+@router.get("/{module_id}/review", response_model=ReviewPayload | None)
+async def get_module_review(
+    module_id: str, session: SessionDep, user: CurrentUserDep
+) -> ReviewPayload | None:
+    """Scan report and approval state of an uploaded module; ``null`` for a module that
+    ships with the platform."""
+    await _assert_owns_module(session, user.id, module_id)
+    row = await session.get(ModuleReview, module_id)
+    return review_payload(row) if row is not None else None
+
+
+class ReviewRequestBody(BaseModel):
+    note: str | None = Field(default=None, max_length=2000)
+
+
+@router.post("/{module_id}/review/request", response_model=ReviewPayload)
+async def request_module_review(
+    module_id: str, body: ReviewRequestBody, session: SessionDep, user: CurrentUserDep
+) -> ReviewPayload:
+    """Ask the admins to release the uploaded module for every account."""
+    await _assert_owns_module(session, user.id, module_id)
+    row = await require_review(session, module_id)
+    if row.uploader_id != user.id:
+        raise HTTPException(403, "Only the person who uploaded the module can ask for its release.")
+    if row.status == "approved":
+        raise HTTPException(409, "This version is already approved.")
+    row.status = "requested"
+    row.request_note = body.note
+    await session.commit()
+    return review_payload(row)
 
 
 class ModuleLayoutPayload(BaseModel):

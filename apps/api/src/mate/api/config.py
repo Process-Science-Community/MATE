@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -106,17 +106,21 @@ class Settings(BaseSettings):
         description="SAMPLE_CONTENT_MANIFEST - path to a sample-content manifest seeded at start.",
     )
 
-    # In-platform module upload (POST /modules/install). Off by default: an
-    # uploaded module runs inside the API process (or a subprocess that inherits
-    # its full environment) and can read every account's data and the server's
-    # secrets - there is no sandbox yet. Modules ship to a hosted instance through
-    # a reviewed pull request into modules/; authors run unpublished modules
-    # locally in lite mode (docs/DEV_LITE.md), which turns this on for itself.
-    # See docs/strategy/hub-roadmap.md for the sandbox plan that would let
-    # community modules run on a hosted instance again.
+    # In-platform module upload (POST /modules/install). An uploaded module is
+    # scanned and then always runs in the sandbox (modules/sandbox.py), private to
+    # the uploader until an admin approves it. Off by default: a hosted instance
+    # needs the sandbox container first (MODULE_SANDBOX_DIR, compose profile
+    # "sandbox", docs/DEPLOY.md). Lite mode turns it on for itself.
     module_upload_enabled: bool = Field(
         default=False,
         description="MODULE_UPLOAD_ENABLED - allow uploading module archives in the UI/API.",
+    )
+    # Directory shared with the sandbox container. Empty: uploaded modules run as a
+    # plain child process with a cleaned environment, which protects nothing from
+    # hostile code and is therefore refused unless ENV=dev.
+    module_sandbox_dir: Path | None = Field(
+        default=None,
+        description="MODULE_SANDBOX_DIR - directory shared with the module-sandbox container.",
     )
 
     # Dataset hub (published event logs, copy-on-use; mate.api.hub). Off hides
@@ -129,8 +133,7 @@ class Settings(BaseSettings):
 
     # Realm roles kept inside their own account (default `reviewer`, the role
     # infra/keycloak/create-reviewer-accounts.sh grants). Holders cannot use the
-    # features that reach beyond it: uploading a module (its code runs inside
-    # the API process and can read every account's data), a watched folder on a
+    # features that reach beyond it: uploading a module, a watched folder on a
     # custom host / bucket path (it can point at any directory, other accounts'
     # data included), and minting API tokens (checked against MATE only, so they
     # would outlive a disabled Keycloak account). Comma-separated; empty = none.
@@ -457,6 +460,12 @@ class Settings(BaseSettings):
     @property
     def tracking_exempt_users(self) -> frozenset[str]:
         return _csv_set(self.user_tracking_exempt_users)
+
+    @field_validator("module_sandbox_dir", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        """Compose passes an unset variable as an empty string, and ``Path("")`` is ``.``."""
+        return value or None
 
     @property
     def sandboxed_role_set(self) -> frozenset[str]:

@@ -147,10 +147,11 @@ make lite MODULES=my_module,other_module
    problem.
 6. **Ship.** Open a pull request that adds the folder under `modules/` (it
    becomes a bundled default for everyone once merged and deployed; see
-   [modules/README.md §11](../modules/README.md#11-distribution)). Shared
-   instances turn archive upload off (`MODULE_UPLOAD_ENABLED=false`, the
-   default) because uploaded code is not sandboxed. Lite mode turns it on for
-   itself, so **Modules → Install a module** still works on your own machine.
+   [modules/README.md §11](../modules/README.md#11-distribution)). To try the
+   archive upload, use **Modules → Install a module**. Lite mode has no sandbox
+   container: the uploaded module runs as a plain child process with a cleaned
+   environment and the same limits as in the sandbox, so what works here works
+   there, but nothing contains hostile code. Upload only code you trust.
 
 ## Studio: building a page without TSX
 

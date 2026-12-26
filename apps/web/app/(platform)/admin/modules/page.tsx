@@ -33,6 +33,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { AdminReviewPanel, ReviewStatusBadge } from "@/components/modules/module-review";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -81,7 +82,10 @@ export default function AdminModulesPage() {
     );
   }
 
-  const rows = modules.data ?? [];
+  // Uploads that wait for a decision come first.
+  const rows = [...(modules.data ?? [])].sort(
+    (a, b) => Number(b.review_status === "requested") - Number(a.review_status === "requested"),
+  );
 
   return (
     <div className="space-y-6">
@@ -90,7 +94,8 @@ export default function AdminModulesPage() {
         <p className="text-xs text-muted-foreground">
           Every module loaded on the platform and who owns it. Flag a module as a
           default to give it to every user (existing and new). Force-install or
-          remove a module for an individual user by expanding its row.{" "}
+          remove a module for an individual user by expanding its row. An uploaded module
+          is private until it is approved here.{" "}
           <Link href="/admin/logs" className="underline hover:text-foreground">
             Who uploaded which event logs →
           </Link>
@@ -132,6 +137,7 @@ function ModuleRow({ m, users }: { m: AdminModuleRow; users: AdminUser[] }) {
   const [open, setOpen] = useState(false);
   const setDefault = useSetModuleDefault();
   const label = m.name || m.id;
+  const unreviewed = m.review_status !== null && m.review_status !== "approved";
 
   return (
     <>
@@ -155,6 +161,7 @@ function ModuleRow({ m, users }: { m: AdminModuleRow; users: AdminUser[] }) {
             </div>
             {m.is_bundled && <Badge variant="secondary">Bundled</Badge>}
             {m.is_default && !m.is_bundled && <Badge variant="secondary">Default</Badge>}
+            {m.review_status && <ReviewStatusBadge status={m.review_status} />}
             {m.withheld_from_new_users && (
               <Badge
                 variant="outline"
@@ -184,12 +191,14 @@ function ModuleRow({ m, users }: { m: AdminModuleRow; users: AdminUser[] }) {
             title={
               m.default_locked
                 ? "Bundled modules are always default and can't be changed."
-                : undefined
+                : unreviewed
+                  ? "Approve this uploaded module before making it a default."
+                  : undefined
             }
           >
             <Switch
               checked={m.is_default}
-              disabled={m.default_locked || setDefault.isPending}
+              disabled={m.default_locked || unreviewed || setDefault.isPending}
               onCheckedChange={(v) =>
                 setDefault.mutate(
                   { moduleId: m.id, isDefault: v },
@@ -230,6 +239,7 @@ function ModuleDetail({ m, users }: { m: AdminModuleRow; users: AdminUser[] }) {
 
   return (
     <div className="space-y-4 px-4 py-3">
+      {m.review_status && <AdminReviewPanel moduleId={m.id} />}
       {m.precompute && (
         <div className="flex items-start justify-between gap-3 rounded-md border border-border bg-background px-3 py-2">
           <div className="min-w-0">

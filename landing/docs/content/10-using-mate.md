@@ -221,7 +221,9 @@ Modules are the platform's capabilities. The **Modules** page manages which ones
 | Configure | The settings form generated from the module's schema. |
 | Import | Upload an archive — `.zip`, `.tar`, `.tar.gz`, or `.tgz`. |
 
-Installation runs as a job: unpack, validate the manifest, `uv sync`, bundle the frontend, mount. A failed install rolls back, so nothing is left half-installed, and no restart is needed.
+Installation runs as a job: unpack, validate, scan the code, install its dependencies, start it once. A failed install names the reason and leaves the earlier version in place. No restart is needed. If import is turned off on your platform, the page explains the alternatives.
+
+A module you uploaded carries an *Uploaded* badge and is private to you. Its detail page shows the scan report and *Request release for everyone*: an administrator reads the code and decides. A new version starts private again.
 
 The module detail page shows an About popover (description, longer *about*, cited works, artifacts), the *Provides*/*Consumes* lists, the configuration forms, a live tail of that module's log lines, and the *Uninstall* action in its danger zone.
 

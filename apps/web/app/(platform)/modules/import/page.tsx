@@ -79,7 +79,7 @@ export default function ImportModulePage() {
           </CardContent>
         </Card>
       ) : uploadStatus.data?.enabled === true ? (
-        <UploadTab onInstalled={onInstalled} />
+        <UploadTab onInstalled={onInstalled} warning={uploadStatus.data.detail} />
       ) : uploadStatus.data?.enabled === false ? (
         <UploadDisabled />
       ) : null}
@@ -89,9 +89,8 @@ export default function ImportModulePage() {
 
 type ModuleUploadStatus = { enabled: boolean; detail: string | null };
 
-/** Shown when the instance has MODULE_UPLOAD_ENABLED off (the default on shared
- * instances): uploaded module code is not sandboxed, so modules reach a hosted
- * instance through a reviewed pull request, and unpublished ones run locally. */
+/** Shown when the instance has no module sandbox or MODULE_UPLOAD_ENABLED off (the
+ * default): modules then arrive by reviewed pull request, unpublished ones run locally. */
 function UploadDisabled() {
   return (
     <Card>
@@ -99,8 +98,7 @@ function UploadDisabled() {
         <div className="space-y-1">
           <div className="text-sm font-medium">Module upload is turned off on this platform</div>
           <p className="text-sm text-muted-foreground">
-            A module&apos;s code runs on the server with access to the platform&apos;s data, so
-            modules are reviewed before they go live instead of being uploaded here.
+            Modules reach this platform through a review instead.
           </p>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
@@ -131,7 +129,14 @@ function UploadDisabled() {
   );
 }
 
-function UploadTab({ onInstalled }: { onInstalled: (jobId: string) => void }) {
+function UploadTab({
+  onInstalled,
+  warning,
+}: {
+  onInstalled: (jobId: string) => void;
+  /** Set where uploaded code is not contained (a development instance). */
+  warning: string | null;
+}) {
   const [file, setFile] = useState<File | null>(null);
   const [drag, setDrag] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -200,6 +205,28 @@ function UploadTab({ onInstalled }: { onInstalled: (jobId: string) => void }) {
             className="hidden"
             onChange={(e) => onPick(e.target.files?.[0] ?? null)}
           />
+        </div>
+
+        <div className="space-y-2 text-xs text-muted-foreground">
+          <p>
+            The code is scanned and started once, then installed for you alone.{" "}
+            {warning ??
+              "It runs in a sandbox: no network, no access to other people's data, only the event log you open it with."}{" "}
+            To offer it to everyone, request a review on the module&apos;s page.
+          </p>
+          <p>
+            Works for Python modules on case-centric logs whose page is a <code>layout.json</code>.
+            React panels, AI models and other runtimes need a pull request:{" "}
+            <a
+              href="https://github.com/Process-Science-Community/MATE/blob/main/docs/MODULE_REVIEW.md"
+              target="_blank"
+              rel="noreferrer"
+              className="underline hover:text-foreground"
+            >
+              requirements and review process
+            </a>
+            .
+          </p>
         </div>
 
         {file && (

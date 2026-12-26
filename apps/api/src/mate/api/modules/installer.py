@@ -82,7 +82,7 @@ def _venv_site_packages(folder: Path) -> Path:
 venv_site_packages = _venv_site_packages
 
 
-def _host_satisfies(requires_python: str | None) -> tuple[bool, str]:
+def host_satisfies(requires_python: str | None) -> tuple[bool, str]:
     """Whether the running interpreter satisfies *requires_python*.
 
     Returns ``(ok, host_version)``. An empty/None spec is always satisfied. A
@@ -152,6 +152,10 @@ async def _run(cmd: list[str]) -> tuple[int, str]:
     return proc.returncode or 0, text
 
 
+# Public alias: the sandbox installs its own way but runs the same tool.
+run_command = _run
+
+
 async def install_module(folder: Path, manifest: Manifest, *, force: bool = False) -> Path | None:
     """Create an isolated venv and install module deps if needed.
 
@@ -176,7 +180,7 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
     host_tag = f"{sys.version_info.major}.{sys.version_info.minor}"
     if py.isolation == "in_process":
         try:
-            ok, host = _host_satisfies(py.requires_python)
+            ok, host = host_satisfies(py.requires_python)
         except InvalidSpecifier as exc:
             raise ModuleInstallError(
                 f"Module {manifest.id!r} has a malformed "
@@ -282,7 +286,7 @@ def remove_module_artifacts(folder: Path) -> None:
     """Wipe `.venv/`, `.dist/`, `.installed-hash`, `node_modules/`. The
     manifest and `module.py` are kept - only build artefacts go.
     """
-    for name in (".venv", ".dist", "node_modules", ".installed-hash"):
+    for name in (".venv", ".deps", ".dist", "node_modules", ".installed-hash"):
         target = folder / name
         if target.is_dir():
             shutil.rmtree(target, ignore_errors=True)

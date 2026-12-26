@@ -846,7 +846,20 @@ make test ID=my_module        # = uv run --extra dev mate-module test my_module
 A module ships in one of three ways:
 
 1. **Bundled default** – commit the folder under `modules/`. Every user is seeded with it on first login.
-2. **Archive upload** (off unless `MODULE_UPLOAD_ENABLED=true`; the default is off, lite mode turns it on) – uploaded code runs inside the API with access to every account's data and the server's secrets, so shared instances keep it off and take modules by reviewed pull request (option 1). See `docs/strategy/hub-roadmap.md` for the sandbox that would make community uploads safe. Zip or tar.gz the folder (without `.venv/`, `.dist/`, `node_modules/`) and import it at *Modules → Install a module* (`/modules/import`) (`POST /api/v1/modules/install`). The archive must contain a valid `manifest.yaml` and `HOW_TO_USE.md` (see §2). The install job unpacks into `data/uploaded_modules/<id>/` – never into `modules/` – installs the dependencies, loads the module and records the uploading user as its owner. A failed install deletes the half-installed folder. Another user's module with the same id is rejected unless the upload is byte-identical.
+2. **Archive upload** – zip or tar.gz the folder and import it at *Modules → Install a module* (`/modules/import`, `POST /api/v1/modules/install`, at most 50 MB, 200 MB unpacked). For trying something out without a pull request. The module is validated, scanned, given its dependencies and started once; only then does it replace an earlier version, in `data/uploaded_modules/<id>/`. It is private to you. *Request release for everyone* on its page asks an administrator, who reads the code and the scan report under *Admin → Modules*. A new version starts private again, and an approved module must be withdrawn before you can change it.
+
+   An uploaded module runs in the **sandbox**, whatever its manifest says, also after the approval. The same code works there and as a bundled module if it stays within these limits:
+
+   | Topic | In the sandbox |
+   | --- | --- |
+   | Runtime | Python, on the platform's version. No JVM |
+   | Logs | Case-centric only. `ctx.event_log` works on a copy of the log the call is about |
+   | Page | `layout.json` and `outputs:`. TSX panels and widgets are not loaded |
+   | Dependencies | Wheels from PyPI. No source builds, links or git repositories |
+   | Cache | JSON values up to 32 MB: `df.to_dict("records")`, not the DataFrame |
+   | Not available | Network, files of the platform, environment variables, event bus, calls to other modules, `@on_event`, AI models, `model_store`, `guidance` |
+
+   Upload needs `MODULE_UPLOAD_ENABLED=true` and the sandbox container ([`docs/DEPLOY.md`](../docs/DEPLOY.md) §4b-3); it is off by default. Another user's module with the same id is rejected unless the upload is byte-identical.
 3. **Python package** – publish a package exposing a `mate.modules` entry point whose value is the package name; the package folder must hold `manifest.yaml` next to `__init__.py`. The platform discovers it without copying files into `modules/`. A folder under `modules/` with the same id wins. Entry-point modules are not hot-reloaded.
 
 Run `make validate` before shipping. What a reviewer checks, how the version is raised and the way from issue to release: [`docs/MODULE_REVIEW.md`](../docs/MODULE_REVIEW.md). Every module in this folder: [`CATALOG.md`](./CATALOG.md).

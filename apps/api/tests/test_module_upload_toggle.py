@@ -1,8 +1,6 @@
 """MODULE_UPLOAD_ENABLED switches the in-platform module upload off.
 
-Uploaded module code is not sandboxed (it runs inside the API with every
-account's data), so shared instances keep it off; modules ship by reviewed
-pull request, and authors run unpublished modules locally in lite mode.
+It is off by default, and stays off where there is no sandbox to run uploaded code in.
 """
 
 from __future__ import annotations
@@ -61,7 +59,23 @@ async def test_enabled_status(
 ) -> None:
     _set(monkeypatch, "true")
     body = (await client.get("/api/v1/modules/install/status")).json()
-    assert body == {"enabled": True, "detail": None}
+    assert body["enabled"] is True
+    assert "without the sandbox container" in body["detail"]
+
+
+@pytest.mark.asyncio
+async def test_production_without_a_sandbox_refuses_uploads(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, _restore_settings: None
+) -> None:
+    """The switch alone must never put unreviewed code next to the platform's data."""
+    from mate.api.modules import sandbox
+
+    monkeypatch.setattr(sandbox, "ALLOW_PROCESS_OUTSIDE_DEV", False)
+    monkeypatch.setenv("MODULE_SANDBOX_DIR", "")  # as compose passes an unset variable
+    _set(monkeypatch, "true")
+    assert (await client.get("/api/v1/modules/install/status")).json()["enabled"] is False
+    resp = await client.post("/api/v1/modules/install", files={"file": ("x.zip", b"PK")})
+    assert resp.status_code == 403
 
 
 _LEFTOVER_MANIFEST = (
@@ -81,8 +95,8 @@ _LEFTOVER_MODULE = (
 async def test_earlier_uploads_load_only_while_upload_is_on(
     enabled: bool, monkeypatch: pytest.MonkeyPatch, _restore_settings: None
 ) -> None:
-    """A module uploaded while the switch was on is as unsandboxed as a new
-    upload, so it must not load once the switch is off (and comes back on)."""
+    """A module uploaded while the switch was on must not load once it is off (and
+    comes back on)."""
     import shutil
 
     from mate.api.config import get_settings

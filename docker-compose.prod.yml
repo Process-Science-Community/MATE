@@ -192,7 +192,13 @@ services:
     volumes: !override
       - ./data:/app/data
       - ./modules:/app/modules
+      - module-sandbox:/sandbox
     ports: !reset []
+
+  # Unreviewed uploaded modules (profile "sandbox"): only the log rotation differs here.
+  module-sandbox:
+    profiles: ["sandbox"]
+    logging: *log
 
   # Graph sidecar: internal-only in prod. bolt is plain TCP – it must never be
   # published; the api reaches it as bolt://neo4j:7687 on the compose network.

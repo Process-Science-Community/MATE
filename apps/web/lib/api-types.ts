@@ -268,6 +268,9 @@ export interface ModuleSummary {
   provides: string[];
   consumes: string[];
   has_frontend: boolean;
+  /** Uploaded here instead of shipped with the platform: runs in the sandbox and has a
+   *  review (`GET /modules/{id}/review`). */
+  is_uploaded: boolean;
   /** The module ships a `HOW_TO_USE.md` (compulsory for new modules); the topbar
    *  offers it as the "How to use" panel. False only for a module installed
    *  before the rule. `GET /modules/{id}/guide` serves the markdown. */
@@ -899,8 +902,38 @@ export interface AdminModuleRow {
   /** Earliest source="upload" owner – best-effort "who uploaded this". */
   uploaded_by: AdminModuleOwner | null;
   owners: AdminModuleOwner[];
+  /** Approval state of an uploaded module; null for a bundled one. */
+  review_status: ModuleReviewStatus | null;
   /** Null when the module has no import-time precompute – nothing to switch. */
   precompute: AdminModulePrecompute | null;
+}
+
+export type ModuleReviewStatus = "private" | "requested" | "approved" | "rejected";
+
+export interface ModuleReviewFinding {
+  severity: "block" | "review";
+  rule: string;
+  message: string;
+  file: string;
+  line: number;
+}
+
+/** Scan report and approval state of an uploaded module (`/modules/{id}/review`). */
+export interface ModuleReview {
+  module_id: string;
+  version: string;
+  content_hash: string;
+  status: ModuleReviewStatus;
+  report: {
+    findings: ModuleReviewFinding[];
+    packages: { name: string; version: string }[];
+    notes: string[];
+    routes: string[];
+  };
+  request_note: string | null;
+  review_note: string | null;
+  uploaded_at: string;
+  reviewed_at: string | null;
 }
 
 /** Whether a module also computes in the background right after every import. */

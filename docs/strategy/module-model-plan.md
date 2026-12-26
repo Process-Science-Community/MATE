@@ -1,5 +1,11 @@
 # Module model after upload removal: plan
 
+> **Update 2026-12-26.** The owner decided to keep the archive upload, but only sandboxed and
+> private until approved (`modules/sandbox.py`, `modules/reviews.py`, [`hub-roadmap.md`](./hub-roadmap.md)
+> §6). Stage 2 (remove the upload machinery) and the end of `module_installs` no longer apply:
+> the table is now the access gate for uploads. The active flag for repository modules (§2) is
+> still open.
+
 Status: approved by the owner on 2026-11-18 with the decisions in §5; not started. Built from a code map (backend, upload machinery,
 frontend, data/ops), three candidate designs and a skeptical review against the repo.
 Line numbers refer to `main` at `961fb1c`.

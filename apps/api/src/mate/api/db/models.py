@@ -367,6 +367,32 @@ class ModuleInstall(Base):
     __table_args__ = (Index("ix_module_installs_module_id", "module_id"),)
 
 
+class ModuleReview(Base):
+    """Scan report and approval state of an uploaded module's installed version.
+
+    ``private`` -> ``requested`` -> ``approved`` | ``rejected``. Only an approved module
+    may reach anyone but its uploader; uploading a new version starts over at ``private``.
+    """
+
+    __tablename__ = "module_reviews"
+
+    module_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    uploader_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    status: Mapped[str] = mapped_column(String(16), default="private", nullable=False)
+    report_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    request_note: Mapped[str | None] = mapped_column(Text)
+    review_note: Mapped[str | None] = mapped_column(Text)
+    reviewer_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 class ModuleLayout(Base):
     """Per-user, per-(log, module) widget layout."""
 

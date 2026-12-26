@@ -15,7 +15,15 @@ requests. There is no second module repository.
 | Runs | Inside the platform, with its rights | In the sandbox: no network, no secrets, no database |
 | Checked by | CI and a maintainer | Automatic scan. An administrator before others get it |
 | Available to | Everyone, after the next deploy | The uploader. Everyone after approval |
+| Can use | Everything | Python, case-centric logs, `layout.json` pages ([limits](../modules/README.md#11-distribution)) |
 | Good for | Finished modules | Trying something out, sharing a prototype |
+
+Upload is available where the operator set up the sandbox.
+
+For an upload, the same blocking findings stop the installation, and a dependency that is
+reported as malware does too. The uploader asks for the release on the module's page. An
+administrator reads the code and the report under *Admin → Modules* and applies the
+requirements below as far as they fit a prototype. The approval counts for that version only.
 
 ## From idea to release
 

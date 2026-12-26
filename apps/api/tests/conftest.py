@@ -18,9 +18,11 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from mate.api.config import Settings
+from mate.api.modules import sandbox
 
 # A developer's own .env (DEMO_MODE, storage, ...) must not decide test results.
 Settings.model_config["env_file"] = None
+sandbox.ALLOW_PROCESS_OUTSIDE_DEV = True
 
 
 @pytest.fixture(scope="session")
@@ -48,8 +50,9 @@ def _configure_env(session_data_dir: Path) -> Iterator[None]:
     os.environ["DATA_DIR"] = str(session_data_dir)
     os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{session_data_dir}/metadata.db"
     os.environ["WORKER_CONCURRENCY"] = "1"
-    # Upload is off by default (no sandbox); the upload tests exercise the
-    # feature itself, test_module_upload_toggle covers the off switch.
+    # Upload is off by default; the upload tests exercise the feature itself,
+    # test_module_upload_toggle covers the off switch. Uploaded modules run as a plain
+    # child process here; `make sandbox-check` covers the real container.
     os.environ["MODULE_UPLOAD_ENABLED"] = "true"
     # Default modules dir: an empty subdir so unrelated tests don't see the fixture mod.
     empty_modules = session_data_dir / "modules-empty"

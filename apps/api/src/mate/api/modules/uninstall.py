@@ -13,9 +13,11 @@ import asyncio
 import shutil
 from typing import TYPE_CHECKING
 
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.config import get_settings
+from mate.api.db.models import ModuleReview
 from mate.api.modules.installer import remove_module_artifacts
 from mate.api.modules.installs import owner_count, remove_install
 from mate.api.storage.module_archive import delete_module_archive_sync
@@ -43,6 +45,8 @@ async def uninstall_for_user(
     await session.commit()
 
     if module_id not in protected_ids and await owner_count(session, module_id) == 0:
+        await session.execute(delete(ModuleReview).where(ModuleReview.module_id == module_id))
+        await session.commit()
         target = get_settings().uploaded_modules_dir.resolve() / module_id
         await loader.unload_one(module_id)
         if target.exists():

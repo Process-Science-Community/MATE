@@ -85,6 +85,7 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+    image: mate-api:latest # also what the module-sandbox service runs
     container_name: mate-api
     env_file: .env
     # PID-1 init (tini) so SIGTERM is forwarded to uvicorn and orphaned
@@ -96,6 +97,8 @@ services:
       # Module folder is the platform's extension point – exposed read/write so
       # the install flow can write modules/<id>/ into the host filesystem.
       - ./modules:/app/modules
+      # Sockets and log copies for the module-sandbox container.
+      - module-sandbox:/sandbox
       # The CV4CDD model (Temporal Dynamics module) is uploaded at runtime into
       # modules/cv4cdd/model/, which the ./modules mount above already exposes at
       # /app/modules/cv4cdd/model – no separate, host-specific mount needed. Set
@@ -115,10 +118,10 @@ services:
       # Sample logs + starter dashboard seeded into listed accounts at start
       # (written by infra/keycloak/create-reviewer-accounts.sh). Empty = off.
       SAMPLE_CONTENT_MANIFEST: ${SAMPLE_CONTENT_MANIFEST:-}
-      # Module archive upload in the UI/API. Off: uploaded code is not sandboxed
-      # (it runs inside the API with every account's data and the secrets).
-      # Modules ship by reviewed pull request; see docs/strategy/hub-roadmap.md.
+      # Module archive upload in the UI/API. Needs the `module-sandbox` service
+      # (profile "sandbox") and MODULE_SANDBOX_DIR=/sandbox; without them it stays off.
       MODULE_UPLOAD_ENABLED: ${MODULE_UPLOAD_ENABLED:-false}
+      MODULE_SANDBOX_DIR: ${MODULE_SANDBOX_DIR:-}
       # Dataset hub (/datasets). false hides routes + nav; gates on derived logs stay.
       HUB_DATASETS_ENABLED: ${HUB_DATASETS_ENABLED:-true}
       # Realm roles confined to their own account: no module upload, no custom
@@ -199,6 +202,41 @@ services:
       # reuse the wheels in /app/data/uv-python and start in seconds, but the
       # initial grace period needs to cover the worst case.
       start_period: 600s
+    restart: unless-stopped
+
+  # Where uploaded modules run (compose profile "sandbox"; docs/DEPLOY.md §4b-3). Unreviewed
+  # code, so: no network, no environment of ours, no database, a read-only root, one
+  # system user per module. The api reaches it through the shared /sandbox volume only.
+  # Enable with COMPOSE_PROFILES=sandbox + MODULE_SANDBOX_DIR=/sandbox +
+  # MODULE_UPLOAD_ENABLED=true.
+  module-sandbox:
+    image: mate-api:latest
+    pull_policy: never # built as the api service's image
+    container_name: mate-module-sandbox
+    profiles: ["sandbox"]
+    command:
+      - python
+      - -I
+      - -u
+      - /app/apps/api/src/mate/api/modules/sandbox_supervisor.py
+      - serve
+      - /sandbox
+    network_mode: none
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    cap_drop: ["ALL"]
+    # The supervisor's only privilege: starting a worker as its module's user.
+    cap_add: ["SETUID", "SETGID"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 1024
+    cpus: 2
+    mem_limit: ${MODULE_SANDBOX_MEMORY:-2g}
+    memswap_limit: ${MODULE_SANDBOX_MEMORY:-2g}
+    volumes:
+      - ./data/uploaded_modules:/app/data/uploaded_modules:ro
+      - module-sandbox:/sandbox
     restart: unless-stopped
 
   # Optional graph sidecar (compose profile "graph") for modules that need a
@@ -337,3 +375,4 @@ volumes:
   kc-data:
   neo4j-data:
   prom-extensions:
+  module-sandbox:

@@ -121,7 +121,10 @@ sends one notification:
   "handlers": [
     {
       "attr": "discover",                       // unique handler name (dispatch key)
-      "route": {"method": "GET", "path": "/model", "name": null},          // optional
+      "route": {"method": "GET", "path": "/model", "name": null,           // optional
+                // optional: what an HTTP caller may send. type: str | int | float | bool |
+                // body (the JSON body). Without it the platform forwards `args`/`kwargs`.
+                "params": [{"name": "threshold", "type": "float", "default": 0.5}]},
       "on_event": {"topic": "log.imported"},                                // optional
       "job": {                                                              // optional
         "progress": true,        // handler reports progress ticks
@@ -327,14 +330,24 @@ Relative to Python in-process modules:
 - The proxied context has **no `user_id`**, no `open_event_log` (second-log
   access), and no OCEL/object-centric surface. Bridged modules operate on the
   one case-centric log the call is scoped to.
-- Routes take **no typed request bodies** and no declared query parameters -
-  the platform forwards only generic values (see §5 `call`). The module's
-  per-user **config is the input channel**: the panel `PUT`s config via the
-  platform API, then the handler reads it from `ctx.config`.
+- Routes take query parameters and one JSON body only if the worker declares them
+  (`route.params`, §4). The Python worker does; it turns the body back into the handler's
+  Pydantic model. The JVM SDK does not yet: there the module's per-user **config is the
+  input channel** (the panel `PUT`s config, the handler reads `ctx.config`).
 - Dynamic (callable) job titles/subtitles don't cross the socket - use static
   strings.
 - Every `ctx.*` touch is an RPC: budget ~1-50 ms per call and batch
   accordingly (one `duckdb_fetch` with SQL aggregation beats a thousand).
+
+### In the module sandbox
+
+An uploaded module's worker (`modules/sandbox.py`, Python only) gets less. The snapshot
+carries `"sandbox": true`, `log_id`, `module_id`, `workdir`, `config` and `active_filter`.
+Of §7 the host answers `ctx.cache.*` (JSON envelopes), `ctx.progress.update`,
+`ctx.logger.log`, `ctx.cancel.check` and `ctx.event_log.export`, which returns the paths of
+a private copy of the log, `{"events": path, "cases": path?}`, for the worker to query
+itself. Everything else is an unknown method. Handler and parameter names and route paths
+are validated, `guidance` and `result_url` are ignored.
 
 ## 10. Conformance checklist
 

@@ -70,6 +70,8 @@ BRIDGE_HOST_PATHS: tuple[str, ...] = (
     "apps/api/src/mate/api/modules/ctx_rpc.py",
     "apps/api/src/mate/api/modules/subprocess_host.py",
     "apps/api/src/mate/api/modules/subprocess_worker.py",
+    "apps/api/src/mate/api/modules/sandbox.py",
+    "apps/api/src/mate/api/modules/sandbox_supervisor.py",
     "apps/api/src/mate/api/modules/job_worker.py",
     "apps/api/src/mate/api/modules/event_log_access.py",
     "apps/api/src/mate/api/modules/object_centric_log_access.py",

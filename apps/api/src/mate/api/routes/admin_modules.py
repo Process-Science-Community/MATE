@@ -8,17 +8,19 @@ Keycloak ``admin`` realm role (``AdminUserDep``).
 Surfaces:
 - who owns which module (and, best-effort, who first uploaded it),
 - declaring a module a platform default (eager-seeded to all users),
-- force-installing a module onto a user, and force-uninstalling it.
+- force-installing a module onto a user, and force-uninstalling it,
+- reviewing an uploaded module: its scan report and source, approve or reject.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from mate.api.auth import AdminUserDep
@@ -35,7 +37,17 @@ from mate.api.modules.defaults import (
 )
 from mate.api.modules.installs import record_install, user_owns_module
 from mate.api.modules.processing import get_coordinator
+from mate.api.modules.reviews import (
+    ReviewPayload,
+    ReviewStatus,
+    decide,
+    require_review,
+    review_payload,
+    review_status,
+)
+from mate.api.modules.sandbox import is_sandboxed
 from mate.api.modules.uninstall import uninstall_for_user
+from mate.sdk.scan import module_files
 
 router = APIRouter(prefix="/admin/modules", tags=["admin"])
 
@@ -83,8 +95,29 @@ class AdminModuleRow(BaseModel):
     # uploaded byte-identical code (content-addressed sharing).
     uploaded_by: AdminModuleOwner | None = None
     owners: list[AdminModuleOwner]
+    # Approval state of an uploaded module; null for a bundled one. Only an approved
+    # upload can become a default or be installed for someone else.
+    review_status: ReviewStatus | None = None
     # Null when the module has no import-time precompute - nothing to switch.
     precompute: AdminPrecompute | None = None
+
+
+class ReviewDecisionBody(BaseModel):
+    approve: bool
+    # The version the admin read. A newer upload in between is a 409.
+    content_hash: str
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class ModuleSourceFile(BaseModel):
+    path: str
+    size: int
+
+
+class ModuleSourceText(BaseModel):
+    # Null for a file that is not text.
+    text: str | None
+    truncated: bool = False
 
 
 class SetDefaultBody(BaseModel):
@@ -121,6 +154,7 @@ def _make_row(
     admin_ids: set[str],
     excluded_ids: set[str],
     precompute: dict[str, str | bool] | None = None,
+    review_status: ReviewStatus | None = None,
 ) -> AdminModuleRow:
     uploaded = [o for o in owners if o.source == "upload"]
     uploaded_by = min(uploaded, key=lambda o: o.installed_at) if uploaded else None
@@ -139,7 +173,29 @@ def _make_row(
         uploaded_by=uploaded_by,
         owners=owners,
         precompute=AdminPrecompute.model_validate(precompute) if precompute else None,
+        review_status=review_status,
     )
+
+
+def _uploaded_folder(module_id: str) -> Path | None:
+    """The folder of a loaded upload; ``None`` for a bundled or unloaded module."""
+    loaded = get_module_loader().loaded.get(module_id)
+    folder = getattr(getattr(loaded, "discovered", None), "folder", None)
+    return folder if isinstance(folder, Path) and is_sandboxed(folder) else None
+
+
+async def _status_of(session: SessionDep, module_id: str) -> ReviewStatus | None:
+    if _uploaded_folder(module_id) is None:
+        return None
+    return await review_status(session, module_id)
+
+
+async def _require_approved(session: SessionDep, module_id: str) -> None:
+    if await _status_of(session, module_id) not in (None, "approved"):
+        raise HTTPException(
+            status_code=409,
+            detail="This module was uploaded and is not approved yet. Review it first.",
+        )
 
 
 async def _precompute_info(session: SessionDep) -> dict[str, dict[str, str | bool]]:
@@ -177,6 +233,7 @@ async def _single_row(session: SessionDep, module_id: str) -> AdminModuleRow:
         admin_ids,
         excluded_ids,
         precompute,
+        await _status_of(session, module_id),
     )
 
 
@@ -220,6 +277,7 @@ async def list_admin_modules(session: SessionDep, user: AdminUserDep) -> list[Ad
                 admin_ids,
                 excluded_ids,
                 precompute.get(mid),
+                await _status_of(session, mid),
             )
         )
     return out
@@ -243,6 +301,7 @@ async def set_module_default(
     admin_ids = await get_admin_default_ids(session)
 
     if body.is_default:
+        await _require_approved(session, module_id)
         if not is_bundled and module_id not in admin_ids:
             await set_admin_default_ids(session, admin_ids | {module_id})
             await mandate_default_for_all_users(session, module_id)
@@ -331,12 +390,15 @@ async def force_install(
     module_id: str, body: ForceInstallBody, session: SessionDep, user: AdminUserDep
 ) -> AdminModuleRow:
     """Force-install a loaded module onto a specific user (code is shared and
-    already loaded, so this only adds an ownership row)."""
+    already loaded, so this only adds an ownership row). An upload that is not approved
+    can only go to the admin's own account, to try it before deciding."""
     loader = get_module_loader()
     if module_id not in loader.loaded:
         raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
     if await session.get(User, body.user_id) is None:
         raise HTTPException(status_code=404, detail="User not found.")
+    if body.user_id != user.id:
+        await _require_approved(session, module_id)
 
     await record_install(session, body.user_id, module_id, source="admin")
     await session.commit()
@@ -358,3 +420,73 @@ async def force_uninstall(
     admin_ids = await get_admin_default_ids(session)
     protected = loader.default_module_ids | admin_ids
     await uninstall_for_user(session, loader, user_id, module_id, protected_ids=protected)
+
+
+# ---------------------------------------------------------------------------
+# Review of uploaded modules
+# ---------------------------------------------------------------------------
+
+_MAX_SOURCE_BYTES = 512 * 1024
+
+
+@router.get("/{module_id}/review", response_model=ReviewPayload)
+async def get_review(module_id: str, session: SessionDep, user: AdminUserDep) -> ReviewPayload:
+    return review_payload(await require_review(session, module_id))
+
+
+@router.put("/{module_id}/review", response_model=AdminModuleRow)
+async def decide_review(
+    module_id: str, body: ReviewDecisionBody, session: SessionDep, user: AdminUserDep
+) -> AdminModuleRow:
+    """Approve an uploaded module for every account, reject it, or withdraw an approval
+    (reject an approved one): everyone but the uploader loses it."""
+    if _uploaded_folder(module_id) is None:
+        raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not an upload.")
+    before = {o.user_id for o in await _owners_for(session, module_id)}
+    await decide(
+        session,
+        await require_review(session, module_id),
+        approve=body.approve,
+        content_hash=body.content_hash,
+        note=body.note,
+        reviewer_id=user.id,
+    )
+    await session.commit()
+    after = {o.user_id for o in await _owners_for(session, module_id)}
+    bus = get_module_loader().bus
+    for user_id in after - before:
+        await bus.publish(
+            "module.installed", {"id": module_id, "source": "admin", "user_id": user_id}
+        )
+    for user_id in before - after:
+        await bus.publish("module.uninstalled", {"id": module_id, "user_id": user_id})
+    return await _single_row(session, module_id)
+
+
+def _source_files(module_id: str) -> dict[str, Path]:
+    folder = _uploaded_folder(module_id)
+    if folder is None:
+        raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not an upload.")
+    return {p.relative_to(folder).as_posix(): p for p in module_files(folder) if not p.is_symlink()}
+
+
+@router.get("/{module_id}/source", response_model=list[ModuleSourceFile])
+async def list_source(module_id: str, user: AdminUserDep) -> list[ModuleSourceFile]:
+    """The files of an uploaded module as they run here."""
+    files = _source_files(module_id)
+    return [ModuleSourceFile(path=k, size=files[k].stat().st_size) for k in sorted(files)]
+
+
+@router.get("/{module_id}/source/{path:path}", response_model=ModuleSourceText)
+async def read_source(module_id: str, path: str, user: AdminUserDep) -> ModuleSourceText:
+    # Looked up in the listing, so no path outside the module can be named.
+    file = _source_files(module_id).get(path)
+    if file is None:
+        raise HTTPException(status_code=404, detail="No such file in this module.")
+    with file.open("rb") as handle:
+        data = handle.read(_MAX_SOURCE_BYTES + 1)
+    truncated = len(data) > _MAX_SOURCE_BYTES
+    if b"\0" in data:
+        return ModuleSourceText(text=None)
+    text = data[:_MAX_SOURCE_BYTES].decode("utf-8", errors="replace")
+    return ModuleSourceText(text=text, truncated=truncated)

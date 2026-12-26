@@ -16,7 +16,7 @@ import pytest
 from packaging.specifiers import InvalidSpecifier
 
 from mate.api.modules import installer
-from mate.api.modules.installer import ModuleInstallError, _host_satisfies, install_module
+from mate.api.modules.installer import ModuleInstallError, host_satisfies, install_module
 from mate.sdk.manifest import Manifest
 
 
@@ -53,15 +53,15 @@ def _fake_run_factory(calls: list[list[str]]):
 
 
 def test_host_satisfies_relational() -> None:
-    ok_none, host = _host_satisfies(None)
+    ok_none, host = host_satisfies(None)
     assert ok_none is True
     assert host.startswith(f"{sys.version_info.major}.{sys.version_info.minor}")
     # A spec that includes the running interpreter passes; one that excludes it fails.
-    assert _host_satisfies(f">={host}")[0] is True
-    assert _host_satisfies(f"<{host}")[0] is False
+    assert host_satisfies(f">={host}")[0] is True
+    assert host_satisfies(f"<{host}")[0] is False
     # Malformed specifier surfaces as InvalidSpecifier (caller maps to a clear error).
     with pytest.raises(InvalidSpecifier):
-        _host_satisfies(">=not-a-version")
+        host_satisfies(">=not-a-version")
 
 
 @pytest.mark.asyncio
