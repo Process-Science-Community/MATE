@@ -1,0 +1,104 @@
+# How a module gets into Mate
+
+What a module must meet, who checks it and how versions work. How to build one is in
+[`modules/README.md`](../modules/README.md).
+
+Everything lives in this repository: the code in `modules/<id>/`, the overview in
+[`modules/CATALOG.md`](../modules/CATALOG.md), proposals as GitHub issues, reviews as pull
+requests. There is no second module repository.
+
+## Two ways to run a module
+
+| | Reviewed module | Uploaded module |
+| --- | --- | --- |
+| How | Pull request into `modules/` | *Modules → Install a module* |
+| Runs | Inside the platform, with its rights | In the sandbox: no network, no secrets, no database |
+| Checked by | CI and a maintainer | Automatic scan. An administrator before others get it |
+| Available to | Everyone, after the next deploy | The uploader. Everyone after approval |
+| Good for | Finished modules | Trying something out, sharing a prototype |
+
+## From idea to release
+
+1. **Propose.** Open a *Module submission* issue. A maintainer answers whether it fits and
+   what to watch out for. Do this before you write a lot of code.
+2. **Build.** `make new ID=my_module`, then `make lite MODULES=my_module`.
+3. **Check.** `make check-changed` runs what CI runs.
+4. **Pull request.** Link the issue. CI runs, a maintainer reviews.
+5. **Merge.** The module is part of `main`. It reaches users with the next deploy, which a
+   maintainer starts by hand. The deploy rebuilds what changed, so CI builds no images.
+
+## Requirements
+
+### Checked automatically
+
+CI rejects a pull request that misses one of these. `make check-changed` shows the same
+result locally.
+
+| Requirement | Check |
+| --- | --- |
+| Valid `manifest.yaml`, `layout.json` and `HOW_TO_USE.md` | `mate-module validate` |
+| New version and changelog entry for every change that ships | `scripts/ci/module_checks.py` |
+| No blocking finding in the security scan | `mate-module scan` |
+| The module's tests pass | `make test ID=<id>` |
+| The panel builds and type-checks | `make ci-web` |
+| Catalogue is current | `make catalog` |
+
+**Blocking findings:** compiled binaries, symbolic links, code that is decoded and then
+executed, credentials in a file, imports of `mate.api`, Python that does not parse.
+
+**Findings for the reviewer:** network access, starting processes, reading the environment,
+`eval`, pickles, Java archives, dependencies without a version limit or from outside PyPI,
+raw HTML in a panel. These are allowed. The author explains each one in the pull request.
+
+The scan helps the reader. It does not prove that code is safe, which is why a person
+reads every pull request.
+
+### Checked by a maintainer
+
+- **Purpose.** It answers a question no existing module answers, or improves that module.
+- **Method.** The result matches the cited source, shown by a test with a known result.
+- **Safety.** The reviewer read all code and understands each scan finding. Data stays on
+  the platform unless the guide says otherwise.
+- **License.** The code and its dependencies may be distributed with this repository.
+- **Dependencies.** Few, maintained, and pinned tightly enough to install the same next month.
+- **Load.** A large log does not exhaust memory. Long work is a `@job` that can be cancelled.
+- **Interface.** Clear labels, shared components, a guide a newcomer can follow.
+- **Upkeep.** Someone is named who answers questions about it.
+
+One maintainer approval is enough. A module that needs network access, credentials or a
+container of its own needs two.
+
+## Versions
+
+`version` in `manifest.yaml` is `MAJOR.MINOR.PATCH`. What counts is what dashboards, saved
+settings, other modules and MCP clients rely on:
+
+| Change | Raise | From 1.4.2 |
+| --- | --- | --- |
+| An output, widget, setting, route or topic is removed or changes type. The module accepts fewer logs | major | 2.0.0 |
+| One of those is added | minor | 1.5.0 |
+| Anything else that ships: a fix, a faster query, a new look | patch | 1.4.3 |
+| Only tests, `.md` files or dotfiles | nothing | 1.4.2 |
+
+Before 1.0.0 the module is still finding its shape: a breaking change raises the minor
+number, everything else the patch number.
+
+CI compares the manifest and the routes with the target branch and names the lowest version
+it accepts. It cannot see everything: a changed calculation with the same outputs is a
+patch to CI. If old and new results should not be compared, raise the major number yourself.
+
+A version never changes after the merge. To correct 1.4.3, release 1.4.4. To go back, revert
+the commit and release the old code under a new number. Every version stays in the git
+history, `git log -- modules/<id>/CHANGELOG.md` finds it.
+
+Results are stored with the version that computed them. After an update Mate marks them as
+outdated and computes them again when someone opens the module.
+
+## Problems after the merge
+
+Fix or revert the module by pull request. Until that is deployed, an administrator can take
+the module away from single users and keep it from new ones under *Admin → Modules*, and
+withdraw the approval of an uploaded module there. A module from this repository cannot be
+switched off for everyone at once.
+
+Tell a maintainer about a security problem directly, not in a public issue.

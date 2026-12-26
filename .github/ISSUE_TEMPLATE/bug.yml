@@ -1,0 +1,22 @@
+name: Bug report
+description: Something in Mate or in a module does not work.
+labels: ["bug"]
+body:
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: Page or module, with the module version shown on its page.
+      placeholder: "Process Discovery 1.1.0"
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps, what you expected, what happened
+      description: Please do not attach confidential event logs. This repository is public.
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes:
+      label: Error message or job log
+      render: text

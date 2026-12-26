@@ -1,0 +1,122 @@
+"""The module rules a pull request is judged by: version bump, changelog, scan."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+from module_checks import check_versions
+
+from mate.sdk.scan import scan_module
+
+MANIFEST = """\
+id: demo
+name: Demo
+version: {version}
+category: other
+outputs:
+  - {{id: totals, shape: kpi, route: /totals}}
+{extra}"""
+MODULE = 'from mate.sdk import Module, route\n\nclass M(Module):\n    @route.get("/totals")\n'
+MODULE += "    async def totals(self, ctx):\n        return {}\n"
+
+
+def write(repo: Path, version: str, *, extra: str = "", module: str = MODULE) -> None:
+    folder = repo / "modules" / "demo"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "manifest.yaml").write_text(MANIFEST.format(version=version, extra=extra))
+    (folder / "module.py").write_text(module)
+
+
+def changelog(repo: Path, version: str) -> None:
+    text = f"# Changelog\n\n## {version}\n\n- Something.\n"
+    (repo / "modules" / "demo" / "CHANGELOG.md").write_text(text)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A repository whose base commit holds module `demo` 1.2.3."""
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-b", "base")
+    git("config", "user.email", "ci@example.org")
+    git("config", "user.name", "ci")
+    git("config", "commit.gpgsign", "false")
+    write(tmp_path, "1.2.3")
+    git("add", ".")
+    git("commit", "-m", "base")
+    git("checkout", "-b", "work")
+    return tmp_path
+
+
+SETTING = "config_schema: {properties: {limit: {type: integer}}}\n"
+
+
+@pytest.mark.parametrize(
+    ("extra", "module", "too_low", "enough"),
+    [
+        pytest.param("", MODULE + "        # faster\n", "1.2.3", "1.2.4", id="code-is-patch"),
+        pytest.param(SETTING, MODULE, "1.2.4", "1.3.0", id="new-setting-is-minor"),
+        pytest.param(
+            "", MODULE.replace("/totals", "/sums"), "1.9.0", "2.0.0", id="lost-route-is-major"
+        ),
+        pytest.param(
+            "requirements: {event_log: {required_columns: [cost]}}\n",
+            MODULE,
+            "1.9.0",
+            "2.0.0",
+            id="stricter-log-is-major",
+        ),
+    ],
+)
+def test_the_change_decides_the_lowest_version(
+    repo: Path, extra: str, module: str, too_low: str, enough: str
+) -> None:
+    write(repo, too_low, extra=extra, module=module)
+    changelog(repo, too_low)
+    assert f"must be at least {enough}" in "\n".join(check_versions(repo, "base"))
+    write(repo, enough, extra=extra, module=module)
+    changelog(repo, enough)
+    assert check_versions(repo, "base") == []
+
+
+def test_a_new_version_needs_its_changelog_entry(repo: Path) -> None:
+    write(repo, "1.2.4", module=MODULE + "        # faster\n")
+    changelog(repo, "1.2.3")
+    assert check_versions(repo, "base") == ["demo: CHANGELOG.md has no `## 1.2.4` entry"]
+
+
+def test_docs_and_tests_need_no_version(repo: Path) -> None:
+    folder = repo / "modules" / "demo"
+    (folder / "HOW_TO_USE.md").write_text("reworded")
+    (folder / "tests").mkdir()
+    (folder / "tests" / "test_demo.py").write_text("def test(): ...\n")
+    assert check_versions(repo, "base") == []
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "rule"),
+    [
+        ("a.py", "import base64\nexec(base64.b64decode('eA=='))\n", "hidden-code"),
+        ("a.py", "from mate.api.settings import get_settings\n", "platform-internals"),
+        ("a.py", "def broken(:\n", "syntax"),
+        ("a.txt", "-----BEGIN RSA PRIVATE KEY-----\n", "secret"),
+        ("lib.so", "x", "binary"),
+        ("tool", "\x7fELF", "binary"),
+    ],
+)
+def test_scan_blocks(tmp_path: Path, name: str, content: str, rule: str) -> None:
+    write(tmp_path, "1.0.0")
+    folder = tmp_path / "modules" / "demo"
+    (folder / name).write_text(content)
+    assert [f.rule for f in scan_module(folder) if f.severity == "block"] == [rule]
+
+
+def test_scan_reports_but_allows_what_needs_a_look(tmp_path: Path) -> None:
+    write(tmp_path, "1.0.0", module="import os, subprocess\nos.environ\n" + MODULE)
+    (tmp_path / "modules" / "demo" / "link").symlink_to("/etc/passwd")
+    found = {f.rule: f.severity for f in scan_module(tmp_path / "modules" / "demo")}
+    assert found == {"symlink": "block", "import": "review", "environment": "review"}

@@ -75,13 +75,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@v6
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --extra dev --frozen
-      - run: make ci-static
+      # HEAD^1 is what this commit is merged onto (PR test merge) or follows (main): the
+      # base the module version rule compares with.
+      - run: make ci-static BASE=HEAD^1
 
   api:
     needs: plan

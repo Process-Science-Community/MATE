@@ -1,6 +1,6 @@
 id: cv4cdd
 name: CV4CDD - Concept Drift Detection
-version: 1.0.0
+version: 1.0.1
 category: advanced
 description: >-
   Detects when and how your process changed. It encodes the log as a similarity

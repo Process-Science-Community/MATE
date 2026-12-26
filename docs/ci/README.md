@@ -21,7 +21,7 @@ pull_request ─► plan ──► static ─┐
 
 | Lane | `make` target | What it proves | Local time (4 cores) |
 |---|---|---|---|
-| `static` | `ci-static` | ruff lint + format, module manifests, `HOW_TO_USE.md` guides, planner tests, pyright ratchet | 25 s |
+| `static` | `ci-static` | ruff lint + format, module manifests, `HOW_TO_USE.md` guides, module versions + security scan (`module_checks.py`, rules in [`MODULE_REVIEW.md`](../MODULE_REVIEW.md)), planner tests, pyright ratchet | 25 s |
 | `api` | `ci-api` | `apps/api/tests` (981 tests), parallel via pytest-xdist | 62 s (176 s serial) |
 | `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s for all 16 |
 | `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel | 5-17 s |

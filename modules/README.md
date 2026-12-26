@@ -25,6 +25,7 @@ modules/<folder>/
 ├── manifest.yaml           # required – registration, requirements, deps, frontend
 ├── module.py               # required – entry point: subclass of Module
 ├── HOW_TO_USE.md           # required – the user guide (see "The how-to-use guide" below)
+├── CHANGELOG.md            # required – one entry per version (docs/MODULE_REVIEW.md)
 ├── README.md               # optional – developer notes: provenance, method spec, setup
 ├── pyproject.toml          # optional – synthesised from manifest if absent
 ├── package.json            # optional – synthesised from manifest if absent
@@ -848,7 +849,7 @@ A module ships in one of three ways:
 2. **Archive upload** (off unless `MODULE_UPLOAD_ENABLED=true`; the default is off, lite mode turns it on) – uploaded code runs inside the API with access to every account's data and the server's secrets, so shared instances keep it off and take modules by reviewed pull request (option 1). See `docs/strategy/hub-roadmap.md` for the sandbox that would make community uploads safe. Zip or tar.gz the folder (without `.venv/`, `.dist/`, `node_modules/`) and import it at *Modules → Install a module* (`/modules/import`) (`POST /api/v1/modules/install`). The archive must contain a valid `manifest.yaml` and `HOW_TO_USE.md` (see §2). The install job unpacks into `data/uploaded_modules/<id>/` – never into `modules/` – installs the dependencies, loads the module and records the uploading user as its owner. A failed install deletes the half-installed folder. Another user's module with the same id is rejected unless the upload is byte-identical.
 3. **Python package** – publish a package exposing a `mate.modules` entry point whose value is the package name; the package folder must hold `manifest.yaml` next to `__init__.py`. The platform discovers it without copying files into `modules/`. A folder under `modules/` with the same id wins. Entry-point modules are not hot-reloaded.
 
-Run `make validate` before shipping.
+Run `make validate` before shipping. What a reviewer checks, how the version is raised and the way from issue to release: [`docs/MODULE_REVIEW.md`](../docs/MODULE_REVIEW.md). Every module in this folder: [`CATALOG.md`](./CATALOG.md).
 
 ---
 
@@ -857,6 +858,7 @@ Run `make validate` before shipping.
 Before submitting a module:
 
 - [ ] `make validate` passes: the manifest loads, `HOW_TO_USE.md` passes the guide check (also `uv run python -m mate.sdk.guide modules/<folder>`), and every `layout.json` card points at a declared output or widget.
+- [ ] `version` is raised and `CHANGELOG.md` has an entry for it (`docs/MODULE_REVIEW.md`); `make catalog` was run.
 - [ ] Every label, default and limit in `HOW_TO_USE.md` was checked against the panel and the code (§2).
 - [ ] `README.md`, if you keep one, holds developer notes only; what users need to know lives in the guide.
 - [ ] `requirements.event_log.log_model` is set to the model the module targets (`case_centric` or `object_centric`).

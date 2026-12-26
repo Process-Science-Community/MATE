@@ -102,12 +102,13 @@ ci: ## Run every CI lane locally (the full suite)
 ci-plan: ## Show which CI lanes the diff vs $(BASE) selects, and why
 	@python3 scripts/ci/run_lanes.py --base $(BASE) --dry-run
 
-ci-static: ## Lane: ruff, format, module manifests + guides, pyright ratchet, planner tests
+ci-static: ## Lane: ruff, format, module manifests + guides + versions + scan, pyright ratchet, CI tests
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run --extra dev mate-module validate
 	uv run python -m mate.sdk.guide modules
-	uv run --extra dev pytest scripts/ci/test_plan.py -q -p no:cacheprovider
+	uv run --extra dev python scripts/ci/module_checks.py --base $(BASE)
+	uv run --extra dev pytest scripts/ci/test_plan.py scripts/ci/test_module_checks.py -q -p no:cacheprovider
 	uv run --extra dev python scripts/ci/pyright_ratchet.py
 
 API_TESTS ?= apps/api/tests
@@ -146,6 +147,9 @@ fmt: ## Format Python with ruff
 
 codegen: ## Regenerate TS types from the running API's /openapi.json
 	cd apps/web && pnpm codegen
+
+catalog: ## Regenerate modules/CATALOG.md from every manifest
+	uv run mate-module list --markdown > modules/CATALOG.md.tmp && mv modules/CATALOG.md.tmp modules/CATALOG.md
 
 docs: ## Rebuild the landing page's documentation site from landing/docs/content/*.md
 	node landing/docs/build.mjs
