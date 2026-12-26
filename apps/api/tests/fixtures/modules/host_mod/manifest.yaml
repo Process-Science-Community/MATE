@@ -1,0 +1,15 @@
+id: host_mod
+name: Host Module
+version: 1.0.0
+category: other
+description: Test fixture module - brings submodules along at runtime.
+license: MIT
+default_enabled: false
+
+requirements:
+  event_log:
+    min_events: 1
+
+dependencies:
+  python:
+    isolation: in_process

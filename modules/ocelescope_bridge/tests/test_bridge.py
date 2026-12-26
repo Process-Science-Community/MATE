@@ -12,11 +12,15 @@ from fastapi import HTTPException
 
 from .conftest import FakeCtx, sample_tables
 
-PID = "bridge_probe"
+MODULE_ID = "ocelescope_bridge_bridgeprobe"
 
 
 def _mod(bridge: Any) -> Any:
     return bridge.OcelescopeBridge()
+
+
+def _plugin(bridge: Any, module_id: str = MODULE_ID) -> Any:
+    return bridge.PluginModule(module_id)
 
 
 async def _run(
@@ -27,13 +31,10 @@ async def _run(
     resources: dict | None = None,
 ) -> dict:
     run_id = ctx.next_job()
-    await _mod(bridge).run(
-        ctx,
-        bridge.RunRequest(
-            plugin_id=PID, method=method, config=config or {}, resources=resources or {}
-        ),
+    await _plugin(bridge).run(
+        ctx, bridge.RunRequest(method=method, config=config or {}, resources=resources or {})
     )
-    return await _mod(bridge).run_detail(ctx, run_id)
+    return await _plugin(bridge).run_detail(ctx, run_id)
 
 
 @pytest.mark.asyncio
@@ -41,7 +42,7 @@ async def test_describe_lists_methods_inputs_and_providers(bridge: Any, ctx: Fak
     res = await _mod(bridge).plugins(ctx)
     assert res["errors"] == []
     (plugin,) = res["plugins"]
-    assert plugin["id"] == PID and plugin["label"] == "Bridge probe"
+    assert plugin["module_id"] == MODULE_ID and plugin["label"] == "Bridge probe"
     methods = {m["name"]: m for m in plugin["methods"]}
     assert set(methods) == {"count", "chain", "merge", "filter_log", "chart", "boom"}
     assert (
@@ -56,7 +57,7 @@ async def test_describe_lists_methods_inputs_and_providers(bridge: Any, ctx: Fak
 
 @pytest.mark.asyncio
 async def test_ocel_options(bridge: Any, ctx: FakeCtx) -> None:
-    opts = await _mod(bridge).ocel_options(ctx)
+    opts = await _plugin(bridge).ocel_options(ctx)
     assert {o["value"] for o in opts["object_type"]} == {"order", "item"}
     assert {o["value"] for o in opts["event_type"]} == {"create order", "add item", "pay", "ship"}
     assert opts["object_attribute"] == [{"value": "price", "share": 1.0}]
@@ -65,15 +66,12 @@ async def test_ocel_options(bridge: Any, ctx: FakeCtx) -> None:
 
 @pytest.mark.asyncio
 async def test_computed_selection_with_dependency(bridge: Any, ctx: FakeCtx) -> None:
-    m = _mod(bridge)
-    res = await m.computed(
-        ctx, bridge.ComputedRequest(plugin_id=PID, method="filter_log", providers=["types"])
-    )
+    m = _plugin(bridge)
+    res = await m.computed(ctx, bridge.ComputedRequest(method="filter_log", providers=["types"]))
     assert sorted(res["values"]["types"]) == ["item", "order"]
     res = await m.computed(
         ctx,
         bridge.ComputedRequest(
-            plugin_id=PID,
             method="filter_log",
             providers=["acts_of_type"],
             input={"pick": {"object_type": "item"}},
@@ -110,7 +108,7 @@ async def test_run_chain_merge_and_ocel_output(bridge: Any, ctx: FakeCtx, tmp_pa
     )
     (ocel_out,) = filtered["outputs"]
     assert ocel_out["kind"] == "ocel" and ocel_out["summary"] == {"events": 4, "objects": 1}
-    resp = await _mod(bridge).download(ctx, filtered["id"], 0)
+    resp = await _plugin(bridge).download(ctx, filtered["id"], 0)
     path = tmp_path / "out.sqlite"
     path.write_bytes(resp.body)
     from mate.api.ingest.ocel import parse_ocel
@@ -118,7 +116,7 @@ async def test_run_chain_merge_and_ocel_output(bridge: Any, ctx: FakeCtx, tmp_pa
     parsed = parse_ocel(path, flavor="sqlite")
     assert set(parsed.objects["ocel:type"]) == {"order"} and len(parsed.events) == 4
 
-    runs = (await _mod(bridge).runs(ctx))["runs"]
+    runs = (await _plugin(bridge).runs(ctx))["runs"]
     assert [r["method"] for r in runs] == ["filter_log", "merge", "chain", "count"]
     assert all(r["status"] == "done" for r in runs)
 
@@ -155,7 +153,7 @@ async def test_plugin_error_and_invalid_config_are_recorded(bridge: Any, ctx: Fa
         await _run(bridge, ctx, "boom")
     with pytest.raises(RuntimeError, match="ValidationError"):
         await _run(bridge, ctx, "count", {"object_types": ["order"], "top": 999})
-    runs = (await _mod(bridge).runs(ctx))["runs"]
+    runs = (await _plugin(bridge).runs(ctx))["runs"]
     assert [r["status"] for r in runs] == ["failed", "failed"]
     assert "plugin exploded" in runs[1]["error"]
 
@@ -163,11 +161,11 @@ async def test_plugin_error_and_invalid_config_are_recorded(bridge: Any, ctx: Fa
 @pytest.mark.asyncio
 async def test_unknown_plugin_and_deleted_run(bridge: Any, ctx: FakeCtx) -> None:
     with pytest.raises(HTTPException) as e:
-        await _mod(bridge).run(ctx, bridge.RunRequest(plugin_id="nope", method="x"))
+        await _plugin(bridge, "ocelescope_bridge_nope").run(ctx, bridge.RunRequest(method="x"))
     assert e.value.status_code == 404
     count = await _run(bridge, ctx, "count", {"object_types": ["order"], "top": 3})
-    await _mod(bridge).delete_run(ctx, count["id"])
-    assert (await _mod(bridge).runs(ctx))["runs"] == []
+    await _plugin(bridge).delete_run(ctx, count["id"])
+    assert (await _plugin(bridge).runs(ctx))["runs"] == []
     assert not any(k.startswith(f"file:{count['id']}") for k in ctx.cache.d)
 
 
@@ -239,6 +237,7 @@ async def test_plugin_management_is_admin_only(
         "installed": "probe.zip",
         "plugins": [{"label": "Bridge probe", "version": "0.1.0"}],
     }
+    (tmp_path / "plugins" / "README.md").write_text("not a plugin")
     assert (await m.status(ctx))["installed"] == ["probe.zip"]
     assert [p["id"] for p in (await m.plugins(ctx))["plugins"]] == ["probe__bridge_probe"]
 
@@ -264,13 +263,54 @@ async def test_plugin_management_is_admin_only(
         assert e.value.status_code == code, (bad, e.value.detail)
     assert (await m.status(ctx))["installed"] == ["probe.zip"]
     # A path in the file name never leaves the plugin folder.
+    await m.remove_plugin(ctx, "probe.zip")
     res = await m.install_plugin(ctx, _Upload(archive, "../evil.zip"))
     assert res["installed"] == "evil.zip" and not (tmp_path / "evil.zip").exists()
     await m.remove_plugin(ctx, "evil.zip")
-
-    await m.remove_plugin(ctx, "probe.zip")
     assert (await m.status(ctx))["installed"] == []
     assert (await m.plugins(ctx))["plugins"] == []
+
+
+@pytest.mark.asyncio
+async def test_each_plugin_is_a_module_and_the_newer_version_runs(
+    bridge: Any, ctx: FakeCtx, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mate.sdk.guide import check_guide
+
+    from .conftest import FIXTURE_PLUGINS
+
+    monkeypatch.setenv("MATE_OCELESCOPE_PLUGIN_DIR", str(tmp_path / "plugins"))
+    ctx.is_admin = True
+    m = _mod(bridge)
+    source = FIXTURE_PLUGINS / "bridge_probe"
+    await m.install_plugin(ctx, _Upload(_zip_of(source, tmp_path / "probe-0.1.0.zip")))
+    newer = tmp_path / "newer"
+    newer.mkdir()
+    code = (source / "__init__.py").read_text()
+    (newer / "__init__.py").write_text(code.replace('version = "0.1.0"', 'version = "0.10.0"'))
+    await m.install_plugin(ctx, _Upload(_zip_of(newer, tmp_path / "probe-0.10.0.zip", "renamed")))
+
+    (sub,) = await m.submodules()
+    assert (sub.id, sub.name, sub.version) == (MODULE_ID, "Bridge probe", "0.10.0")
+    (tmp_path / "HOW_TO_USE.md").write_text(sub.guide)
+    assert check_guide(tmp_path, sub.name) == []
+    (error,) = (await m.plugins(ctx))["errors"]
+    assert error["id"].startswith("probe_0_1_0__") and "Remove one" in error["error"]
+
+    # The older version alone comes back once the newer one is removed.
+    await m.remove_plugin(ctx, "probe-0.10.0.zip")
+    assert [s.version for s in await m.submodules()] == ["0.1.0"]
+
+
+@pytest.mark.asyncio
+async def test_runs_of_other_plugins_are_listed_apart(bridge: Any, ctx: FakeCtx) -> None:
+    await _run(bridge, ctx, "count", {"object_types": ["order"], "top": 3})
+    ctx.cache.d["runs"].append(
+        {**ctx.cache.d["runs"][0], "id": "other", "module_id": "ocelescope_bridge_other"}
+    )
+    listed = await _plugin(bridge).runs(ctx)
+    assert [r["id"] for r in listed["runs"]] == ["job1"]
+    assert [r["id"] for r in listed["others"]] == ["other"]
 
 
 _WHEEL_PLUGIN = """
@@ -363,8 +403,9 @@ async def test_plugin_with_bundled_wheels(
     ]
 
     run_id = ctx.next_job()
-    await m.run(ctx, bridge.RunRequest(plugin_id="wheely__wheel_probe", method="which"))
-    run = await m.run_detail(ctx, run_id)
+    wheel = _plugin(bridge, "ocelescope_bridge_wheelprobe")
+    await wheel.run(ctx, bridge.RunRequest(method="which"))
+    run = await wheel.run_detail(ctx, run_id)
     assert run["status"] == "done", run
     rows = {r["k"]: r["v"] for r in run["outputs"][0]["views"][0]["rows"]}
     assert rows == {"dep": "from wheel: 5 events", "tzdata": "runtime", "win": "skipped"}

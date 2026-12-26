@@ -7,7 +7,7 @@ should depend on these Protocols, not the implementations.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -67,6 +67,10 @@ class CancellationProtocol(Protocol):
 
     def is_cancelled(self) -> bool: ...
     async def check_cancelled(self) -> None: ...
+
+
+async def _no_refresh() -> None:
+    return None
 
 
 class _NoopCancellation:
@@ -229,6 +233,9 @@ class ModuleContext:
     # Whether the requesting user holds the platform's admin role - for module
     # routes that manage server-wide state (e.g. installing extensions).
     is_admin: bool = False
+    # Re-read `Module.submodules()` and load / unload what changed. Does nothing
+    # outside the platform (tests) and in modules that run in a worker.
+    refresh_submodules: Callable[[], Awaitable[None]] = _no_refresh
 
     def is_cancelled(self) -> bool:
         """Whether the running job has been asked to stop (non-blocking)."""

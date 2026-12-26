@@ -24,6 +24,17 @@ panel ──HTTP──▶ module.py (MATE API process)
   `configuration_input(**config)`, resource loading by schema hash, and
   `COMPUTED_SELECTION` providers. Results are translated into the view kinds
   the panel draws (`graph`, `table`, `plotly`, `svg`, `dot`, `json`).
+- Every installed plugin is a MATE module: `OcelescopeBridge.submodules()`
+  returns one `PluginModule` per plugin (id
+  `ocelescope_bridge_<class name>`), and `ctx.refresh_submodules()` after
+  an install, a removal or the setup loads and unloads them. The plugin's
+  class name is the identity: the `.zip` name changes with the version, and the
+  package folder is often still the template's. The newer of two versions wins. The panel bundle is shared: `panel/index.tsx` shows the
+  management page for the bridge and the workspace for a plugin.
+- What the plugins say about themselves is kept in `plugins/.described.json`,
+  so a restart does not import them all again.
+- All plugin modules share the bridge's result cache, which is what lets a
+  method take another plugin's result as input.
 - Runs, their views and their output files (base64) are stored in `ctx.cache`,
   so a log's data change clears them and resource chaining works across runs.
 - The runtime is built by the `POST /setup` job with `uv` (needs network
@@ -35,7 +46,7 @@ panel ──HTTP──▶ module.py (MATE API process)
   paths are checked, and a plugin that does not load is rolled back) and
   `DELETE /plugins/{name}`. Everyone else can only run installed plugins.
 - A run is killed with its whole process group on timeout (module setting
-  *Run time limit*) or job cancel. Memory is bounded by the container's limit.
+  *Run time limit*, per plugin) or job cancel. Memory is bounded by the container's limit.
 - Graphviz (`dot`, in the API image) renders `DotVis` results to SVG.
 
 ## Known upstream issues (ocelescope 0.13.0)

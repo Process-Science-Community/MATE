@@ -1,17 +1,16 @@
 id: ocelescope_bridge
 name: Ocelescope Bridge
-version: 0.1.0
+version: 0.2.0
 category: other
 description: >-
-  Runs Ocelescope plugins on object-centric (OCEL) logs: pick an installed
-  plugin and method, fill in its settings, and see its results in MATE.
+  Adds Ocelescope plugins to MATE: each installed plugin becomes a module of
+  its own for object-centric (OCEL) logs.
 about: >-
   Ocelescope is an extendable web framework for object-centric event logs whose
-  analyses ship as plugins. This module runs those plugins unchanged inside
-  MATE: every installed plugin's methods appear with their own settings form,
-  results show as graphs, tables, charts or images, earlier results can feed
-  later methods, and an event log a plugin returns can be downloaded as OCEL
-  2.0. Plugins run in their own Python environment, separate from MATE.
+  analyses ship as plugins. An administrator installs them here, and each one
+  appears as a MATE module with its own tile, page and settings. The plugin
+  itself runs unchanged, in its own Python environment: results show as graphs,
+  tables, charts or images, and one plugin's result can feed another's method.
 keywords: ["ocelescope", "plugin", "object-centric", "ocel", "ocpm", "bridge", "extension"]
 source:
   - title: "Ocelescope: An Extendable Web Framework for Object-Centric Event Logs"

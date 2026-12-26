@@ -24,7 +24,7 @@ pull_request ─► plan ──► static ─┐
 | `static` | `ci-static` | ruff lint + format, module manifests, `HOW_TO_USE.md` guides, module versions + security scan (`module_checks.py`, rules in [`MODULE_REVIEW.md`](../MODULE_REVIEW.md)), planner tests, pyright ratchet | 25 s |
 | `api` | `ci-api` | `apps/api/tests` (981 tests), parallel via pytest-xdist | 62 s (176 s serial) |
 | `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s for all 16 |
-| `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel | 5-17 s |
+| `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel + a check that their Tailwind classes compile | 5-17 s |
 | `jvm` | `ci-jvm` | `make jvm` (incl. SDK unit tests) + cross-runtime conformance, on JDK 21 | see §6 |
 
 CI runs exactly the `make ci-*` targets, so a local run is the same check.

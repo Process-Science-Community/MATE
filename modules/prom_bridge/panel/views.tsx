@@ -501,6 +501,7 @@ function GraphView({ nodes: raw, edges: rawEdges }: { nodes: GraphNodeView[]; ed
   return (
     <div className="w-full" style={{ height: 560 }}>
       <CanvasShell
+        className="h-full w-full overflow-hidden rounded-xl border bg-card"
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}

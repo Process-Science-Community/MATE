@@ -81,7 +81,7 @@ from mate.sdk.decorators import (
     get_route_spec,
 )
 from mate.sdk.manifest import Manifest
-from mate.sdk.module import Module
+from mate.sdk.module import Module, SubModule
 
 log = structlog.get_logger(__name__)
 
@@ -152,6 +152,10 @@ class LoadedModule:
     # env=dev only: short hash of the module folder, salted into the run version
     # so a code edit marks earlier results stale (processing._version).
     dev_fingerprint: str | None = None
+    # Set for a module another one brought along (`Module.submodules`); it lives
+    # in the parent's folder and shares the parent's result cache.
+    submodule: SubModule | None = None
+    parent_id: str | None = None
 
     @property
     def id(self) -> str:
@@ -709,6 +713,9 @@ class ModuleLoader:
             self.registry.add_module(d.id)
             await self._seed_module_config(d.manifest)
 
+        for loaded in list(self.loaded.values()):
+            await self._sync_submodules(loaded)
+
         self._warn_unprovided_precompute_subscriptions()
 
         if self.api_app is not None:
@@ -803,14 +810,101 @@ class ModuleLoader:
         self._offload_meta_cache.pop(d.id, None)
         self.registry.add_module(d.id)
         await self._seed_module_config(d.manifest)
-
-        if self.api_app is not None:
-            mount = APIRouter(prefix="/api/v1")
-            mount.include_router(loaded.sub_router)
-            self.api_app.include_router(mount)
-            self.api_app.openapi_schema = None
+        self._mount(loaded)
+        for child in await self._sync_submodules(loaded):
+            self._mount(child)
 
         return loaded
+
+    def _mount(self, loaded: LoadedModule) -> None:
+        """Mount a module loaded after startup."""
+        if self.api_app is None:
+            return
+        mount = APIRouter(prefix="/api/v1")
+        mount.include_router(loaded.sub_router)
+        self.api_app.include_router(mount)
+        self.api_app.openapi_schema = None
+
+    async def refresh_submodules(self, module_id: str, user_id: str) -> None:
+        """`ctx.refresh_submodules`: load / unload what the module now brings along."""
+        async with await self.id_lock(module_id):
+            parent = self.loaded.get(module_id)
+            if parent is None:
+                return
+            before = set(self._children(module_id))
+            for child in await self._sync_submodules(parent):
+                self._mount(child)
+            after = set(self._children(module_id))
+        # Only the acting user's open tabs refresh at once; everyone else gets the
+        # change with their next module list.
+        for topic, ids in (
+            ("module.installed", after - before),
+            ("module.uninstalled", before - after),
+        ):
+            for mid in sorted(ids):
+                await self.bus.publish(topic, {"id": mid, "source": "default", "user_id": user_id})
+
+    def _children(self, module_id: str) -> list[str]:
+        # Read defensively: some tests register stub entries in `loaded`.
+        return [
+            mid for mid, lm in self.loaded.items() if getattr(lm, "parent_id", None) == module_id
+        ]
+
+    async def _sync_submodules(self, parent: LoadedModule) -> list[LoadedModule]:
+        """Make the loaded submodules of *parent* match `Module.submodules()`.
+
+        Returns the newly loaded ones, unmounted. A failure keeps the parent and
+        whatever it already brought along.
+        """
+        if parent.parent_id is not None or parent.id in self._bridges:
+            return []  # a worker-backed module is a stub without `submodules`
+        try:
+            wanted = {sub.id: sub for sub in await parent.instance.submodules()}
+        except Exception:
+            log.exception("modules.submodules.failed", module_id=parent.id)
+            return []
+        for mid in self._children(parent.id):
+            if self.loaded[mid].submodule != wanted.get(mid):
+                await self.unload_one(mid)
+                self.default_module_ids.discard(mid)
+        added: list[LoadedModule] = []
+        for sub in wanted.values():
+            if sub.id in self.loaded and self.loaded[sub.id].parent_id == parent.id:
+                continue
+            if not sub.id.startswith(f"{parent.id}_") or sub.id in self.loaded:
+                log.error("modules.submodules.bad_id", module_id=parent.id, submodule=sub.id)
+                continue
+            manifest = parent.manifest.model_copy(
+                update={
+                    "id": sub.id,
+                    "name": sub.name,
+                    "version": sub.version,
+                    "description": sub.description,
+                    "about": sub.about,
+                    "keywords": list(sub.keywords),
+                    "default_enabled": True,
+                    # The parent's own: its topics, outputs and cards are not repeated.
+                    "provides": [],
+                    "outputs": [],
+                    "frontend": parent.manifest.frontend.model_copy(update={"widgets": []}),
+                }
+            )
+            loaded = LoadedModule(
+                discovered=replace(parent.discovered, manifest=manifest),
+                instance=sub.module,
+                sub_router=APIRouter(prefix=f"/modules/{sub.id}", tags=[f"module:{sub.id}"]),
+                dev_fingerprint=parent.dev_fingerprint,
+                submodule=sub,
+                parent_id=parent.id,
+            )
+            self._bind(loaded)
+            self.loaded[sub.id] = loaded
+            if parent.id in self.default_module_ids:
+                self.default_module_ids.add(sub.id)
+            self._offload_meta_cache.pop(sub.id, None)
+            self.registry.add_module(sub.id)
+            added.append(loaded)
+        return added
 
     async def unload_one(self, module_id: str) -> bool:
         """Unmount a module's routes / event subscribers / capabilities. The
@@ -818,6 +912,9 @@ class ModuleLoader:
         routes survive until the next process restart - but the handlers are
         gated on `self.loaded`, so calls return 404 cleanly.
         """
+        for child in self._children(module_id):
+            await self.unload_one(child)
+            self.default_module_ids.discard(child)
         loaded = self.loaded.pop(module_id, None)
         self._offload_meta_cache.pop(module_id, None)
         if loaded is None:
@@ -2046,6 +2143,8 @@ class ModuleLoader:
         else:
             event_log_access = _UnboundEventLog()
             object_log_access = None
+        this = self.loaded.get(module_id)
+        cache_owner = getattr(this, "parent_id", None) or module_id
         return ModuleContext(
             log_id=log_id,
             module_id=module_id,
@@ -2061,7 +2160,7 @@ class ModuleLoader:
                 # viewer's own id instead pointed at an always-empty directory, so
                 # every card on a shared dashboard read as uncomputed for anyone
                 # but the owner.
-                ResultCache(log_id, module_id, storage_user_id, variant=cache_variant)
+                ResultCache(log_id, cache_owner, storage_user_id, variant=cache_variant)
                 if log_id
                 else _UnboundCache()
             ),
@@ -2079,6 +2178,7 @@ class ModuleLoader:
             workdir=workdir,
             run_in_process=self._bind_run_in_process(module_id),  # type: ignore[arg-type]
             open_event_log=_open_event_log,  # type: ignore[arg-type]
+            refresh_submodules=lambda: self.refresh_submodules(module_id, user_id),
         )
 
 

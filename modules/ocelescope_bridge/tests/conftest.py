@@ -7,6 +7,7 @@ plugin; they skip when that runtime is not installed.
 
 from __future__ import annotations
 
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -116,6 +117,9 @@ class FakeCtx:
     async def check_cancelled(self) -> None:
         return None
 
+    async def refresh_submodules(self) -> None:
+        return None
+
     def next_job(self) -> str:
         self._n += 1
         self._ff_job_id = f"job{self._n}"
@@ -128,11 +132,14 @@ def ctx() -> FakeCtx:
 
 
 @pytest.fixture
-def bridge(monkeypatch: pytest.MonkeyPatch) -> Any:
+def bridge(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     from modules.ocelescope_bridge import module as bridge
 
     if not bridge.runtime_ready():
         pytest.skip("Ocelescope runtime not installed (run the module's 'Set up runtime' job)")
-    monkeypatch.setenv("MATE_OCELESCOPE_PLUGIN_DIR", str(FIXTURE_PLUGINS))
+    # A copy: the bridge keeps its plugin descriptions in the plugin folder.
+    plugins = tmp_path / "fixture_plugins"
+    shutil.copytree(FIXTURE_PLUGINS, plugins)
+    monkeypatch.setenv("MATE_OCELESCOPE_PLUGIN_DIR", str(plugins))
     bridge._describe_cache.clear()
     return bridge

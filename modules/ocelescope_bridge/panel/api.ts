@@ -1,14 +1,18 @@
 "use client";
 
-import { useMemo } from "react";
+import { createContext, useContext, useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, apiUpload, rawFetch } from "@/lib/api";
 
-export const MODULE_ID = "ocelescope_bridge";
+/** The bridge's own module id; every plugin's module id starts with it. */
+export const BRIDGE_ID = "ocelescope_bridge";
 
-export function url(path: string, logId: string): string {
-  return `/api/v1/modules/${MODULE_ID}${path}?${new URLSearchParams({ log_id: logId })}`;
+/** The module this panel runs as: the bridge, or one installed plugin. */
+export const ModuleIdContext = createContext(BRIDGE_ID);
+
+function url(moduleId: string, path: string, logId: string): string {
+  return `/api/v1/modules/${moduleId}${path}?${new URLSearchParams({ log_id: logId })}`;
 }
 
 // ---------------------------------------------------------------- types
@@ -81,6 +85,8 @@ export interface PluginMethod {
 
 export interface PluginInfo {
   id: string;
+  /** The module that runs this plugin. */
+  module_id: string;
   name: string;
   version: string;
   label: string;
@@ -192,30 +198,41 @@ export interface RunDetail extends RunSummary {
 // ---------------------------------------------------------------- queries
 
 const keys = {
-  status: (logId: string) => ["modules", MODULE_ID, "status", logId] as const,
-  plugins: (logId: string) => ["modules", MODULE_ID, "plugins", logId] as const,
-  options: (logId: string) => ["modules", MODULE_ID, "ocel-options", logId] as const,
-  runs: (logId: string) => ["modules", MODULE_ID, "runs", logId] as const,
-  run: (logId: string, id: string) => ["modules", MODULE_ID, "run", logId, id] as const,
+  status: (logId: string) => ["modules", BRIDGE_ID, "status", logId] as const,
+  plugins: (logId: string) => ["modules", BRIDGE_ID, "plugins", logId] as const,
+  plugin: (id: string, logId: string) => ["modules", id, "plugin", logId] as const,
+  options: (id: string, logId: string) => ["modules", id, "ocel-options", logId] as const,
+  runs: (id: string, logId: string) => ["modules", id, "runs", logId] as const,
+  run: (id: string, logId: string, run: string) => ["modules", id, "run", logId, run] as const,
 };
 
 export function useStatus(logId: string) {
-  return useQuery<Status>({ queryKey: keys.status(logId), queryFn: () => api(url("/status", logId)) });
+  return useQuery<Status>({ queryKey: keys.status(logId), queryFn: () => api(url(BRIDGE_ID, "/status", logId)) });
 }
 
 export function usePlugins(logId: string, enabled: boolean) {
   return useQuery<PluginsResponse>({
     queryKey: keys.plugins(logId),
-    queryFn: () => api(url("/plugins", logId)),
+    queryFn: () => api(url(BRIDGE_ID, "/plugins", logId)),
     enabled,
     staleTime: 60_000,
   });
 }
 
+/** The plugin a plugin module runs. */
+export function usePlugin(moduleId: string, logId: string) {
+  return useQuery<PluginInfo>({
+    queryKey: keys.plugin(moduleId, logId),
+    queryFn: () => api(url(moduleId, "/plugin", logId)),
+    staleTime: 60_000,
+  });
+}
+
 export function useOcelOptions(logId: string, enabled: boolean) {
+  const moduleId = useContext(ModuleIdContext);
   return useQuery<OcelOptions>({
-    queryKey: keys.options(logId),
-    queryFn: () => api(url("/ocel-options", logId)),
+    queryKey: keys.options(moduleId, logId),
+    queryFn: () => api(url(moduleId, "/ocel-options", logId)),
     enabled,
     staleTime: 5 * 60_000,
   });
@@ -223,51 +240,58 @@ export function useOcelOptions(logId: string, enabled: boolean) {
 
 export function useComputed(
   logId: string,
-  pluginId: string,
   method: string,
   providers: string[],
   input: Record<string, unknown>,
   dependsOn: string[],
 ) {
+  const moduleId = useContext(ModuleIdContext);
   // Providers recompute only when a field they depend on changes, not on every edit.
   const depKey = JSON.stringify(pickDeep(input, dependsOn));
   return useQuery<{ values: Record<string, string[]>; errors: Record<string, string> }>({
-    queryKey: ["modules", MODULE_ID, "computed", logId, pluginId, method, providers, depKey],
+    queryKey: ["modules", moduleId, "computed", logId, method, providers, depKey],
     queryFn: () =>
-      api(url("/computed", logId), {
+      api(url(moduleId, "/computed", logId), {
         method: "POST",
-        json: { plugin_id: pluginId, method, providers, input },
+        json: { method, providers, input },
       }),
     enabled: providers.length > 0,
     staleTime: 5 * 60_000,
   });
 }
 
+/** `runs` are this plugin's; `others` other plugins' runs, usable as method input. */
 export function useRuns(logId: string) {
-  return useQuery<{ runs: RunSummary[] }>({ queryKey: keys.runs(logId), queryFn: () => api(url("/runs", logId)) });
+  const moduleId = useContext(ModuleIdContext);
+  return useQuery<{ runs: RunSummary[]; others: RunSummary[] }>({
+    queryKey: keys.runs(moduleId, logId),
+    queryFn: () => api(url(moduleId, "/runs", logId)),
+  });
 }
 
 export function useRun(logId: string, id: string | null) {
+  const moduleId = useContext(ModuleIdContext);
   return useQuery<RunDetail>({
-    queryKey: keys.run(logId, id ?? ""),
-    queryFn: () => api(url(`/runs/${id}`, logId)),
+    queryKey: keys.run(moduleId, logId, id ?? ""),
+    queryFn: () => api(url(moduleId, `/runs/${id}`, logId)),
     enabled: Boolean(id),
   });
 }
 
 export function useStartRun(logId: string) {
+  const moduleId = useContext(ModuleIdContext);
   return useMutation<
     { job_id: string },
     Error,
-    { plugin_id: string; method: string; config: Record<string, unknown>; resources: Record<string, string[]> }
+    { method: string; config: Record<string, unknown>; resources: Record<string, string[]> }
   >({
-    mutationFn: (body) => api(url("/run", logId), { method: "POST", json: body }),
+    mutationFn: (body) => api(url(moduleId, "/run", logId), { method: "POST", json: body }),
   });
 }
 
 export function useSetup(logId: string) {
   return useMutation<{ job_id: string }, Error, void>({
-    mutationFn: () => api(url("/setup", logId), { method: "POST" }),
+    mutationFn: () => api(url(BRIDGE_ID, "/setup", logId), { method: "POST" }),
   });
 }
 
@@ -275,7 +299,7 @@ export function useSetup(logId: string) {
 export function useInstallPlugin(logId: string) {
   const qc = useQueryClient();
   return useMutation<{ installed: string; plugins: { label: string; version: string }[] }, Error, File>({
-    mutationFn: (file) => apiUpload(url("/plugins", logId), file),
+    mutationFn: (file) => apiUpload(url(BRIDGE_ID, "/plugins", logId), file),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: keys.status(logId) });
       void qc.invalidateQueries({ queryKey: keys.plugins(logId) });
@@ -286,7 +310,7 @@ export function useInstallPlugin(logId: string) {
 export function useRemovePlugin(logId: string) {
   const qc = useQueryClient();
   return useMutation<unknown, Error, string>({
-    mutationFn: (name) => api(url(`/plugins/${encodeURIComponent(name)}`, logId), { method: "DELETE" }),
+    mutationFn: (name) => api(url(BRIDGE_ID, `/plugins/${encodeURIComponent(name)}`, logId), { method: "DELETE" }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: keys.status(logId) });
       void qc.invalidateQueries({ queryKey: keys.plugins(logId) });
@@ -295,28 +319,30 @@ export function useRemovePlugin(logId: string) {
 }
 
 export function useDeleteRun(logId: string) {
+  const moduleId = useContext(ModuleIdContext);
   const qc = useQueryClient();
   return useMutation<unknown, Error, string>({
-    mutationFn: (id) => api(url(`/runs/${id}`, logId), { method: "DELETE" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.runs(logId) }),
+    mutationFn: (id) => api(url(moduleId, `/runs/${id}`, logId), { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.runs(moduleId, logId) }),
   });
 }
 
 export function useInvalidate(logId: string) {
+  const moduleId = useContext(ModuleIdContext);
   const qc = useQueryClient();
   // Stable identity: job subscriptions depend on callbacks built from it.
   return useMemo(
     () => ({
       status: () => qc.invalidateQueries({ queryKey: keys.status(logId) }),
       plugins: () => qc.invalidateQueries({ queryKey: keys.plugins(logId) }),
-      runs: () => qc.invalidateQueries({ queryKey: keys.runs(logId) }),
+      runs: () => qc.invalidateQueries({ queryKey: keys.runs(moduleId, logId) }),
     }),
-    [qc, logId],
+    [qc, moduleId, logId],
   );
 }
 
-export async function downloadOutput(logId: string, runId: string, index: number): Promise<void> {
-  const res = await rawFetch(url(`/runs/${runId}/outputs/${index}/download`, logId));
+export async function downloadOutput(moduleId: string, logId: string, runId: string, index: number): Promise<void> {
+  const res = await rawFetch(url(moduleId, `/runs/${runId}/outputs/${index}/download`, logId));
   if (!res.ok) throw new Error(`Download failed (${res.status})`);
   const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? "output";
   const href = URL.createObjectURL(await res.blob());

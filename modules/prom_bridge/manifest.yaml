@@ -1,6 +1,6 @@
 id: prom_bridge
 name: ProM Bridge
-version: 0.1.0
+version: 0.1.1
 category: other
 description: >-
   Runs ProM 6 plugins on the event log: discovery, conformance checking,

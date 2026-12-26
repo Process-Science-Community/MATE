@@ -1,6 +1,6 @@
 # How to use Ocelescope Bridge
 
-Ocelescope Bridge runs Ocelescope plugins on your object-centric log. Ocelescope is a web framework for object-centric event logs whose analyses ship as plugins, for example object-centric discovery, conformance checks or attribute charts. You pick an installed plugin and one of its methods, fill in its settings, and get its results as graphs, tables, charts or images, without leaving MATE.
+Ocelescope Bridge runs Ocelescope plugins on your object-centric log. Ocelescope is a web framework for object-centric event logs whose analyses ship as plugins, for example object-centric discovery, conformance checks or attribute charts. Each installed plugin becomes a MATE module with its own tile, page and settings; this module is where administrators add and remove them.
 
 ## When to use it
 
@@ -12,32 +12,36 @@ Ocelescope Bridge runs Ocelescope plugins on your object-centric log. Ocelescope
 
 - The module needs an object-centric (OCEL) log with at least 1 event. On a case-centric log it shows an **Unavailable** badge.
 - An administrator sets it up once: the first time, the panel shows administrators **Set up runtime**, which downloads Python 3.13 and the Ocelescope library into a separate environment (about 800 MB, a few minutes). Everyone else sees that the runtime is not set up yet.
-- An administrator installs the plugins. The **Installed plugins** card, shown to administrators only, has **Install plugin (.zip)** for a plugin's `.zip` (from its releases, or built with `ocelescope build`) and a bin icon per plugin to remove it. A plugin that does not load is refused with the reason. Other users cannot install plugins, because a plugin is code that runs on the server.
+- An administrator installs the plugins. The **Installed plugins** card, shown to administrators only, has **Install plugin (.zip)** for a plugin's `.zip` (from its releases, or built with `ocelescope build`) and a bin icon per plugin to remove it. A plugin that does not load is refused with the reason. An installed plugin appears for everyone as a module of its own; removing it takes the module away. Other users cannot install plugins, because a plugin is code that runs on the server.
 
 ## Settings
 
-The module page has one setting:
+Each plugin module has one module setting of its own:
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Run time limit (minutes) | 30 | A plugin run that takes longer is stopped and marked as failed. |
+| Run time limit (minutes) | 30 | A run of this plugin that takes longer is stopped and marked as failed. |
 
-Every plugin method brings its own settings, shown in the **Run a plugin method** card once you choose the **Method**:
+Every plugin method brings its own settings, shown in the **Run a method** card on the plugin's page once you choose the **Method**:
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Method | The first method of the first plugin | Which plugin method runs. Methods are grouped by plugin, with the plugin's version. |
+| Method | The plugin's first method | Which method of the plugin runs. |
 | Object type and activity lists | The most frequent values, as the plugin asks | Which object types or activities the method uses. **All** and **None** select everything or nothing. |
-| Earlier results | None | Methods that build on another method's result list your earlier results of the right type. |
+| Earlier results | None | Methods that build on another method's result list your earlier results of the right type, from any plugin. |
 | Method settings | The plugin's defaults | Sliders, choices, numbers and text fields the plugin defines. A field the form cannot draw is a JSON field. |
 
 **Run** stays disabled until every required setting is filled in; the list below it names what is missing.
 
 ## Reading the results
 
+### Plugin modules
+
+This page lists the installed plugins with their version and methods. Choose one to open its module. A plugin that could not be loaded is named with the reason. If two versions of a plugin are installed, the newer one is used and the older one is named here. Everything below is on a plugin's own page.
+
 ### The run list
 
-Each run appears as a tab above the results, newest first, with its age. A spinning icon marks a running method, a warning icon a failed one. The bin icon deletes a run. The 50 most recent runs per log are kept.
+Each run appears as a tab above the results, newest first, with its age. A spinning icon marks a running method, a warning icon a failed one. The bin icon deletes a run. The 50 most recent runs per log are kept, across all plugins.
 
 ### Graphs
 

@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Download, Loader2, Play, Puzzle, Trash2, Upload, Wrench } from "lucide-react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { AlertTriangle, ArrowRight, Download, Loader2, Play, Puzzle, Trash2, Upload, Wrench } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState } from "@/components/empty-state";
@@ -10,10 +11,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { subscribeJob } from "@/lib/ws";
 
 import {
+  BRIDGE_ID,
+  ModuleIdContext,
   downloadOutput,
   errorText,
   useComputed,
@@ -22,6 +25,7 @@ import {
   useInvalidate,
   useOcelOptions,
   useRemovePlugin,
+  usePlugin,
   usePlugins,
   useRun,
   useRuns,
@@ -55,7 +59,25 @@ function useJob(onDone: (ok: boolean, error?: string) => void) {
   return { jobId, setJobId };
 }
 
-export default function OcelescopeBridgePanel({ logId }: { logId: string; moduleId: string }) {
+/** The bridge's page manages the runtime and the plugins; a plugin's page runs it. */
+export default function OcelescopeBridgePanel({ logId, moduleId }: { logId: string; moduleId: string }) {
+  return (
+    <ModuleIdContext.Provider value={moduleId}>
+      {moduleId === BRIDGE_ID ? <BridgePage logId={logId} /> : <PluginPage logId={logId} moduleId={moduleId} />}
+    </ModuleIdContext.Provider>
+  );
+}
+
+function PluginPage({ logId, moduleId }: { logId: string; moduleId: string }) {
+  const plugin = usePlugin(moduleId, logId);
+  if (plugin.isLoading) return <Skeleton className="h-48 w-full" />;
+  if (plugin.isError || !plugin.data) {
+    return <p className="text-sm text-destructive">{errorText(plugin.error)}</p>;
+  }
+  return <Workspace logId={logId} plugin={plugin.data} />;
+}
+
+function BridgePage({ logId }: { logId: string }) {
   const status = useStatus(logId);
   const ready = Boolean(status.data?.runtime_ready);
   const plugins = usePlugins(logId, ready);
@@ -112,9 +134,43 @@ export default function OcelescopeBridgePanel({ logId }: { logId: string; module
           }
         />
       ) : (
-        <Workspace logId={logId} plugins={list} />
+        <PluginList logId={logId} plugins={list} />
       )}
     </div>
+  );
+}
+
+/** Every installed plugin is a module of its own; this links to them. */
+function PluginList({ logId, plugins }: { logId: string; plugins: PluginInfo[] }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Plugin modules</CardTitle>
+        <CardDescription>Each plugin has its own tile, page and settings, like every other module.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ul className="divide-y rounded-md border">
+          {plugins.map((p) => (
+            <li key={p.id}>
+              <Link
+                href={`/processes/${logId}/modules/${p.module_id}`}
+                className="flex items-center justify-between gap-3 px-3 py-2.5 hover:bg-muted/50"
+              >
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium">
+                    {p.label} <span className="font-normal text-muted-foreground">v{p.version}</span>
+                  </span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {p.methods.map((m) => m.label).join(", ") || "No methods"}
+                  </span>
+                </span>
+                <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -236,14 +292,14 @@ function SetupCard({ logId }: { logId: string }) {
   );
 }
 
-function Workspace({ logId, plugins }: { logId: string; plugins: PluginInfo[] }) {
+function Workspace({ logId, plugin }: { logId: string; plugin: PluginInfo }) {
   const runs = useRuns(logId);
   const [selected, setSelected] = useState<string | null>(null);
   const runList = runs.data?.runs ?? [];
   const current = selected ?? runList[0]?.id ?? null;
   return (
     <div className="grid gap-6 xl:grid-cols-[minmax(320px,420px)_1fr]">
-      <RunForm logId={logId} plugins={plugins} runs={runList} onStarted={setSelected} />
+      <RunForm logId={logId} plugin={plugin} runs={[...runList, ...(runs.data?.others ?? [])]} onStarted={setSelected} />
       <div className="min-w-0 space-y-4">
         <RunHistory logId={logId} runs={runList} selected={current} onSelect={setSelected} />
         {current ? (
@@ -258,19 +314,17 @@ function Workspace({ logId, plugins }: { logId: string; plugins: PluginInfo[] })
 
 function RunForm({
   logId,
-  plugins,
+  plugin,
   runs,
   onStarted,
 }: {
   logId: string;
-  plugins: PluginInfo[];
+  plugin: PluginInfo;
   runs: RunSummary[];
   onStarted: (runId: string) => void;
 }) {
-  const [key, setKey] = useState(`${plugins[0].id}::${plugins[0].methods[0]?.name ?? ""}`);
-  const [pluginId, methodName] = key.split("::");
-  const plugin = plugins.find((p) => p.id === pluginId) ?? plugins[0];
-  const method: PluginMethod | undefined = plugin.methods.find((m) => m.name === methodName) ?? plugin.methods[0];
+  const [key, setKey] = useState(plugin.methods[0]?.name ?? "");
+  const method: PluginMethod | undefined = plugin.methods.find((m) => m.name === key) ?? plugin.methods[0];
   const schema = method?.configuration_schema ?? null;
   const [config, setConfig] = useState<Record<string, unknown>>(() => defaultsFor(schema, schema ?? {}));
   const [resources, setResources] = useState<Record<string, string[]>>({});
@@ -282,7 +336,7 @@ function RunForm({
   const needsOcel = method?.inputs.some((i) => i.type === "ocel") ?? false;
   const options = useOcelOptions(logId, needsOcel);
   const deps = useMemo(() => dependencyFields(schema), [schema]);
-  const computed = useComputed(logId, plugin.id, method?.name ?? "", method?.providers ?? [], config, deps);
+  const computed = useComputed(logId, method?.name ?? "", method?.providers ?? [], config, deps);
 
   const start = useStartRun(logId);
   const inv = useInvalidate(logId);
@@ -306,7 +360,7 @@ function RunForm({
 
   const run = () =>
     start.mutate(
-      { plugin_id: plugin.id, method: method.name, config, resources },
+      { method: method.name, config, resources },
       {
         onSuccess: (r) => {
           setJobId(r.job_id);
@@ -320,10 +374,8 @@ function RunForm({
   return (
     <Card className="h-fit">
       <CardHeader>
-        <CardTitle className="text-base">Run a plugin method</CardTitle>
-        <CardDescription>
-          {plugins.length} plugin{plugins.length === 1 ? "" : "s"} installed
-        </CardDescription>
+        <CardTitle className="text-base">Run a method</CardTitle>
+        {plugin.description && <CardDescription>{plugin.description}</CardDescription>}
       </CardHeader>
       <CardContent className="space-y-5">
         <div className="space-y-1.5">
@@ -333,23 +385,14 @@ function RunForm({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {plugins.map((p) => (
-                <SelectGroup key={p.id}>
-                  <SelectLabel>
-                    {p.label} <span className="font-normal text-muted-foreground">v{p.version}</span>
-                  </SelectLabel>
-                  {p.methods.map((m) => (
-                    <SelectItem key={m.name} value={`${p.id}::${m.name}`}>
-                      {m.label}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
+              {plugin.methods.map((m) => (
+                <SelectItem key={m.name} value={m.name}>
+                  {m.label}
+                </SelectItem>
               ))}
             </SelectContent>
           </Select>
-          {(method.description || plugin.description) && (
-            <p className="text-xs text-muted-foreground">{method.description ?? plugin.description}</p>
-          )}
+          {method.description && <p className="text-xs text-muted-foreground">{method.description}</p>}
         </div>
 
         {resourceInputs.map((io) => (
@@ -403,7 +446,7 @@ function ResourcePicker({
   const fits = runs.flatMap((r) =>
     r.status === "done"
       ? r.outputs
-          .map((o, i) => ({ ref: `${r.id}:${i}`, label: `${o.label} - ${r.method_label}, ${timeAgo(r.created_at)}`, hash: o.schema_hash }))
+          .map((o, i) => ({ ref: `${r.id}:${i}`, label: `${o.label} - ${r.plugin_label}: ${r.method_label}, ${timeAgo(r.created_at)}`, hash: o.schema_hash }))
           .filter((o) => o.hash && io.schema_hashes?.includes(o.hash))
       : [],
   );
@@ -507,6 +550,7 @@ function RunHistory({
 }
 
 function RunResult({ logId, runId }: { logId: string; runId: string }) {
+  const moduleId = useContext(ModuleIdContext);
   const runs = useRuns(logId);
   const summary = runs.data?.runs.find((r) => r.id === runId);
   // Only ask for the details once the run is listed as finished.
@@ -565,7 +609,7 @@ function RunResult({ logId, runId }: { logId: string; runId: string }) {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => downloadOutput(logId, r.id, i).catch((e) => toast.error(errorText(e)))}
+                  onClick={() => downloadOutput(moduleId, logId, r.id, i).catch((e) => toast.error(errorText(e)))}
                 >
                   <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden />
                   {o.kind === "ocel" ? "OCEL 2.0" : "Download"}

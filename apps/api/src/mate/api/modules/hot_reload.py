@@ -119,6 +119,8 @@ class _ModuleEventHandler(FileSystemEventHandler):
         """The id loaded from *folder* (folder names need not equal ids)."""
         target = folder.resolve()
         for mid, lm in self._loader.loaded.items():
+            if getattr(lm, "parent_id", None) is not None:
+                continue  # a submodule shares its parent's folder
             lm_folder = getattr(getattr(lm, "discovered", None), "folder", None)
             if lm_folder is not None and Path(lm_folder).resolve() == target:
                 return mid

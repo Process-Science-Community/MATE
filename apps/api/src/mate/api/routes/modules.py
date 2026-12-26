@@ -71,6 +71,7 @@ from mate.api.sharing import user_can_access_log_module
 from mate.sdk.layout import LAYOUT_FILENAME
 from mate.sdk.layout import ModuleLayout as FileModuleLayout
 from mate.sdk.manifest import Artifact, Source
+from mate.sdk.module import SubModule
 
 # UserSetting key holding the per-user record of which default module ids have
 # already been offered to a user (a JSON list). Seeding grants only the defaults
@@ -116,7 +117,13 @@ def _is_uploaded(loader: ModuleLoader, module_id: str) -> bool:
     return folder is not None and is_sandboxed(folder)
 
 
+def _submodule(loader: ModuleLoader, module_id: str) -> SubModule | None:
+    return getattr(loader.loaded.get(module_id), "submodule", None)
+
+
 def _has_guide(loader: ModuleLoader, module_id: str) -> bool:
+    if (sub := _submodule(loader, module_id)) is not None:
+        return sub.guide is not None
     folder = _module_folder(loader, module_id)
     return folder is not None and has_guide(folder)
 
@@ -429,8 +436,12 @@ async def get_guide(module_id: str, session: SessionDep, user: CurrentUserDep) -
     shows up without a reload. 404 when the module isn't installed for this user
     (same rule as ``/manifest``) or ships no guide."""
     await _assert_owns_module(session, user.id, module_id)
-    folder = _module_folder(get_module_loader(), module_id)
-    markdown = read_guide(folder) if folder is not None else None
+    loader = get_module_loader()
+    folder = _module_folder(loader, module_id)
+    if (sub := _submodule(loader, module_id)) is not None:
+        markdown = sub.guide  # its folder holds the parent's guide
+    else:
+        markdown = read_guide(folder) if folder is not None else None
     if markdown is None:
         raise HTTPException(
             status_code=404, detail=f"Module {module_id!r} has no how-to-use guide."

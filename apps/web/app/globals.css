@@ -7,9 +7,10 @@
  * silently compiles to no CSS (empty legend swatches, invisible bars).
  * Explicitly scan their sources (scoped to panel/ + widgets/ to avoid the
  * modules' .venv / node_modules / .dist trees).
+ * The file glob is needed: with a wildcard folder and no glob Tailwind finds nothing.
  */
-@source "../../../modules/*/panel";
-@source "../../../modules/*/widgets";
+@source "../../../modules/*/panel/**/*.{ts,tsx}";
+@source "../../../modules/*/widgets/**/*.{ts,tsx}";
 
 @custom-variant dark (&:is(.dark *));
 

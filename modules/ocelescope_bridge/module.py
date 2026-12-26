@@ -16,9 +16,13 @@ Plugins
     Installed by the operator: a plugin ``.zip`` (as ``ocelescope build``
     produces it) or an unpacked plugin package in the plugin directory
     (``MATE_OCELESCOPE_PLUGIN_DIR``, default ``modules/ocelescope_bridge/plugins``).
-    There is deliberately no upload route: a plugin is arbitrary code that
-    runs with the server's file access, so only someone with access to the
-    server installs one.
+    Only administrators install one (``POST /plugins``): a plugin is arbitrary
+    code that runs with the server's file access.
+
+Modules
+    Every installed plugin is a MATE module of its own (``PluginModule``, brought
+    along through ``Module.submodules``): own tile, page, settings and guide. The
+    bridge's page only manages the runtime and the plugins.
 
 Results
     Each run is stored in ``ctx.cache`` (per user and log) with its views and
@@ -49,7 +53,7 @@ from fastapi import HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from mate.sdk import Module, ModuleContext, job, route
+from mate.sdk import Module, ModuleContext, SubModule, job, route
 
 MODULE_DIR = Path(__file__).resolve().parent
 RUNNER_DIR = MODULE_DIR / "runner"
@@ -214,7 +218,7 @@ _describe_cache: dict[str, Any] = {}
 
 def _plugin_dir_fingerprint() -> str:
     d = plugin_dir()
-    parts = [_requirements_hash()]
+    parts = [_requirements_hash(), hashlib.sha256(RUNNER_SCRIPT.read_bytes()).hexdigest()]
     if d.is_dir():
         for p in sorted(d.iterdir()):
             if p.name.startswith("."):
@@ -228,22 +232,62 @@ def _plugin_dir_fingerprint() -> str:
 
 
 async def describe_plugins() -> dict[str, Any]:
+    """Every installed plugin, each with the id of the module that runs it."""
     fp = _plugin_dir_fingerprint()
     if _describe_cache.get("fp") != fp:
-        plugin_dir().mkdir(parents=True, exist_ok=True)
-        res = await invoke_runner("describe", {"plugin_dir": str(plugin_dir())}, timeout=300)
-        _describe_cache.update(fp=fp, value={"plugins": res["plugins"], "errors": res["errors"]})
+        d = plugin_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        # Kept on disk too, so a restart does not import every plugin again.
+        saved = d / ".described.json"
+        try:
+            known = json.loads(saved.read_text())
+        except (OSError, ValueError):
+            known = {}
+        if known.get("fp") != fp:
+            res = await invoke_runner("describe", {"plugin_dir": str(d)}, timeout=300)
+            known = {"fp": fp, "plugins": res["plugins"], "errors": res["errors"]}
+            if not known["errors"]:  # a failed plugin gets another try next time
+                tmp = saved.with_suffix(f".tmp{os.getpid()}")
+                tmp.write_text(json.dumps(known))
+                tmp.replace(saved)
+        _describe_cache.update(fp=fp, value=_with_module_ids(known["plugins"], known["errors"]))
     return _describe_cache["value"]
 
 
-def _find_method(described: dict[str, Any], plugin_id: str, method: str) -> tuple[dict, dict]:
-    plugin = next((p for p in described["plugins"] if p["id"] == plugin_id), None)
-    if plugin is None:
-        raise HTTPException(404, f"Ocelescope plugin {plugin_id!r} is not installed.")
+def _with_module_ids(plugins: list[dict[str, Any]], errors: list[dict[str, str]]) -> dict[str, Any]:
+    """One module per plugin: of two installed versions the newer one runs.
+
+    The plugin's class name is its identity. The `.zip` name changes with the
+    version, and the package folder is often still the template's.
+    """
+    by_module: dict[str, dict[str, Any]] = {}
+    for plugin in plugins:
+        slug = re.sub(r"[^a-z0-9]+", "_", plugin["name"].lower()).strip("_")[:60] or "plugin"
+        plugin["module_id"] = f"{OcelescopeBridge.id}_{slug}"
+        other = by_module.get(plugin["module_id"])
+        if other is not None:
+            older, newer = sorted((other, plugin), key=lambda p: _version_key(p["version"]))
+            errors.append(
+                {
+                    "id": older["id"],
+                    "error": f"not used: {newer['id']} is the same plugin "
+                    f"in version {newer['version']}. Remove one of them.",
+                }
+            )
+            plugin = newer
+        by_module[plugin["module_id"]] = plugin
+    return {"plugins": list(by_module.values()), "errors": errors}
+
+
+def _version_key(version: str) -> list[int]:
+    return [int(n) for n in re.findall(r"\d+", version)]
+
+
+def _find_method(plugin: dict[str, Any], method: str) -> dict[str, Any]:
     meth = next((m for m in plugin["methods"] if m["name"] == method), None)
     if meth is None:
         raise HTTPException(404, f"Plugin {plugin['label']!r} has no method {method!r}.")
-    return plugin, meth
+    return meth
 
 
 async def export_ocel(ctx: ModuleContext, target: Path) -> None:
@@ -277,14 +321,12 @@ def _http_error(exc: RunnerError) -> HTTPException:
 
 
 class ComputedRequest(BaseModel):
-    plugin_id: str
     method: str
     providers: list[str]
     input: dict[str, Any] = Field(default_factory=dict)
 
 
 class RunRequest(BaseModel):
-    plugin_id: str
     method: str
     config: dict[str, Any] = Field(default_factory=dict)
     # input name -> earlier outputs, each "<run_id>:<output index>"
@@ -299,11 +341,34 @@ class RunRequest(BaseModel):
 class OcelescopeBridge(Module):
     id = "ocelescope_bridge"
 
+    async def submodules(self) -> list[SubModule]:
+        """One module per installed plugin."""
+        if not runtime_ready():
+            return []
+        return [
+            SubModule(
+                id=p["module_id"],
+                name=p["label"],
+                version=p["version"],
+                description=_one_line(p["description"])
+                or f"The Ocelescope plugin {p['label']} for object-centric (OCEL) logs.",
+                about=f"An Ocelescope plugin with {_methods_text(p)}. It runs unchanged through "
+                "the Ocelescope Bridge, in its own Python environment.",
+                keywords=("ocelescope", "plugin", "ocel", *(m["label"] for m in p["methods"])),
+                guide=plugin_guide(p),
+                module=PluginModule(p["module_id"]),
+            )
+            for p in (await describe_plugins())["plugins"]
+        ]
+
     @route.get("/status")
     async def status(self, ctx: ModuleContext) -> dict[str, Any]:
         d = plugin_dir()
-        installed = (
-            sorted(p.name for p in d.iterdir() if not p.name.startswith(".")) if d.is_dir() else []
+        entries = d.iterdir() if d.is_dir() else ()
+        installed = sorted(
+            p.name
+            for p in entries
+            if not p.name.startswith(".") and (p.suffix == ".zip" or p.is_dir())
         )
         return {
             "runtime_ready": runtime_ready(),
@@ -321,6 +386,7 @@ class OcelescopeBridge(Module):
             result = await install_runtime(ctx.progress)
         except RunnerError as exc:
             raise RuntimeError(f"{exc}\n{exc.trace or ''}") from exc
+        await ctx.refresh_submodules()
         await ctx.progress.update(1.0, "Ready")
         return {"status": result}
 
@@ -348,7 +414,9 @@ class OcelescopeBridge(Module):
             raise _http_error(exc) from exc
         stem = Path(name).stem
         errors = [
-            e for e in described["errors"] if e["id"] == name or e["id"].startswith(f"{stem}__")
+            e
+            for e in described["errors"]
+            if e["id"] == name or e["id"].startswith(f"{_safe_id(stem)}__")
         ]
         loaded = [p for p in described["plugins"] if p["id"].startswith(f"{_safe_id(stem)}__")]
         if errors or not loaded:
@@ -361,6 +429,7 @@ class OcelescopeBridge(Module):
         ctx.logger.info(
             "ocelescope.plugin_installed", file=name, plugins=[p["label"] for p in loaded]
         )
+        await ctx.refresh_submodules()
         return {
             "installed": name,
             "plugins": [{"label": p["label"], "version": p["version"]} for p in loaded],
@@ -382,7 +451,41 @@ class OcelescopeBridge(Module):
             shutil.rmtree(extracted, ignore_errors=True)
         _describe_cache.clear()
         ctx.logger.info("ocelescope.plugin_removed", file=name)
+        await ctx.refresh_submodules()
         return {"removed": name}
+
+    @route.get("/plugins")
+    async def plugins(self, ctx: ModuleContext) -> dict[str, Any]:
+        if not runtime_ready():
+            raise HTTPException(409, "The Ocelescope runtime is not set up yet.")
+        try:
+            return await describe_plugins()
+        except RunnerError as exc:
+            raise _http_error(exc) from exc
+
+
+class PluginModule(Module):
+    """One installed plugin as a MATE module (``OcelescopeBridge.submodules``)."""
+
+    id = "ocelescope_bridge_plugin"  # each instance carries its own
+
+    def __init__(self, module_id: str) -> None:
+        self.module_id = module_id
+
+    async def _plugin(self) -> dict[str, Any]:
+        """The plugin as installed now, so a new version needs no new instance."""
+        try:
+            described = await describe_plugins()
+        except RunnerError as exc:
+            raise _http_error(exc) from exc
+        for plugin in described["plugins"]:
+            if plugin["module_id"] == self.module_id:
+                return plugin
+        raise HTTPException(404, "This Ocelescope plugin is no longer installed.")
+
+    @route.get("/plugin")
+    async def plugin(self, ctx: ModuleContext) -> dict[str, Any]:
+        return await self._plugin()
 
     @route.get("/ocel-options")
     async def ocel_options(self, ctx: ModuleContext) -> dict[str, Any]:
@@ -421,27 +524,19 @@ class OcelescopeBridge(Module):
             "time_range": [str(ts.min()), str(ts.max())] if ts is not None and len(ts) else None,
         }
 
-    @route.get("/plugins")
-    async def plugins(self, ctx: ModuleContext) -> dict[str, Any]:
-        if not runtime_ready():
-            raise HTTPException(409, "The Ocelescope runtime is not set up yet.")
-        try:
-            return await describe_plugins()
-        except RunnerError as exc:
-            raise _http_error(exc) from exc
-
     @route.post("/computed")
     async def computed(self, ctx: ModuleContext, body: ComputedRequest) -> dict[str, Any]:
         """Options for COMPUTED_SELECTION fields, computed by the plugin on this log."""
+        plugin = await self._plugin()
+        _find_method(plugin, body.method)
         try:
-            _find_method(await describe_plugins(), body.plugin_id, body.method)
             with tempfile.TemporaryDirectory(prefix="ocelescope-ocel-") as tmp:
                 await export_ocel(ctx, Path(tmp))
                 res = await invoke_runner(
                     "computed",
                     {
                         "plugin_dir": str(plugin_dir()),
-                        "plugin_id": body.plugin_id,
+                        "plugin_id": plugin["id"],
                         "method": body.method,
                         "providers": body.providers,
                         "input": body.input,
@@ -455,7 +550,18 @@ class OcelescopeBridge(Module):
 
     @route.get("/runs")
     async def runs(self, ctx: ModuleContext) -> dict[str, Any]:
-        return {"runs": await ctx.cache.get("runs") or []}
+        """This plugin's runs, and in ``others`` those of the log's other plugins:
+        a method can take any plugin's earlier result of the right type as input."""
+        runs = await ctx.cache.get("runs") or []
+        label = (await self._plugin())["label"]
+        # Runs from before 0.2.0 carry no module id.
+        own = [
+            r
+            for r in runs
+            if r.get("module_id") == self.module_id
+            or ("module_id" not in r and r["plugin_label"] == label)
+        ]
+        return {"runs": own, "others": [r for r in runs if r not in own]}
 
     @route.get("/runs/{run_id}")
     async def run_detail(self, ctx: ModuleContext, run_id: str) -> dict[str, Any]:
@@ -494,10 +600,11 @@ class OcelescopeBridge(Module):
     @job(progress=True, title="Ocelescope plugin run", cancellable=True)
     async def run(self, ctx: ModuleContext, body: RunRequest) -> dict[str, Any]:
         run_id = _safe(str(getattr(ctx, "_ff_job_id", "") or f"r{int(time.time() * 1000)}"))
-        described = await describe_plugins()
-        plugin, meth = _find_method(described, body.plugin_id, body.method)
+        plugin = await self._plugin()
+        meth = _find_method(plugin, body.method)
         summary = {
             "id": run_id,
+            "module_id": self.module_id,
             "plugin_id": plugin["id"],
             "plugin_label": plugin["label"],
             "plugin_version": plugin["version"],
@@ -524,7 +631,7 @@ class OcelescopeBridge(Module):
                     "run",
                     {
                         "plugin_dir": str(plugin_dir()),
-                        "plugin_id": body.plugin_id,
+                        "plugin_id": plugin["id"],
                         "method": body.method,
                         "config": body.config,
                         "ocel_dir": str(work / "ocel"),
@@ -582,6 +689,67 @@ class OcelescopeBridge(Module):
         )
         await ctx.progress.update(1.0, "Done")
         return {"run_id": run_id}
+
+
+def _one_line(text: str | None) -> str:
+    return " ".join((text or "").split())
+
+
+def _methods_text(plugin: dict[str, Any]) -> str:
+    n = len(plugin["methods"])
+    return "1 method" if n == 1 else f"{n} methods"
+
+
+def _md(text: str | None) -> str:
+    """Plugin text as plain guide text: no markup, no HTML, one table cell."""
+    return re.sub(r"[`*_<>|\[\]#\\]", " ", _one_line(text)).strip()
+
+
+def plugin_guide(plugin: dict[str, Any]) -> str:
+    """The plugin module's how-to-use guide, from what the plugin says about itself."""
+    label = _md(plugin["label"]) or "this plugin"
+    methods = []
+    for m in plugin["methods"]:
+        gives = ", ".join(_md(o["label"]) for o in m["outputs"])
+        text = _md(m["description"]).rstrip(".") or "No description from the plugin"
+        methods.append(
+            f"- **{_md(m['label'])}**: {text}." + (f" Returns: {gives}." if gives else "")
+        )
+    about = _md(plugin["description"]).rstrip(".")[:300]
+    return f"""# How to use {label}
+
+{label} is an Ocelescope plugin that runs on your object-centric log. {about + "." if about else ""}
+
+## When to use it
+
+{chr(10).join(methods) or "- The plugin offers no methods."}
+
+## Before you start
+
+- It needs an object-centric (OCEL) log with at least 1 event.
+- A method that builds on an earlier result needs that result first, from this plugin or another one.
+
+## Settings
+
+| Setting | Default | What it changes |
+| --- | --- | --- |
+| Run time limit (minutes) | 30 | A run that takes longer is stopped and marked as failed. |
+| Method | The first method | Which method of the plugin runs. Its own settings appear below it. |
+
+## Reading the results
+
+Each run is a tab above the results, newest first. Graphs, tables, charts and images appear as cards; **Download** saves a result, and an event log the plugin returns downloads as OCEL 2.0. A failed run shows the plugin's error, with the full report under **Technical details**.
+
+## Tips and limits
+
+- When the log's data changes, the results are cleared. The 50 most recent runs per log are kept, across all plugins.
+- Results above 64 MB are shown but not kept for downloads or as input for other methods.
+- The plugin is third-party code. Check it before using it on confidential logs.
+
+## Method
+
+The plugin (version {_md(plugin["version"])}) runs unchanged through the Ocelescope Bridge, with the log in Ocelescope's own OCEL format. The plugin's authors describe the method itself.
+"""
 
 
 def _safe(run_id: str) -> str:

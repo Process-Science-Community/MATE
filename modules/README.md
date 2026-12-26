@@ -315,6 +315,32 @@ When `@job` wraps a route, the route returns `{ "job_id": "..." }` immediately a
 
 ---
 
+### `submodules()` – modules your module brings along
+
+A module that hosts other people's extensions can turn each one into a module with its own tile, page, settings and guide. Override `submodules()`:
+
+```python
+class PluginHost(Module):
+    id = "plugin_host"
+
+    async def submodules(self) -> list[SubModule]:
+        return [
+            SubModule(
+                id=f"plugin_host_{p.slug}",   # must start with "<your id>_"
+                name=p.label, version=p.version, description=p.summary,
+                guide=p.guide_markdown,        # HOW_TO_USE.md format, optional
+                module=PluginPage(p.slug),     # a Module instance with its own handlers
+            )
+            for p in installed_plugins()
+        ]
+```
+
+- The loader reads it after your module loads. After an install or removal call `await ctx.refresh_submodules()`: new entries load, missing ones unload, entries whose fields changed reload.
+- Everything `SubModule` does not name (requirements, settings schema, panel, permissions) comes from your manifest. Your panel bundle renders all of them; tell them apart by the `moduleId` prop.
+- `ctx.module_id` and `ctx.config` are the submodule's own. `ctx.cache` is shared with your module and its other submodules, so one can build on another's result.
+- They are on by default for every user when your module is a bundled one, whatever your `default_enabled` says.
+- Only for reviewed `in_process` modules. `submodules()` runs while the platform starts, so keep it fast. `modules/ocelescope_bridge` is the reference.
+
 ## 5. `ModuleContext` – what every handler receives
 
 Defined in [`packages/module-sdk-py/src/mate/sdk/context.py`](../packages/module-sdk-py/src/mate/sdk/context.py). All fields are typed Protocols – depend on the Protocol, not the implementation.
