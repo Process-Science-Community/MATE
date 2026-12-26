@@ -81,8 +81,10 @@ def main() -> int:
         for f, owner in tests:
             if owner is None:
                 continue
-            checked += 1
             lane, mod = owner
+            if mod is not None and mod not in mods:
+                continue  # the module is gone, there is nothing left to select
+            checked += 1
             ok = lane in src_plan.lanes and (mod is None or mod in src_plan.modules)
             if not ok:
                 misses += 1
