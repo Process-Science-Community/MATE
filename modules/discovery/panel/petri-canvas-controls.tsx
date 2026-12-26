@@ -23,12 +23,16 @@ export function PetriCanvasSettings({
   algo,
   onAlgoChange,
   noiseThreshold,
+  noiseEditable,
+  noiseHint,
   onNoiseThresholdChange,
 }: {
   algo: PetriAlgo;
   onAlgoChange: (v: PetriAlgo) => void;
   /** The log's dataset setting; `null` until loaded. */
   noiseThreshold: number | null;
+  noiseEditable: boolean;
+  noiseHint: string;
   onNoiseThresholdChange: (v: number) => void;
 }) {
   const [petri, setPetri] = usePetriSettings();
@@ -55,7 +59,8 @@ export function PetriCanvasSettings({
             label="Noise threshold"
             value={noiseThreshold}
             step={0.05}
-            hint="Saved for this event log."
+            hint={noiseHint}
+            disabled={!noiseEditable}
             onCommit={onNoiseThresholdChange}
           />
         )}

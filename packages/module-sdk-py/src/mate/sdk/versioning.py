@@ -1,8 +1,8 @@
 """Module versions: what a version number promises, and which bump a change needs.
 
 ``manifest.yaml`` ``version`` is SemVer (``MAJOR.MINOR.PATCH``). The *contract* is what
-dashboards, other modules, MCP clients and saved settings hold on to: outputs, widgets,
-settings keys, routes, bus topics and the logs the module accepts.
+dashboards, other modules, MCP clients and saved settings hold on to: the module id,
+outputs, widgets, settings keys, routes, bus topics and the logs the module accepts.
 
 - something in the contract removed, retyped or made stricter -> major
 - something added -> minor
@@ -76,10 +76,14 @@ def contract(manifest: Manifest, routes: Iterable[str] = ()) -> dict[str, str]:
     items: dict[str, str] = {}
     for output in manifest.outputs:
         items[f"output {output.id}"] = output.shape
+        for model in output.log_models:
+            items[f"output {output.id} for {model} logs"] = ""
         for key, spec in _properties(output.params_schema).items():
             items[f"output {output.id} parameter {key}"] = _type(spec)
     for widget in manifest.frontend.widgets:
         items[f"widget {widget.id}"] = ""
+        for model in widget.log_models:
+            items[f"widget {widget.id} for {model} logs"] = ""
         for view in widget.views:
             items[f"widget {widget.id} view {view.id}"] = ""
         for kpi in widget.kpis:
@@ -132,10 +136,17 @@ def diff_contract(
         if k in after and before[k] != after[k]
     ]
     breaking += [f"{k} added" for k in _demands(new) if k not in _demands(old)]
-    old_model = old.requirements.event_log.log_model
-    new_model = new.requirements.event_log.log_model
-    if old_model != new_model:
-        breaking.append(f"log model changed from {old_model} to {new_model}")
+    if old.id != new.id:
+        breaking.append(f"id changed from {old.id} to {new.id}")
+    old_log, new_log = old.requirements.event_log, new.requirements.event_log
+    if old_log.log_model != new_log.log_model:
+        breaking.append(f"log model changed from {old_log.log_model} to {new_log.log_model}")
+    for key, was, now in (
+        ("min_events", old_log.min_events or 0, new_log.min_events or 0),
+        ("min_cases", old_log.min_cases or 0, new_log.min_cases or 0),
+    ):
+        if now > was:
+            breaking.append(f"{key} raised from {was} to {now}")
     return ContractDiff(sorted(breaking), sorted(f"{k} added" for k in after if k not in before))
 
 

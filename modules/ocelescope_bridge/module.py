@@ -36,6 +36,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
+import glob
 import hashlib
 import json
 import os
@@ -64,11 +66,15 @@ RUNNER_PYTHON_SPEC = "3.13"  # what Ocelescope itself ships on (python:3.13 imag
 # A stored output file above this size is not kept (no chaining / download).
 MAX_STORED_FILE_BYTES = 64 * 1024 * 1024
 MAX_RUNS_KEPT = 50
+# The job type `module.<id>.run` has to fit the platform's 64-character column.
+MAX_MODULE_ID_LENGTH = 64 - len("module..run")
 MAX_PLUGIN_ZIP_BYTES = 200 * 1024 * 1024
 
 # One runtime install at a time; one writer of a log's run index at a time.
 _install_lock = asyncio.Lock()
 _index_lock = asyncio.Lock()
+# Runs in progress in this process; any other "running" entry of an index was interrupted.
+_active_runs: set[str] = set()
 
 
 def plugin_dir() -> Path:
@@ -261,8 +267,11 @@ def _with_module_ids(plugins: list[dict[str, Any]], errors: list[dict[str, str]]
     version, and the package folder is often still the template's.
     """
     by_module: dict[str, dict[str, Any]] = {}
+    room = MAX_MODULE_ID_LENGTH - len(f"{OcelescopeBridge.id}_")
     for plugin in plugins:
-        slug = re.sub(r"[^a-z0-9]+", "_", plugin["name"].lower()).strip("_")[:60] or "plugin"
+        slug = re.sub(r"[^a-z0-9]+", "_", plugin["name"].lower()).strip("_") or "plugin"
+        if len(slug) > room:  # the hash keeps two long names with the same start apart
+            slug = f"{slug[: room - 9]}_{hashlib.sha256(slug.encode()).hexdigest()[:8]}"
         plugin["module_id"] = f"{OcelescopeBridge.id}_{slug}"
         other = by_module.get(plugin["module_id"])
         if other is not None:
@@ -340,11 +349,15 @@ class RunRequest(BaseModel):
 
 class OcelescopeBridge(Module):
     id = "ocelescope_bridge"
+    # The `describe_plugins` result the loaded plugin modules come from.
+    _synced: dict[str, Any] | None = None
 
     async def submodules(self) -> list[SubModule]:
         """One module per installed plugin."""
         if not runtime_ready():
             return []
+        described = await describe_plugins()
+        self._synced = described
         return [
             SubModule(
                 id=p["module_id"],
@@ -358,7 +371,7 @@ class OcelescopeBridge(Module):
                 guide=plugin_guide(p),
                 module=PluginModule(p["module_id"]),
             )
-            for p in (await describe_plugins())["plugins"]
+            for p in described["plugins"]
         ]
 
     @route.get("/status")
@@ -447,7 +460,9 @@ class OcelescopeBridge(Module):
             shutil.rmtree(target)
         else:
             target.unlink()
-        for extracted in (d / ".extracted").glob(f"{Path(name).stem}-*"):
+        # Only this zip's own `<stem>-<digest>`: "foo-*" would also match "foo-extra.zip".
+        digest = "[0-9a-f]" * 12
+        for extracted in (d / ".extracted").glob(f"{glob.escape(Path(name).stem)}-{digest}"):
             shutil.rmtree(extracted, ignore_errors=True)
         _describe_cache.clear()
         ctx.logger.info("ocelescope.plugin_removed", file=name)
@@ -459,9 +474,14 @@ class OcelescopeBridge(Module):
         if not runtime_ready():
             raise HTTPException(409, "The Ocelescope runtime is not set up yet.")
         try:
-            return await describe_plugins()
+            described = await describe_plugins()
         except RunnerError as exc:
             raise _http_error(exc) from exc
+        # The same object is returned until the plugin folder changes, so this
+        # runs once per change made by hand (or after a failed start), not per request.
+        if described is not self._synced:
+            await ctx.refresh_submodules()
+        return described
 
 
 class PluginModule(Module):
@@ -552,7 +572,7 @@ class PluginModule(Module):
     async def runs(self, ctx: ModuleContext) -> dict[str, Any]:
         """This plugin's runs, and in ``others`` those of the log's other plugins:
         a method can take any plugin's earlier result of the right type as input."""
-        runs = await ctx.cache.get("runs") or []
+        runs = await _run_index(ctx)
         label = (await self._plugin())["label"]
         # Runs from before 0.2.0 carry no module id.
         own = [
@@ -565,7 +585,13 @@ class PluginModule(Module):
 
     @route.get("/runs/{run_id}")
     async def run_detail(self, ctx: ModuleContext, run_id: str) -> dict[str, Any]:
-        run = await ctx.cache.get(f"run:{_safe(run_id)}")
+        run_id = _safe(run_id)
+        run = await ctx.cache.get(f"run:{run_id}")
+        if run is None:  # a run that failed outside the plugin has only its summary
+            run = next(
+                (r for r in await _run_index(ctx) if r["id"] == run_id and r["status"] == "failed"),
+                None,
+            )
         if run is None:
             raise HTTPException(404, "Run not found (it is cleared when the log's data changes).")
         return run
@@ -573,10 +599,11 @@ class PluginModule(Module):
     @route.delete("/runs/{run_id}")
     async def delete_run(self, ctx: ModuleContext, run_id: str) -> dict[str, Any]:
         run_id = _safe(run_id)
-        await _forget_run(ctx, run_id)
-        await ctx.cache.set(
-            "runs", [r for r in (await ctx.cache.get("runs") or []) if r["id"] != run_id]
-        )
+        async with _index_lock:
+            await _forget_run(ctx, run_id)
+            await ctx.cache.set(
+                "runs", [r for r in (await ctx.cache.get("runs") or []) if r["id"] != run_id]
+            )
         return {"deleted": run_id}
 
     @route.get("/runs/{run_id}/outputs/{index}/download")
@@ -585,13 +612,13 @@ class PluginModule(Module):
         if run is None or not 0 <= index < len(run["outputs"]):
             raise HTTPException(404, "Output not found.")
         out = run["outputs"][index]
-        data = await ctx.cache.get(f"file:{_safe(run_id)}:{index}")
+        data = await _stored_file(ctx, _safe(run_id), index)
         if data is None:
             raise HTTPException(404, "This output was too large to keep.")
         ext = out.get("suffix") or (".sqlite" if out["kind"] == "ocel" else ".ocelescope")
         name = f"{run['plugin_label']}-{run['method_label']}-{index}{ext}".replace(" ", "_")
         return Response(
-            base64.b64decode(data),
+            data,
             media_type="application/octet-stream",
             headers={"Content-Disposition": f'attachment; filename="{name}"'},
         )
@@ -615,9 +642,11 @@ class PluginModule(Module):
             "outputs": [],
             "error": None,
         }
-        await _upsert_summary(ctx, summary)
         started = time.monotonic()
+        outputs: list[dict[str, Any]] = []
+        _active_runs.add(run_id)
         try:
+            await _upsert_summary(ctx, summary)
             with tempfile.TemporaryDirectory(prefix="ocelescope-run-") as tmp:
                 work = Path(tmp)
                 await ctx.progress.update(0.05, "Exporting the event log")
@@ -642,18 +671,27 @@ class PluginModule(Module):
                     ctx=ctx,
                 )
                 await ctx.progress.update(0.9, "Storing results")
-                outputs = []
                 for n, out in enumerate(res["outputs"]):
                     path = Path(out.pop("file"))
                     size = path.stat().st_size if path.is_file() else 0
                     out["stored"] = 0 < size <= MAX_STORED_FILE_BYTES
                     out["size"] = size
                     out["suffix"] = path.suffix
-                    if out["stored"]:
-                        await ctx.cache.set(
-                            f"file:{run_id}:{n}", base64.b64encode(path.read_bytes()).decode()
-                        )
                     outputs.append(out)
+                    if out["stored"]:
+                        await ctx.cache.set(f"file:{run_id}:{n}", path.read_bytes())
+            summary.update(
+                status="done",
+                outputs=[
+                    {"kind": o["kind"], "label": o["label"], "schema_hash": o.get("schema_hash")}
+                    for o in outputs
+                ],
+            )
+            await ctx.cache.set(
+                f"run:{run_id}",
+                {**summary, "config": body.config, "inputs": body.resources, "outputs": outputs},
+            )
+            await _upsert_summary(ctx, summary)
         except RunnerError as exc:
             ctx.logger.warning(
                 "ocelescope.run_failed", plugin=plugin["label"], method=meth["name"], error=str(exc)
@@ -668,18 +706,22 @@ class PluginModule(Module):
             summary.update(status="failed", error=str(exc.detail))
             await _upsert_summary(ctx, summary)
             raise RuntimeError(str(exc.detail)) from exc
-        summary.update(
-            status="done",
-            outputs=[
-                {"kind": o["kind"], "label": o["label"], "schema_hash": o.get("schema_hash")}
-                for o in outputs
-            ],
-        )
-        await ctx.cache.set(
-            f"run:{run_id}",
-            {**summary, "config": body.config, "inputs": body.resources, "outputs": outputs},
-        )
-        await _upsert_summary(ctx, summary)
+        except BaseException as exc:  # a cancel is not an `Exception`
+            stopped = not isinstance(exc, Exception)
+            summary.update(
+                status="failed",
+                outputs=[],
+                error="The run was stopped before it finished."
+                if stopped
+                else str(exc) or type(exc).__name__,
+            )
+            for n in range(len(outputs)):
+                await ctx.cache.delete(f"file:{run_id}:{n}")
+            with contextlib.suppress(OSError):  # the log may be gone; keep the original outcome
+                await _upsert_summary(ctx, summary)
+            raise
+        finally:
+            _active_runs.discard(run_id)
         ctx.logger.info(
             "ocelescope.run_done",
             plugin=plugin["label"],
@@ -759,6 +801,25 @@ def _safe(run_id: str) -> str:
     return cleaned[:64]
 
 
+async def _run_index(ctx: ModuleContext) -> list[dict[str, Any]]:
+    """The log's runs; one a server restart cut off counts as failed, not as running."""
+    active = set(_active_runs)  # before the read: a run may finish while it is on its way
+    runs = await ctx.cache.get("runs") or []
+    active |= _active_runs
+    return [
+        {**r, "status": "failed", "error": "The run was interrupted by a server restart."}
+        if r["status"] == "running" and r["id"] not in active
+        else r
+        for r in runs
+    ]
+
+
+async def _stored_file(ctx: ModuleContext, run_id: str, index: int) -> bytes | None:
+    data = await ctx.cache.get(f"file:{run_id}:{index}")
+    # Results from before 0.2.1 are base64 text.
+    return base64.b64decode(data) if isinstance(data, str) else data
+
+
 async def _upsert_summary(ctx: ModuleContext, summary: dict[str, Any]) -> None:
     async with _index_lock:
         await _upsert_summary_locked(ctx, summary)
@@ -805,7 +866,7 @@ async def _materialize_inputs(
             output = run["outputs"][int(idx)]
             if output.get("schema_hash") not in io["schema_hashes"]:
                 raise HTTPException(400, f"{output['label']!r} does not fit input {io['label']!r}.")
-            data = await ctx.cache.get(f"file:{_safe(run_id)}:{idx}")
+            data = await _stored_file(ctx, _safe(run_id), int(idx))
             if data is None:
                 raise HTTPException(
                     400, f"{output['label']!r} was too large to keep; run it again."
@@ -814,7 +875,7 @@ async def _materialize_inputs(
                 c for c in output.get("suffix") or ".ocelescope" if c.isalnum() or c == "."
             )
             path = target / f"{_safe(run_id)}_{idx}{suffix}"
-            path.write_bytes(base64.b64decode(data))
+            path.write_bytes(data)
             items.append({"schema_hash": output["schema_hash"], "path": str(path)})
         out[io["name"]] = items
     return out

@@ -48,12 +48,15 @@ result locally.
 
 | Requirement | Check |
 | --- | --- |
-| Valid `manifest.yaml`, `layout.json` and `HOW_TO_USE.md` | `mate-module validate` |
+| Valid `manifest.yaml`, `layout.json` and `HOW_TO_USE.md`. The panel and widget files exist | `mate-module validate` |
 | New version and changelog entry for every change that ships | `scripts/ci/module_checks.py` |
 | No blocking finding in the security scan | `mate-module scan` |
 | The module's tests pass | `make test ID=<id>` |
-| The panel builds and type-checks | `make ci-web` |
+| The panel and the widgets build | `make ci-web` |
 | Catalogue is current | `make catalog` |
+
+The build does not check types: a wrong prop or a wrong type in a panel passes CI, so the
+reviewer looks for it.
 
 **Blocking findings:** compiled binaries, symbolic links, code that is decoded and then
 executed, credentials in a file, imports of `mate.api`, Python that does not parse, a
@@ -88,7 +91,7 @@ settings, other modules and MCP clients rely on:
 
 | Change | Raise | From 1.4.2 |
 | --- | --- | --- |
-| An output, widget, setting, route or topic is removed or changes type. The module accepts fewer logs | major | 2.0.0 |
+| An output, widget, setting, route or topic is removed or changes type. The module `id` changes. The module, an output or a widget accepts fewer logs (a new required column, a higher `min_events` or `min_cases`, a log model less) | major | 2.0.0 |
 | One of those is added | minor | 1.5.0 |
 | Anything else that ships: a fix, a faster query, a new look | patch | 1.4.3 |
 | Only tests, `.md` files or dotfiles | nothing | 1.4.2 |
@@ -99,6 +102,8 @@ number, everything else the patch number.
 CI compares the manifest and the routes with the target branch and names the lowest version
 it accepts. It cannot see everything: a changed calculation with the same outputs is a
 patch to CI. If old and new results should not be compared, raise the major number yourself.
+If the SDK no longer accepts the manifest on the target branch, CI cannot compare the two and
+asks for a breaking change's number.
 
 A version never changes after the merge. To correct 1.4.3, release 1.4.4. To go back, revert
 the commit and release the old code under a new number. Every version stays in the git

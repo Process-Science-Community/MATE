@@ -8,6 +8,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 from httpx import AsyncClient
@@ -521,21 +522,29 @@ async def test_subprocess_wire_protocol_bidirectional() -> None:
 
 
 @pytest.mark.asyncio
-async def test_handler_workdir_cleaned_up(client_with_sample_mod: AsyncClient) -> None:
+async def test_handler_workdir_cleaned_up(
+    client_with_sample_mod: AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Each handler invocation gets a fresh `ctx.workdir` from mkdtemp; the
     loader's `_invoke_handler` must rmtree it once the handler returns so per-
     call scratch dirs don't accumulate under the system tmp."""
-    tmp_root = Path(tempfile.gettempdir())
-    pattern = "ff-mod-sample_mod-*"
+    # A temp dir of its own: other pytest-xdist workers call sample_mod, too.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    created: list[str] = []
+    mkdtemp = tempfile.mkdtemp
 
-    before = set(tmp_root.glob(pattern))
+    def _recorded(*args: Any, **kwargs: Any) -> str:
+        created.append(mkdtemp(*args, **kwargs))
+        return created[-1]
+
+    monkeypatch.setattr(tempfile, "mkdtemp", _recorded)
     for _ in range(3):
         resp = await client_with_sample_mod.get("/api/v1/modules/sample_mod/ping")
         assert resp.status_code == 200
-    after = set(tmp_root.glob(pattern))
 
-    leaked = after - before
-    assert not leaked, f"Workdir leak after handler calls: {leaked}"
+    workdirs = [Path(d) for d in created if "ff-mod-sample_mod-" in d]
+    assert len(workdirs) == 3
+    assert not [d for d in workdirs if d.exists()]
 
 
 @pytest.mark.asyncio
@@ -647,9 +656,8 @@ async def test_reload_rebinds_route_to_the_new_instance(
 ) -> None:
     """A reloaded module must serve its routes from the *new* instance.
 
-    FastAPI cannot unbind a route, so `load_one` mounts a second one and
-    Starlette keeps matching the first - which used to close over the instance
-    it was bound against. For a subprocess module that instance is a stub over
+    A route must not close over the instance it was bound against: a request in
+    flight or a queued job can outlive it. For a subprocess module that instance is a stub over
     a bridge whose worker `unload_one` already stopped, so every call after a
     hot reload died writing to the dead socket (surfacing as a raw
     `unable to perform operation on <UnixTransport closed=True ...>`).
@@ -668,7 +676,7 @@ async def test_reload_rebinds_route_to_the_new_instance(
     second_instance = loader.loaded["sample_mod"].instance
     assert second_instance is not first_instance
 
-    # Mark the live instance; the mounted (pre-reload) route must reach it.
+    # Mark the live instance; the mounted route must reach it.
     async def _marked_ping(ctx: object, **_kw: object) -> dict[str, str]:
         return {"module_id": ctx.module_id, "status": "reloaded"}  # type: ignore[attr-defined]
 
@@ -683,7 +691,7 @@ async def test_reload_rebinds_route_to_the_new_instance(
 async def test_unloaded_module_route_404s_instead_of_calling_a_dead_instance(
     client_with_sample_mod: AsyncClient,
 ) -> None:
-    """`unload_one` can't remove the route, so the handler must refuse."""
+    """`unload_one` takes the route away."""
     from mate.api.modules.loader import get_module_loader
 
     loader = get_module_loader()

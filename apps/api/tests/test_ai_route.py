@@ -325,6 +325,18 @@ def test_route_intent_routes_non_english_intent_via_llm(monkeypatch) -> None:
     assert res.targets[0].id == "performance"
 
 
+def test_route_intent_falls_back_to_chat_when_the_classifier_hangs(monkeypatch) -> None:
+    async def _hang(*_a, **_k):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(ai_nav, "classify_intent", _hang)
+    monkeypatch.setattr(ai_nav, "CLASSIFY_TIMEOUT_SECONDS", 0.01)
+    result = asyncio.run(
+        route_intent(_cfg(), message="tell me a joke", destinations=DESTS, log_id=None)
+    )
+    assert result.intent == "chat"
+
+
 def test_route_intent_skips_llm_for_unambiguous_nav(monkeypatch) -> None:
     def _boom(*a, **k):
         raise AssertionError("classifier must not be called for unambiguous nav")

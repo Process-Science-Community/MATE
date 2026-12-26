@@ -148,8 +148,12 @@ export default function ConformancePanel({ logId }: { logId: string; moduleId: s
       ) : !data.ran ? (
         <EmptyState
           icon={Play}
-          title="Reference model ready"
-          description="Run a conformance check to compute fitness, precision and per-activity deviations."
+          title={data.stale ? "Run the check again" : "Reference model ready"}
+          description={
+            data.stale
+              ? "The last result does not belong to the log's current data. Run the check again to update it."
+              : "Run a conformance check to compute fitness, precision and per-activity deviations."
+          }
           primaryAction={
             <Button size="sm" className="cursor-pointer gap-2" onClick={startRun} disabled={running}>
               <Play className="h-3.5 w-3.5" /> Run conformance

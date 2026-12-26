@@ -20,8 +20,7 @@ import { useHeuristicsRenderSettings, useMiningThresholds } from "./discovery-se
  */
 export function HeuristicsCanvasSettings() {
   const [heur, setHeur] = useHeuristicsRenderSettings();
-  const { thresholds, set: setThresholds, editable } = useMiningThresholds();
-  const hint = editable ? "Saved for this event log." : "Only the log owner can change these.";
+  const { thresholds, set: setThresholds, editable, hint } = useMiningThresholds();
 
   return (
     <CanvasSettings>
@@ -32,6 +31,7 @@ export function HeuristicsCanvasSettings() {
             value={thresholds.dependencyThreshold}
             step={0.05}
             hint={hint}
+            disabled={!editable}
             onCommit={(v) => setThresholds({ dependencyThreshold: v })}
           />
           <CanvasSettingsSlider
@@ -39,6 +39,7 @@ export function HeuristicsCanvasSettings() {
             value={thresholds.andThreshold}
             step={0.05}
             hint={hint}
+            disabled={!editable}
             onCommit={(v) => setThresholds({ andThreshold: v })}
           />
           <CanvasSettingsSlider
@@ -46,6 +47,7 @@ export function HeuristicsCanvasSettings() {
             value={thresholds.loopTwoThreshold}
             step={0.05}
             hint={hint}
+            disabled={!editable}
             onCommit={(v) => setThresholds({ loopTwoThreshold: v })}
           />
         </CanvasSettingsSection>

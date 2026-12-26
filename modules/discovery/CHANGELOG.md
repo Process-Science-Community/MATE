@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.2
+
+- The noise and heuristics sliders are read-only when an administrator locked the settings or the log is not yours. They used to jump back without a message.
+- Changing two thresholds quickly after each other keeps both.
+
 ## 1.1.1
 
 - The heuristics net shows only the connections its thresholds keep. It used to draw every

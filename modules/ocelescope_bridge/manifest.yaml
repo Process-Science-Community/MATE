@@ -1,6 +1,6 @@
 id: ocelescope_bridge
 name: Ocelescope Bridge
-version: 0.2.0
+version: 0.2.1
 category: other
 description: >-
   Adds Ocelescope plugins to MATE: each installed plugin becomes a module of
@@ -52,7 +52,10 @@ config_schema:
     run_timeout_minutes:
       type: integer
       title: Run time limit (minutes)
-      description: A plugin run that takes longer is stopped.
+      # Every plugin module inherits this schema; the bridge itself runs nothing.
+      description: >-
+        A plugin run that takes longer is stopped. Each plugin has its own
+        limit; the one on Ocelescope Bridge itself has no effect.
       default: 30
       minimum: 1
       maximum: 720

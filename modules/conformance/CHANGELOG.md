@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3
+
+- After the log's data changes (a filter on the Events tab, edited cells, a new import), the old result is no longer shown as current. The page asks for a new run. Results from earlier versions need one new run, too.
+
 ## 1.0.2
 
 - Saving a changed setting keeps the stored results. The new value applies from the next run, as before 1.0.1.

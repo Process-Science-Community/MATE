@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -24,9 +25,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from mate.sdk.cli import catalog_markdown
+from mate.sdk.errors import ModuleManifestError
 from mate.sdk.manifest import Manifest
 from mate.sdk.scan import scan_module, versioned_files
 from mate.sdk.versioning import (
+    ContractDiff,
     changelog_has,
     diff_contract,
     minimum_version,
@@ -68,22 +71,31 @@ def changed_modules(repo: Path, base: str) -> dict[str, list[str]]:
     return out
 
 
-def base_module(repo: Path, base: str, mod: str) -> tuple[Manifest, set[str]] | None:
-    """The module's manifest and routes at *base*, or ``None`` if it did not exist."""
+def base_module(repo: Path, base: str, mod: str) -> tuple[str, Manifest | None, set[str]] | None:
+    """The module's version, manifest and routes at *base*, or ``None`` if it did not exist.
+    The manifest is ``None`` when today's SDK no longer accepts it: a change may drop a
+    manifest field and migrate the modules in one go."""
     names = git("ls-tree", "-r", "--name-only", base, "--", f"modules/{mod}", cwd=repo).split("\n")
     if f"modules/{mod}/manifest.yaml" not in names:
         return None
     with tempfile.TemporaryDirectory() as tmp:
         manifest = Path(tmp) / "manifest.yaml"
-        manifest.write_text(git("show", f"{base}:modules/{mod}/manifest.yaml", cwd=repo))
-        loaded = Manifest.load_yaml(manifest)
+        text = git("show", f"{base}:modules/{mod}/manifest.yaml", cwd=repo)
+        manifest.write_text(text)
+        try:
+            loaded = Manifest.load_yaml(manifest)
+            version = loaded.version
+        except ModuleManifestError:
+            loaded = None
+            found = re.search(r"^version:\s*[\"']?([^\s\"'#]+)", text, re.M)
+            version = found[1] if found else ""
     prefix = f"modules/{mod}/"
     sources = [
         git("show", f"{base}:{n}", cwd=repo)
         for n in names
         if n.endswith(".py") and ships(n.removeprefix(prefix))
     ]
-    return loaded, routes_in(sources)
+    return version, loaded, routes_in(sources)
 
 
 def check_versions(repo: Path, base_ref: str) -> list[str]:
@@ -107,9 +119,14 @@ def check_versions(repo: Path, base_ref: str) -> list[str]:
                 for p in sorted(tracked)
                 if p.suffix == ".py" and p.is_file() and ships(p.relative_to(folder).as_posix())
             ]
-            diff = diff_contract(old[0], manifest, old[1], routes_in(sources))
+            old_version, old_manifest, old_routes = old
+            if old_manifest is None:
+                # Nothing to compare, so assume the worst instead of letting a break through.
+                diff = ContractDiff(["the old manifest is no longer valid, cannot compare"], [])
+            else:
+                diff = diff_contract(old_manifest, manifest, old_routes, routes_in(sources))
             try:
-                least = minimum_version(parse_version(old[0].version), diff.level)
+                least = minimum_version(parse_version(old_version), diff.level)
             except ValueError:
                 least = version  # the old version was no SemVer, any valid one is a start
             if version < least:

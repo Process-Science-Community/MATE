@@ -453,7 +453,8 @@ MODULE_SANDBOX_MEMORY=2g              # optional, shared by all uploaded modules
 
 - The container has no network, a read-only root, none of the platform's environment, and
   only `data/uploaded_modules` (read-only) and the `/sandbox` volume mounted. Each module
-  runs as its own system user. It uses the api image, so there is nothing extra to build.
+  runs as its own system user and gets a new private directory in `/tmp` at every start.
+  It uses the api image, so there is nothing extra to build.
 - The api hands a module a copy of the log it is asked about, in `/sandbox`, and deletes it
   after the call. The volume never needs a backup.
 - `make sandbox-check` starts a throwaway copy of the container and tries to break out of

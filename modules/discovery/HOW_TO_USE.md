@@ -67,8 +67,6 @@ Cards you drag stay where you drop them until you press **Reset layout** and con
 | **Edge label** | Both | What each arc is labelled with: **Dependency** (the dependency score), **Count** or **Both** (count, then score). |
 | **Hide rare arcs** | Off | Hides arcs whose count is below 10% of the busiest arc's count. Activities stay on screen. |
 
-> [!WARNING] In this version the three thresholds do not change what is drawn. The Heuristics Net always shows every directly-follows arc of the log, with its dependency score, whatever **Dependency**, **AND** and **Loop-2** are set to. Use **Hide rare arcs** to thin the map.
-
 #### BPMN
 
 | Setting | Default | What it changes |
@@ -171,7 +169,7 @@ The module also offers the outputs **Directly-follows graph**, **Petri net**, **
 - The Backbone and Layered layouts refuse more than 400 nodes or 4,000 connections in view (the Start and End markers count too). MATE then shows "Server layout failed — showing Process flow (Celonis) instead." Lower the sliders to get under the limit.
 - Changing the **Noise threshold** or the **Frequency filter** mines the model again. The previous model stays on screen with a short "Working…" or "Re-mining…" notice.
 - If the ILP Miner is refused, the error replaces the net, and the settings button disappears with it. Switch to another view and back to return to the Inductive Miner.
-- The **Noise threshold** and the heuristics thresholds belong to the event log: every view of the log uses them, and only the log's owner can change them. Algorithm choices and the BPMN controls are forgotten when you leave a view. Everything else under **Graph settings**, and the nodes you moved, is remembered per log for your account.
+- The **Noise threshold** and the heuristics thresholds belong to the event log: every view of the log uses them, and only the log's owner can change them. For everyone else, and when an administrator has locked the settings, the sliders are greyed out; hover the name of a slider to read why. Algorithm choices and the BPMN controls are forgotten when you leave a view. Everything else under **Graph settings**, and the nodes you moved, is remembered per log for your account.
 - An activity's count on the DFG, its **Events** figure in the details and the bars of the Activity frequency card come from the graph: they count the times another activity follows it, raised to the number of cases that start or end with it when that is higher. For an activity that both ends some cases and is followed by others, they are lower than its number of events. Performance counts events exactly.
 - Long activity names are cut at 32 characters on Petri net, process tree and heuristics net nodes. The DFG wraps them over two lines and shows the full name on hover.
 - A filter bar above the panel limits every view to the matching events (column filters and a time range). It is temporary: reloading the page clears it.

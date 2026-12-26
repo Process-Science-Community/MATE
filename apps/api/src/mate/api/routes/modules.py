@@ -569,8 +569,9 @@ def _reject_invalid(manifest: Any, values: dict[str, Any]) -> None:
 class DatasetConfigPayload(BaseModel):
     """A log's dataset-scoped module settings (``ui.scope: dataset`` keys).
 
-    On PUT only ``overrides`` is read: it replaces the log's stored overrides
-    (``{}`` resets every key to the owner's default).
+    On PUT only ``overrides`` is read, and only its keys change: a value is stored
+    on the log, ``null`` resets the key to the owner's default. Clients send just what
+    the user changed, so a stale copy never reverts settings saved elsewhere.
     """
 
     # What the module computes with for this log (defaults + overrides, with any
@@ -634,7 +635,8 @@ async def put_dataset_config(
     if loaded is None:
         raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
     keys = dataset_keys(loaded.manifest)
-    row = await session.get(LogModuleConfig, (log_id, module_id))
+    # Locked until the commit: concurrent saves of different keys must both survive.
+    row = await session.get(LogModuleConfig, (log_id, module_id), with_for_update=True)
     before = dict(row.config_json) if (row is not None and row.config_json) else {}
     # An admin-locked settings card is read-only: keep what the log stores.
     _, locked = await resolve(session, SCOPE_CARD, card_key(module_id, "config"), user.id)
@@ -644,7 +646,8 @@ async def put_dataset_config(
         incoming = {k: v for k, v in payload.overrides.items() if k in keys}
         _reject_invalid(loaded.manifest, incoming)
         defaults, _ = await dataset_parts(session, loaded.manifest, log)
-        after = drop_inherited(loaded.manifest, incoming, defaults)
+        after = {k: v for k, v in before.items() if k not in incoming}
+        after.update(drop_inherited(loaded.manifest, incoming, defaults))
 
     if after != before:
         if row is None:

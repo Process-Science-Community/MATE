@@ -26,6 +26,7 @@ Kept out of ``routes/`` for the same import-cycle reason as ``ai_config`` and
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -44,6 +45,8 @@ log = structlog.get_logger(__name__)
 # A suggestion below this confidence is dropped - navigation is additive, so we
 # err towards *not* nagging the user with a low-confidence guess.
 NAV_CONFIDENCE_THRESHOLD = 0.7
+
+CLASSIFY_TIMEOUT_SECONDS = 30.0
 # Confidence we assign to a deterministic (non-LLM) pre-filter hit.
 PREFILTER_CONFIDENCE = 0.95
 
@@ -1034,8 +1037,10 @@ async def route_intent(
     # paraphrases would be missed - so we accept one (cheap) classifier call
     # rather than risk a false negative. Provider failure degrades to chat.
     try:
-        raw = await classify_intent(
-            cfg, message=message, destinations=destinations, processes=processes
+        # The user's answer waits for this call, so it gets a short deadline.
+        raw = await asyncio.wait_for(
+            classify_intent(cfg, message=message, destinations=destinations, processes=processes),
+            CLASSIFY_TIMEOUT_SECONDS,
         )
     except Exception as exc:
         # Navigation is additive - a failed classifier must never break chat.

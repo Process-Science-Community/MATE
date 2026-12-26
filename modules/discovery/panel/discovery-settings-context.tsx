@@ -147,7 +147,6 @@ export function useResetPositions() {
 
 interface DatasetConfig {
   config: Record<string, unknown>;
-  overrides: Record<string, unknown>;
   editable: boolean;
   locked: boolean;
 }
@@ -179,8 +178,10 @@ export function useMiningThresholds(): {
   /** `null` until the log's settings have loaded - don't mine with guesses. */
   thresholds: MiningThresholds | null;
   set: (patch: Partial<MiningThresholds>) => void;
-  /** Only the log owner may change them. */
+  /** Only the log owner may change them, and not under an admin lock. */
   editable: boolean;
+  /** Says where a change goes, or why there can't be one. */
+  hint: string;
 } {
   const { logId, moduleId } = useScope();
   // Same endpoint and query key as the host's `useDatasetModuleConfig`
@@ -194,7 +195,10 @@ export function useMiningThresholds(): {
     enabled: !!logId,
   });
   const update = useMutation({
-    mutationFn: (overrides: Record<string, unknown>) =>
+    // One at a time, so an earlier answer never overwrites a later one.
+    scope: { id: url },
+    // Only the changed keys: the server keeps the log's other settings.
+    mutationFn: (overrides: Record<string, number>) =>
       api<DatasetConfig>(url, { method: "PUT", json: { overrides } }),
     // Only the cache entry: the query keys carry the thresholds, so
     // the model refetches by itself and nothing else needs to.
@@ -211,9 +215,16 @@ export function useMiningThresholds(): {
     return out;
   }, [data, isError]);
 
+  const editable = !!data?.editable && !data.locked;
+  const hint = data?.locked
+    ? "Set by an administrator."
+    : editable
+      ? "Saved for this event log."
+      : "Only the log owner can change this.";
+
   const set = (patch: Partial<MiningThresholds>) => {
-    if (!data?.editable) return;
-    const overrides = { ...data.overrides };
+    if (!editable) return;
+    const overrides: Record<string, number> = {};
     for (const [k, v] of Object.entries(patch) as [keyof MiningThresholds, number][]) {
       overrides[THRESHOLD_KEYS[k]] = v;
     }
@@ -222,7 +233,7 @@ export function useMiningThresholds(): {
     });
   };
 
-  return { thresholds, set, editable: !!data?.editable && !data.locked };
+  return { thresholds, set, editable, hint };
 }
 
 export function useDiscoveryScope(): DiscoverySettingsContextValue {

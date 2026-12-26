@@ -1,6 +1,6 @@
 id: temporal_mapper
 name: Temporal Mapper
-version: 0.2.0
+version: 0.2.1
 license: MIT
 category: advanced
 description: Explore recurring activity patterns and their evolution across calendar periods.

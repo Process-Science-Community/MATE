@@ -21,6 +21,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.db.models import ModuleInstall, ModuleReview
+from mate.api.modules.content_hash import read_content_hash
 from mate.api.modules.defaults import (
     get_admin_default_ids,
     mandate_default_for_all_users,
@@ -92,7 +93,8 @@ async def record_upload(
     user_id: str,
     report: dict[str, Any],
 ) -> None:
-    """Start the review of a freshly installed version at ``private`` (no commit)."""
+    """Start the review of a freshly installed version at ``private`` (no commit). Only
+    the uploader has it, whoever may have had the version before."""
     await session.merge(
         ModuleReview(
             module_id=manifest.id,
@@ -109,6 +111,15 @@ async def record_upload(
         )
     )
     await _drop_default(session, manifest.id)
+    await _keep_only(session, manifest.id, user_id)
+
+
+async def _keep_only(session: AsyncSession, module_id: str, user_id: str | None) -> None:
+    """Take the module away from everyone but *user_id*."""
+    others = delete(ModuleInstall).where(ModuleInstall.module_id == module_id)
+    if user_id is not None:
+        others = others.where(ModuleInstall.user_id != user_id)
+    await session.execute(others)
 
 
 async def _drop_default(session: AsyncSession, module_id: str) -> None:
@@ -163,18 +174,27 @@ async def decide(
     session: AsyncSession,
     row: ModuleReview,
     *,
+    folder: Path,
     approve: bool,
     content_hash: str,
     note: str | None,
     reviewer_id: str,
 ) -> None:
-    """Approve or reject the version the admin looked at (no commit).
+    """Approve or reject the version the admin looked at (no commit). *folder* is where the
+    module runs from; the caller holds its ``ModuleLoader.id_lock``.
 
     Rejecting an approved module withdraws it: everyone but the uploader loses it."""
     if row.content_hash != content_hash:
         raise HTTPException(
             status_code=409,
             detail="A new version was uploaded in the meantime. Reload and check that one.",
+        )
+    # Only after a crash in the middle of an installation. Rejecting stays possible.
+    if approve and read_content_hash(folder) != content_hash:
+        raise HTTPException(
+            status_code=409,
+            detail="The installed files are not the version in this report. "
+            "The module has to be uploaded again.",
         )
     row.status = "approved" if approve else "rejected"
     row.review_note = note
@@ -186,7 +206,4 @@ async def decide(
         await mandate_default_for_all_users(session, row.module_id)
         return
     await _drop_default(session, row.module_id)
-    others = delete(ModuleInstall).where(ModuleInstall.module_id == row.module_id)
-    if row.uploader_id is not None:
-        others = others.where(ModuleInstall.user_id != row.uploader_id)
-    await session.execute(others)
+    await _keep_only(session, row.module_id, row.uploader_id)

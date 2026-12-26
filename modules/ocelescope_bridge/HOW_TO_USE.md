@@ -16,7 +16,7 @@ Ocelescope Bridge runs Ocelescope plugins on your object-centric log. Ocelescope
 
 ## Settings
 
-Each plugin module has one module setting of its own:
+Each plugin module has one module setting of its own. The same setting on Ocelescope Bridge itself has no effect, because the bridge runs nothing:
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ This page lists the installed plugins with their version and methods. Choose one
 
 ### The run list
 
-Each run appears as a tab above the results, newest first, with its age. A spinning icon marks a running method, a warning icon a failed one. The bin icon deletes a run. The 50 most recent runs per log are kept, across all plugins.
+Each run appears as a tab above the results, newest first, with its age. A spinning icon marks a running method, a warning icon a failed one; a run you cancel, or that a server restart interrupts, counts as failed. The bin icon deletes a run. The 50 most recent runs per log are kept, across all plugins.
 
 ### Graphs
 

@@ -15,7 +15,7 @@ type Result = { nodes: StateNode[]; edges: { source: string; target: string }[];
 
 /** The parameters that decide what is computed: dataset settings of this log. */
 type Settings = { time_unit: string; similarity_threshold: number; method: string; temporal_edges: string; loop_size: number; pca_enabled: boolean; pca_variance: number };
-type DatasetConfig = { config: Partial<Settings>; overrides: Partial<Settings>; editable: boolean; locked: boolean };
+type DatasetConfig = { config: Partial<Settings>; editable: boolean; locked: boolean };
 
 export default function TemporalMapperPanel({ logId }: { logId: string; moduleId: string }) {
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -46,7 +46,8 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
   const saved = useQuery<DatasetConfig>({ queryKey: configKey, queryFn: () => api<DatasetConfig>(configUrl) });
   const seeded = useRef(false);
   useEffect(() => {
-    if (seeded.current || !saved.data) return;
+    // Locked values always win over what was typed: they are what the map is computed with.
+    if (!saved.data || (seeded.current && !saved.data.locked)) return;
     seeded.current = true;
     const c = saved.data.config;
     if (c.time_unit !== undefined) setUnit(c.time_unit);
@@ -57,7 +58,8 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
     if (c.pca_enabled !== undefined) setPcaEnabled(c.pca_enabled);
     if (c.pca_variance !== undefined) setPcaVariance(String(c.pca_variance));
   }, [saved.data]);
-  const canSave = !!saved.data?.editable && !saved.data.locked;
+  const locked = !!saved.data?.locked;
+  const canSave = !!saved.data?.editable && !locked;
   const [result, setResult] = useState<Result | null>(null);
   const [selected, setSelected] = useState<StateNode | null>(null);
   const [busy, setBusy] = useState(false);
@@ -66,11 +68,12 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
   async function run() {
     resetView(); setShowDistances(false); setBusy(true); setError(""); setSelected(null);
     try {
-      const params = new URLSearchParams({ log_id: logId, time_unit: unit, similarity_threshold: similarity, method, temporal_edges: mode, loop_size: loop, pca_enabled: String(pcaEnabled), pca_variance: pcaEnabled ? pcaVariance : "95" });
+      // Locked: send no values, so the route computes with the administrator's.
+      const params = new URLSearchParams(locked ? { log_id: logId } : { log_id: logId, time_unit: unit, similarity_threshold: similarity, method, temporal_edges: mode, loop_size: loop, pca_enabled: String(pcaEnabled), pca_variance: pcaEnabled ? pcaVariance : "95" });
       const data = await api<Result>(`/api/v1/modules/temporal_mapper/graph?${params}`);
       setResult(data); setSelected(data.nodes[0] ?? null);
       if (canSave) {
-        const overrides: Partial<Settings> = { ...saved.data?.overrides, time_unit: unit, similarity_threshold: Number(similarity), method, temporal_edges: mode, loop_size: Number(loop), pca_enabled: pcaEnabled, ...(pcaEnabled ? { pca_variance: Number(pcaVariance) } : {}) };
+        const overrides: Partial<Settings> = { time_unit: unit, similarity_threshold: Number(similarity), method, temporal_edges: mode, loop_size: Number(loop), pca_enabled: pcaEnabled, ...(pcaEnabled ? { pca_variance: Number(pcaVariance) } : {}) };
         api<DatasetConfig>(configUrl, { method: "PUT", json: { overrides } })
           .then(next => qc.setQueryData(configKey, next))
           .catch(e => toast.error(`Could not save the settings for this log: ${e instanceof Error ? e.message : String(e)}`));
@@ -142,16 +145,16 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
   return <div className="space-y-5">
     <div><h2 className="text-xl font-semibold">Temporal Mapper</h2><p className="mt-2 text-sm text-muted-foreground">Find recurring activity patterns across calendar periods. Each state contains one or more periods; arrows retain connections from the temporal and similarity graph.</p></div>
     <form className="flex flex-wrap items-end gap-4 rounded-xl border bg-card/40 p-4 shadow-sm" onSubmit={e => { e.preventDefault(); void run(); }}>
-      <label className="grid min-w-32 gap-2 text-sm">Time unit<Select value={unit} disabled={busy} onValueChange={value => { setUnit(value); clear(); }}><SelectTrigger className="h-10"><SelectValue /></SelectTrigger><SelectContent>{["day", "week", "month", "year"].map(v => <SelectItem key={v} value={v}>{v[0].toUpperCase() + v.slice(1)}</SelectItem>)}</SelectContent></Select></label>
-      <label className="grid gap-2 text-sm">Similarity<input className={field + " w-28"} type="number" min="0" max="1" step="0.01" required value={similarity} disabled={busy} onChange={e => { setSimilarity(e.target.value); clear(); }}/></label>
-      <label className="grid min-w-44 gap-2 text-sm">Clustering<Select value={method} disabled={busy} onValueChange={value => { setMethod(value); clear(); }}><SelectTrigger className="h-10"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="hclust">Average linkage</SelectItem><SelectItem value="heuristic">Pairwise threshold</SelectItem></SelectContent></Select></label>
-      <div className="grid gap-2"><label className="grid min-w-44 gap-2 text-sm">Temporal links across gaps<Select value={mode} disabled={busy} onValueChange={value => { setMode(value); clear(); }}><SelectTrigger className="h-10"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="consecutive">Bridge gaps</SelectItem><SelectItem value="adjacent">Adjacent only</SelectItem></SelectContent></Select></label><p id="tm-gap-help" className="text-xs text-muted-foreground">A gap is a {unit} with no recorded patterns.</p></div>
-      <label className="grid gap-2 text-sm">Loop size<input className={field + " w-24"} type="number" min="1" max="20" required value={loop} disabled={busy} onChange={e => { setLoop(e.target.value); clear(); }}/></label>
-      <label className="flex items-center gap-2 py-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-primary" checked={pcaEnabled} disabled={busy} onChange={e => { setPcaEnabled(e.target.checked); clear(); }}/>Enable PCA</label>
-      {pcaEnabled && <label className="grid gap-2 text-sm">Retained variance (%)<input className={field + " w-28"} type="number" min="0" max="100" step="0.1" required value={pcaVariance} disabled={busy} onChange={e => { setPcaVariance(e.target.value); clear(); }}/></label>}
+      <label className="grid min-w-32 gap-2 text-sm">Time unit<Select value={unit} disabled={busy || locked} onValueChange={value => { setUnit(value); clear(); }}><SelectTrigger className="h-10"><SelectValue /></SelectTrigger><SelectContent>{["day", "week", "month", "year"].map(v => <SelectItem key={v} value={v}>{v[0].toUpperCase() + v.slice(1)}</SelectItem>)}</SelectContent></Select></label>
+      <label className="grid gap-2 text-sm">Similarity<input className={field + " w-28"} type="number" min="0" max="1" step="0.01" required value={similarity} disabled={busy || locked} onChange={e => { setSimilarity(e.target.value); clear(); }}/></label>
+      <label className="grid min-w-44 gap-2 text-sm">Clustering<Select value={method} disabled={busy || locked} onValueChange={value => { setMethod(value); clear(); }}><SelectTrigger className="h-10"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="hclust">Average linkage</SelectItem><SelectItem value="heuristic">Pairwise threshold</SelectItem></SelectContent></Select></label>
+      <div className="grid gap-2"><label className="grid min-w-44 gap-2 text-sm">Temporal links across gaps<Select value={mode} disabled={busy || locked} onValueChange={value => { setMode(value); clear(); }}><SelectTrigger className="h-10"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="consecutive">Bridge gaps</SelectItem><SelectItem value="adjacent">Adjacent only</SelectItem></SelectContent></Select></label><p id="tm-gap-help" className="text-xs text-muted-foreground">A gap is a {unit} with no recorded patterns.</p></div>
+      <label className="grid gap-2 text-sm">Loop size<input className={field + " w-24"} type="number" min="1" max="20" required value={loop} disabled={busy || locked} onChange={e => { setLoop(e.target.value); clear(); }}/></label>
+      <label className="flex items-center gap-2 py-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-primary" checked={pcaEnabled} disabled={busy || locked} onChange={e => { setPcaEnabled(e.target.checked); clear(); }}/>Enable PCA</label>
+      {pcaEnabled && <label className="grid gap-2 text-sm">Retained variance (%)<input className={field + " w-28"} type="number" min="0" max="100" step="0.1" required value={pcaVariance} disabled={busy || locked} onChange={e => { setPcaVariance(e.target.value); clear(); }}/></label>}
       <button type="submit" disabled={busy || saved.isLoading} className="rounded-md bg-primary px-5 py-2.5 font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">{busy ? "Building…" : "Build map"}</button>
     </form>
-    <p className="text-xs text-muted-foreground">{canSave ? "Build map saves these settings for this event log. " : ""}Activity and transition counts are normalized separately before analysis. <a href="https://doi.org/10.1162/netn_a_00301" target="_blank" rel="noopener noreferrer" className="underline">Temporal Mapper: Zhang, Chowdhury &amp; Saggar (2023)</a>. See “How to use” in the top bar for details.</p>
+    <p className="text-xs text-muted-foreground">{locked ? "An administrator set these values. " : canSave ? "Build map saves these settings for this event log. " : ""}Activity and transition counts are normalized separately before analysis. <a href="https://doi.org/10.1162/netn_a_00301" target="_blank" rel="noopener noreferrer" className="underline">Temporal Mapper: Zhang, Chowdhury &amp; Saggar (2023)</a>. See “How to use” in the top bar for details.</p>
     {error && <div role="alert" className="rounded-lg border border-red-400 p-4 text-red-600">{error}</div>}
     {!result && !busy && !error && <div className="rounded-xl border border-dashed p-12 text-center text-muted-foreground">Choose your parameters and build a map from this event log.</div>}
     {result && <>

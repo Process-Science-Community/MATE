@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, cast
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -298,6 +298,7 @@ async def get_process_overview(ctx: MCPContext, log_id: str) -> dict[str, Any]:
 
 
 async def _module_results(user_id: str, log_id: str, module_id: str) -> dict[str, Any]:
+    from mate.api.modules import get_module_loader
     from mate.api.modules.cache import ResultCache
 
     sm = get_sessionmaker()
@@ -305,7 +306,16 @@ async def _module_results(user_id: str, log_id: str, module_id: str) -> dict[str
         await ensure_owned_log(session, log_id, user_id)
         await _ensure_installed(session, user_id, module_id)
     await _require_computed(user_id, log_id, module_id)
-    cache = ResultCache(log_id, module_id, user_id)
+    owner = get_module_loader().cache_owner(module_id)
+    cache = ResultCache(log_id, owner, user_id)
+
+    def _foreign(value: Any) -> bool:
+        # A submodule shares its parent's cache; an entry that names another
+        # submodule in `module_id` is that one's result.
+        return owner != module_id and (
+            isinstance(value, dict)
+            and cast("dict[str, Any]", value).get("module_id", module_id) != module_id
+        )
 
     def _read() -> tuple[dict[str, Any], list[str]]:
         results: dict[str, Any] = {}
@@ -322,9 +332,13 @@ async def _module_results(user_id: str, log_id: str, module_id: str) -> dict[str
                 continue
             if path.suffix == ".json":
                 try:
-                    results[path.stem] = json.loads(path.read_text())
+                    value = json.loads(path.read_text())
                 except (OSError, json.JSONDecodeError):
                     continue
+                if isinstance(value, list):
+                    value = [item for item in cast("list[Any]", value) if not _foreign(item)]
+                if not _foreign(value):
+                    results[path.stem] = value
             elif path.suffix in (".parquet", ".bin"):
                 artifacts.append(path.stem)
         return results, artifacts

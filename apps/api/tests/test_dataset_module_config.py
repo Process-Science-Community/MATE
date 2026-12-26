@@ -126,9 +126,24 @@ async def test_dataset_config_round_trip_and_fallback(
     assert (await _echo(c))["threshold"] == 0.3  # no log bound → per-user value
 
     # Reset → back to the owner's default.
-    reset = await c.put(_ds(log_a), json={"overrides": {}})
+    reset = await c.put(_ds(log_a), json={"overrides": {"threshold": None}})
     assert reset.json()["config"] == {"threshold": 0.3}
     assert (await _echo(c, log_a))["threshold"] == 0.3
+
+
+@pytest.mark.asyncio
+async def test_save_changes_only_the_sent_keys(
+    admin_client_with_sample_cards: AsyncClient,
+) -> None:
+    """Two views of one log each save their own key; neither reverts the other's."""
+    c = admin_client_with_sample_cards
+    log_id = await _seed_sample_log(c)
+    await c.put(_ds(log_id), json={"overrides": {"threshold": 0.8}})
+    put = await c.put(_ds(log_id), json={"overrides": {"window": 20}})
+    assert put.json()["overrides"] == {"threshold": 0.8, "window": 20}
+
+    put = await c.put(_ds(log_id), json={"overrides": {"threshold": None}})
+    assert put.json()["overrides"] == {"window": 20}
 
 
 @pytest.mark.asyncio
@@ -151,7 +166,7 @@ async def test_dataset_config_change_clears_result_cache(
     await c.put(_ds(log_id), json={"overrides": {"window": 20}})
     assert await cache.get("result") is not None
 
-    await c.put(_ds(log_id), json={"overrides": {"window": 20, "threshold": 0.9}})
+    await c.put(_ds(log_id), json={"overrides": {"threshold": 0.9}})
     assert await ResultCache(log_id, _MID, TEST_USER_ID).get("result") is None
 
 

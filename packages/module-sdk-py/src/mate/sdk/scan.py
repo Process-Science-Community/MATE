@@ -77,7 +77,12 @@ _IMPORT_NOTES = (
     (_UNSAFE_LOAD, "loads serialized objects, which can execute code"),
     (_PROCESS, "starts processes"),
 )
-_OS_PROCESS = re.compile(r"os\.(?:system|popen|exec\w*|spawn\w*|fork\w*|posix_spawn\w*)")
+_PROCESS_CALL = re.compile(
+    r"os\.(?:system|popen|exec\w*|spawn\w*|fork\w*|posix_spawn\w*)"
+    r"|asyncio\.(?:subprocess\.)?create_subprocess_(?:exec|shell)"
+)
+_EVALUATORS = {"eval", "exec", "compile"}
+_ENVIRONMENT = {"os.environ", "os.environb", "os.getenv", "os.getenvb"}
 _DECODERS = frozenset(
     [
         "b64decode",
@@ -121,21 +126,21 @@ class Finding:
 
 
 def scan_module(folder: Path, only: Collection[Path] | None = None) -> list[Finding]:
-    """Every finding for the module in *folder*, blocking ones first. *only* limits the
-    scan to these files (a checkout holds ignored build output that never ships)."""
-    findings = [
-        f
-        for path in module_files(folder)
-        if only is None or path in only
-        for f in _scan_file(folder, path)
-    ]
+    """Every finding for the module in *folder*, blocking ones first. *only* names the
+    files to scan (a checkout holds ignored build output that never ships); they are read
+    even inside ``SKIP_DIRS``, because a committed file ships wherever it lies."""
+    if only is None:
+        files = module_files(folder)
+    else:  # git still lists a file that was deleted but not committed
+        files = (p for p in sorted(only) if p.is_symlink() or p.is_file())
+    findings = [f for path in files for f in _scan_file(folder, path)]
     findings += _scan_manifest(folder)
     return sorted(findings, key=lambda f: (f.severity != "block", f.file, f.line, f.rule))
 
 
 def versioned_files(folder: Path) -> set[Path] | None:
-    """The files git would commit from *folder* (ignored ones left out), or ``None``
-    outside a repository."""
+    """The files git would commit from *folder* (ignored ones left out), or ``None`` when
+    git knows none: outside a repository, or the whole folder is ignored."""
     try:
         out = subprocess.run(
             ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
@@ -145,7 +150,7 @@ def versioned_files(folder: Path) -> set[Path] | None:
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         return None
-    return {folder / name for name in out.decode().split("\0") if name}
+    return {folder / name for name in out.decode().split("\0") if name} or None
 
 
 def module_files(folder: Path) -> Iterator[Path]:
@@ -205,27 +210,31 @@ def _scan_python(rel: str, text: str) -> list[Finding]:
         line = getattr(exc, "lineno", None) or 0
         return [Finding("block", "syntax", f"is not valid Python: {exc}", rel, line)]
     in_tests = rel.startswith("tests/")
+    aliases = _aliases(tree)
     out: list[Finding] = []
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.Import | ast.ImportFrom):
             out += [f for name in _imported(node) for f in _import_findings(rel, line, name)]
         elif isinstance(node, ast.Call):
-            name = _dotted(node.func)
-            if name in {"eval", "exec", "compile", "builtins.eval", "builtins.exec"}:
+            name = _dotted(node.func, aliases).removeprefix("builtins.")
+            # An import elsewhere in the file may only seem to rename the builtin.
+            if name in _EVALUATORS or _dotted(node.func, {}) in _EVALUATORS:
                 if any(_decodes(arg) for arg in node.args):
                     message = "decodes data and executes it"
                     out.append(Finding("block", "hidden-code", message, rel, line))
                 else:
                     out.append(Finding("review", "eval", f"calls {name}()", rel, line))
-            elif name in {"__import__", "importlib.import_module"} and not (
-                node.args and isinstance(node.args[0], ast.Constant)
-            ):
-                message = "imports a module whose name is computed at runtime"
-                out.append(Finding("review", "dynamic-import", message, rel, line))
-            elif name and _OS_PROCESS.fullmatch(name):
+            elif name in {"__import__", "importlib.import_module"}:
+                target = node.args[0] if node.args else None
+                if isinstance(target, ast.Constant) and isinstance(target.value, str):
+                    out += _import_findings(rel, line, target.value)
+                else:
+                    message = "imports a module whose name is computed at runtime"
+                    out.append(Finding("review", "dynamic-import", message, rel, line))
+            elif _PROCESS_CALL.fullmatch(name):
                 out.append(Finding("review", "process", f"calls {name}()", rel, line))
-        elif isinstance(node, ast.Attribute) and _dotted(node) == "os.environ":
+        elif isinstance(node, ast.Attribute | ast.Name) and _dotted(node, aliases) in _ENVIRONMENT:
             out.append(Finding("review", "environment", "reads the environment", rel, line))
     if in_tests:  # tests never run on the platform; only hidden payloads matter there
         out = [f for f in out if f.rule == "hidden-code"]
@@ -253,21 +262,33 @@ def _import_findings(rel: str, line: int, name: str) -> list[Finding]:
     ]
 
 
-def _dotted(node: ast.expr) -> str:
+def _aliases(tree: ast.Module) -> dict[str, str]:
+    """Local name -> what it was imported as: ``from os import system as s`` gives
+    ``{"s": "os.system"}``."""
+    found: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found |= {a.asname: a.name for a in node.names if a.asname}
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            found |= {a.asname or a.name: f"{node.module}.{a.name}" for a in node.names}
+    return found
+
+
+def _dotted(node: ast.expr, aliases: dict[str, str]) -> str:
     parts: list[str] = []
     while isinstance(node, ast.Attribute):
         parts.append(node.attr)
         node = node.value
     if not isinstance(node, ast.Name):
         return ""
-    return ".".join([node.id, *reversed(parts)])
+    return ".".join([aliases.get(node.id, node.id), *reversed(parts)])
 
 
 def _decodes(node: ast.expr) -> bool:
     """Whether an expression decodes or decompresses data somewhere inside."""
     return any(
         isinstance(n, ast.Call)
-        and (n.func.attr if isinstance(n.func, ast.Attribute) else _dotted(n.func)) in _DECODERS
+        and (n.func.attr if isinstance(n.func, ast.Attribute) else _dotted(n.func, {})) in _DECODERS
         for n in ast.walk(node)
     )
 

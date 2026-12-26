@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import importlib.util
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +92,9 @@ async def test_run_chain_merge_and_ocel_output(bridge: Any, ctx: FakeCtx, tmp_pa
     assert {r["activity"]: r["n"] for r in out["views"][0]["rows"]} == {"add item": 2, "ship": 1}
 
     # Resource chaining: the stored Counts result feeds `chain`, four outputs back.
+    # Stored as base64 text, as before 0.2.1, it still does.
+    key = f"file:{count['id']}:0"
+    ctx.cache.d[key] = base64.b64encode(ctx.cache.d[key]).decode()
     chain = await _run(bridge, ctx, "chain", resources={"counts": [f"{count['id']}:0"]})
     kinds = [o["views"][0]["type"] for o in chain["outputs"]]
     assert kinds == ["graph", "svg", "dot", "json"]
@@ -156,6 +162,114 @@ async def test_plugin_error_and_invalid_config_are_recorded(bridge: Any, ctx: Fa
     runs = (await _plugin(bridge).runs(ctx))["runs"]
     assert [r["status"] for r in runs] == ["failed", "failed"]
     assert "plugin exploded" in runs[1]["error"]
+    # A run refused before the plugin starts opens with its reason, too.
+    with pytest.raises(RuntimeError, match="needs an earlier result"):
+        await _run(bridge, ctx, "chain")
+    assert "needs an earlier" in (await _plugin(bridge).run_detail(ctx, "job3"))["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_run_does_not_stay_running(
+    bridge: Any, ctx: FakeCtx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = asyncio.Event()
+
+    async def _hang(*_a: Any, **_k: Any) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    await bridge.describe_plugins()  # cached: only the run itself hangs
+    monkeypatch.setattr(bridge, "invoke_runner", _hang)
+    m = _plugin(bridge)
+    task = asyncio.create_task(_run(bridge, ctx, "count"))
+    await started.wait()
+    assert [r["status"] for r in (await m.runs(ctx))["runs"]] == ["running"]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert ctx.cache.d["runs"][0]["status"] == "failed"
+    assert "stopped" in (await m.run_detail(ctx, "job1"))["error"]
+
+    # A restart leaves "running" in the stored index with no run behind it.
+    ctx.cache.d["runs"][0]["status"] = "running"
+    (run,) = (await m.runs(ctx))["runs"]
+    assert run["status"] == "failed" and "restart" in run["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_fails_while_storing_leaves_no_files(
+    bridge: Any, ctx: FakeCtx, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def _two_outputs(*_a: Any, **_k: Any) -> dict[str, Any]:
+        outputs = []
+        for n in range(2):
+            (tmp_path / str(n)).write_bytes(b"x")
+            outputs.append({"file": str(tmp_path / str(n)), "kind": "r", "label": "R"})
+        return {"outputs": outputs}
+
+    await bridge.describe_plugins()
+    monkeypatch.setattr(bridge, "invoke_runner", _two_outputs)
+    store = ctx.cache.set
+
+    async def _full(key: str, value: Any) -> None:
+        if key.endswith(":1"):
+            raise OSError(28, "No space left on device")
+        await store(key, value)
+
+    monkeypatch.setattr(ctx.cache, "set", _full)
+    with pytest.raises(OSError, match="No space"):
+        await _run(bridge, ctx, "count")
+    assert ctx.cache.d["runs"][0]["status"] == "failed"
+    assert not [k for k in ctx.cache.d if k.startswith("file:")]
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_run_keeps_a_result_stored_meanwhile(bridge: Any, ctx: FakeCtx) -> None:
+    b = {"id": "b", "status": "running"}
+    ctx.cache.d["runs"] = [b, {"id": "a", "status": "done"}]
+    await asyncio.gather(
+        _plugin(bridge).delete_run(ctx, "a"),
+        bridge._upsert_summary(ctx, {**b, "status": "done"}),
+    )
+    assert ctx.cache.d["runs"] == [{"id": "b", "status": "done"}]
+
+
+@pytest.mark.asyncio
+async def test_plugins_changed_by_hand_are_synced_once(
+    bridge: Any, ctx: FakeCtx, tmp_path: Path
+) -> None:
+    m = _mod(bridge)
+    synced: list[list[str]] = []
+
+    async def _refresh() -> None:  # what the loader does with it
+        synced.append([s.id for s in await m.submodules()])
+
+    ctx.refresh_submodules = _refresh  # type: ignore[method-assign]
+    await m.submodules()  # the start
+    await m.plugins(ctx)
+    assert synced == []
+    plugins = tmp_path / "fixture_plugins"
+    code = (plugins / "bridge_probe" / "__init__.py").read_text()
+    (plugins / "by_hand").mkdir()
+    (plugins / "by_hand" / "__init__.py").write_text(
+        code.replace("class BridgeProbe(", "class ByHand(")
+    )
+    await m.plugins(ctx)
+    await m.plugins(ctx)
+    assert synced == [[MODULE_ID, "ocelescope_bridge_byhand"]]
+    shutil.rmtree(plugins / "by_hand")
+    await m.plugins(ctx)
+    assert synced[1:] == [[MODULE_ID]]
+
+
+def test_module_ids_fit_the_platform_column() -> None:
+    from modules.ocelescope_bridge import module as bridge
+
+    long = "ObjectCentricDirectlyFollowsGraphConformanceChecking"
+    plugins = [{"id": n, "name": n, "version": "1.0"} for n in ("Short", long + "A", long + "B")]
+    ids = [p["module_id"] for p in bridge._with_module_ids(plugins, [])["plugins"]]
+    assert ids[0] == "ocelescope_bridge_short"
+    assert len(set(ids)) == 3 and all(len(f"module.{i}.run") <= 64 for i in ids)
 
 
 @pytest.mark.asyncio
@@ -296,6 +410,14 @@ async def test_each_plugin_is_a_module_and_the_newer_version_runs(
     assert check_guide(tmp_path, sub.name) == []
     (error,) = (await m.plugins(ctx))["errors"]
     assert error["id"].startswith("probe_0_1_0__") and "Remove one" in error["error"]
+
+    # Removing "probe" leaves the unpacked files of "probe-0.1.0" alone.
+    await m.install_plugin(ctx, _Upload(_zip_of(newer, tmp_path / "probe.zip")))
+    unpacked = {p.name[:-13] for p in (tmp_path / "plugins" / ".extracted").iterdir()}
+    assert unpacked == {"probe", "probe-0.1.0", "probe-0.10.0"}
+    await m.remove_plugin(ctx, "probe.zip")
+    unpacked = {p.name[:-13] for p in (tmp_path / "plugins" / ".extracted").iterdir()}
+    assert unpacked == {"probe-0.1.0", "probe-0.10.0"}
 
     # The older version alone comes back once the newer one is removed.
     await m.remove_plugin(ctx, "probe-0.10.0.zip")

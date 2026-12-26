@@ -85,6 +85,9 @@ if [[ "$start" == "0" ]]; then
   exit 0
 fi
 
+if [[ -n "${TLS_CERT_DIR:-}" ]] && ! grep -qE '^TLS_CERT_DIR=.' .env; then
+  printf '\nTLS_CERT_DIR=%s\n' "$TLS_CERT_DIR" >> .env
+fi
 grep -qE '^TLS_CERT_DIR=.' .env || { echo "✗ TLS_CERT_DIR fehlt in .env (Ordner mit dem Zertifikat, DEPLOY.md §4)."; exit 1; }
 command -v docker >/dev/null || { echo "✗ docker fehlt – siehe DEPLOY.md, dann erneut ausführen."; exit 1; }
 if ss -ltn 2>/dev/null | grep -q ':443 '; then

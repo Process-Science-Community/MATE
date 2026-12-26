@@ -6,9 +6,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from module_checks import check_versions
+from module_checks import check_scan, check_versions
 
-from mate.sdk.scan import scan_module
+from mate.sdk.scan import scan_module, versioned_files
 
 MANIFEST = """\
 id: demo
@@ -70,6 +70,21 @@ SETTING = "config_schema: {properties: {limit: {type: integer}}}\n"
             "2.0.0",
             id="stricter-log-is-major",
         ),
+        pytest.param(
+            "requirements: {event_log: {min_cases: 1000}}\n",
+            MODULE,
+            "1.9.0",
+            "2.0.0",
+            id="higher-minimum-is-major",
+        ),
+        pytest.param(
+            "outputs: [{id: totals, shape: kpi, route: /totals, log_models: [object_centric]}]\n",
+            MODULE,
+            "1.9.0",
+            "2.0.0",
+            id="output-for-other-logs-is-major",
+        ),
+        pytest.param("id: renamed\n", MODULE, "1.9.0", "2.0.0", id="new-id-is-major"),
     ],
 )
 def test_the_change_decides_the_lowest_version(
@@ -81,6 +96,17 @@ def test_the_change_decides_the_lowest_version(
     write(repo, enough, extra=extra, module=module)
     changelog(repo, enough)
     assert check_versions(repo, "base") == []
+
+
+def test_a_base_manifest_the_sdk_no_longer_accepts_asks_for_a_major_bump(repo: Path) -> None:
+    write(repo, "1.2.3", extra="datasets: []\n")
+    subprocess.run(["git", "commit", "-am", "old field"], cwd=repo, check=True, capture_output=True)
+    write(repo, "1.9.0")
+    changelog(repo, "1.9.0")
+    assert "must be at least 2.0.0" in "\n".join(check_versions(repo, "HEAD"))
+    write(repo, "2.0.0")
+    changelog(repo, "2.0.0")
+    assert check_versions(repo, "HEAD") == []
 
 
 def test_a_new_version_needs_its_changelog_entry(repo: Path) -> None:
@@ -101,7 +127,18 @@ def test_docs_and_tests_need_no_version(repo: Path) -> None:
     ("name", "content", "rule"),
     [
         ("a.py", "import base64\nexec(base64.b64decode('eA=='))\n", "hidden-code"),
+        (
+            "a.py",
+            "import base64\nexec(base64.b64decode('eA=='))\ndef f():\n    from x import y as exec\n",
+            "hidden-code",
+        ),
         ("a.py", "from mate.api.settings import get_settings\n", "platform-internals"),
+        ("a.py", "__import__('mate.api.db')\n", "platform-internals"),
+        (
+            "a.py",
+            "from importlib import import_module\nimport_module('mate.api.settings')\n",
+            "platform-internals",
+        ),
         ("a.py", "def broken(:\n", "syntax"),
         ("a.txt", "-----BEGIN RSA PRIVATE KEY-----\n", "secret"),
         ("lib.so", "x", "binary"),
@@ -120,3 +157,45 @@ def test_scan_reports_but_allows_what_needs_a_look(tmp_path: Path) -> None:
     (tmp_path / "modules" / "demo" / "link").symlink_to("/etc/passwd")
     found = {f.rule: f.severity for f in scan_module(tmp_path / "modules" / "demo")}
     assert found == {"symlink": "block", "import": "review", "environment": "review"}
+
+
+@pytest.mark.parametrize(
+    ("code", "rule"),
+    [
+        ("import asyncio\nasyncio.create_subprocess_exec('ls')\n", "process"),
+        ("from asyncio import create_subprocess_shell as sh\nsh('ls')\n", "process"),
+        ("from os import system\nsystem('ls')\n", "process"),
+        ("import os\nos.getenv('KEY')\n", "environment"),
+        ("from os import environ\nenviron['KEY']\n", "environment"),
+        ("import importlib\nimportlib.import_module('socket')\n", "import"),
+        ("from builtins import compile\ncompile('1', '', 'eval')\n", "eval"),
+    ],
+)
+def test_scan_reports_every_spelling(tmp_path: Path, code: str, rule: str) -> None:
+    write(tmp_path, "1.0.0", module=code)
+    found = scan_module(tmp_path / "modules" / "demo")
+    assert [(f.rule, f.severity) for f in found] == [(rule, "review")]
+
+
+def test_scan_reads_committed_files_in_build_folders(repo: Path) -> None:
+    folder = repo / "modules" / "demo"
+    (folder / "gone.py").write_text("")
+    for rel in (".deps/a.py", "lib/.dist/native.so"):
+        (folder / rel).parent.mkdir(parents=True)
+        (folder / rel).write_text("import mate.api\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    (folder / "gone.py").unlink()
+    problems, _ = check_scan(repo)
+    assert len(problems) == 2
+    assert ".deps/a.py" in problems[0]
+    assert "lib/.dist/native.so" in problems[1]
+
+
+def test_scan_reads_a_git_ignored_module(repo: Path) -> None:
+    (repo / ".gitignore").write_text("ignored/\n")
+    folder = repo / "ignored" / "demo"
+    folder.mkdir(parents=True)
+    (folder / "manifest.yaml").write_text(MANIFEST.format(version="1.0.0", extra=""))
+    (folder / "module.py").write_text("import mate.api\n")
+    found = scan_module(folder, versioned_files(folder))
+    assert [f.rule for f in found] == ["platform-internals"]

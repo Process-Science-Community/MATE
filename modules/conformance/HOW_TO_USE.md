@@ -15,7 +15,7 @@ Conformance Checking replays your event log against a reference BPMN model that 
 - You need a reference model: a BPMN 2.0 file ending in `.bpmn` or `.xml` with at least one labelled task. MATE refuses a file it cannot read ("Not a readable BPMN model") or one without labelled tasks. The model belongs to this log and your account; it is not shared with other logs.
 - Task names in the model must match the activity names in the log. They are compared exactly after trimming spaces, collapsing repeated spaces and ignoring upper and lower case. There is no fuzzy matching, so one wrong letter makes a different activity.
 - Nothing is precomputed. A check runs when you start it, as a background job with progress messages, and a freshly uploaded model starts one automatically.
-- This page has no filter bar. A filter applied on the log's **Events** tab narrows the events that are replayed.
+- This page has no filter bar. A filter applied on the log's **Events** tab narrows the events that are replayed. After you change that filter, edit cells or import the log again, the page reads "Run the check again", because the last result belongs to the earlier data.
 
 ## Settings
 
@@ -79,7 +79,7 @@ Two tabs under the explanation of a deviation.
 
 ### Dashboard cards
 
-Cards follow the filters of their dashboard. Each has an info icon with a short explanation and an arrow (**Open in module**) that opens this page. They show the latest result for the active model and the technique set for the log under **Conformance technique**, and ask you to run a check when there is none.
+Cards follow the filters of their dashboard. Each has an info icon with a short explanation and an arrow (**Open in module**) that opens this page. They show the latest result for the active model and the technique set for the log under **Conformance technique**, and ask you to run a check when there is none for the log's current data.
 
 - **Conformance score**: the tiles Fitness, Precision, Conforming and Deviations.
 - **Top deviations**: a bar chart of the activities with the most deviations. **Activities shown** (3 to 25, default 10) sets how many bars it draws.
@@ -93,6 +93,7 @@ The module also offers the outputs **Conformance KPIs** and **Per-activity devia
 - A token-replay deviation is counted at the model task where the replay had trouble, and an alignment deviation at the activity that was added or skipped, so the two techniques do not give identical counts.
 - Only labelled tasks are matched. Gateways and events of the model are not coloured.
 - A check says how the log relates to the model, not which of them is right. Look at the deviating variants before you change the model or the process.
+- MATE AI and connected assistants (MCP) read the stored result as it is. After the log's data changed, run the check again before you ask them about it.
 - To see how the process actually runs before you check it, use Discovery.
 
 ## Method

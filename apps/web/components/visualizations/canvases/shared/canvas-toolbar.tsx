@@ -456,6 +456,7 @@ export function CanvasSettingsSlider({
   format,
   badge,
   hint,
+  disabled,
 }: {
   label: string;
   value: number;
@@ -468,6 +469,7 @@ export function CanvasSettingsSlider({
   format?: (v: number) => string;
   badge?: ReactNode;
   hint?: string;
+  disabled?: boolean;
 }) {
   const safe = Number.isFinite(value) ? value : min;
   // Local mirror so the handle tracks the pointer even when the parent only
@@ -494,6 +496,7 @@ export function CanvasSettingsSlider({
         min={min}
         max={max}
         step={step}
+        disabled={disabled}
         onValueChange={(v) => {
           const next = v[0] ?? min;
           setDragging(true);

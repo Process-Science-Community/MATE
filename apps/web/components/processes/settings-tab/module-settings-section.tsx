@@ -65,9 +65,9 @@ function ModuleDatasetForm({
   const props = schema.properties ?? {};
   const overriddenKeys = Object.keys(overrides).filter((k) => k in props);
 
-  const save = (next: Record<string, unknown>, done: string) =>
+  const save = (changes: Record<string, unknown>, done: string) =>
     update.mutate(
-      { moduleId, logId, overrides: next },
+      { moduleId, logId, changes },
       {
         onSuccess: () => {
           setEdits({});
@@ -94,25 +94,22 @@ function ModuleDatasetForm({
       {overriddenKeys.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
           <span>Set for this log:</span>
-          {overriddenKeys.map((k) => {
-            const { [k]: _dropped, ...rest } = overrides;
-            return (
-              <Badge key={k} variant="secondary" className="gap-1 font-normal">
-                {props[k]?.title ?? k}
-                {!readOnly && !dirty && (
-                  <button
-                    type="button"
-                    className="cursor-pointer underline-offset-2 hover:underline disabled:opacity-50"
-                    disabled={update.isPending}
-                    aria-label={`Reset ${props[k]?.title ?? k} to the default`}
-                    onClick={() => save(rest, `${props[k]?.title ?? k}: back to default`)}
-                  >
-                    reset
-                  </button>
-                )}
-              </Badge>
-            );
-          })}
+          {overriddenKeys.map((k) => (
+            <Badge key={k} variant="secondary" className="gap-1 font-normal">
+              {props[k]?.title ?? k}
+              {!readOnly && !dirty && (
+                <button
+                  type="button"
+                  className="cursor-pointer underline-offset-2 hover:underline disabled:opacity-50"
+                  disabled={update.isPending}
+                  aria-label={`Reset ${props[k]?.title ?? k} to the default`}
+                  onClick={() => save({ [k]: null }, `${props[k]?.title ?? k}: back to default`)}
+                >
+                  reset
+                </button>
+              )}
+            </Badge>
+          ))}
         </div>
       )}
       {!editable && !locked && (
@@ -132,7 +129,12 @@ function ModuleDatasetForm({
               size="sm"
               variant="ghost"
               disabled={update.isPending}
-              onClick={() => save({}, `${name}: back to defaults`)}
+              onClick={() =>
+                save(
+                  Object.fromEntries(Object.keys(overrides).map((k) => [k, null])),
+                  `${name}: back to defaults`,
+                )
+              }
             >
               Reset to defaults
             </Button>
@@ -141,7 +143,7 @@ function ModuleDatasetForm({
             size="sm"
             disabled={!dirty}
             isPending={update.isPending}
-            onClick={() => save({ ...overrides, ...edits }, `${name} settings saved`)}
+            onClick={() => save(edits, `${name} settings saved`)}
             className="cursor-pointer"
           >
             Save

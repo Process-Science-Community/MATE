@@ -266,6 +266,9 @@ def check_module(folder: Path) -> list[str]:
         for key, rel in (("entry", w.entry), ("settings_entry", w.settings_entry))
         if rel and not (folder / rel).is_file()
     ]
+    panel = manifest.frontend.panel
+    if panel and not (folder / panel).is_file():
+        missing.append(f"manifest.yaml: frontend.panel {panel!r} does not exist.")
     return (
         check_guide(folder, manifest.name)
         + version_problems

@@ -390,6 +390,14 @@ def test_validate_catches_missing_widget_entry(
     assert "widget 'gone' entry './widgets/Gone.tsx' does not exist" in capsys.readouterr().out
 
 
+def test_validate_catches_missing_panel(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["new", MOD, "--panel", "--dir", str(tmp_path)]) == 0
+    (tmp_path / MOD / "panel" / "index.tsx").unlink()
+    capsys.readouterr()
+    assert main(["validate", str(tmp_path / MOD)]) == 1
+    assert "frontend.panel './panel/index.tsx' does not exist" in capsys.readouterr().out
+
+
 def test_placeholder_viz_loads_but_fails_validate(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

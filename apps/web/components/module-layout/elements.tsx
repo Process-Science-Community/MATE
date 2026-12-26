@@ -182,11 +182,7 @@ function ConfigControls({
         );
       }
       if (logId && Object.keys(datasetEdits).length > 0) {
-        await updateDs.mutateAsync({
-          moduleId,
-          logId,
-          overrides: { ...(ds.data?.overrides ?? {}), ...datasetEdits },
-        });
+        await updateDs.mutateAsync({ moduleId, logId, changes: datasetEdits });
       }
       setEdits({});
       invalidateModule(qc, moduleId);

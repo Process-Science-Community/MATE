@@ -36,7 +36,7 @@ import structlog
 from fastapi import APIRouter, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.routing import compile_path
+from starlette.routing import BaseRoute, compile_path
 
 from mate.api.auth import ADMIN_ROLE, CurrentUser, CurrentUserDep
 from mate.api.config import get_settings
@@ -84,6 +84,8 @@ from mate.sdk.manifest import Manifest
 from mate.sdk.module import Module, SubModule
 
 log = structlog.get_logger(__name__)
+
+_MAX_ID_LENGTH = 64  # of the `module_id` columns; Postgres refuses more
 
 # `(module_id, declared_topic, event_topic, user_id, event_payload)` - the hook the
 # processing coordinator installs to decide whether a job-backed `@on_event`
@@ -612,7 +614,8 @@ class ModuleLoader:
         # id -> (discovered, "Type: message") for modules whose last install or
         # import failed; cleared on a successful (re)load. Read by the dev router.
         self.load_errors: dict[str, tuple[DiscoveredModule, str]] = {}
-        self._mount_router: APIRouter | None = None
+        # The app's route objects of each mounted module, for `unload_one`.
+        self._routes: dict[str, list[BaseRoute]] = {}
         self._sub_event_tasks: list[asyncio.Task] = []
         self._bridges: dict[str, SubprocessBridge] = {}
         # Let the job runtime reach a subprocess module's worker on cancel. Two
@@ -682,52 +685,48 @@ class ModuleLoader:
 
         for d in ordered:
             try:
-                await self._materialize(d)
+                await self._load(d)
             except ModuleInstallError as exc:
                 # Expected environmental failures (missing toolchain, ABI
                 # mismatch, missing jar) skip the module with the actionable
                 # message - a stack trace here is noise, not signal.
                 log.warning("modules.loader.install_skipped", module_id=d.id, error=str(exc))
-                self.load_errors[d.id] = (d, f"{type(exc).__name__}: {exc}")
-                continue
             except Exception as exc:
-                log.exception("modules.loader.install_failed", module_id=d.id, error=str(exc))
-                self.load_errors[d.id] = (d, f"{type(exc).__name__}: {exc}")
-                continue
-
-            try:
-                instance = await self._instantiate(d)
-            except Exception as exc:
-                log.exception("modules.loader.import_failed", module_id=d.id, error=str(exc))
-                self.load_errors[d.id] = (d, f"{type(exc).__name__}: {exc}")
-                continue
-
-            loaded = LoadedModule(
-                discovered=d,
-                instance=instance,
-                sub_router=APIRouter(prefix=f"/modules/{d.id}", tags=[f"module:{d.id}"]),
-                dev_fingerprint=await _dev_fingerprint(d.folder),
-            )
-            self._bind(loaded)
-            self.loaded[d.id] = loaded
-            self.registry.add_module(d.id)
-            await self._seed_module_config(d.manifest)
+                log.exception("modules.loader.load_failed", module_id=d.id, error=str(exc))
 
         for loaded in list(self.loaded.values()):
             await self._sync_submodules(loaded)
 
         self._warn_unprovided_precompute_subscriptions()
 
-        if self.api_app is not None:
-            self._mount_router = APIRouter(prefix="/api/v1")
-            for loaded in self.loaded.values():
-                self._mount_router.include_router(loaded.sub_router)
-            self.api_app.include_router(self._mount_router)
-            self.api_app.openapi_schema = (
-                None  # invalidate so /openapi.json picks up the new routes
-            )
+        for loaded in self.loaded.values():
+            self._mount(loaded)
 
         return list(self.loaded.values())
+
+    async def _load(self, d: DiscoveredModule) -> LoadedModule:
+        """Install, start and bind one module, unmounted. If any of it fails or is
+        cancelled, nothing of the module stays behind but its entry in `load_errors`."""
+        try:
+            await self._materialize(d)
+            instance = await self._instantiate(d)
+            loaded = LoadedModule(
+                discovered=d,
+                instance=instance,
+                sub_router=APIRouter(prefix=f"/modules/{d.id}", tags=[f"module:{d.id}"]),
+                dev_fingerprint=await _dev_fingerprint(d.folder),
+            )
+            self.loaded[d.id] = loaded
+            self._bind(loaded)
+        except BaseException as exc:
+            await self.unload_one(d.id)
+            self.load_errors[d.id] = (d, f"{type(exc).__name__}: {exc}")
+            raise
+        self.load_errors.pop(d.id, None)
+        self._offload_meta_cache.pop(d.id, None)
+        self.registry.add_module(d.id)
+        await self._seed_module_config(d.manifest)
+        return loaded
 
     async def unload_all(self) -> None:
         for task in self._sub_event_tasks:
@@ -751,14 +750,15 @@ class ModuleLoader:
         reset_finder()
 
     async def id_lock(self, module_id: str) -> asyncio.Lock:
-        """Lock serialising install/reload of a single module id.
+        """Lock serialising install, reload, uninstall and approval of a module id.
 
         Two concurrent uploads of the same id (especially a brand-new one) would
         otherwise race on the shared on-disk folder, the `uv venv` build, and the
         route mount - `worker_concurrency` defaults to 2 and the `JobRuntime`
-        serialises nothing. The upload handler holds this across
-        stage-validate + `load_one` + record-owner, which also closes the
-        `module_owned_by_other` -> `record_install` check/record TOCTOU.
+        serialises nothing. The upload handler holds this across ownership check +
+        `load_one` + record-owner, which also closes the `module_owned_by_other` ->
+        `record_install` check/record TOCTOU; not while it vets the upload, so
+        whoever else waits here waits for one module start at most.
 
         An `asyncio.Lock` suffices because we deploy single-process (no uvicorn
         `--workers`); more than one worker would need a filesystem/DB lock.
@@ -788,28 +788,11 @@ class ModuleLoader:
         if is_sandboxed(folder):
             manifest = sandbox_manifest(manifest)
         d = DiscoveredModule(folder=folder, manifest=manifest)
-        try:
-            await self._materialize(d)
-            instance = await self._instantiate(d)
-        except Exception as exc:
-            self.load_errors[d.id] = (d, f"{type(exc).__name__}: {exc}")
-            raise
-        self.load_errors.pop(d.id, None)
-        loaded = LoadedModule(
-            discovered=d,
-            instance=instance,
-            sub_router=APIRouter(prefix=f"/modules/{d.id}", tags=[f"module:{d.id}"]),
-            dev_fingerprint=await _dev_fingerprint(folder),
-        )
-        self._bind(loaded)
-        self.loaded[d.id] = loaded
+        loaded = await self._load(d)
         # Same root rule as `load_all`: a folder under the repo defaults root
         # (e.g. one created while the API runs) is a default; uploads never are.
         if folder.resolve().is_relative_to(self.modules_dir.resolve()):
             self.default_module_ids.add(d.id)
-        self._offload_meta_cache.pop(d.id, None)
-        self.registry.add_module(d.id)
-        await self._seed_module_config(d.manifest)
         self._mount(loaded)
         for child in await self._sync_submodules(loaded):
             self._mount(child)
@@ -817,12 +800,23 @@ class ModuleLoader:
         return loaded
 
     def _mount(self, loaded: LoadedModule) -> None:
-        """Mount a module loaded after startup."""
+        """Add a loaded module's routes to the app."""
         if self.api_app is None:
             return
-        mount = APIRouter(prefix="/api/v1")
-        mount.include_router(loaded.sub_router)
-        self.api_app.include_router(mount)
+        routes = self.api_app.router.routes
+        before = len(routes)
+        self.api_app.include_router(loaded.sub_router, prefix="/api/v1")
+        self._routes[loaded.id] = routes[before:]
+        self.api_app.openapi_schema = None  # so /openapi.json picks up the new routes
+
+    def _unmount(self, module_id: str) -> None:
+        """Take a module's routes off the app: Starlette matches the first one, so a
+        leftover would answer for the next version with this one's parameters."""
+        gone = {id(route) for route in self._routes.pop(module_id, ())}
+        if self.api_app is None or not gone:
+            return
+        routes = self.api_app.router.routes
+        routes[:] = [route for route in routes if id(route) not in gone]
         self.api_app.openapi_schema = None
 
     async def refresh_submodules(self, module_id: str, user_id: str) -> None:
@@ -875,7 +869,11 @@ class ModuleLoader:
         for sub in wanted.values():
             if sub.id in self.loaded and self.loaded[sub.id].parent_id == parent.id:
                 continue
-            if not sub.id.startswith(f"{parent.id}_") or sub.id in self.loaded:
+            if (
+                not sub.id.startswith(f"{parent.id}_")
+                or sub.id in self.loaded
+                or len(sub.id) > _MAX_ID_LENGTH
+            ):
                 log.error("modules.submodules.bad_id", module_id=parent.id, submodule=sub.id)
                 continue
             manifest = parent.manifest.model_copy(
@@ -911,24 +909,25 @@ class ModuleLoader:
         return added
 
     async def unload_one(self, module_id: str) -> bool:
-        """Unmount a module's routes / event subscribers / capabilities. The
-        FastAPI router can't actually be unbound at runtime, so the in-memory
-        routes survive until the next process restart - but the handlers are
-        gated on `self.loaded`, so calls return 404 cleanly.
+        """Unmount a module's routes / event subscribers / capabilities and stop its
+        worker. Its job handlers stay registered, but they are gated on
+        `self.loaded`, so a job that was still queued fails cleanly.
         """
         for child in self._children(module_id):
             await self.unload_one(child)
             self.default_module_ids.discard(child)
         loaded = self.loaded.pop(module_id, None)
         self._offload_meta_cache.pop(module_id, None)
-        if loaded is None:
-            return False
+        self._unmount(module_id)
+        # Before the check below: a module that failed to start has only this.
         bridge = self._bridges.pop(module_id, None)
         if bridge is not None:
             try:
                 await bridge.stop()
             except Exception:
                 log.exception("modules.subprocess.stop_failed", module_id=module_id)
+        if loaded is None:
+            return False
         # Cancel any per-module event subscriptions. We restart the lot since
         # we don't track ownership per task; phase-9 minimum.
         for task in self._sub_event_tasks:
@@ -1256,15 +1255,15 @@ class ModuleLoader:
         module always gets the sandbox bridge, whatever its manifest says."""
         if is_sandboxed(d.folder):
             sandbox = SandboxBridge(d.manifest, d.folder)
+            self._bridges[d.id] = sandbox  # first, so that a failed start is cleaned up
             stub = await sandbox.start()
-            self._bridges[d.id] = sandbox
             # No `events.py`: importing it would run uploaded code in this process.
             return stub  # type: ignore[return-value]
         if d.manifest.dependencies.python.isolation == "subprocess":
             launch = runtime_for(d.manifest).launch_spec(d.folder, d.manifest)
             bridge = SubprocessBridge(d.manifest, d.folder, launch)
-            instance = await bridge.start()
             self._bridges[d.id] = bridge
+            instance = await bridge.start()
         else:
             instance = self._import_module_class(d)
         # Pick up any Pydantic event schemas the module ships (§5.7a). Done
@@ -1380,9 +1379,9 @@ class ModuleLoader:
     ) -> None:
         module_id = loaded.id
         router = loaded.sub_router
-        # Resolve the implementation per call (see `_live_handler`) - the route
-        # registered here outlives every reload, so it must never capture the
-        # instance it was bound against.
+        # Resolve the implementation per call (see `_live_handler`) - a job queued
+        # here can outlive a reload, so it must never capture the instance it was
+        # bound against.
         attr_name = bound_method.__name__
 
         # Forward any handler kwargs (besides `ctx`) to FastAPI as query
@@ -1656,11 +1655,9 @@ class ModuleLoader:
     def _live_handler(self, module_id: str, attr_name: str) -> Callable[..., Any] | None:
         """The *currently loaded* bound method for `module_id.attr_name`.
 
-        Routes and job handlers are registered once, but a module can be
-        reloaded underneath them (hot reload in dev, module upgrade) - and
-        FastAPI cannot unbind a route, so `load_one` mounts a second one and
-        Starlette keeps matching the first. Closing over the bound method
-        therefore pinned callers to the *original* instance forever. For a
+        A module can be reloaded (hot reload in dev, module upgrade) underneath a
+        queued job, a request in flight or an event subscription. Closing over the
+        bound method pins those to the *original* instance. For a
         subprocess module that instance is a stub over a `SubprocessBridge`
         whose worker `unload_one` has already stopped, so every call died
         writing to a dead socket - surfacing as a raw

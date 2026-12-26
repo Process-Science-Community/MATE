@@ -4,7 +4,7 @@ Administrators install plugins from the bridge's panel (**Install plugin
 (.zip)**), which validates them. Placing them here by hand works too: a plugin `.zip` (from a plugin's GitHub release,
 or built with `ocelescope build` from a plugin repository) or an unpacked
 plugin package (a folder with `__init__.py`). The bridge picks up changes
-without a restart.
+without a restart, the next time someone opens its page.
 
 Dependencies the runtime lacks travel as wheels in the package's `wheels/`
 folder, as in Ocelescope. Wheels for another platform or Python are skipped,

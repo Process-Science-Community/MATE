@@ -393,7 +393,7 @@ async def _build_context_block(context: ChatContext | None, user_id: str) -> str
             _shutil.rmtree(ctx.workdir, ignore_errors=True)
         if data is None:
             # Fall back to dumping every JSON cache entry the module wrote.
-            cache = ResultCache(context.log_id, mid, user_id)
+            cache = ResultCache(context.log_id, loader.cache_owner(mid), user_id)
             try:
                 files = list(cache.dir.glob("*.json"))
             except OSError:

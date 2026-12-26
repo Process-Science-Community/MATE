@@ -5,7 +5,7 @@ capabilities dropped but SETUID/SETGID). The API connects to ``<dir>/control.soc
 per worker and sends one JSON line ``{"uid": 20001, "argv": [...], "env": {...}}``. This
 process starts that command as that user and copies its output back. The connection *is*
 the worker's lifetime: when the API closes it, or the worker exits, every process of the
-user is killed and its scratch directory removed.
+user is killed and everything it left in ``/tmp`` removed.
 
 Stdlib only and never imported by the API: it is run by file path::
 
@@ -38,25 +38,30 @@ _LIMITS = {
 }
 
 
-def scratch_dir(uid: int) -> Path:
-    return SCRATCH_ROOT / f"module-{uid}"
-
-
 def _start(argv: list[str]) -> None:
     """Child side, already running as the module's user: limits, scratch dir, exec."""
     for limit, value in _LIMITS.items():
         resource.setrlimit(limit, (value, value))
-    scratch = scratch_dir(os.getuid())
-    scratch.mkdir(mode=0o700, exist_ok=True)
+    # Through the environment, not argv, which other modules can read. Fails if it exists:
+    # then it is not ours.
+    scratch = Path(os.environ["TMPDIR"])
+    scratch.mkdir(mode=0o700)
     os.chdir(scratch)
     os.execv(argv[0], argv)
 
 
 def _clean() -> None:
-    """Child side: kill everything else this user runs, then drop its scratch dir."""
+    """Child side: kill everything else this user runs, then drop its files."""
     with contextlib.suppress(ProcessLookupError):
         os.kill(-1, signal.SIGKILL)
-    shutil.rmtree(scratch_dir(os.getuid()), ignore_errors=True)
+    for entry in SCRATCH_ROOT.iterdir():
+        with contextlib.suppress(OSError):
+            if entry.lstat().st_uid != os.getuid():
+                continue
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink()
 
 
 async def _as_user(uid: int, *args: str, **kwargs: object) -> asyncio.subprocess.Process:

@@ -36,7 +36,7 @@ from mate.api.modules import subprocess_worker
 from mate.api.modules.ctx_rpc import make_ctx_dispatcher
 from mate.api.modules.installer import ModuleInstallError, host_satisfies, run_command
 from mate.api.modules.runtimes.base import WorkerLaunchSpec
-from mate.api.modules.sandbox_supervisor import CONTROL_SOCKET, UID_MAX, UID_MIN, scratch_dir
+from mate.api.modules.sandbox_supervisor import CONTROL_SOCKET, SCRATCH_ROOT, UID_MAX, UID_MIN
 from mate.api.modules.subprocess_host import SubprocessBridge, SubprocessHostError
 from mate.sdk.manifest import Manifest, ManifestFrontend
 
@@ -180,7 +180,8 @@ class SandboxBridge(SubprocessBridge):
     def __init__(self, manifest: Manifest, folder: Path) -> None:
         worker = (sys.executable, "-I", "-u", "-B", str(Path(subprocess_worker.__file__)))
         super().__init__(manifest, folder, WorkerLaunchSpec(argv=worker))
-        self._exports: dict[str, Path] = {}
+        # Call token -> its copy of the log; one per call, however often it asks.
+        self._exports: dict[str, asyncio.Task[dict[str, str]]] = {}
         self._uid = 0
         mode = sandbox_mode()
         if mode is None:
@@ -198,7 +199,6 @@ class SandboxBridge(SubprocessBridge):
             self._socket_path = self._socket_dir / "rpc.sock"
             self._hand_over(self._socket_dir, 0o750)
             self._hand_over(folder, 0o750)
-            self._scratch = scratch_dir(self._uid)
         else:
             self._scratch = self._socket_dir / "scratch"
             self._scratch.mkdir(mode=0o700)
@@ -213,6 +213,10 @@ class SandboxBridge(SubprocessBridge):
     async def _launch_process(self, cmd: list[str]) -> asyncio.subprocess.Process:
         self._hand_over(self._socket_path, 0o660)
         cmd = [*cmd, str(self.folder / DEPS_DIR)]
+        if self._mode == "container":
+            # A new name for every start: all modules can write to the parent directory, so
+            # one that knew the name could create the directory first.
+            self._scratch = SCRATCH_ROOT / f"module-{uuid.uuid4().hex}"
         env = {
             "PATH": "/usr/local/bin:/usr/bin:/bin",
             "HOME": str(self._scratch),
@@ -266,7 +270,12 @@ class SandboxBridge(SubprocessBridge):
 
         async def export(params: dict[str, Any]) -> dict[str, str]:
             token = params["ctx_token"]
-            return await self._export_log(token, self._ctx_registry[token])
+            ctx = self._ctx_registry[token]
+            if token not in self._exports:
+                self._exports[token] = asyncio.create_task(
+                    self._export_log(self._export_dir(token), ctx)
+                )
+            return await self._exports[token]
 
         async def cache_get(params: dict[str, Any]) -> Any:
             value = await self._ctx_registry[params["ctx_token"]].cache.get(params["key"])
@@ -306,13 +315,14 @@ class SandboxBridge(SubprocessBridge):
 
         return wrapped
 
-    async def _export_log(self, token: str, ctx: Any) -> dict[str, str]:
-        """Copy the log the call is about into a directory its worker can read."""
-        folder = self._socket_dir / f"log-{uuid.uuid4().hex[:12]}"
+    def _export_dir(self, token: str) -> Path:
+        return self._socket_dir / f"log-{token}"
+
+    async def _export_log(self, folder: Path, ctx: Any) -> dict[str, str]:
+        """Copy the log the call is about into *folder*, for its worker to read."""
         async with ctx.event_log as log_access:
             frame = await log_access.pandas()
             folder.mkdir(mode=0o750)
-            self._exports[token] = folder
             files = {"events": folder / "events.parquet"}
             await asyncio.to_thread(frame.to_parquet, str(files["events"]))
             if log_access.cases_path.is_file():
@@ -324,9 +334,17 @@ class SandboxBridge(SubprocessBridge):
         return {name: str(path) for name, path in files.items()}
 
     def _call_finished(self, token: str) -> None:
-        folder = self._exports.pop(token, None)
-        if folder is not None:
-            shutil.rmtree(folder, ignore_errors=True)
+        export = self._exports.pop(token, None)
+        if export is None:
+            return
+
+        def remove(_: object) -> None:
+            shutil.rmtree(self._export_dir(token), ignore_errors=True)
+
+        if export.done():
+            remove(export)
+        else:  # the call was cancelled, but the copy is still being written
+            export.add_done_callback(remove)
 
 
 def _active_filter(ctx: Any) -> Any:

@@ -190,7 +190,7 @@ function DfgTab({ logId }: { logId: string }) {
 
 function PetriTab({ logId }: { logId: string }) {
   const [algo, setAlgo] = useState<PetriAlgo>("inductive");
-  const { thresholds, set: setThresholds } = useMiningThresholds();
+  const { thresholds, set: setThresholds, editable, hint } = useMiningThresholds();
   const noiseThreshold = thresholds?.noiseThreshold ?? null;
 
   const alpha = useDiscoveryPetriAlpha(logId);
@@ -212,6 +212,8 @@ function PetriTab({ logId }: { logId: string }) {
       algo={algo}
       onAlgoChange={setAlgo}
       noiseThreshold={noiseThreshold}
+      noiseEditable={editable}
+      noiseHint={hint}
       onNoiseThresholdChange={(v) => setThresholds({ noiseThreshold: v })}
     />
   );
@@ -228,7 +230,7 @@ function PetriTab({ logId }: { logId: string }) {
 
 function ProcessTreeTab({ logId }: { logId: string }) {
   const [algo, setAlgo] = useState<TreeAlgo>("inductive");
-  const { thresholds, set: setThresholds } = useMiningThresholds();
+  const { thresholds, set: setThresholds, editable, hint } = useMiningThresholds();
   const noiseThreshold = thresholds?.noiseThreshold ?? null;
 
   const inductive = useDiscoveryProcessTree(logId);
@@ -242,6 +244,8 @@ function ProcessTreeTab({ logId }: { logId: string }) {
       algo={algo}
       onAlgoChange={setAlgo}
       noiseThreshold={noiseThreshold}
+      noiseEditable={editable}
+      noiseHint={hint}
       onNoiseThresholdChange={(v) => setThresholds({ noiseThreshold: v })}
     />
   );

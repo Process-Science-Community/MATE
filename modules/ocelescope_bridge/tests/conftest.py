@@ -7,6 +7,7 @@ plugin; they skip when that runtime is not installed.
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import sys
 from pathlib import Path
@@ -80,10 +81,13 @@ class MemoryCache:
     def __init__(self) -> None:
         self.d: dict[str, Any] = {}
 
+    # Like the real cache, both yield to other tasks.
     async def get(self, key: str) -> Any:
+        await asyncio.sleep(0)
         return self.d.get(key)
 
     async def set(self, key: str, value: Any) -> None:
+        await asyncio.sleep(0)
         self.d[key] = value
 
     async def exists(self, key: str) -> bool:

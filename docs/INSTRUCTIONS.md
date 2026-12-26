@@ -652,9 +652,9 @@ Each module's page (`/modules/{moduleId}`) shows:
 
 ##### Uploading a module (`/modules/import`)
 
-- One archive (`.zip` / `.tar.gz` / `.tar` / `.tgz`), posted to `POST /api/v1/modules/install`. The route streams it to `data/module-uploads/` and submits a `module.install.upload` job that unpacks with size limits, validates, scans, installs the dependencies, starts the module once in the sandbox and then loads it (`modules/install_jobs.py`).
+- One archive (`.zip` / `.tar.gz` / `.tar` / `.tgz`), posted to `POST /api/v1/modules/install`. The route streams it to `data/module-uploads/` and submits a `modules.upload` job that unpacks with size limits, validates, scans, installs the dependencies, starts the module once in the sandbox and then loads it (`modules/install_jobs.py`).
 - The route answers with `{ "job_id": "..." }`, so the dock and drawer show progress like an import.
-- On failure the job row shows the error, and nothing is installed.
+- On failure or cancellation the job row says so, and the version installed before keeps running.
 - Installing from a git URL or from PyPI in the UI was planned and is not implemented; there are no such routes. A package that exposes the `mate.modules` entry point is found at startup (§5.3).
 
 #### 7.6.3 About
@@ -781,7 +781,7 @@ The Job model (§8) carries for this: `title`, `subtitle`, `module_id?`, `eta_se
 | `module.{module_id}.…` | Module defines a `@job`-decorated route or event handler | Module (SDK `@job`) | Yes (module_id required) | Long-running module computation (discovery on large logs, expensive aggregations, etc.). Title supplied by the module's `@job(title=...)` decorator. |
 
 **Notes:**
-- The `module_id` field is `NULL` for import jobs and set for module jobs. Module uploads run as `module.install.upload`.
+- The `module_id` field is `NULL` for import jobs and set for module jobs. Module uploads run as `modules.upload`.
 - When a module declares `@job(progress=True)` on a handler, the loader automatically inserts a Job row, assigns it a UUID v7, and returns `{ job_id }` to the client (non-blocking). For handlers without `@job`, the request blocks and returns the result directly.
 - Module jobs inherit the same progress streaming, cancellation, and drawer integration as import jobs. The frontend treats them uniformly.
 

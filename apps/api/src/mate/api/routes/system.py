@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from mate.api import __version__
 from mate.api.auth import ADMIN_ROLE, AdminUserDep, CurrentUserDep
 from mate.api.config import get_settings
+from mate.api.db.session import SessionDep
 from mate.api.jobs.runtime import (
     MAX_WORKERS,
     MIN_WORKERS,
@@ -33,6 +34,8 @@ from mate.api.jobs.runtime import (
     save_persisted_concurrency,
 )
 from mate.api.modules import get_module_loader
+from mate.api.modules.installs import user_module_ids
+from mate.api.modules.sandbox import is_sandboxed
 from mate.api.system.log_buffer import LOG_RING_MAXLEN, recent_log_lines
 from mate.api.system.metrics import SystemResourcesOut, get_resource_sampler
 
@@ -248,7 +251,7 @@ def _diagnostics_versions() -> DiagnosticsVersionsOut:
 
 
 @router.get("/diagnostics", response_model=DiagnosticsOut)
-async def diagnostics(user: CurrentUserDep) -> DiagnosticsOut:
+async def diagnostics(user: CurrentUserDep, session: SessionDep) -> DiagnosticsOut:
     """Single JSON blob for the *Copy diagnostics* button. Everything a
     support thread might ask for, in one round-trip.
 
@@ -259,8 +262,10 @@ async def diagnostics(user: CurrentUserDep) -> DiagnosticsOut:
     explanatory note instead of a hard 403, so the page still renders.
     """
     settings = get_settings()
+    is_admin = ADMIN_ROLE in user.roles
     try:
         loader = get_module_loader()
+        owned = await user_module_ids(session, user.id)
         manifests = [
             {
                 "id": m.id,
@@ -269,11 +274,12 @@ async def diagnostics(user: CurrentUserDep) -> DiagnosticsOut:
                 "isolation": m.dependencies.python.isolation,
             }
             for m in loader.manifests()
+            # An upload does not exist for those who do not have it.
+            if is_admin or m.id in owned or not is_sandboxed(loader.loaded[m.id].discovered.folder)
         ]
     except HTTPException:
         manifests = []
 
-    is_admin = ADMIN_ROLE in user.roles
     if is_admin:
         tail = recent_log_lines()
         logs = DiagnosticsLogsOut(

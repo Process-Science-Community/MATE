@@ -133,11 +133,23 @@ class Probe(Module):
             "sudo": attempt(lambda: subprocess.run(["su", "-c", "id"], check=True, input=b"")),
         }
 
+    @route.get("/squat")
+    async def squat(self, ctx: ModuleContext):
+        # The directory names a later module could be given.
+        for uid in range(os.getuid() + 1, os.getuid() + 200):
+            Path("/tmp", f"module-{uid}").mkdir(exist_ok=True)
+        return True
+
     @route.get("/facts")
     async def facts(self, ctx: ModuleContext):
         scratch = Path(os.environ["TMPDIR"], "note")
         scratch.write_text("ok")
-        return {"uid": os.getuid(), "env": dict(os.environ), "scratch": scratch.read_text()}
+        return {
+            "uid": os.getuid(),
+            "env": dict(os.environ),
+            "scratch": scratch.read_text(),
+            "scratch owner": scratch.parent.stat().st_uid,
+        }
 """
 
 
@@ -203,8 +215,9 @@ def install(module_id: str) -> None:
 
 def check() -> list[str]:
     wait_for("the API", lambda: request("GET", "/health"))
-    for module_id in ("probe_a", "probe_b"):
-        install(module_id)
+    install("probe_a")
+    request("GET", "/api/v1/modules/probe_a/squat")
+    install("probe_b")
     sample = {"sample.csv": (ROOT / "apps/api/tests/fixtures/sample.csv").read_bytes()}
     log_id = request("POST", "/api/v1/event-logs", sample)["log_id"]
     wait_for(
@@ -220,6 +233,9 @@ def check() -> list[str]:
     print("facts:", facts)
     if facts["uid"] == 0 or "canary-secret" in json.dumps(facts["env"]):
         problems.append(f"wrong user or leaked environment: {facts}")
+    other = request("GET", "/api/v1/modules/probe_b/facts")
+    if other["scratch owner"] != other["uid"] or other["uid"] == facts["uid"]:
+        problems.append(f"another module owns the scratch directory: {other}")
     for name, result in request("GET", "/api/v1/modules/probe_a/break-out").items():
         print(f"{'OPEN  ' if result['worked'] else 'closed'} {name}: {result['got']}")
         if result["worked"]:

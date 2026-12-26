@@ -490,10 +490,9 @@ class ConceptDriftExplainerModule(Module):
         """Read cv4cdd's detections and adapt them into the CDE drift shape."""
         from mate.api.modules.cache import ResultCache
 
-        # cv4cdd writes its detections to *its own* per-user result cache. Scope
-        # the read to the same user (ResultCache requires user_id since the
-        # multi-user migration) or the lookup raises and we silently get no drifts.
-        cv4cdd_cache = ResultCache(log_id=ctx.log_id, module_id="cv4cdd", user_id=ctx.user_id)
+        # The results live with the log's owner. For a shared dashboard's viewer
+        # ctx.user_id is the viewer, while ctx.event_log already points at the owner.
+        cv4cdd_cache = ResultCache(ctx.log_id, "cv4cdd", ctx.event_log.user_id)
         detections = await cv4cdd_cache.get("detections")
         if not isinstance(detections, dict):
             return [], 0

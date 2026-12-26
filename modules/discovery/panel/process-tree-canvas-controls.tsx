@@ -18,12 +18,16 @@ export function ProcessTreeCanvasSettings({
   algo,
   onAlgoChange,
   noiseThreshold,
+  noiseEditable,
+  noiseHint,
   onNoiseThresholdChange,
 }: {
   algo: TreeAlgo;
   onAlgoChange: (v: TreeAlgo) => void;
   /** The log's dataset setting; `null` until loaded. */
   noiseThreshold: number | null;
+  noiseEditable: boolean;
+  noiseHint: string;
   onNoiseThresholdChange: (v: number) => void;
 }) {
   const [pt, setPt] = useProcessTreeSettings();
@@ -45,7 +49,8 @@ export function ProcessTreeCanvasSettings({
             label="Noise threshold"
             value={noiseThreshold}
             step={0.05}
-            hint="Saved for this event log."
+            hint={noiseHint}
+            disabled={!noiseEditable}
             onCommit={onNoiseThresholdChange}
           />
         )}

@@ -4,14 +4,15 @@ Modules are installed from an uploaded archive only, implemented as a
 `@job`-style handler on the platform's `JobRuntime` so progress flows to the
 bottom-left dock and the jobs drawer just like an event-log import:
 
-- ``module.install.upload`` - operator uploaded a zip / tar.gz from the UI
+- ``modules.upload`` - a user uploaded a zip / tar.gz from the UI
   (`POST /api/v1/modules/install`). The route writes the bytes to a staging
   tmpdir and submits a job carrying the file path.
 
 The upload is untrusted. Before it replaces anything it is unpacked with size limits,
 validated, scanned (`mate.sdk.scan`), given its dependencies (wheels only, checked
 against osv.dev) and started once in the sandbox. Only then does it move into
-`data/uploaded_modules/` and load, private to the uploader (`modules/reviews.py`).
+`data/uploaded_modules/` and load, private to the uploader (`modules/reviews.py`). If that
+last step fails or is cancelled, the version that ran before is put back.
 
 When another user already owns a byte-identical module under the same id, the handler
 instead reuses the loaded code and just records this user's ownership
@@ -25,13 +26,16 @@ import shutil
 import tarfile
 import tempfile
 import zipfile
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
+from sqlalchemy import select
 
+from mate.api.config import get_settings
 from mate.api.db.engine import get_sessionmaker
+from mate.api.db.models import Job
 from mate.api.jobs.runtime import JobHandle, JobRuntime
 from mate.api.modules.content_hash import (
     module_content_hash,
@@ -54,12 +58,16 @@ from mate.sdk.manifest import Manifest
 from mate.sdk.scan import SKIP_DIRS, Finding, scan_module
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from mate.api.modules.loader import ModuleLoader
 
 log = structlog.get_logger(__name__)
 
 
-JOB_TYPE_UPLOAD = "module.install.upload"
+# Outside `module.<id>.*`, the job types of the modules themselves: one called `install`
+# would take this job over.
+JOB_TYPE_UPLOAD = "modules.upload"
 
 Step = Callable[[int, str, str], Awaitable[None]]
 
@@ -89,6 +97,9 @@ def register_module_install_handlers(runtime: JobRuntime, loader: ModuleLoader) 
         return
     for leftover in loader.uploaded_modules_dir.glob(f"{_STAGING}*"):  # a crash mid-install
         shutil.rmtree(leftover, ignore_errors=True)
+    # No install job survives a restart, so nothing will read these archives again.
+    for archive in (get_settings().data_dir / "module-uploads").glob("upload-*"):
+        archive.unlink(missing_ok=True)
     runtime.register(JOB_TYPE_UPLOAD, _install_from_upload(loader))
 
 
@@ -110,37 +121,26 @@ def _install_from_upload(loader: ModuleLoader):
         loader.uploaded_modules_dir.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=_STAGING, dir=loader.uploaded_modules_dir))
         try:
+            await _drop_cancelled_archives()
             await step(5, "extracting", f"Extracting {original_name}")
             await asyncio.to_thread(_extract_archive, archive_path, staging)
             await step(20, "validating", "Validating manifest")
-            # Read the manifest up front so we can serialise the whole
-            # stage->load->record section behind this id's lock (two uploads
-            # of the same new id would otherwise race the folder/venv/mount).
             inner, manifest = _read_staged_manifest(staging)
+            content_hash = await asyncio.to_thread(module_content_hash, inner)
             lock = await loader.id_lock(manifest.id)
             async with lock:
-                content_hash = await asyncio.to_thread(module_content_hash, inner)
-                target = loader.uploaded_modules_dir / manifest.id
-                # The identical module is already loaded (and archived) under this id by
-                # another owner - skip the disruptive reload and only grant ownership.
-                if not await _check_id(loader, handle.user_id, manifest, content_hash):
-                    report = await _vet(inner, manifest, step)
-                    await step(85, "installing", "Installing")
-                    _restage(inner, target, content_hash)
-                    await loader.load_one(target, manifest)
-                    async with get_sessionmaker()() as session:
-                        await record_upload(
-                            session,
-                            manifest=manifest,
-                            content_hash=content_hash,
-                            user_id=handle.user_id,
-                            report=report,
+                shared = await _share(loader, handle.user_id, manifest, content_hash)
+            if not shared:
+                # Not under the lock: the author decides how long this takes, and an
+                # admin's decision or an uninstall must not wait for it.
+                report = await _vet(inner, manifest, step)
+                await step(85, "installing", "Installing")
+                async with lock:
+                    # Again: the running version may have been approved for everyone since.
+                    if not await _share(loader, handle.user_id, manifest, content_hash):
+                        await _replace(
+                            loader, inner, manifest, content_hash, handle.user_id, report
                         )
-                        await session.commit()
-                    # S3 mode: archive the source so a fresh VM can re-materialise it
-                    # (best-effort + local-mode no-op).
-                    await asyncio.to_thread(archive_module_sync, target, manifest.id)
-                await _record_owner(handle.user_id, manifest.id, "upload")
             await step(100, "ready", "Module installed")
             handle.payload["module_id"] = manifest.id
             await handle.bus.publish(
@@ -153,6 +153,101 @@ def _install_from_upload(loader: ModuleLoader):
             archive_path.unlink(missing_ok=True)
 
     return handler
+
+
+async def _drop_cancelled_archives() -> None:
+    """Delete the archives of installs cancelled while they were queued: their job never
+    ran, so it did not clean up."""
+    async with get_sessionmaker()() as session:
+        payloads = await session.scalars(
+            select(Job.payload_json).where(Job.type == JOB_TYPE_UPLOAD, Job.status == "cancelled")
+        )
+        for payload in payloads:
+            Path(payload["archive_path"]).unlink(missing_ok=True)
+
+
+async def _share(loader: ModuleLoader, user_id: str, manifest: Manifest, staged_hash: str) -> bool:
+    """Grant *user_id* the byte-identical module another user already has; ``False`` if
+    there is none. The caller holds the id's lock."""
+    if not await _check_id(loader, user_id, manifest, staged_hash):
+        return False
+    if manifest.id not in loader.loaded:  # it failed to start earlier; its review stands
+        await loader.load_one(loader.uploaded_modules_dir / manifest.id, manifest)
+    await _record_owner(user_id, manifest.id, "upload")
+    return True
+
+
+async def _finish(work: Coroutine[Any, Any, None]) -> None:
+    """Run *work* to its end even if the job is cancelled meanwhile, however often. The
+    cancellation is raised afterwards."""
+    task = asyncio.create_task(work)
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    task.result()
+    if cancelled is not None:
+        raise cancelled
+
+
+async def _replace(
+    loader: ModuleLoader,
+    inner: Path,
+    manifest: Manifest,
+    content_hash: str,
+    user_id: str,
+    report: dict[str, Any],
+) -> None:
+    """Install a vetted module over the version that is there, or leave that one in place.
+    The caller holds the id's lock."""
+    target = loader.uploaded_modules_dir / manifest.id
+    previous = target.with_name(f"{_STAGING}previous-{manifest.id}")
+    shutil.rmtree(previous, ignore_errors=True)
+    if target.exists():
+        target.rename(previous)
+    committed = False
+
+    async def commit(session: AsyncSession) -> None:
+        nonlocal committed
+        await session.commit()
+        committed = True
+        shutil.rmtree(previous, ignore_errors=True)
+        # S3 mode: archive the source so a fresh VM can re-materialise it (best-effort +
+        # local-mode no-op).
+        await asyncio.to_thread(archive_module_sync, target, manifest.id)
+
+    async def restore() -> None:
+        shutil.rmtree(target, ignore_errors=True)
+        if previous.exists():
+            previous.rename(target)
+        await loader.unload_one(manifest.id)
+        loader.load_errors.pop(manifest.id, None)
+        if target.exists():
+            try:
+                await loader.load_one(target, Manifest.load_yaml(target / "manifest.yaml"))
+            except Exception:
+                log.exception("modules.install.restore_failed", module_id=manifest.id)
+
+    try:
+        shutil.move(str(inner), str(target))
+        write_content_hash(target, content_hash)
+        await loader.load_one(target, manifest)
+        async with get_sessionmaker()() as session:
+            await record_upload(
+                session,
+                manifest=manifest,
+                content_hash=content_hash,
+                user_id=user_id,
+                report=report,
+            )
+            await record_install(session, user_id, manifest.id, "upload")
+            await _finish(commit(session))
+    except BaseException:  # a cancelled job, too
+        if not committed:  # once the database names the new version, its files stay
+            await _finish(restore())
+        raise
 
 
 async def _vet(folder: Path, manifest: Manifest, step: Step) -> dict[str, Any]:
@@ -295,7 +390,7 @@ def _read_staged_manifest(staging: Path) -> tuple[Path, Manifest]:
 async def _check_id(
     loader: ModuleLoader, user_id: str, manifest: Manifest, staged_hash: str
 ) -> bool:
-    """Whether the byte-identical module is already loaded under this id by another
+    """Whether the byte-identical module is already installed under this id by another
     owner, so that the caller only records this user's ownership. This is
     content-addressed sharing: module code is shared under a single id, so two users
     can co-own the *same* code, but two *different* code bodies can't coexist.
@@ -325,17 +420,7 @@ async def _check_id(
             "(change `id` in manifest.yaml). If it is your own approved module, ask an "
             "administrator to withdraw it, then upload the new version."
         )
-    return manifest.id in loader.loaded
-
-
-def _restage(inner: Path, target: Path, content_hash: str) -> None:
-    """Move a validated staged module into the uploads root, replacing any prior
-    copy, and persist its pristine content hash alongside for later comparisons."""
-    if target.exists():
-        shutil.rmtree(target, ignore_errors=True)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(inner), str(target))
-    write_content_hash(target, content_hash)
+    return True
 
 
 def _resolve_archive_root(staging: Path) -> Path:

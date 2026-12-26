@@ -746,19 +746,30 @@ export function useDatasetModuleConfig(moduleId: string, logId: string | null | 
     queryFn: () =>
       api<DatasetModuleConfig>(`/api/v1/modules/${moduleId}/datasets/${logId}/config`),
     enabled: !!logId,
+    // Module panels save the same settings through their own QueryClient.
+    staleTime: 0,
   });
 }
 
-/** Replace a log's overrides (`{}` resets to the owner's defaults). The server
+/** Save the changed keys of a log's settings; an empty value (`null`/`undefined`)
+ *  resets the key to the owner's default, omitted keys stay as they are. The server
  *  drops the module's cached results for that log, so its queries on the log
  *  are invalidated too. */
 export function useUpdateDatasetModuleConfig() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: { moduleId: string; logId: string; overrides: Record<string, unknown> }) =>
+    mutationFn: (input: { moduleId: string; logId: string; changes: Record<string, unknown> }) =>
       api<DatasetModuleConfig>(
         `/api/v1/modules/${input.moduleId}/datasets/${input.logId}/config`,
-        { method: "PUT", json: { overrides: input.overrides } },
+        {
+          method: "PUT",
+          json: {
+            // JSON drops `undefined`, which the server would read as "unchanged".
+            overrides: Object.fromEntries(
+              Object.entries(input.changes).map(([k, v]) => [k, v ?? null]),
+            ),
+          },
+        },
       ),
     onSuccess: (data, vars) => {
       qc.setQueryData(queryKeys.moduleDatasetConfig(vars.moduleId, vars.logId), data);

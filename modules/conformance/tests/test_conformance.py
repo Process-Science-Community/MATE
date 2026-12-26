@@ -213,6 +213,8 @@ class _FakeEventLog:
     def __init__(self, df: pd.DataFrame, root: Path) -> None:
         self._df = df
         self.events_path = root / "events.parquet"
+        self.active_filter: list[dict[str, object]] | None = None
+        df.to_parquet(self.events_path, index=False)
 
     async def __aenter__(self) -> _FakeEventLog:
         return self
@@ -346,6 +348,32 @@ def test_run_then_results_served_from_cache(tmp_path: Path) -> None:
     assert results["kpis"]["log_fitness"] == 1.0
     # results() only reads the cache → no extra compute.
     assert ctx.run_calls == 2
+
+
+def test_result_of_other_data_is_not_served(tmp_path: Path) -> None:
+    """A committed filter or rewritten events make the last result stale; the same
+    data written again (restored from S3) does not."""
+    module = ConformanceModule()
+    ctx = _ctx_with_model(tmp_path, _sample_log(_CLEAN_VARIANTS), {"technique": "token_replay"})
+    before = asyncio.run(module.results(ctx))  # type: ignore[arg-type]
+    assert (before["ran"], before["stale"]) == (False, False)
+    asyncio.run(module.run(ctx))  # type: ignore[arg-type]
+
+    def state() -> tuple[bool, bool | None]:
+        out = asyncio.run(module.results(ctx))  # type: ignore[arg-type]
+        return out["ran"], out.get("stale")
+
+    os.utime(ctx.event_log.events_path, ns=(1, 1))
+    assert state() == (True, None)
+
+    ctx.event_log.active_filter = [{"field": "activity", "op": "equals", "value": "receive"}]
+    assert state() == (False, True)
+    assert asyncio.run(module.compute_fitness(ctx)) is None  # type: ignore[arg-type]
+
+    ctx.event_log.active_filter = None
+    assert state() == (True, None)
+    _sample_log(_CLEAN_VARIANTS, reps=9).to_parquet(ctx.event_log.events_path, index=False)
+    assert state() == (False, True)
 
 
 def test_results_without_model_reports_no_model(tmp_path: Path) -> None:

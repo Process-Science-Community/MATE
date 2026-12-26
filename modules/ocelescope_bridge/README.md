@@ -26,8 +26,9 @@ panel ──HTTP──▶ module.py (MATE API process)
   the panel draws (`graph`, `table`, `plotly`, `svg`, `dot`, `json`).
 - Every installed plugin is a MATE module: `OcelescopeBridge.submodules()`
   returns one `PluginModule` per plugin (id
-  `ocelescope_bridge_<class name>`), and `ctx.refresh_submodules()` after
-  an install, a removal or the setup loads and unloads them. The plugin's
+  `ocelescope_bridge_<class name>`, shortened with a hash beyond 64 characters), and `ctx.refresh_submodules()` after
+  an install, a removal or the setup loads and unloads them. `GET /plugins`
+  does the same when the plugin folder was changed by hand. The plugin's
   class name is the identity: the `.zip` name changes with the version, and the
   package folder is often still the template's. The newer of two versions wins. The panel bundle is shared: `panel/index.tsx` shows the
   management page for the bridge and the workspace for a plugin.
@@ -35,7 +36,7 @@ panel ──HTTP──▶ module.py (MATE API process)
   so a restart does not import them all again.
 - All plugin modules share the bridge's result cache, which is what lets a
   method take another plugin's result as input.
-- Runs, their views and their output files (base64) are stored in `ctx.cache`,
+- Runs, their views and their output files are stored in `ctx.cache`,
   so a log's data change clears them and resource chaining works across runs.
 - The runtime is built by the `POST /setup` job with `uv` (needs network
   access to fetch Python 3.13 and the packages; in Docker, uv's Pythons live

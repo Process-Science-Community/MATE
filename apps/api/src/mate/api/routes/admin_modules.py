@@ -46,7 +46,7 @@ from mate.api.modules.reviews import (
     review_status,
 )
 from mate.api.modules.sandbox import is_sandboxed
-from mate.api.modules.uninstall import uninstall_for_user
+from mate.api.modules.uninstall import tear_down_if_unowned, uninstall_for_user
 from mate.sdk.scan import module_files
 
 router = APIRouter(prefix="/admin/modules", tags=["admin"])
@@ -198,6 +198,14 @@ async def _require_approved(session: SessionDep, module_id: str) -> None:
         )
 
 
+async def _tear_down_if_unowned(session: SessionDep, module_id: str) -> None:
+    """Everyone may have uninstalled a default, which kept its files; without the default
+    it would stay loaded with nobody able to remove it."""
+    loader = get_module_loader()
+    protected = loader.default_module_ids | await get_admin_default_ids(session)
+    await tear_down_if_unowned(session, loader, module_id, protected_ids=protected)
+
+
 async def _precompute_info(session: SessionDep) -> dict[str, dict[str, str | bool]]:
     """``{module_id: {manifest, effective, overridden}}`` - empty before the
     coordinator is wired (a bare-runtime test)."""
@@ -294,29 +302,29 @@ async def set_module_default(
     it off just stops mandating it - users who already have it keep it.
     """
     loader = get_module_loader()
-    if module_id not in loader.loaded:
-        raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
-
     is_bundled = module_id in loader.default_module_ids
-    admin_ids = await get_admin_default_ids(session)
+    async with await loader.id_lock(module_id):  # a new version may be going in
+        if module_id not in loader.loaded:
+            raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
+        admin_ids = await get_admin_default_ids(session)
+        if body.is_default:
+            await _require_approved(session, module_id)
+            if not is_bundled and module_id not in admin_ids:
+                await set_admin_default_ids(session, admin_ids | {module_id})
+                await mandate_default_for_all_users(session, module_id)
+                await session.commit()
+        else:
+            if is_bundled:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Bundled modules are always default and cannot be un-defaulted.",
+                )
+            if module_id in admin_ids:
+                await set_admin_default_ids(session, admin_ids - {module_id})
+                await session.commit()
+                await _tear_down_if_unowned(session, module_id)
 
-    if body.is_default:
-        await _require_approved(session, module_id)
-        if not is_bundled and module_id not in admin_ids:
-            await set_admin_default_ids(session, admin_ids | {module_id})
-            await mandate_default_for_all_users(session, module_id)
-            await session.commit()
-    else:
-        if is_bundled:
-            raise HTTPException(
-                status_code=400,
-                detail="Bundled modules are always default and cannot be un-defaulted.",
-            )
-        if module_id in admin_ids:
-            await set_admin_default_ids(session, admin_ids - {module_id})
-            await session.commit()
-
-    return await _single_row(session, module_id)
+        return await _single_row(session, module_id)
 
 
 @router.put("/{module_id}/withhold", response_model=AdminModuleRow)
@@ -393,15 +401,15 @@ async def force_install(
     already loaded, so this only adds an ownership row). An upload that is not approved
     can only go to the admin's own account, to try it before deciding."""
     loader = get_module_loader()
-    if module_id not in loader.loaded:
-        raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
     if await session.get(User, body.user_id) is None:
         raise HTTPException(status_code=404, detail="User not found.")
-    if body.user_id != user.id:
-        await _require_approved(session, module_id)
-
-    await record_install(session, body.user_id, module_id, source="admin")
-    await session.commit()
+    async with await loader.id_lock(module_id):  # a new version may be going in
+        if module_id not in loader.loaded:
+            raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
+        if body.user_id != user.id:
+            await _require_approved(session, module_id)
+        await record_install(session, body.user_id, module_id, source="admin")
+        await session.commit()
     await loader.bus.publish(
         "module.installed", {"id": module_id, "source": "admin", "user_id": body.user_id}
     )
@@ -440,20 +448,25 @@ async def decide_review(
 ) -> AdminModuleRow:
     """Approve an uploaded module for every account, reject it, or withdraw an approval
     (reject an approved one): everyone but the uploader loses it."""
-    if _uploaded_folder(module_id) is None:
-        raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not an upload.")
-    before = {o.user_id for o in await _owners_for(session, module_id)}
-    await decide(
-        session,
-        await require_review(session, module_id),
-        approve=body.approve,
-        content_hash=body.content_hash,
-        note=body.note,
-        reviewer_id=user.id,
-    )
-    await session.commit()
-    after = {o.user_id for o in await _owners_for(session, module_id)}
-    bus = get_module_loader().bus
+    loader = get_module_loader()
+    async with await loader.id_lock(module_id):  # a new version may be going in
+        folder = _uploaded_folder(module_id)
+        if folder is None:
+            raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not an upload.")
+        before = {o.user_id for o in await _owners_for(session, module_id)}
+        await decide(
+            session,
+            await require_review(session, module_id),
+            folder=folder,
+            approve=body.approve,
+            content_hash=body.content_hash,
+            note=body.note,
+            reviewer_id=user.id,
+        )
+        await session.commit()
+        after = {o.user_id for o in await _owners_for(session, module_id)}
+        await _tear_down_if_unowned(session, module_id)
+    bus = loader.bus
     for user_id in after - before:
         await bus.publish(
             "module.installed", {"id": module_id, "source": "admin", "user_id": user_id}
