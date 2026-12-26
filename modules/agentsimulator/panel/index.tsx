@@ -65,6 +65,12 @@ interface RunConfig {
   determine_automatically: boolean;
 }
 
+/** The run options: dataset settings of this log. `locked`: an administrator set them. */
+interface DatasetConfig {
+  config: Partial<RunConfig>;
+  locked: boolean;
+}
+
 type ExportFormat = "csv" | "xes";
 
 /** One simulated run as offered by the download picker. */
@@ -98,20 +104,22 @@ export default function AgentSimulatorPanel({ logId }: { logId: string; moduleId
 
   // ── module config (the only channel for run params into a subprocess job) ──
   // Run params are dataset-scoped: stored on this log, not on the user.
-  const cfgQuery = useQuery<{ config: Partial<RunConfig>; overrides: Partial<RunConfig> }>({
-    queryKey: ["modules", "agentsimulator", "datasets", logId, "config"],
+  const configKey = ["modules", "agentsimulator", "datasets", logId, "config"];
+  const cfgQuery = useQuery<DatasetConfig>({
+    queryKey: configKey,
     queryFn: () => api(`/api/v1/modules/agentsimulator/datasets/${logId}/config`),
     staleTime: 60_000,
-    retry: false,
   });
   const [form, setForm] = useState<RunConfig>(DEFAULTS);
   const seeded = useRef(false);
   useEffect(() => {
-    if (!seeded.current && cfgQuery.isSuccess) {
-      seeded.current = true;
-      setForm({ ...DEFAULTS, ...(cfgQuery.data?.config ?? {}) });
+    // Locked values always win over what was chosen: they are what the run computes with.
+    if (cfgQuery.data && (!seeded.current || cfgQuery.data.locked)) {
+      seeded.current = !cfgQuery.data.locked; // after a lock, the log's own values come back
+      setForm({ ...DEFAULTS, ...cfgQuery.data.config });
     }
-  }, [cfgQuery.isSuccess, cfgQuery.data]);
+  }, [cfgQuery.data]);
+  const locked = !!cfgQuery.data?.locked;
 
   // ── run lifecycle ──────────────────────────────────────────────────────
   // Job state comes from the shared gate (a poll of the per-user jobs list),
@@ -190,10 +198,25 @@ export default function AgentSimulatorPanel({ logId }: { logId: string; moduleId
     try {
       // Persist the form first – ctx.config is the only channel for run
       // params into a subprocess job – then enqueue via the shared gate.
-      await api(`/api/v1/modules/agentsimulator/datasets/${logId}/config`, {
-        method: "PUT",
-        json: { overrides: form },
-      });
+      if (!locked) {
+        const { num_simulations, central_orchestration, extr_delays, determine_automatically } =
+          form;
+        const saved = await api<DatasetConfig>(
+          `/api/v1/modules/agentsimulator/datasets/${logId}/config`,
+          {
+            method: "PUT",
+            json: {
+              overrides: {
+                num_simulations,
+                central_orchestration,
+                extr_delays,
+                determine_automatically,
+              },
+            },
+          },
+        );
+        qc.setQueryData(configKey, saved);
+      }
       await gate.startAsync();
     } catch (e) {
       toast.error(
@@ -267,7 +290,7 @@ export default function AgentSimulatorPanel({ logId }: { logId: string; moduleId
                   Settings changed
                 </Badge>
               )}
-              <Button onClick={run} disabled={running} size="sm">
+              <Button onClick={run} disabled={running || !cfgQuery.data} size="sm">
                 {running ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
@@ -292,7 +315,7 @@ export default function AgentSimulatorPanel({ logId }: { logId: string; moduleId
                 step={1}
                 value={[form.num_simulations]}
                 onValueChange={([v]) => setForm((f) => ({ ...f, num_simulations: v }))}
-                disabled={running}
+                disabled={running || locked}
               />
               <p className="text-[11px] text-muted-foreground">
                 Repetitions of the same model – more runs give a stabler fidelity score.
@@ -304,25 +327,28 @@ export default function AgentSimulatorPanel({ logId }: { logId: string; moduleId
                 hint="Pick handover type & delays by trial runs. Most accurate, much slower."
                 checked={form.determine_automatically}
                 onChange={(v) => setForm((f) => ({ ...f, determine_automatically: v }))}
-                disabled={running}
+                disabled={running || locked}
               />
               <ToggleRow
                 label="Central orchestration"
                 hint="Assign work centrally instead of autonomous handovers."
                 checked={form.central_orchestration}
                 onChange={(v) => setForm((f) => ({ ...f, central_orchestration: v }))}
-                disabled={running || form.determine_automatically}
+                disabled={running || locked || form.determine_automatically}
               />
               <ToggleRow
                 label="Discover extraneous delays"
                 hint="Model waiting time not explained by resource availability. Slower."
                 checked={form.extr_delays}
                 onChange={(v) => setForm((f) => ({ ...f, extr_delays: v }))}
-                disabled={running || form.determine_automatically}
+                disabled={running || locked || form.determine_automatically}
               />
             </div>
           </div>
 
+          {locked && (
+            <p className="text-xs text-muted-foreground">An administrator set these values.</p>
+          )}
           {running && <ProgressBar fraction={progress.fraction} stage={progress.stage} />}
           {!running && (
             <p className="text-[11px] text-muted-foreground">

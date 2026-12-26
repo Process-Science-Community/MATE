@@ -21,7 +21,7 @@ Actor Performance explains why work waits between two steps of a case. For every
 
 ### In the panel
 
-Two fields sit under the title. Pressing the run button saves their values for this event log, so the next run starts with them. After a run, a badge "Re-run to apply" appears while the fields differ from the result on screen.
+Two fields sit under the title. Pressing the run button saves their values for this event log, so the next run starts with them. After a run, a badge "Re-run to apply" appears while the fields differ from the result on screen. An administrator can lock the values; then the fields are read-only and every run uses the administrator's values.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |

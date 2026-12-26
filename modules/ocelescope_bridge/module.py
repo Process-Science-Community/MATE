@@ -226,14 +226,17 @@ def _plugin_dir_fingerprint() -> str:
     d = plugin_dir()
     parts = [_requirements_hash(), hashlib.sha256(RUNNER_SCRIPT.read_bytes()).hexdigest()]
     if d.is_dir():
-        for p in sorted(d.iterdir()):
-            if p.name.startswith("."):
+        for entry in sorted(d.iterdir()):
+            if entry.name.startswith("."):
                 continue
-            st = p.stat()
-            parts.append(f"{p.name}:{st.st_size}:{st.st_mtime_ns}")
-            if p.is_dir():  # an edited plugin file changes the folder's newest mtime
-                newest = max((f.stat().st_mtime_ns for f in p.rglob("*.py")), default=0)
-                parts.append(str(newest))
+            parts.append(entry.name)
+            # Per entry: rglob follows a linked plugin folder only as its starting point.
+            for p in sorted(entry.rglob("*")) if entry.is_dir() else [entry]:
+                # Reading a plugin writes __pycache__ into its folder; that is no change.
+                if "__pycache__" in p.parts or p.is_dir():
+                    continue
+                st = p.stat()
+                parts.append(f"{p.relative_to(d)}:{st.st_size}:{st.st_mtime_ns}")
     return hashlib.sha256("|".join(parts).encode()).hexdigest()
 
 
@@ -601,9 +604,7 @@ class PluginModule(Module):
         run_id = _safe(run_id)
         async with _index_lock:
             await _forget_run(ctx, run_id)
-            await ctx.cache.set(
-                "runs", [r for r in (await ctx.cache.get("runs") or []) if r["id"] != run_id]
-            )
+            await _store_runs(ctx, [r for r in await _stored_runs(ctx) if r["id"] != run_id])
         return {"deleted": run_id}
 
     @route.get("/runs/{run_id}/outputs/{index}/download")
@@ -775,7 +776,7 @@ def plugin_guide(plugin: dict[str, Any]) -> str:
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Run time limit (minutes) | 30 | A run that takes longer is stopped and marked as failed. |
+| Run time limit (minutes) | 30 | A run that takes longer is stopped and marked as failed. Without a value here the limit saved on Ocelescope Bridge applies. |
 | Method | The first method | Which method of the plugin runs. Its own settings appear below it. |
 
 ## Reading the results
@@ -804,7 +805,7 @@ def _safe(run_id: str) -> str:
 async def _run_index(ctx: ModuleContext) -> list[dict[str, Any]]:
     """The log's runs; one a server restart cut off counts as failed, not as running."""
     active = set(_active_runs)  # before the read: a run may finish while it is on its way
-    runs = await ctx.cache.get("runs") or []
+    runs = await _stored_runs(ctx)
     active |= _active_runs
     return [
         {**r, "status": "failed", "error": "The run was interrupted by a server restart."}
@@ -812,6 +813,22 @@ async def _run_index(ctx: ModuleContext) -> list[dict[str, Any]]:
         else r
         for r in runs
     ]
+
+
+async def _stored_runs(ctx: ModuleContext) -> list[dict[str, Any]]:
+    """The runs on the log's current data; a data change clears the ones before it."""
+    if not await ctx.cache.is_current("runs"):
+        return []
+    return await ctx.cache.get("runs") or []
+
+
+async def _store_runs(ctx: ModuleContext, runs: list[dict[str, Any]]) -> None:
+    if not await ctx.cache.is_current("runs"):  # drop what the earlier data's runs left
+        kept = {r["id"] for r in runs}
+        for old in await ctx.cache.get("runs") or []:
+            if old["id"] not in kept:
+                await _forget_run(ctx, old["id"])
+    await ctx.cache.set("runs", runs)
 
 
 async def _stored_file(ctx: ModuleContext, run_id: str, index: int) -> bytes | None:
@@ -829,11 +846,15 @@ async def _upsert_summary_locked(ctx: ModuleContext, summary: dict[str, Any]) ->
     # shortcut: the lock is per API process; with several API workers two runs
     # finishing in the same instant could still drop one summary (its result
     # stays readable by id). Move the index to the database if that happens.
-    runs = [r for r in (await ctx.cache.get("runs") or []) if r["id"] != summary["id"]]
+    runs = [r for r in await _stored_runs(ctx) if r["id"] != summary["id"]]
     runs.insert(0, summary)
     for old in runs[MAX_RUNS_KEPT:]:
         await _forget_run(ctx, old["id"])
-    await ctx.cache.set("runs", runs[:MAX_RUNS_KEPT])
+    await _store_runs(ctx, runs[:MAX_RUNS_KEPT])
+    # The data changed during the run and a newer run has started: the cache keeps that
+    # one's index, and nothing would ever clear what this run stored.
+    if all(r["id"] != summary["id"] for r in await ctx.cache.get("runs") or []):
+        await _forget_run(ctx, summary["id"])
 
 
 async def _forget_run(ctx: ModuleContext, run_id: str) -> None:

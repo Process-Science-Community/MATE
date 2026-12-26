@@ -21,7 +21,6 @@ on-demand.
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from typing import Any
 
 from mate.sdk import Module, ModuleContext, job, on_event, route
@@ -35,25 +34,8 @@ _DEFAULT_GRANULARITY = "auto"
 # ── Cache helpers (mirrors complexity_over_time / performance pattern) ─────────
 
 
-def _cache_is_fresh(ctx: ModuleContext, key: str) -> bool:
-    cache_root = Path(ctx.cache.dir) if hasattr(ctx.cache, "dir") else None  # type: ignore[attr-defined]
-    if cache_root is None:
-        return False
-    candidate = cache_root / f"{key}.json"
-    if not candidate.exists():
-        return False
-    try:
-        events_path = ctx.event_log.events_path  # type: ignore[attr-defined]
-    except AttributeError:
-        return False
-    try:
-        return candidate.stat().st_mtime >= events_path.stat().st_mtime
-    except FileNotFoundError:
-        return False
-
-
 async def _cached_or_compute(ctx: ModuleContext, key: str, compute: Any) -> dict[str, Any]:
-    if _cache_is_fresh(ctx, key):
+    if await ctx.cache.is_current(key):
         cached = await ctx.cache.get(key)
         if cached is not None:
             return cached

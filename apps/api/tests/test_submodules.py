@@ -82,6 +82,40 @@ async def test_submodule_is_a_module_of_its_own(
 
 
 @pytest.mark.asyncio
+async def test_a_submodule_follows_the_parents_setting_until_it_has_its_own(
+    client: AsyncClient,
+) -> None:
+    from mate.api.modules import get_module_loader
+
+    await _listed(client)  # first visit grants the defaults
+
+    async def save(module_id: str, config: dict) -> None:
+        saved = await client.put(f"{M}/{module_id}/config", json={"config": config})
+        assert saved.status_code == 200, saved.text
+
+    async def seen() -> dict:
+        """What the settings page shows; a handler must compute with the same."""
+        shown = (await client.get(f"{M}/host_mod_alpha/config")).json()["config"]
+        ctx = await get_module_loader()._make_context("host_mod_alpha", "", TEST_USER_ID)
+        ctx.workdir.rmdir()
+        assert ctx.config.value == shown
+        return shown
+
+    # `threshold` belongs to a log, so it does not carry over.
+    await save("host_mod", {"limit": 120, "threshold": 0.9})
+    assert await seen() == {"limit": 120}
+    # The page saves the whole form. That must not pin the inherited value.
+    await save("host_mod_alpha", {"limit": 120, "threshold": 0.7})
+    await save("host_mod", {"limit": 60})
+    assert await seen() == {"limit": 60, "threshold": 0.7}
+    await save("host_mod_alpha", {"limit": 5})
+    await save("host_mod", {"limit": 5})
+    await save("host_mod_alpha", {"limit": 5})  # its own value, though the parent's is equal
+    await save("host_mod", {"limit": 90})
+    assert await seen() == {"limit": 5}
+
+
+@pytest.mark.asyncio
 async def test_refresh_loads_updates_and_unloads(client: AsyncClient) -> None:
     await _listed(client)  # first visit grants the defaults
     await client.post(f"{M}/host_mod/parts", json={"alpha": "2.0", "beta": "1.0"})

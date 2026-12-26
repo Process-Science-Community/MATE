@@ -1,6 +1,6 @@
 id: complexity_v2
 name: Complexity V2
-version: 1.0.1
+version: 1.0.2
 category: advanced
 description: >-
   A complete complexity suite of 28 metrics spanning entropy, size, variation,

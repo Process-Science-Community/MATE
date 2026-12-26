@@ -127,6 +127,8 @@ class _StubCache:
     async def exists(self, key: str) -> bool:
         return key in self.store
 
+    is_current = exists
+
     async def delete(self, key: str) -> None:
         self.store.pop(key, None)
 
@@ -307,6 +309,7 @@ async def test_cache_roundtrip(bridge, ctx) -> None:
     result = await b.call_handler("cache_roundtrip", ctx, (), {"value": value})
     assert result["got"] == value
     assert result["exists_after_set"] is True
+    assert result["current_after_set"] is True
     assert result["exists_after_delete"] is False
     assert "conf_key" not in ctx.cache.store
 

@@ -10,9 +10,10 @@
   page, without a restart.
 - Removing a plugin no longer deletes the unpacked files of a plugin with a similar name.
 - A plugin with a very long name no longer breaks the module list, and it can run.
+- A newly added plugin is read once instead of twice.
 - Output files are stored as they are instead of as text, which takes a quarter less space.
-- A run time limit saved on the bridge in 0.1.0 does not carry over: since 0.2.0 each plugin has its
-  own. Set it again in the plugin's settings.
+- The run time limit on the bridge applies to every plugin again, as in 0.1.0, unless the plugin has a
+  limit of its own.
 
 ## 0.2.0
 

@@ -22,3 +22,6 @@ config_schema:
       default: 0.5
       ui:
         scope: dataset
+    limit:
+      type: integer
+      default: 30

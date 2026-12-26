@@ -91,6 +91,13 @@ class Probe(Module):
     async def pid(self, ctx: ModuleContext):
         return {{"pid": os.getpid()}}
 
+    @route.get("/stopped")
+    async def stopped(self, ctx: ModuleContext):
+        # What the container's supervisor does over the memory limit.
+        print("module sandbox: stopped, it used more than 1g memory", flush=True)
+        await ctx.cache.get("x")  # a round trip: the platform has read the line
+        os._exit(1)
+
     @route.get("/twice")
     async def twice(self, ctx: ModuleContext):
         import asyncio
@@ -192,6 +199,10 @@ async def test_an_uploaded_module_works_and_gets_nothing_else(
         assert scaled.json() == {"value": 8, "label": "x"}
         remembered = await client.get(f"{base}/remember", params={"log_id": log_id})
         assert remembered.json() == {"a": [1, 2]}
+
+        stopped = await client.get(f"{base}/stopped", params={"log_id": log_id})
+        assert stopped.status_code == 503
+        assert "used more than 1g memory" in stopped.json()["detail"]
 
         # `isolation: in_process` in the manifest is not the module's choice.
         import os

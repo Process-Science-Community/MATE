@@ -160,18 +160,24 @@ class FakeEventLog:
 
 @dataclass
 class MemoryCache:
-    """``ResultCacheProtocol`` in a dict (``data``)."""
+    """``ResultCacheProtocol`` in a dict (``data``). Put a key into ``outdated`` to test
+    what happens after the log's data changed."""
 
     data: dict[str, Any] = field(default_factory=dict)
+    outdated: set[str] = field(default_factory=set)
 
     async def get(self, key: str) -> Any:
         return self.data.get(key)
 
     async def set(self, key: str, value: Any) -> None:
         self.data[key] = value
+        self.outdated.discard(key)
 
     async def exists(self, key: str) -> bool:
         return key in self.data
+
+    async def is_current(self, key: str) -> bool:
+        return key in self.data and key not in self.outdated
 
     async def delete(self, key: str) -> None:
         self.data.pop(key, None)

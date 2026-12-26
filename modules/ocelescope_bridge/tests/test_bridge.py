@@ -235,6 +235,51 @@ async def test_deleting_a_run_keeps_a_result_stored_meanwhile(bridge: Any, ctx: 
 
 
 @pytest.mark.asyncio
+async def test_a_data_change_clears_the_earlier_runs(bridge: Any, ctx: FakeCtx) -> None:
+    ctx.cache.d["runs"] = [{"id": "old", "status": "done"}]
+    ctx.cache.d["run:old"] = {"outputs": [{}]}
+    ctx.cache.d["file:old:0"] = b"x"
+    ctx.cache.outdated.add("runs")
+    assert await bridge._run_index(ctx) == []
+    await bridge._upsert_summary(ctx, {"id": "new", "status": "done"})
+    assert ctx.cache.d == {"runs": [{"id": "new", "status": "done"}]}
+
+
+@pytest.mark.asyncio
+async def test_a_run_overtaken_by_a_data_change_leaves_nothing(
+    bridge: Any, ctx: FakeCtx, tmp_path: Path
+) -> None:
+    from mate.api.modules.cache import DataVersion, ResultCache
+
+    def on(revision: int) -> ResultCache:
+        version = DataVersion(revision, None)
+        return ResultCache("log-1", "bridge", "user-1", root=tmp_path, data_version=version)
+
+    ctx.cache = on(4)
+    await bridge._upsert_summary(ctx, {"id": "old", "status": "running"})
+    ctx.cache = on(5)
+    await bridge._upsert_summary(ctx, {"id": "new", "status": "running"})
+    ctx.cache = on(4)
+    await ctx.cache.set("file:old:0", b"x")
+    await ctx.cache.set("run:old", {"outputs": [{}]})
+    await bridge._upsert_summary(ctx, {"id": "old", "status": "done"})
+    assert [r["id"] for r in await on(5).get("runs")] == ["new"]
+    assert not list(on(5).dir.glob("*old*"))
+
+
+@pytest.mark.asyncio
+async def test_a_linked_plugin_folder_is_noticed(bridge: Any, tmp_path: Path) -> None:
+    folder = tmp_path / "elsewhere"
+    folder.mkdir()
+    (folder / "__init__.py").write_text("")
+    before = bridge._plugin_dir_fingerprint()
+    (bridge.plugin_dir() / "linked").symlink_to(folder)
+    linked = bridge._plugin_dir_fingerprint()
+    (folder / "__init__.py").write_text("x = 1")
+    assert len({before, linked, bridge._plugin_dir_fingerprint()}) == 3
+
+
+@pytest.mark.asyncio
 async def test_plugins_changed_by_hand_are_synced_once(
     bridge: Any, ctx: FakeCtx, tmp_path: Path
 ) -> None:

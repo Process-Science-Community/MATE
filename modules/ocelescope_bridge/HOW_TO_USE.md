@@ -16,11 +16,11 @@ Ocelescope Bridge runs Ocelescope plugins on your object-centric log. Ocelescope
 
 ## Settings
 
-Each plugin module has one module setting of its own. The same setting on Ocelescope Bridge itself has no effect, because the bridge runs nothing:
+Ocelescope Bridge and every plugin module have the same module setting:
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Run time limit (minutes) | 30 | A run of this plugin that takes longer is stopped and marked as failed. |
+| Run time limit (minutes) | 30 | A plugin run that takes longer is stopped and marked as failed. The value you save on Ocelescope Bridge applies to all your plugins; one saved on a plugin applies to that plugin only. |
 
 Every plugin method brings its own settings, shown in the **Run a method** card on the plugin's page once you choose the **Method**:
 

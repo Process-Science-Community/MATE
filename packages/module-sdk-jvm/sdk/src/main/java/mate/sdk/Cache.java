@@ -27,6 +27,12 @@ public interface Cache {
 
     boolean exists(String key);
 
+    /**
+     * The entry exists and was computed on the log's current data. An import, a committed
+     * filter or an edited cell makes earlier entries outdated.
+     */
+    boolean isCurrent(String key);
+
     void delete(String key);
 
     /**

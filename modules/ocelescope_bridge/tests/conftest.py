@@ -2,12 +2,13 @@
 
 The end-to-end tests start the real runner (``runner/.venv``, built by the
 module's *Set up runtime* job) against the ``tests/fixtures/plugins`` probe
-plugin; they skip when that runtime is not installed.
+plugin. Without that runtime they skip, except in CI, which installs it (about 800 MB).
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -80,6 +81,7 @@ class FakeObjectLog:
 class MemoryCache:
     def __init__(self) -> None:
         self.d: dict[str, Any] = {}
+        self.outdated: set[str] = set()
 
     # Like the real cache, both yield to other tasks.
     async def get(self, key: str) -> Any:
@@ -89,9 +91,13 @@ class MemoryCache:
     async def set(self, key: str, value: Any) -> None:
         await asyncio.sleep(0)
         self.d[key] = value
+        self.outdated.discard(key)
 
     async def exists(self, key: str) -> bool:
         return key in self.d
+
+    async def is_current(self, key: str) -> bool:
+        return key in self.d and key not in self.outdated
 
     async def delete(self, key: str) -> None:
         self.d.pop(key, None)
@@ -140,10 +146,12 @@ def bridge(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     from modules.ocelescope_bridge import module as bridge
 
     if not bridge.runtime_ready():
-        pytest.skip("Ocelescope runtime not installed (run the module's 'Set up runtime' job)")
+        if not os.environ.get("CI"):
+            pytest.skip("Ocelescope runtime not installed (run the module's 'Set up runtime' job)")
+        asyncio.run(bridge.install_runtime())
     # A copy: the bridge keeps its plugin descriptions in the plugin folder.
     plugins = tmp_path / "fixture_plugins"
-    shutil.copytree(FIXTURE_PLUGINS, plugins)
+    shutil.copytree(FIXTURE_PLUGINS, plugins, ignore=shutil.ignore_patterns("__pycache__"))
     monkeypatch.setenv("MATE_OCELESCOPE_PLUGIN_DIR", str(plugins))
     bridge._describe_cache.clear()
     return bridge

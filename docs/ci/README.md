@@ -14,6 +14,7 @@ and [How the Claude Code team thinks about verification](https://claude.dev/blog
 ```
 pull_request ─► plan ──► static ─┐
                  │ ──► api     ─┤
+                 │ ──► postgres ┤  (the API suite again, when all of it is selected)
  (scripts/ci/    │ ──► modules ─┼─► CI gate   (the one required check)
   plan.py)       │ ──► web     ─┤
                  └ ──► jvm     ─┘
@@ -23,6 +24,7 @@ pull_request ─► plan ──► static ─┐
 |---|---|---|---|
 | `static` | `ci-static` | ruff lint + format, module manifests, `HOW_TO_USE.md` guides, module versions + security scan (`module_checks.py`, rules in [`MODULE_REVIEW.md`](../MODULE_REVIEW.md)), planner tests, pyright ratchet | 25 s |
 | `api` | `ci-api` | `apps/api/tests` (1129 tests on 2026-12-26), parallel via pytest-xdist | 62 s (176 s serial), measured with 981 tests |
+| `postgres` | `ci-postgres` | the whole API suite on PostgreSQL 16, production's database: real migrations instead of `create_all`, real transactions. Needs Docker, starts its own container. Runs with `api`, unless that was narrowed to named files | 60 s, `api` on the same machine (8 cores) 32 s; both about 80 s with `-n 4` |
 | `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s, measured with 16 suites (19 on 2026-12-26) |
 | `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel + a check that their Tailwind classes compile | 5-17 s |
 | `jvm` | `ci-jvm` | `make jvm` (incl. SDK unit tests) + cross-runtime conformance, on JDK 21 | see §6 |
@@ -135,6 +137,19 @@ full suite, ubuntu-latest, warm caches, 2026-11-18):
 Compute for public repositories on GitHub-hosted runners is free. The cost here is
 mainly **feedback time**, and the shared queue when agents push in parallel.
 
+**Added on 2026-12-26** (measured on a Mac with 8 cores, not on GitHub yet; update this
+after the first run there):
+
+| | Before | After |
+|---|---|---|
+| Correctness | API suite on SQLite only | also on PostgreSQL 16. It found a lost update when two people save a log's first module settings at the same moment |
+| | `ocelescope_bridge`: 2 tests run, 16 skip | 18 run. They found that a new plugin was read twice |
+| Feedback time | critical path is `api` | `postgres` runs next to `api` and takes about as long. `modules` takes about 90 s longer when it includes `ocelescope_bridge` (24 s installation, 70 s tests), which makes it the critical path of a full run |
+| Compute | ~5 runner-minutes, 7 jobs | about 8, 8 jobs |
+
+The database runs without durability, JIT and passwords. With them the same suite took
+three times as long as on SQLite.
+
 ## 5. Rules (also in CLAUDE.md)
 
 1. **Run the cheap checks before pushing.** `make check-changed` runs what CI would
@@ -180,7 +195,9 @@ mainly **feedback time**, and the shared queue when agents push in parallel.
 - **No ESLint gate.** `next lint` has no config. Add one (prefer a non-interactive flat
   config) before gating on it.
 - **Module suites run on the platform env**, so module-only dependencies make tests
-  skip. Running each suite in its materialised module venv would close that gap.
+  skip. Running each suite in its materialised module venv would close that gap. Closed
+  for `ocelescope_bridge`, whose tests need its own runtime: with `CI` set they install it
+  instead of skipping.
 - **Playwright e2e (`make e2e`)** is not in CI: it needs a running lite stack.
   A scheduled or `workflow_dispatch` lane is the cheapest next step.
 - Track PR-open to merge (agent cycle time) next to the per-lane times in §4, so

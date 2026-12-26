@@ -405,7 +405,10 @@ class ConceptDriftExplainerModule(Module):
         }
 
         await ctx.progress.update(0.97, "Saving explanation")
-        existing = await ctx.cache.get("explanations") or {}
+        # Explanations of the log's earlier data go; kept, they would count as current.
+        existing = None
+        if await ctx.cache.is_current("explanations"):
+            existing = await ctx.cache.get("explanations")
         if not isinstance(existing, dict):
             existing = {}
         existing[body.drift_key] = {

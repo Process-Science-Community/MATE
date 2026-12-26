@@ -231,13 +231,22 @@ services:
     init: true
     read_only: true
     tmpfs:
-      - /tmp:size=1g,mode=1777
+      - /tmp:size=1g,mode=1777,nr_inodes=200k
     cap_drop: ["ALL"]
-    # The supervisor's only privilege: starting a worker as its module's user.
-    cap_add: ["SETUID", "SETGID"]
+    # The supervisor's only privileges: starting a worker as its module's user and
+    # pausing it (KILL). Workers have none.
+    cap_add: ["SETUID", "SETGID", "KILL"]
+    environment:
+      # One module's part of the limits below; it is stopped over the memory and slowed
+      # down over the CPU.
+      MODULE_SANDBOX_MODULE_MEMORY: ${MODULE_SANDBOX_MODULE_MEMORY:-1g}
+      MODULE_SANDBOX_MODULE_CPUS: ${MODULE_SANDBOX_MODULE_CPUS:-1}
     security_opt: ["no-new-privileges:true"]
     pids_limit: 1024
     cpus: 2
+    # No System V shared memory: it belongs to no process and would outlive its module.
+    sysctls:
+      kernel.shmmni: 0
     mem_limit: ${MODULE_SANDBOX_MEMORY:-2g}
     memswap_limit: ${MODULE_SANDBOX_MEMORY:-2g}
     volumes:

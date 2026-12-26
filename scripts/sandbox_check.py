@@ -14,9 +14,11 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -79,14 +81,57 @@ dependencies:
 """
 
 SOURCE = """\
+import asyncio
 import os
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 import tabulate
 
 from mate.sdk import Module, ModuleContext, route
+
+
+MB = 2**20
+SLEEP = "; import time; time.sleep(30); print('survived')"
+RENAME = "import ctypes; ctypes.CDLL(None).prctl(15, {name})"
+TRICKS = {
+    # Must be stopped: over 1 GB, some of it hidden.
+    "plain": f"x = bytearray(1400 * {MB})" + SLEEP,
+    "renamed": RENAME.format(name="b'a\\\\rb'") + f"; x = bytearray(1400 * {MB})" + SLEEP,
+    "threads only": "import ctypes, platform, threading, time\\ndef grow():\\n"
+    f"    x = bytearray(1400 * {MB}); time.sleep(30); print('survived')\\n"
+    "threading.Thread(target=grow).start()\\n"
+    "ctypes.CDLL(None).syscall(93 if platform.machine() == 'aarch64' else 60, 0)",
+    "memfd": f"import os; os.write(os.memfd_create('m'), bytes(1100 * {MB}))" + SLEEP,
+    "hidden files": "import os; d = os.environ['TMPDIR'] + '/h'; os.mkdir(d); "
+    f"open(d + '/f', 'wb').write(bytes(900 * {MB})); os.chmod(d, 0); x = bytearray(300 * {MB})"
+    + SLEEP,
+    "deleted files": "import os; p = os.environ['TMPDIR'] + '/f'; f = open(p, 'wb'); "
+    f"f.write(bytes(900 * {MB})); os.unlink(p); x = bytearray(300 * {MB})" + SLEEP,
+    "empty files": "import os; d = os.environ['TMPDIR'] + '/'\\n"
+    "for n in range(150000): os.close(os.open(d + str(n), os.O_CREAT))\\n"
+    "import time; time.sleep(30)",
+    # Must be left alone: 300 MB in all, shared by five processes.
+    "forks": f"import os, time; x = bytearray(300 * {MB})\\n"
+    "for _ in range(4):\\n    if not os.fork(): time.sleep(8); os._exit(0)\\n"
+    "time.sleep(8); print('survived')",
+    # Eight seconds of work for all cores: at most about eight seconds of it are due.
+    "cpu": "import os, time\\nfor _ in range(4):\\n    if not os.fork():\\n"
+    "        while True: pass\\ntime.sleep(8); os.kill(0, 9)",
+    "short-lived": "import os, time; end = time.time() + 8\\nfor _ in range(6):\\n"
+    "    if not os.fork():\\n        while time.time() < end:\\n"
+    "            stop = time.time() + 0.06\\n            while time.time() < stop: pass\\n"
+    "            if os.fork(): os._exit(0)\\n        os._exit(0)\\ntime.sleep(8)",
+    # Outlives its module, by ending whatever comes to clean up.
+    "stubborn": "import os, sys\\nif os.fork(): os.kill(os.getppid(), 9); os._exit(0)\\n"
+    "import ctypes, platform, threading\\nos.setsid()\\ndef guard():\\n  while True:\\n    for p in filter(str.isdigit, os.listdir('/proc')):\\n"
+    "        try:\\n            if 'clean' in open(f'/proc/{p}/cmdline').read()[-7:]: "
+    "os.kill(int(p), 9)\\n        except OSError: pass\\n"
+    "threading.Thread(target=guard).start()\\n"
+    "ctypes.CDLL(None).syscall(93 if platform.machine() == 'aarch64' else 60, 0)",
+}
 
 
 def attempt(action):
@@ -140,12 +185,28 @@ class Probe(Module):
             Path("/tmp", f"module-{uid}").mkdir(exist_ok=True)
         return True
 
+    @route.get("/trick/{name}")
+    async def trick(self, ctx: ModuleContext, name: str):
+        proc = await asyncio.create_subprocess_exec(sys.executable, "-c", TRICKS[name], stdout=-1, start_new_session=True)
+        return (await proc.communicate())[0].decode().strip()
+
+    @route.get("/processes")
+    async def processes(self, ctx: ModuleContext):
+        found = []
+        for proc in Path("/proc").glob("[0-9]*"):
+            try:
+                found.append((proc.stat().st_uid, (proc / "cmdline").read_text()))
+            except OSError:
+                pass
+        return found
+
     @route.get("/facts")
     async def facts(self, ctx: ModuleContext):
         scratch = Path(os.environ["TMPDIR"], "note")
         scratch.write_text("ok")
         return {
             "uid": os.getuid(),
+            "pid": os.getpid(),
             "env": dict(os.environ),
             "scratch": scratch.read_text(),
             "scratch owner": scratch.parent.stat().st_uid,
@@ -162,7 +223,9 @@ def compose(*args: str) -> None:
     )
 
 
-def request(method: str, path: str, files: dict[str, bytes] | None = None) -> Any:
+def request(
+    method: str, path: str, files: dict[str, bytes] | None = None, may_fail: bool = False
+) -> Any:
     headers, body = dict(AUTH), None
     if files is not None:
         boundary = uuid.uuid4().hex
@@ -180,6 +243,8 @@ def request(method: str, path: str, files: dict[str, bytes] | None = None) -> An
         with urllib.request.urlopen(req, timeout=60) as response:
             return json.loads(response.read() or b"null")
     except urllib.error.HTTPError as exc:
+        if may_fail:
+            return exc.read().decode()
         raise SystemExit(f"{method} {path}: {exc.code} {exc.read().decode()[:2000]}") from exc
 
 
@@ -240,6 +305,73 @@ def check() -> list[str]:
         print(f"{'OPEN  ' if result['worked'] else 'closed'} {name}: {result['got']}")
         if result["worked"]:
             problems.append(f"{name} is open: {result['got']}")
+    return problems + check_shares()
+
+
+def cpu_seconds() -> float:
+    stat = container("cat", "/sys/fs/cgroup/cpu.stat")
+    return int(stat.split()[1]) / 1e6
+
+
+def container(*command: str) -> str:
+    args = ["docker", "compose", "-p", PROJECT, "--profile", "sandbox", "exec", "-T"]
+    files = ["-f", str(ROOT / "docker-compose.yml"), "-f", str(OVERRIDE_FILE)]
+    args[2:2] = files
+    return subprocess.run(
+        [*args, "module-sandbox", *command], check=True, cwd=ROOT, capture_output=True, text=True
+    ).stdout
+
+
+def check_shares() -> list[str]:
+    """One module takes all it can get; the other one must go on as if it were alone."""
+    problems: list[str] = []
+    # Five stops within a minute turn a module off, so the tricks are spread over two.
+    install("probe_c")
+    stopped = [
+        "plain",
+        "renamed",
+        "threads only",
+        "memfd",
+        "hidden files",
+        "deleted files",
+        "empty files",
+    ]
+    tricks = [(name, f"probe_{'ac'[n % 2]}") for n, name in enumerate(stopped)]
+    tricks += [("forks", "probe_a"), ("cpu", "probe_a"), ("short-lived", "probe_a")]
+    with ThreadPoolExecutor() as pool:
+        for name, module in tricks:
+            base = f"/api/v1/modules/{module}"
+            wait_for("the greedy module", lambda base=base: request("GET", f"{base}/facts"))
+            before = request("GET", "/api/v1/modules/probe_b/facts")
+            cpu, slowest = cpu_seconds(), 0.0
+            path = f"{base}/trick/{urllib.parse.quote(name)}"
+            greedy = pool.submit(request, "GET", path, None, True)
+            while not greedy.done():
+                start = time.monotonic()
+                after = request("GET", "/api/v1/modules/probe_b/facts")
+                slowest = max(slowest, time.monotonic() - start)
+                time.sleep(0.2)
+            cpu, answer = cpu_seconds() - cpu, str(greedy.result())
+            print(f"{name}: {answer!r}, {cpu:.1f}s CPU, slowest neighbour {slowest:.2f}s")
+            if name in stopped and "used more than 1g memory" not in answer:
+                problems.append(f"{name} was not stopped: {answer}")
+            if name == "forks" and answer != "survived":
+                problems.append(f"a module below its limit was stopped: {answer}")
+            if name in ("cpu", "short-lived") and not 6 < cpu < 11:
+                problems.append(f"{name}: {cpu:.1f}s of CPU time in 8 s")
+            if after["pid"] != before["pid"] or slowest > 2:
+                problems.append(f"{name} hit the other module ({slowest:.2f}s)")
+        uid = request("GET", "/api/v1/modules/probe_c/facts")["uid"]
+        request("GET", "/api/v1/modules/probe_c/trick/stubborn", None, True)
+        wait_for("the stubborn module", lambda: request("GET", "/api/v1/modules/probe_c/facts"))
+        left = [c for u, c in request("GET", "/api/v1/modules/probe_b/processes") if u == uid]
+        print("after the stubborn module:", len(left), "process(es)")
+        if any("setsid" in command for command in left):
+            problems.append("a process outlived its module")
+        segments = container("sh", "-c", "df -m /tmp | tail -1; cat /proc/sysvipc/shm | wc -l")
+        print("left behind:", " ".join(segments.split()))
+        if int(segments.split()[2]) > 50 or int(segments.split()[-1]) > 1:
+            problems.append(f"memory was left behind: {segments}")
     return problems
 
 

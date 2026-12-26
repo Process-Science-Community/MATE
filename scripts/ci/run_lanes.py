@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -37,6 +38,14 @@ def lane_commands(lane: str, modules: list[str], api_targets: list[str]) -> list
         return [["make", "ci-api", f"API_TESTS={' '.join(api_targets)}"]]
     if lane == "modules":
         return [["make", "ci-modules", f"MODULES_TO_TEST={' '.join(modules)}"]] if modules else []
+    if lane == "api":
+        # In CI its own job, next to this one.
+        docker = shutil.which("docker")
+        if docker and subprocess.run([docker, "info"], capture_output=True).returncode == 0:
+            return [["make", "ci-api"], ["make", "ci-postgres"]]
+        print(
+            "no running Docker here: the API suite on PostgreSQL (make ci-postgres) runs only in CI"
+        )
     return [["make", f"ci-{lane}"]]
 
 

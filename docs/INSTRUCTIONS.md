@@ -277,7 +277,7 @@ The manifest sets `dependencies.python.isolation: subprocess` explicitly. Auto-p
 
 **In-process jobs** can ask for `execution: worker`, which runs each cancellable job in a killable child process.
 
-**Uploaded modules** are unreviewed code. They never run in the API: the platform scans them, installs wheels only, and runs them through the sandbox bridge ([sandbox.py](../apps/api/src/mate/api/modules/sandbox.py)) in a separate container without network, environment variables or database access. An upload is private to its uploader until an administrator approves that version. Limits: [`modules/README.md`](../modules/README.md) §11. Process: [`MODULE_REVIEW.md`](./MODULE_REVIEW.md). Operation: [`DEPLOY.md`](./DEPLOY.md) §4b-3.
+**Uploaded modules** are unreviewed code. They never run in the API: the platform scans them, installs wheels only, and runs them through the sandbox bridge ([sandbox.py](../apps/api/src/mate/api/modules/sandbox.py)) in a separate container without network, environment variables or database access. Its supervisor ([sandbox_supervisor.py](../apps/api/src/mate/api/modules/sandbox_supervisor.py)) holds each module to its own share of memory and CPU. An upload is private to its uploader until an administrator approves that version. Limits: [`modules/README.md`](../modules/README.md) §11. Process: [`MODULE_REVIEW.md`](./MODULE_REVIEW.md). Operation: [`DEPLOY.md`](./DEPLOY.md) §4b-3.
 
 #### Frontend (JS / TS)
 
@@ -480,7 +480,7 @@ When the user opens a process page:
 
 ### 5.9 Submodules
 
-A module that hosts other people's extensions can present each one as a module of its own, with its own tile, page, settings and guide. It overrides `Module.submodules()` and returns `SubModule` entries whose ids start with `<parent id>_`. The loader mounts them after the parent and again when the parent calls `ctx.refresh_submodules()`, for example after a plugin was installed. A submodule takes its requirements, settings schema and panel from the parent's manifest and shares the parent's result cache; `provides`, `outputs` and widgets stay with the parent. Only reviewed `in_process` modules may do this. `modules/ocelescope_bridge` is the reference; the contract is in [`modules/README.md`](../modules/README.md) §4.
+A module that hosts other people's extensions can present each one as a module of its own, with its own tile, page, settings and guide. It overrides `Module.submodules()` and returns `SubModule` entries whose ids start with `<parent id>_`. The loader mounts them after the parent and again when the parent calls `ctx.refresh_submodules()`, for example after a plugin was installed. A submodule takes its requirements, settings schema and panel from the parent's manifest and shares the parent's result cache. A per-user setting it has no value for takes the parent's. `provides`, `outputs` and widgets stay with the parent. Only reviewed `in_process` modules may do this. `modules/ocelescope_bridge` is the reference; the contract is in [`modules/README.md`](../modules/README.md) §4.
 
 ### 5.10 Settings per user and per event log
 

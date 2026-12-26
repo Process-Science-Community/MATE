@@ -310,6 +310,66 @@ async def test_get_module_results_canonical_public_keys_only(client: AsyncClient
         assert out["artifact_keys"] == ["model"]
 
 
+async def test_results_from_before_a_data_change_are_not_handed_out(client: AsyncClient) -> None:
+    """An on-demand module's results stay on disk when the log's data changes. Neither MCP
+    nor MATE AI may pass them on as current."""
+    from mate.api.routes.ai import ChatContext, _build_context_block
+    from tests.test_modules_loader import _seed_sample_log
+
+    log_id = await _seed_sample_log(client)
+    await _seed_log(log_id)  # consent
+    in_guidance: list[Any] = []
+
+    async def guidance_payload(ctx: Any) -> None:
+        in_guidance[:] = [await ctx.cache.get("fitness"), await ctx.cache.exists("fitness")]
+
+    instance = SimpleNamespace(guidance_payload=guidance_payload)
+
+    async def handed_out() -> tuple[dict[str, Any], list[str], str]:
+        out = await analysis.get_module_results(_ctx(_principal()), log_id, "mcpan_old_mod")
+        chat = await _build_context_block(
+            ChatContext(log_id=log_id, module_ids=["mcpan_old_mod"]), TEST_USER_ID
+        )
+        return out["results"], out["outdated_keys"], chat
+
+    async with _fake_module("mcpan_old_mod", instance) as loader:
+
+        async def cache() -> ResultCache:
+            ctx = await loader._make_context("mcpan_old_mod", log_id, TEST_USER_ID)
+            shutil.rmtree(ctx.workdir)
+            return ctx.cache
+
+        before = await cache()
+        await before.set("fitness", {"value": 0.91})
+        # Written by an earlier version of MATE, after the import.
+        (before.dir / "legacy.json").write_text('{"value": 0.77}')
+        results, outdated, chat = await handed_out()
+        assert set(results) == {"fitness", "legacy"} and not outdated
+        assert "0.91" in chat and "0.77" in chat
+        assert in_guidance == [{"value": 0.91}, True]
+
+        changed = await client.put(
+            f"/api/v1/event-logs/{log_id}/active-filter",
+            json={"filter": [{"field": "activity", "op": "equals", "value": "check stock"}]},
+        )
+        assert changed.status_code == 200, changed.text
+        # A run that began before the change and ends after it.
+        await before.set("late", {"value": 0.66})
+        results, outdated, chat = await handed_out()
+        assert results == {} and outdated == ["fitness", "late", "legacy"]
+        assert chat == ""
+        assert in_guidance == [None, False]
+
+        await (await cache()).set("fitness", {"value": 0.5})
+        results, outdated, _ = await handed_out()
+        assert results == {"fitness": {"value": 0.5}} and outdated == ["late", "legacy"]
+        # The old run is still going. It must neither replace nor remove the newer result.
+        await before.set("fitness", {"value": 0.91})
+        await before.delete("fitness")
+        results, _, _ = await handed_out()
+        assert results == {"fitness": {"value": 0.5}}
+
+
 async def test_get_module_results_requires_install(client: AsyncClient) -> None:
     await _seed_log("mcpan-res2-log")
     with pytest.raises(MCPToolError) as ei:

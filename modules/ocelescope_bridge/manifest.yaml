@@ -52,10 +52,10 @@ config_schema:
     run_timeout_minutes:
       type: integer
       title: Run time limit (minutes)
-      # Every plugin module inherits this schema; the bridge itself runs nothing.
+      # Every plugin module inherits this schema and the value saved on the bridge.
       description: >-
-        A plugin run that takes longer is stopped. Each plugin has its own
-        limit; the one on Ocelescope Bridge itself has no effect.
+        A plugin run that takes longer is stopped. The limit on Ocelescope
+        Bridge applies to every plugin that has none of its own.
       default: 30
       minimum: 1
       maximum: 720

@@ -179,6 +179,11 @@ public final class ProxyContext implements ModuleContext {
         }
 
         @Override
+        public boolean isCurrent(String key) {
+            return Boolean.TRUE.equals(request("ctx.cache.is_current", params("key", key)));
+        }
+
+        @Override
         public void delete(String key) {
             request("ctx.cache.delete", params("key", key));
         }

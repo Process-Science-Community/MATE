@@ -47,7 +47,7 @@ from mate.api.hub.gate import ensure_external_ai_allowed, ensure_log_usable
 from mate.api.jobs.runtime import JobHandle, JobRuntime
 from mate.api.modules.availability import Availability
 from mate.api.modules.availability import evaluate as evaluate_availability
-from mate.api.modules.cache import ResultCache
+from mate.api.modules.cache import DataVersion, ResultCache
 from mate.api.modules.content_hash import module_content_hash
 from mate.api.modules.discovery import DiscoveredModule, discover, keep_only, topo_sort
 from mate.api.modules.event_filters import FILTER_OPS
@@ -1846,6 +1846,24 @@ class ModuleLoader:
 
         return _run_in_process
 
+    async def inherited_config(
+        self, session: AsyncSession, module_id: str, user_id: str
+    ) -> dict[str, Any]:
+        """What a submodule takes over from its parent: the user's per-user values there
+        for the settings both have. Empty for any other module."""
+        from mate.api.modules.cards import resolve_card_overlays
+        from mate.api.modules.dataset_config import dataset_keys
+
+        loaded = self.loaded.get(module_id)
+        parent = self.loaded.get(getattr(loaded, "parent_id", None) or "")
+        if loaded is None or parent is None:
+            return {}
+        row = await session.get(ModuleConfig, (user_id, parent.id))
+        saved = dict(row.config_json) if row is not None and row.config_json else {}
+        values, _ = await resolve_card_overlays(session, parent.manifest, saved, user_id)
+        keys = set((loaded.manifest.config_schema or {}).get("properties") or {})
+        return {k: values[k] for k in keys - dataset_keys(loaded.manifest) if k in values}
+
     async def resolved_config(
         self,
         session: AsyncSession,
@@ -1853,7 +1871,8 @@ class ModuleLoader:
         user_id: str,
         log: EventLog | None = None,
     ) -> dict[str, Any]:
-        """The config a handler sees: the user's ``ModuleConfig`` row with every
+        """The config a handler sees: the user's ``ModuleConfig`` row (over what a
+        submodule inherits from its parent) with every
         admin-locked settings card overlaid (plus the lock sentinels).
 
         Per-user config is always the base; each admin-locked settings card
@@ -1874,10 +1893,10 @@ class ModuleLoader:
             resolve_card_overlays,
         )
 
-        cfg_json: dict[str, Any] = {}
+        cfg_json = await self.inherited_config(session, module_id, user_id)
         row = await session.get(ModuleConfig, (user_id, module_id))
         if row is not None and row.config_json:
-            cfg_json = dict(row.config_json)
+            cfg_json |= row.config_json
         loaded_mod = self.loaded.get(module_id)
         if loaded_mod is not None:
             if log is not None:
@@ -1988,6 +2007,7 @@ class ModuleLoader:
         filter_override: list[dict[str, Any]] | None = None,
         job_id: str | None = None,
         restrict_event_log: bool = False,
+        current_results_only: bool = False,
         is_admin: bool = False,
     ) -> ModuleContext:
         # workdir is per-invocation; for v1 we use a temp dir scoped to the
@@ -1999,6 +2019,7 @@ class ModuleLoader:
         owned_ids: set[str] = set()
         active_filter: list[dict[str, Any]] | None = None
         log_model: str = "case_centric"
+        data_version: DataVersion | None = None
         # Whose data dir the bound log's Parquet is read from. Equals user_id for
         # an owned log; for a log reached through a shared dashboard it becomes
         # the owner's id so path resolution points at the owner's data. This is
@@ -2025,6 +2046,7 @@ class ModuleLoader:
                 log_readable = False
                 if log_row is not None:
                     log_model = log_row.log_model
+                    data_version = DataVersion.of(log_row)
                     if log_row.active_filter:
                         active_filter = log_row.active_filter
                     log_readable = log_row.user_id == user_id
@@ -2131,7 +2153,8 @@ class ModuleLoader:
         # cache (its own precomputed outputs) but every raw event-log accessor
         # raises, so a guidance_payload() cannot exfiltrate XES/parquet rows into
         # an LLM prompt - no matter what it tries to read. object_log is denied the
-        # same way for object-centric logs.
+        # same way for object-centric logs. Results from before a data change do not
+        # exist for them.
         if restrict_event_log:
             event_log_access: Any = _RestrictedEventLog()
             object_log_access: Any = None
@@ -2160,7 +2183,12 @@ class ModuleLoader:
                 # every card on a shared dashboard read as uncomputed for anyone
                 # but the owner.
                 ResultCache(
-                    log_id, self.cache_owner(module_id), storage_user_id, variant=cache_variant
+                    log_id,
+                    self.cache_owner(module_id),
+                    storage_user_id,
+                    variant=cache_variant,
+                    data_version=data_version,
+                    current_only=current_results_only or restrict_event_log,
                 )
                 if log_id
                 else _UnboundCache()
@@ -2266,6 +2294,9 @@ class _UnboundCache:
         raise RuntimeError("This handler isn't scoped to a log_id.")
 
     async def exists(self, *_):
+        return False
+
+    async def is_current(self, *_):
         return False
 
     async def delete(self, *_):

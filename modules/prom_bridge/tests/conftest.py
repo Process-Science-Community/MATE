@@ -84,6 +84,8 @@ class MemoryCache:
     async def exists(self, key: str) -> bool:
         return key in self.d
 
+    is_current = exists
+
     async def delete(self, key: str) -> None:
         self.d.pop(key, None)
 

@@ -518,6 +518,13 @@ class _CacheProxy:
             )
         )
 
+    async def is_current(self, key: str) -> bool:
+        return bool(
+            await self._conn.send_request(
+                "ctx.cache.is_current", {"ctx_token": self._token, "key": key}
+            )
+        )
+
     async def delete(self, key: str) -> None:
         await self._conn.send_request("ctx.cache.delete", {"ctx_token": self._token, "key": key})
 

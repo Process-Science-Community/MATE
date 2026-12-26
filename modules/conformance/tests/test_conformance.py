@@ -213,8 +213,6 @@ class _FakeEventLog:
     def __init__(self, df: pd.DataFrame, root: Path) -> None:
         self._df = df
         self.events_path = root / "events.parquet"
-        self.active_filter: list[dict[str, object]] | None = None
-        df.to_parquet(self.events_path, index=False)
 
     async def __aenter__(self) -> _FakeEventLog:
         return self
@@ -243,6 +241,7 @@ class _FakeCache:
     def __init__(self) -> None:
         self._store: dict[str, object] = {}
         self.set_calls: dict[str, int] = {}
+        self.outdated: set[str] = set()
 
     async def get(self, key: str) -> object:
         return self._store.get(key)
@@ -250,9 +249,13 @@ class _FakeCache:
     async def set(self, key: str, value: object) -> None:
         self._store[key] = value
         self.set_calls[key] = self.set_calls.get(key, 0) + 1
+        self.outdated.discard(key)
 
     async def exists(self, key: str) -> bool:
         return key in self._store
+
+    async def is_current(self, key: str) -> bool:
+        return key in self._store and key not in self.outdated
 
     async def delete(self, key: str) -> None:
         self._store.pop(key, None)
@@ -351,29 +354,19 @@ def test_run_then_results_served_from_cache(tmp_path: Path) -> None:
 
 
 def test_result_of_other_data_is_not_served(tmp_path: Path) -> None:
-    """A committed filter or rewritten events make the last result stale; the same
-    data written again (restored from S3) does not."""
     module = ConformanceModule()
     ctx = _ctx_with_model(tmp_path, _sample_log(_CLEAN_VARIANTS), {"technique": "token_replay"})
     before = asyncio.run(module.results(ctx))  # type: ignore[arg-type]
     assert (before["ran"], before["stale"]) == (False, False)
     asyncio.run(module.run(ctx))  # type: ignore[arg-type]
 
-    def state() -> tuple[bool, bool | None]:
-        out = asyncio.run(module.results(ctx))  # type: ignore[arg-type]
-        return out["ran"], out.get("stale")
-
-    os.utime(ctx.event_log.events_path, ns=(1, 1))
-    assert state() == (True, None)
-
-    ctx.event_log.active_filter = [{"field": "activity", "op": "equals", "value": "receive"}]
-    assert state() == (False, True)
+    ctx.cache.outdated |= set(ctx.cache._store)
+    after = asyncio.run(module.results(ctx))  # type: ignore[arg-type]
+    assert (after["ran"], after["stale"]) == (False, True)
     assert asyncio.run(module.compute_fitness(ctx)) is None  # type: ignore[arg-type]
 
-    ctx.event_log.active_filter = None
-    assert state() == (True, None)
-    _sample_log(_CLEAN_VARIANTS, reps=9).to_parquet(ctx.event_log.events_path, index=False)
-    assert state() == (False, True)
+    asyncio.run(module.run(ctx))  # type: ignore[arg-type]
+    assert asyncio.run(module.results(ctx))["ran"] is True  # type: ignore[arg-type]
 
 
 def test_results_without_model_reports_no_model(tmp_path: Path) -> None:

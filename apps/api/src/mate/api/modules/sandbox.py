@@ -261,6 +261,7 @@ class SandboxBridge(SubprocessBridge):
     def _ctx_dispatcher(self) -> dict[str, Callable[[dict[str, Any]], Any]]:
         allowed = {
             "ctx.cache.exists",
+            "ctx.cache.is_current",
             "ctx.cache.delete",
             "ctx.progress.update",
             "ctx.cancel.check",

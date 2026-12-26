@@ -375,7 +375,7 @@ class ProMBridge(Module):
 
     @route.get("/runs")
     async def runs(self, ctx: ModuleContext) -> dict[str, Any]:
-        return {"runs": await ctx.cache.get("runs") or []}
+        return {"runs": await _stored_runs(ctx)}
 
     @route.get("/runs/{run_id}")
     async def run_detail(self, ctx: ModuleContext, run_id: str) -> dict[str, Any]:
@@ -393,8 +393,8 @@ class ProMBridge(Module):
         run_id = _safe(run_id)
         await _forget_run(ctx, run_id)
         async with _index_lock:
-            runs = [r for r in (await ctx.cache.get("runs") or []) if r["id"] != run_id]
-            await ctx.cache.set("runs", runs)
+            runs = [r for r in await _stored_runs(ctx) if r["id"] != run_id]
+            await _store_runs(ctx, runs)
         return {"deleted": run_id}
 
     @route.get("/runs/{run_id}/outputs/{index}/download")
@@ -678,11 +678,31 @@ async def _upsert_summary(ctx: ModuleContext, summary: dict[str, Any]) -> None:
         # shortcut: the lock is per API process; with several API workers two
         # runs finishing in the same instant could drop one summary (its result
         # stays readable by id). Move the index to the database if that happens.
-        runs = [r for r in (await ctx.cache.get("runs") or []) if r["id"] != summary["id"]]
+        runs = [r for r in await _stored_runs(ctx) if r["id"] != summary["id"]]
         runs.insert(0, summary)
         for old in runs[MAX_RUNS_KEPT:]:
             await _forget_run(ctx, old["id"])
-        await ctx.cache.set("runs", runs[:MAX_RUNS_KEPT])
+        await _store_runs(ctx, runs[:MAX_RUNS_KEPT])
+        # The data changed during the run and a newer run has started: the cache keeps that
+        # one's index, and nothing would ever clear what this run stored.
+        if all(r["id"] != summary["id"] for r in await ctx.cache.get("runs") or []):
+            await _forget_run(ctx, summary["id"])
+
+
+async def _stored_runs(ctx: ModuleContext) -> list[dict[str, Any]]:
+    """The runs on the log's current data; a data change clears the ones before it."""
+    if not await ctx.cache.is_current("runs"):
+        return []
+    return await ctx.cache.get("runs") or []
+
+
+async def _store_runs(ctx: ModuleContext, runs: list[dict[str, Any]]) -> None:
+    if not await ctx.cache.is_current("runs"):  # drop what the earlier data's runs left
+        kept = {r["id"] for r in runs}
+        for old in await ctx.cache.get("runs") or []:
+            if old["id"] not in kept:
+                await _forget_run(ctx, old["id"])
+    await ctx.cache.set("runs", runs)
 
 
 async def _forget_run(ctx: ModuleContext, run_id: str) -> None:

@@ -48,7 +48,7 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
   useEffect(() => {
     // Locked values always win over what was typed: they are what the map is computed with.
     if (!saved.data || (seeded.current && !saved.data.locked)) return;
-    seeded.current = true;
+    seeded.current = !saved.data.locked; // after a lock, the log's own values come back
     const c = saved.data.config;
     if (c.time_unit !== undefined) setUnit(c.time_unit);
     if (c.similarity_threshold !== undefined) setSimilarity(String(c.similarity_threshold));

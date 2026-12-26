@@ -720,9 +720,12 @@ export function useUpdateModuleConfig() {
         method: "PUT",
         json: { config: input.config, enabled: input.enabled },
       }),
-    onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: queryKeys.moduleConfig(vars.id) });
-    },
+    // Every module's: a submodule's config includes what it inherits from its parent.
+    onSuccess: () =>
+      qc.invalidateQueries({
+        predicate: ({ queryKey: [scope, , part, ...rest] }) =>
+          scope === "modules" && part === "config" && rest.length === 0,
+      }),
   });
 }
 

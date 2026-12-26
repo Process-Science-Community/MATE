@@ -30,6 +30,7 @@ from mate.api.db.models import (
     UserSetting,
 )
 from mate.api.db.session import SessionDep
+from mate.api.db.upsert import upsert_insert
 from mate.api.hub.gate import ensure_log_usable
 from mate.api.jobs.runtime import get_job_runtime
 from mate.api.modules import ModuleLoader, get_module_loader
@@ -482,6 +483,7 @@ async def get_config(
     enabled = row.enabled if row is not None else default_enabled
     if loaded is None:
         return ModuleConfigPayload(config=base_cfg, enabled=enabled)
+    base_cfg = await get_module_loader().inherited_config(session, module_id, user.id) | base_cfg
     # Per-user config with each admin-locked card's shared value overlaid, plus
     # the per-card lock map the detail page uses to disable cards independently.
     cfg, controlled = await resolve_card_overlays(session, loaded.manifest, base_cfg, user.id)
@@ -527,6 +529,14 @@ async def put_config(
                     result.pop(k, None)
     # The loader-runtime sentinel is never persisted, even if a client echoes it.
     result.pop(MODEL_LOCK_SENTINEL, None)
+    # Clients send the whole form. A value the submodule inherits is not stored, so it keeps
+    # following the parent; one it already has of its own stays.
+    inherited = await get_module_loader().inherited_config(session, module_id, user.id)
+    result = {
+        k: v
+        for k, v in result.items()
+        if k not in inherited or v != inherited[k] or (k in existing and existing[k] == v)
+    }
     if loaded is not None:
         # Only what this request changes: a stale stored value must not block a save.
         _reject_invalid(loaded.manifest, {k: v for k, v in result.items() if existing.get(k) != v})
@@ -550,7 +560,9 @@ async def put_config(
     # those logs' cached results were computed with the old value.
     changed = {k for k in existing.keys() | result.keys() if existing.get(k) != result.get(k)}
     await invalidate_inheriting_logs(session, loaded.manifest, user.id, changed)
-    cfg, controlled = await resolve_card_overlays(session, loaded.manifest, result, user.id)
+    cfg, controlled = await resolve_card_overlays(
+        session, loaded.manifest, inherited | result, user.id
+    )
     return ModuleConfigPayload(
         config=cfg,
         enabled=payload.enabled,
@@ -635,9 +647,15 @@ async def put_dataset_config(
     if loaded is None:
         raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
     keys = dataset_keys(loaded.manifest)
-    # Locked until the commit: concurrent saves of different keys must both survive.
-    row = await session.get(LogModuleConfig, (log_id, module_id), with_for_update=True)
-    before = dict(row.config_json) if (row is not None and row.config_json) else {}
+    # Locked until the commit: concurrent saves of different keys must both survive. The
+    # row is created first, because one that does not exist cannot be locked.
+    await session.execute(
+        upsert_insert(session, LogModuleConfig)
+        .values(log_id=log_id, module_id=module_id, config_json={})
+        .on_conflict_do_nothing()
+    )
+    row = await session.get_one(LogModuleConfig, (log_id, module_id), with_for_update=True)
+    before = dict(row.config_json or {})
     # An admin-locked settings card is read-only: keep what the log stores.
     _, locked = await resolve(session, SCOPE_CARD, card_key(module_id, "config"), user.id)
     if locked:
@@ -650,10 +668,7 @@ async def put_dataset_config(
         after.update(drop_inherited(loaded.manifest, incoming, defaults))
 
     if after != before:
-        if row is None:
-            session.add(LogModuleConfig(log_id=log_id, module_id=module_id, config_json=after))
-        else:
-            row.config_json = after
+        row.config_json = after
         await session.commit()
         # Results are not keyed by config: drop (and re-run) what the old values made.
         changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}

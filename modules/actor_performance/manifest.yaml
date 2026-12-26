@@ -1,6 +1,6 @@
 id: actor_performance
 name: Actor Performance
-version: 1.0.1
+version: 1.0.2
 category: advanced
 description: >-
   Decomposes waiting times between process steps by actor behavior: did the same

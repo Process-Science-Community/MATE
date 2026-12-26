@@ -93,7 +93,6 @@ The module also offers the outputs **Conformance KPIs** and **Per-activity devia
 - A token-replay deviation is counted at the model task where the replay had trouble, and an alignment deviation at the activity that was added or skipped, so the two techniques do not give identical counts.
 - Only labelled tasks are matched. Gateways and events of the model are not coloured.
 - A check says how the log relates to the model, not which of them is right. Look at the deviating variants before you change the model or the process.
-- MATE AI and connected assistants (MCP) read the stored result as it is. After the log's data changed, run the check again before you ask them about it.
 - To see how the process actually runs before you check it, use Discovery.
 
 ## Method

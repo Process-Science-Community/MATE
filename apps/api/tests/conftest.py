@@ -45,10 +45,48 @@ def session_data_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]
     shutil.rmtree(root, ignore_errors=True)
 
 
+def _database_url(data_dir: Path) -> str:
+    """SQLite, or with ``TEST_POSTGRES_URL`` a fresh database on that server (production's
+    dialect) for each xdist worker, its schema built by the real migrations."""
+    server = os.environ.get("TEST_POSTGRES_URL")
+    if not server:
+        return f"sqlite+aiosqlite:///{data_dir}/metadata.db"
+    from sqlalchemy import create_engine, make_url, text
+
+    name = f"mate_test_{os.environ.get('PYTEST_XDIST_WORKER', 'main')}"
+    url = make_url(server)
+    admin = create_engine(url.set(drivername="postgresql+psycopg"), isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        conn.execute(text(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        conn.execute(text(f"CREATE DATABASE {name}"))
+    admin.dispose()
+    return url.set(drivername="postgresql+asyncpg", database=name).render_as_string(
+        hide_password=False
+    )
+
+
+def _use_unpooled_engine() -> None:
+    """Every test has its own event loop, and an asyncpg connection belongs to one loop, so
+    a pool must not carry connections from test to test."""
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from mate.api.db import engine
+
+    def unpooled(url: str, **_pool_settings: Any) -> Any:
+        return create_async_engine(url, poolclass=NullPool)
+
+    engine.create_async_engine = unpooled
+
+
+def sync_database_url() -> str:
+    return os.environ["DATABASE_URL"].replace("+aiosqlite", "").replace("+asyncpg", "+psycopg")
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _configure_env(session_data_dir: Path) -> Iterator[None]:
     os.environ["DATA_DIR"] = str(session_data_dir)
-    os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{session_data_dir}/metadata.db"
+    os.environ["DATABASE_URL"] = _database_url(session_data_dir)
     os.environ["WORKER_CONCURRENCY"] = "1"
     # Upload is off by default; the upload tests exercise the feature itself,
     # test_module_upload_toggle covers the off switch. Uploaded modules run as a plain
@@ -63,14 +101,22 @@ def _configure_env(session_data_dir: Path) -> Iterator[None]:
 
     cfg.get_settings.cache_clear()
 
-    # Build the schema by running migrations head.
     from sqlalchemy import create_engine
 
     from mate.api.db.models import Base, User
 
-    sync_url = os.environ["DATABASE_URL"].replace("+aiosqlite", "")
-    engine = create_engine(sync_url, future=True)
-    Base.metadata.create_all(engine)
+    engine = create_engine(sync_database_url(), future=True)
+    if engine.dialect.name == "postgresql":
+        from alembic import command
+        from alembic.config import Config
+
+        alembic_dir = Path(__file__).parents[1]
+        alembic_cfg = Config(str(alembic_dir / "alembic.ini"))
+        alembic_cfg.set_main_option("script_location", str(alembic_dir / "alembic"))
+        command.upgrade(alembic_cfg, "head")
+        _use_unpooled_engine()
+    else:  # the same tables, without the seconds all migrations take
+        Base.metadata.create_all(engine)
     # Seed the test user so route handlers don't need to JIT-create one (the
     # JIT path goes through JWT validation, which we stub out below).
     from datetime import UTC, datetime
@@ -100,7 +146,7 @@ def _sync_engine(_configure_env: None) -> Iterator[Any]:
     """A plain sync engine on the session DB, for fixtures that run outside a loop."""
     from sqlalchemy import create_engine
 
-    engine = create_engine(os.environ["DATABASE_URL"].replace("+aiosqlite", ""), future=True)
+    engine = create_engine(sync_database_url(), future=True)
     yield engine
     engine.dispose()
 

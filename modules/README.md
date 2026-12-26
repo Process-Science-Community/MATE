@@ -332,7 +332,7 @@ class PluginHost(Module):
 
 - The loader reads it after your module loads. After an install or removal call `await ctx.refresh_submodules()`: new entries load, missing ones unload, entries whose fields changed reload.
 - Everything `SubModule` does not name (requirements, settings schema, panel, permissions) comes from your manifest, except `provides`, `outputs` and widgets, which stay with your module only. Your panel bundle renders all of them; tell them apart by the `moduleId` prop.
-- `ctx.module_id` and `ctx.config` are the submodule's own. `ctx.cache` is shared with your module and its other submodules, so one can build on another's result.
+- `ctx.module_id` is the submodule's own. So is `ctx.config`, except that a per-user setting without a value of its own takes the one saved on your module. `ctx.cache` is shared with your module and its other submodules, so one can build on another's result.
 - They are on by default for every user when your module is a bundled one, whatever your `default_enabled` says.
 - Only for reviewed `in_process` modules. `submodules()` runs while the platform starts, so keep it fast. `modules/ocelescope_bridge` is the reference.
 
@@ -416,12 +416,14 @@ Cache accordingly: if you memoise a cross-log result, hash **every** view's `(lo
 Per-`(log_id, module_id)` result cache. Use it to memoise expensive computations across requests:
 
 ```python
-if not await ctx.cache.exists("kpis"):
+if not await ctx.cache.is_current("kpis"):
     await ctx.cache.set("kpis", await self._compute(ctx))
 return await ctx.cache.get("kpis")
 ```
 
-What the platform clears for you: when the log's data changes (reimport/remap, a committed filter, a cell edit) it empties this module's cache **before re-running its precompute** – but only for modules that have a precompute and were already computed on the log (see *Precompute* below). Changing a **dataset setting** (see `ctx.config`) also empties it and re-runs an existing precompute, unless every changed key says `ui.invalidates: false` – on the log's own Settings tab, on the owner's "Dataset defaults" (for every log that inherits them) and when an admin locks or changes the module's configuration card. It does **not** watch per-user (non-dataset) config, and a module that computes inline on a cache miss gets no clearing on data changes, so put everything your result depends on (config values, filter, granularity…) into the cache *key*. Keys starting with `__` are reserved for the platform (the stored AI guidance) – never write them.
+`is_current(key)` is false when there is no entry, and when the log's data changed (reimport/remap, a committed filter, a cell edit) after the context that wrote it was made. `exists(key)` only looks for the entry. For MATE AI, AI guidance and MCP an entry that is not current does not exist: `get` returns `None` in the context your `guidance_payload` gets. A run that started before a data change cannot overwrite or delete an entry made after it.
+
+What the platform clears for you: when the log's data changes (reimport/remap, a committed filter, a cell edit) it empties this module's cache **before re-running its precompute** – but only for modules that have a precompute and were already computed on the log (see *Precompute* below). Changing a **dataset setting** (see `ctx.config`) also empties it and re-runs an existing precompute, unless every changed key says `ui.invalidates: false` – on the log's own Settings tab, on the owner's "Dataset defaults" (for every log that inherits them) and when an admin locks or changes the module's configuration card. It does **not** watch per-user (non-dataset) config, and a module without a precompute gets no clearing on data changes: check `is_current`, and put everything else your result depends on (config values, granularity…) into the cache *key*. Keys starting with `__` are reserved for the platform (the stored AI guidance) – never write them.
 
 ### `ctx.config`
 
@@ -884,6 +886,7 @@ A module ships in one of three ways:
    | Page | `layout.json` and `outputs:`. TSX panels and widgets are not loaded |
    | Dependencies | Wheels from PyPI. No source builds, links or git repositories |
    | Cache | JSON values up to 32 MB: `df.to_dict("records")`, not the DataFrame |
+   | Memory and CPU | 1 GB with its temporary files, and one core on average, unless the administrator set other limits. Over the memory limit the worker is stopped and the call fails with that reason |
    | Not available | Network, files of the platform, environment variables, event bus, calls to other modules, `@on_event`, AI models, `model_store`, `guidance` |
 
    Upload needs `MODULE_UPLOAD_ENABLED=true` and the sandbox container ([`docs/DEPLOY.md`](../docs/DEPLOY.md) §4b-3); it is off by default. Another user's module with the same id is rejected unless the upload is byte-identical.

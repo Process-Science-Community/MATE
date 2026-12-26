@@ -141,9 +141,13 @@ class _Access:
 class _Cache:
     def __init__(self) -> None:
         self.store: dict[str, Any] = {}
+        self.outdated = False
 
     async def get(self, key: str) -> Any:
         return self.store.get(key)
+
+    async def is_current(self, key: str) -> bool:
+        return key in self.store and not self.outdated
 
     async def set(self, key: str, value: Any) -> None:
         self.store[key] = value
@@ -208,6 +212,13 @@ def test_second_call_is_served_from_cache(tmp_path: Path) -> None:
     # call) but the frames are only crunched once.
     assert len(ctx.calls) == 4
     assert len(ctx.cache.store) == 1
+
+    # The log's data changed: the entry must be written again, or it stays outdated for AI.
+    (key,) = ctx.cache.store
+    ctx.cache.store[key] = {"kind": "old"}
+    ctx.cache.outdated = True
+    assert asyncio.run(mod.summary(ctx, sides=sides))["kind"] != "old"  # type: ignore[arg-type]
+    assert ctx.cache.store[key]["kind"] != "old"
 
 
 def test_side_filtered_to_nothing_is_422(tmp_path: Path) -> None:

@@ -2,7 +2,7 @@
 
 ## 1.0.3
 
-- After the log's data changes (a filter on the Events tab, edited cells, a new import), the old result is no longer shown as current. The page asks for a new run. Results from earlier versions need one new run, too.
+- After the log's data changes (a filter on the Events tab, edited cells, a new import), the old result is no longer shown as current. The page asks for a new run, and MATE AI and connected assistants (MCP) do not get the old result either.
 
 ## 1.0.2
 

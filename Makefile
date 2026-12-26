@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: ci check-changed ci-plan ci-static ci-api ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy catalog sandbox-check
+.PHONY: ci check-changed ci-plan ci-static ci-api ci-postgres ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy catalog sandbox-check
 
 # Tab indentation is required for Make recipes.
 
@@ -114,6 +114,18 @@ ci-static: ## Lane: ruff, format, module manifests + guides + versions + scan, p
 API_TESTS ?= apps/api/tests
 ci-api: ## Lane: API test suite, parallel (-n auto); API_TESTS="file ..." narrows it
 	uv run --extra dev pytest $(API_TESTS) -q -p no:cacheprovider -n auto --durations=10
+
+# Durability and JIT off and no passwords: with a new connection per test they cost more
+# than the queries. The database lives in memory and ends with the container.
+ci-postgres: ## The API suite on PostgreSQL 16, production's database (Docker; own container)
+	@id=$$(docker run -d --rm --tmpfs /var/lib/postgresql/data -p 127.0.0.1::5432 \
+	  -e POSTGRES_USER=mate -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16-alpine \
+	  -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c jit=off \
+	  -c max_connections=400) || exit 1; \
+	trap "docker stop -t 1 $$id >/dev/null" EXIT; trap "exit 130" INT TERM; \
+	until docker exec $$id pg_isready -q -U mate -h 127.0.0.1; do \
+	  docker inspect $$id >/dev/null || exit 1; done; \
+	TEST_POSTGRES_URL="postgresql://mate@$$(docker port $$id 5432)/postgres" $(MAKE) ci-api
 
 ci-modules: ## Lane: module test suites (MODULES_TO_TEST="a b", default all)
 	@fail=0; for m in $(MODULES_TO_TEST); do \

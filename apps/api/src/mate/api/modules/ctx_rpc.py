@@ -175,6 +175,10 @@ def make_ctx_dispatcher(
         ctx = ctx_for(params["ctx_token"])
         return await ctx.cache.exists(params["key"])
 
+    async def cache_is_current(params: dict[str, Any]) -> bool:
+        ctx = ctx_for(params["ctx_token"])
+        return await ctx.cache.is_current(params["key"])
+
     async def cache_delete(params: dict[str, Any]) -> None:
         ctx = ctx_for(params["ctx_token"])
         await ctx.cache.delete(params["key"])
@@ -217,6 +221,7 @@ def make_ctx_dispatcher(
         "ctx.cache.get": cache_get,
         "ctx.cache.set": cache_set,
         "ctx.cache.exists": cache_exists,
+        "ctx.cache.is_current": cache_is_current,
         "ctx.cache.delete": cache_delete,
         "ctx.registry.call": registry_call,
         "ctx.progress.update": progress_update,

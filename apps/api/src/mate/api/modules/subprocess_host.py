@@ -332,6 +332,7 @@ class SubprocessBridge:
             str(self._socket_path),
             str(self.folder),
         ]
+        self.last_output.clear()  # of the previous worker
         self._proc = await self._launch_process(cmd)
         # Register (replacing any prior handle from a respawn) so the platform
         # controller can reap this worker's whole group on shutdown. Per-job
@@ -604,7 +605,10 @@ class SubprocessBridge:
         # was the live worker and we're not deliberately stopping, drop ready
         # and auto-respawn (a spontaneous crash used to strand the module
         # until the next hard cancel).
-        conn.fail_all_pending(SubprocessHostError(f"Worker for {self.manifest.id!r} exited."))
+        # The sandbox says why it stopped a worker (its memory limit).
+        last = self.last_output[-1] if self.last_output else ""
+        why = f" {last}" if last.startswith("module sandbox: ") else ""
+        conn.fail_all_pending(SubprocessHostError(f"Worker for {self.manifest.id!r} exited.{why}"))
         if conn is self._conn and not self._stopping:
             self._ready_evt.clear()
             self._schedule_respawn()

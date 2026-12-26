@@ -298,7 +298,7 @@ class ProcessComparisonModule(Module):
         is a memoisation concern, not a reason to fail the comparison - so an
         unscoped call simply recomputes every time.
         """
-        if not ctx.log_id:
+        if not ctx.log_id or not await ctx.cache.is_current(key):
             return None
         cached = await ctx.cache.get(key)
         return cached if isinstance(cached, dict) else None

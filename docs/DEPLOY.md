@@ -448,7 +448,9 @@ missing, upload stays off and earlier uploads do not load.
 COMPOSE_PROFILES=sandbox              # combines: graph,prom,sandbox
 MODULE_SANDBOX_DIR=/sandbox
 MODULE_UPLOAD_ENABLED=true
-MODULE_SANDBOX_MEMORY=2g              # optional, shared by all uploaded modules
+MODULE_SANDBOX_MEMORY=2g              # optional, for all uploaded modules together
+MODULE_SANDBOX_MODULE_MEMORY=1g       # optional, for each of them (with its temporary files)
+MODULE_SANDBOX_MODULE_CPUS=1          # optional, for each of them; the container has 2
 ```
 
 - The container has no network, a read-only root, none of the platform's environment, and
@@ -459,8 +461,16 @@ MODULE_SANDBOX_MEMORY=2g              # optional, shared by all uploaded modules
   after the call. The volume never needs a backup.
 - `make sandbox-check` starts a throwaway copy of the container and tries to break out of
   it. Run it before you turn this on and after every change to the sandbox.
-- What it does not do: limit one module's share of the container's memory and CPU, or stop
-  an attack on the Linux kernel. Keep the host patched.
+- Each module has its own share, so one that takes too much does not hold up the others.
+  Over its memory limit its worker is stopped, the call fails with that reason and the
+  module starts again; after five stops with less than a minute between them it stays off
+  until it is reloaded. Over its CPU limit it is slowed down. Keep the memory limit for one
+  module at half of the container's or less. The container's `/tmp` (1 GB) is shared: a
+  module that fills it is stopped only if its own limit is 1 GB or less.
+- What it does not do: stop an attack on the Linux kernel (keep the host patched), or hold
+  a module that hides its memory from the counting with real effort. Such a module can
+  still fill the container and stop the other uploaded modules, but not MATE itself. Withdraw
+  it and restart the container.
 - Dependencies are installed by the api, which needs outbound access to pypi.org and, for
   the vulnerability check, api.osv.dev. Without osv.dev the report says so and the
   installation goes on.

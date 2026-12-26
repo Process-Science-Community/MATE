@@ -15,8 +15,8 @@ the log's processing→ready transition.
 
 The reference model is stored per-(user, log) on disk next to the log's
 events.parquet - it is specific to one log, unlike cv4cdd's platform-shared
-`model_store`. Results are cached per (model_hash, technique) and carry the state of
-the log's data they were computed on, so a result of older data is never shown.
+`model_store`. Results are cached per (model_hash, technique); one that was computed
+before the log's data changed is not shown.
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ import math
 import os
 import re
 from datetime import UTC, datetime
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -102,24 +101,6 @@ def _remove_from_index(models_dir: Path, name: str) -> str | None:
 
 def _hash_file(path: Path) -> str:
     return hashlib.blake2b(path.read_bytes(), digest_size=8).hexdigest()
-
-
-@lru_cache(maxsize=256)
-def _events_digest(path: str, mtime_ns: int, size: int) -> str:
-    """Content hash of the events file. ``mtime_ns`` and ``size`` only key the memo:
-    a file restored from S3 has a new mtime but the same data."""
-    with open(path, "rb") as f:
-        return hashlib.file_digest(f, "blake2b").hexdigest()
-
-
-async def _data_state(ctx: ModuleContext) -> str:
-    """Identifies the rows a run replays: the events file and the applied filter."""
-    async with ctx.event_log as log:
-        path = log.events_path
-        st = path.stat()
-        digest = await asyncio.to_thread(_events_digest, str(path), st.st_mtime_ns, st.st_size)
-        rows = json.dumps([digest, log.active_filter or None], sort_keys=True, default=str)
-    return hashlib.blake2b(rows.encode(), digest_size=8).hexdigest()
 
 
 def _results_key(model_hash: str, technique: str) -> str:
@@ -285,8 +266,6 @@ class ConformanceModule(Module):
         if not bpmn_path.exists():
             raise HTTPException(status_code=404, detail="Reference model file is missing.")
         model_hash = _hash_file(bpmn_path)
-        # Before the replay: data that changes during the run makes the result stale.
-        data_state = await _data_state(ctx)
 
         if technique == "alignments":
             await self._guard_alignments_size(ctx, cfg)
@@ -310,7 +289,6 @@ class ConformanceModule(Module):
 
         result["model_hash"] = model_hash
         result["model_name"] = active
-        result["data_state"] = data_state
 
         await ctx.progress.update(0.97, "Saving results")
         await ctx.cache.set(_results_key(model_hash, technique), result)
@@ -409,9 +387,9 @@ class ConformanceModule(Module):
         if not bpmn_path.exists():
             return None
         key = _results_key(_hash_file(bpmn_path), technique)
-        if await ctx.cache.exists(key):
+        if await ctx.cache.is_current(key):
             cached = await ctx.cache.get(key)
-            if isinstance(cached, dict) and cached.get("data_state") == await _data_state(ctx):
+            if isinstance(cached, dict):
                 return cached
         return None
 

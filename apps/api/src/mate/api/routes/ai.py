@@ -15,7 +15,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncGenerator
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import httpx
 import structlog
@@ -52,6 +52,9 @@ from mate.api.hub.gate import lineage_for
 from mate.api.net_guard import PublicOnlyTransport
 from mate.api.sharing import user_can_access_log
 from mate.api.shutdown import is_shutting_down
+
+if TYPE_CHECKING:
+    from mate.api.modules.cache import ResultCache
 
 # Re-exported so any caller that previously imported these names from
 # `routes.ai` still works. The real definitions live in `_ai_config`.
@@ -345,7 +348,6 @@ async def _build_context_block(context: ChatContext | None, user_id: str) -> str
     # Local imports keep `routes/ai.py` free of module-loader symbols at import
     # time (which would otherwise tie this module to the loader's lifecycle).
     from mate.api.modules import get_module_loader
-    from mate.api.modules.cache import ResultCache
 
     try:
         loader = get_module_loader()
@@ -392,15 +394,16 @@ async def _build_context_block(context: ChatContext | None, user_id: str) -> str
 
             _shutil.rmtree(ctx.workdir, ignore_errors=True)
         if data is None:
-            # Fall back to dumping every JSON cache entry the module wrote.
-            cache = ResultCache(context.log_id, loader.cache_owner(mid), user_id)
+            # Fall back to dumping every JSON cache entry the module wrote on the log's
+            # current data.
+            cache = cast("ResultCache", ctx.cache)
             try:
                 files = list(cache.dir.glob("*.json"))
             except OSError:
                 files = []
             data = {}
             for path in files:
-                if path.name.startswith("__"):
+                if path.name.startswith("__") or not cache.is_current_sync(path.stem):
                     continue
                 try:
                     data[path.stem] = json.loads(path.read_text())

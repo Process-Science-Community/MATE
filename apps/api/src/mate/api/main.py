@@ -24,9 +24,10 @@ from datetime import UTC, datetime, timedelta
 sys.setrecursionlimit(10_000)
 
 import structlog
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from mate.api import __version__
@@ -48,6 +49,7 @@ from mate.api.modules.hot_reload import HotReload, sweep_stale_workdirs
 from mate.api.modules.install_jobs import register_module_install_handlers
 from mate.api.modules.processing import ModuleProcessingCoordinator, set_coordinator
 from mate.api.modules.sandbox import uploads_active
+from mate.api.modules.subprocess_host import SubprocessHostError
 from mate.api.routes import v1
 from mate.api.routes.analytics import prune_expired, record_server_event
 from mate.api.schemas.common import HealthResponse
@@ -525,6 +527,11 @@ async def lifespan(app: FastAPI):
         await dispose_engine()
 
 
+async def _module_worker_unavailable(_: Request, exc: Exception) -> JSONResponse:
+    """A module's worker ended or is not there: say so, instead of a bare 500."""
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     if settings.demo_mode and settings.mcp_enabled:
@@ -540,6 +547,7 @@ def create_app() -> FastAPI:
         description="Backend for the Mate process analysis platform.",
         lifespan=lifespan,
     )
+    app.add_exception_handler(SubprocessHostError, _module_worker_unavailable)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

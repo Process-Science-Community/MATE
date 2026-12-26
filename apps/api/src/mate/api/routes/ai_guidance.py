@@ -131,7 +131,11 @@ async def build_payload(
     )
 
     ctx = await loader._make_context(
-        module_id, log_id, user_id, restrict_event_log=restrict_event_log
+        module_id,
+        log_id,
+        user_id,
+        restrict_event_log=restrict_event_log,
+        current_results_only=True,
     )
     try:
         payload = (

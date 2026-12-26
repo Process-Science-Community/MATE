@@ -3,6 +3,7 @@
 ## 1.0.3
 
 - Viewers of a shared dashboard see the drifts of the log's owner. The **Concept drifts** card always asked them to run the detection first.
+- A new explanation removes those of the log's earlier data. They used to stay next to it.
 
 ## 1.0.2
 

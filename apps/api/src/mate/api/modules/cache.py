@@ -11,13 +11,39 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import threading
+import zlib
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from mate.api.config import get_settings
 from mate.api.path_segments import safe_segment
 from mate.api.storage import eviction
 from mate.api.storage import sync as storage_sync
+
+# Next to an entry: the data revision it was computed on.
+STAMP_SUFFIX = ".rev"
+# An entry and its stamp change together. shortcut: per API process, like the jobs that
+# write; several API processes would need the revision inside the entry.
+_LOCKS = [threading.Lock() for _ in range(64)]
+
+
+if TYPE_CHECKING:
+    from mate.api.db.models import EventLog
+
+
+class DataVersion(NamedTuple):
+    """Which state of a log's data a context works on. Every import, committed filter and
+    cell edit raises the revision."""
+
+    revision: int
+    changed_at: datetime | None
+
+    @classmethod
+    def of(cls, log: EventLog) -> DataVersion:
+        changes = [t for t in (log.imported_at, log.last_edited_at) if t is not None]
+        return cls(int(log.data_revision or 0), max(changes, default=None))
 
 
 class ResultCache:
@@ -28,7 +54,12 @@ class ResultCache:
         user_id: str,
         root: Path | None = None,
         variant: str | None = None,
+        data_version: DataVersion | None = None,
+        current_only: bool = False,
     ) -> None:
+        self._data_version = data_version
+        # For readers that cannot ask (an AI prompt): an outdated entry does not exist.
+        self._current_only = current_only
         base = root or get_settings().module_results_dir_for(user_id)
         self.dir = base / safe_segment(log_id, "log id") / safe_segment(module_id, "module id")
         # ``variant`` isolates an ephemeral dataset view (a dashboard's
@@ -47,7 +78,12 @@ class ResultCache:
         return self.dir / key
 
     async def get(self, key: str) -> Any:
+        if self._hides(key) and not await self.is_current(key):
+            return None
         return await asyncio.to_thread(self._get_sync, key)
+
+    def _hides(self, key: str) -> bool:
+        return self._current_only and not key.startswith("__")
 
     def _get_sync(self, key: str) -> Any:
         # Lease the dir so the S3 cache reaper can't evict it mid-read; in S3
@@ -76,8 +112,62 @@ class ResultCache:
         # One lease spans write + upload so the reaper can't reclaim the dir
         # between the local write and its S3 persist.
         with eviction.LeaseDir(self.dir):
-            self._set_sync(key, value)
+            with self._lock(key):
+                if self._is_newer(key):
+                    return
+                stamp = self._candidate(f"{key}{STAMP_SUFFIX}")
+                if self._data_version is None:
+                    stamp.unlink(missing_ok=True)
+                elif not stamp.exists():
+                    stamp.write_text("-1")  # not current until the real stamp is there
+                self._set_sync(key, value)
+                # The state when the context was made, so a change during the computation
+                # makes the result outdated.
+                if self._data_version is not None:
+                    stamp.write_text(str(self._data_version.revision))
             storage_sync.persist_dir_sync(self.dir)
+
+    def _lock(self, key: str) -> threading.Lock:
+        return _LOCKS[zlib.crc32(str(self.dir / key).encode()) % len(_LOCKS)]
+
+    def _is_newer(self, key: str) -> bool:
+        """Whether the entry was made on newer data than this context has: a run that
+        started before the change must not replace or delete it."""
+        if self._data_version is None:
+            return False
+        try:
+            stamp = int(self._candidate(f"{key}{STAMP_SUFFIX}").read_text())
+        except (OSError, ValueError):
+            return False
+        return stamp > self._data_version.revision
+
+    async def is_current(self, key: str) -> bool:
+        """Whether there is an entry and it belongs to the log's current data."""
+        return await asyncio.to_thread(self.is_current_sync, key)
+
+    def is_current_sync(self, key: str) -> bool:
+        with eviction.LeaseDir(self.dir):
+            storage_sync.hydrate_dir_sync(self.dir)
+            entry = next((p for p in self._files(key) if p.exists()), None)
+            if entry is None:
+                return False
+            if self._data_version is None:
+                return True
+            try:
+                stamp = self._candidate(f"{key}{STAMP_SUFFIX}").read_text()
+                return int(stamp) == self._data_version.revision
+            except ValueError:  # being written
+                return False
+            except OSError:
+                # From before the stamps, or written into the folder directly. shortcut: with
+                # S3 storage a file downloaded again carries the date of its download, so an
+                # outdated entry of that age can count as current until it is written again.
+                changed_at = self._data_version.changed_at
+                written = datetime.fromtimestamp(entry.stat().st_mtime, UTC).replace(tzinfo=None)
+                return changed_at is None or written >= changed_at
+
+    def _files(self, key: str) -> list[Path]:
+        return [self._candidate(f"{key}.{ext}") for ext in ("json", "parquet", "bin")]
 
     def _set_sync(self, key: str, value: Any) -> None:
         # Pick the encoding by type.
@@ -98,13 +188,16 @@ class ResultCache:
         path.write_text(json.dumps(value, default=str))
 
     async def exists(self, key: str) -> bool:
-        return any(self._candidate(f"{key}.{ext}").exists() for ext in ("json", "parquet", "bin"))
+        if self._hides(key):
+            return await self.is_current(key)
+        return any(path.exists() for path in self._files(key))
 
     async def delete(self, key: str) -> None:
-        for ext in ("json", "parquet", "bin"):
-            path = self._candidate(f"{key}.{ext}")
-            if path.exists():
-                path.unlink()
+        with self._lock(key):
+            if self._is_newer(key):
+                return
+            for path in [*self._files(key), self._candidate(f"{key}{STAMP_SUFFIX}")]:
+                path.unlink(missing_ok=True)
 
     def clear(self, *, keep_reserved: bool = False) -> None:
         """Drop every cached result in this namespace, filter variants included.

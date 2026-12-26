@@ -8,6 +8,7 @@ Uses the ``sample_cards`` fixture, whose ``threshold`` is dataset-scoped and
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 
@@ -144,6 +145,22 @@ async def test_save_changes_only_the_sent_keys(
 
     put = await c.put(_ds(log_id), json={"overrides": {"threshold": None}})
     assert put.json()["overrides"] == {"window": 20}
+
+
+@pytest.mark.asyncio
+async def test_first_saves_at_the_same_moment_both_survive(
+    admin_client_with_sample_cards: AsyncClient,
+) -> None:
+    c = admin_client_with_sample_cards
+    for _ in range(5):
+        log_id = await _seed_sample_log(c)
+        saves = await asyncio.gather(
+            c.put(_ds(log_id), json={"overrides": {"threshold": 0.8}}),
+            c.put(_ds(log_id), json={"overrides": {"window": 20}}),
+        )
+        assert [r.status_code for r in saves] == [200, 200]
+        stored = (await c.get(_ds(log_id))).json()["overrides"]
+        assert stored == {"threshold": 0.8, "window": 20}
 
 
 @pytest.mark.asyncio

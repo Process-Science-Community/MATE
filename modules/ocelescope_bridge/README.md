@@ -47,7 +47,7 @@ panel ──HTTP──▶ module.py (MATE API process)
   paths are checked, and a plugin that does not load is rolled back) and
   `DELETE /plugins/{name}`. Everyone else can only run installed plugins.
 - A run is killed with its whole process group on timeout (module setting
-  *Run time limit*, per plugin) or job cancel. Memory is bounded by the container's limit.
+  *Run time limit*, on the bridge for all plugins or per plugin) or job cancel. Memory is bounded by the container's limit.
 - Graphviz (`dot`, in the API image) renders `DotVis` results to SVG.
 
 ## Known upstream issues (ocelescope 0.13.0)
