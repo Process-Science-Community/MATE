@@ -32,6 +32,9 @@ make typecheck      # cd apps/web && pnpm typecheck (tsc --noEmit)
 make check-changed  # run the CI lanes this diff selects (vs origin/main) – do this before pushing
 make ci             # every CI lane (static, api, modules, web, jvm); `make ci-plan` shows the selection
 make fmt            # ruff check --fix . && ruff format .
+make catalog        # rebuild modules/CATALOG.md after a manifest change
+make docs           # rebuild the manual in landing/docs/site
+make sandbox-check  # attack tests against the module sandbox (Docker)
 make codegen        # regenerate apps/web/lib/api-types.ts from the running API's /openapi.json
 make up / up-dev    # docker compose (prod-style / dev overlay with hot reload)
 ```
@@ -48,13 +51,12 @@ make up / up-dev    # docker compose (prod-style / dev overlay with hot reload)
 - `apps/api/` – FastAPI backend (Python 3.12, `src/mate/api/`).
 - `apps/web/` – Next.js 15 (App Router, React 19, Tailwind, shadcn-style UI in `components/ui/`).
 - `packages/module-sdk-py/` – Python SDK module authors subclass (`mate.sdk`).
-- `packages/module-sdk-ts/` – TS SDK for module frontends (`@mate/module-sdk-ts`).
+- `packages/module-sdk-ts/` – index of the frontend exports panels may use. Not installed as a package: panels import the `@/` paths in `runtime-externals.json` directly.
 - `packages/module-sdk-jvm/` – Java SDK for JVM modules (Gradle; `make jvm`).
-- `packages/shared-types/` – generated TS types from OpenAPI.
 - `modules/` – bundled module packages, discovered at startup (see below).
 - `data/` – bind-mounted: `metadata.db` (SQLite), per-user Parquet under `users/{user_id}/`, uploaded modules, cached uv runtimes. `make clean` wipes it.
 
-The Python workspace (`pyproject.toml` `[tool.uv.workspace]`) has members `apps/api` + `packages/module-sdk-py`. The pnpm workspace (`pnpm-workspace.yaml`) has `apps/web`, `packages/module-sdk-ts`, `packages/shared-types`.
+The Python workspace (`pyproject.toml` `[tool.uv.workspace]`) has members `apps/api` + `packages/module-sdk-py`. The pnpm workspace (`pnpm-workspace.yaml`) has `apps/web` and `packages/module-sdk-ts`.
 
 ### The module system (the heart of the platform)
 Modules are the extension mechanism – process-discovery, performance, complexity, drift detection, etc. all ship as modules under `modules/`, using the exact same SDK as third-party/user modules (no privileged first-party hooks).

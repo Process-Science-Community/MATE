@@ -88,7 +88,7 @@ The module is registered via [manifest.yaml](manifest.yaml). The platform handle
 
 ### Triggers
 
-- **On demand (lazy)** – the module has a job-backed `log.imported` handler but is not `precompute: eager`, so the platform runs it the first time the module is opened for a log, and again when the log's data has changed (the web app's run gate shows the progress and a **Cancel** button). Saving a different config does not start a run.
+- **On demand (lazy)** – the module has a job-backed `log.imported` handler but is not `precompute: eager`, so the platform runs it the first time the module is opened for a log, and again when the log's data has changed (the web app's run gate shows the progress and a **Cancel** button). Saving a different `n_windows` or `confidence_threshold` clears the detections and re-runs them for the logs that already had a run; choosing another model does not.
 - **Manual** – `POST /detect` re-runs it through the API. The panel has no run button; the gate offers **Retry** or **Run** after a failed or cancelled run.
 
 ### Routes (mounted under `/modules/cv4cdd/`)
@@ -102,7 +102,7 @@ The module is registered via [manifest.yaml](manifest.yaml). The platform handle
 
 ### Configuration
 
-Set in the **Configuration** card of the module page (driven by `config_schema` in the manifest). New values apply the next time detection runs:
+Both keys are stored per event log (`ui.scope: dataset` in the manifest's `config_schema`): set them on the log's **Settings** tab, or as **Dataset defaults** in the **Configuration** card of the module page.
 
 | Key | Default | Range | Notes |
 |---|---|---|---|
@@ -181,4 +181,4 @@ The upstream paper code under [approaches/object_detection/](approaches/object_d
 - A. Kraus, H. van der Aa. *Looking for Change: A Computer Vision Approach for Concept Drift Detection in Process Mining.* 22nd Business Process Management Conference, Krakow 2024.
 - J. Kößler. *Object Detection for Concept Drift – A Deep Learning Framework for Concept Drift Detection in Process Mining.* MSc thesis, University of Mannheim, 2023. ([original repo](https://github.com/jkoessle/ODCD-Framework))
 
-Bundled model and datasets: <https://huggingface.co/datasets/pm-science/cv4cdd_4d/tree/main>
+Models and datasets: <https://huggingface.co/datasets/pm-science/cv4cdd_4d/tree/main>

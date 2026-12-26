@@ -10,7 +10,7 @@ Process analysts, researchers, and students (university context, WWU-brokered lo
 
 ## Product Purpose
 
-Mate is a locally-hosted, modular process mining platform (FastAPI + Next.js, SQLite/DuckDB/Parquet, no cloud). Modules are the extension mechanism: discovery, performance, drift detection etc. all ship as sandboxed modules exposing jobs, events, and dashboard widgets. Success = analysts get from raw event log to trustworthy insight quickly, with every user's workspace fully isolated.
+Mate is a locally-hosted, modular process mining platform (FastAPI + Next.js, PostgreSQL or SQLite, DuckDB/Parquet, no cloud required). Modules are the extension mechanism: discovery, performance, drift detection etc. all ship as modules exposing jobs, events, and dashboard widgets. Success = analysts get from raw event log to trustworthy insight quickly, with every user's workspace fully isolated.
 
 ## Brand Personality
 

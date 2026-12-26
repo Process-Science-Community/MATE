@@ -10,7 +10,6 @@ FROM base AS deps
 COPY pnpm-workspace.yaml ./
 COPY apps/web/package.json apps/web/package.json
 COPY packages/module-sdk-ts/package.json packages/module-sdk-ts/package.json
-COPY packages/shared-types/package.json packages/shared-types/package.json
 RUN pnpm install --frozen-lockfile=false --filter "@mate/web..."
 
 FROM base AS builder
@@ -22,7 +21,6 @@ COPY --from=deps /repo/apps/web/node_modules /repo/apps/web/node_modules
 COPY pnpm-workspace.yaml ./
 COPY apps/web /repo/apps/web
 COPY packages/module-sdk-ts /repo/packages/module-sdk-ts
-COPY packages/shared-types /repo/packages/shared-types
 # Modules ship their own frontend panels under modules/<id>/panel/ which the
 # web app imports via the `@modules/*` alias. Copy them in so webpack can
 # resolve those imports at build time, and recreate the host's

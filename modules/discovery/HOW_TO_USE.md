@@ -61,7 +61,7 @@ Cards you drag stay where you drop them until you press **Reset layout** and con
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| **Dependency** | 0.5 | A slider from 0 to 1 in steps of 0.05: the dependency threshold handed to the Heuristics miner. The net is requested again when you release the slider. |
+| **Dependency** | 0.5 | A slider from 0 to 1 in steps of 0.05: the dependency threshold handed to the Heuristics miner. The net is requested again when you release the slider. Saved for this event log, like the next two. |
 | **AND** | 0.65 | The same for the AND threshold. |
 | **Loop-2** | 0.5 | The same for the threshold for loops of length two. |
 | **Edge label** | Both | What each arc is labelled with: **Dependency** (the dependency score), **Count** or **Both** (count, then score). |
@@ -81,13 +81,14 @@ Cards you drag stay where you drop them until you press **Reset layout** and con
 
 ### On the module page
 
-Open **Module Settings** in the sidebar and choose Discovery, change the values in its **Configuration** card and press **Save configuration**. An administrator can lock the card, which makes it read-only. Changes apply to what is computed afterwards; results that already exist are not recomputed.
+Open **Module Settings** in the sidebar and choose Discovery, change the values in its **Configuration** card and press **Save configuration**. An administrator can lock the card, which makes it read-only. The three heuristics thresholds and the noise threshold stand under **Dataset defaults**: they apply to every log that has no value of its own, and you can also change them for one log on its **Settings** tab under **Module settings**. The four layout options belong to your account. Changes apply to what is computed afterwards; results that already exist are not recomputed.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| **Dependency threshold** | 0.5 | Starting value of the Heuristics miner's dependency threshold (a slider from 0 to 1 in steps of 0.05). Used by the background run and by requests that carry no value. The Heuristics Net tab sends its own **Dependency** value, so it does not read this one. |
+| **Dependency threshold** | 0.5 | Starting value of the Heuristics miner's dependency threshold (a slider from 0 to 1 in steps of 0.05). The **Dependency** slider of the Heuristics Net tab starts from it. |
 | **AND threshold** | 0.65 | The same for the threshold above which two outgoing arcs of an activity count as concurrent. |
 | **Loop-two threshold** | 0.5 | The same for detecting loops of length two (a, b, a). |
+| **Noise threshold** | 0.2 | Starting value of the **Noise threshold** slider for **IM Infrequent**, on the Petri net and the process tree (0 to 1 in steps of 0.05). |
 | **Layout solver time limit** | 10 s | How long the optimizer of the Backbone layouts may search, from 1 to 60 seconds in steps of 1. When time runs out the best layout found so far is used. |
 | **Horizontal edges** | On | Lets two activities that follow each other in both directions share a row in the Backbone layouts. Off forces a strict layering. |
 | **Edge-length weight** | 1 | A slider from 0.1 to 10 in steps of 0.1. Higher values fight long and upward connections harder in the Backbone layouts. |
@@ -161,6 +162,8 @@ Below the diagram a note points to Conformance Checking for your own reference m
 - **Process overview**: four figures about the discovered map, **Activities**, **Connections**, **Start activities** and **End activities**, each a count of distinct items. Choose which of them the card shows under **Figures** in the card inspector.
 - **Activity frequency**: a bar chart of the most frequent activities. **Activities shown** sets how many bars it draws, from 3 to 25 (default 10).
 - **Process map**: the DFG of the dashboard's filtered log. The card has its own display settings; changing them does not affect the module page.
+
+The module also offers the outputs **Directly-follows graph**, **Petri net**, **Process tree** and **Heuristics net** in the **Cards & data** palette of a dashboard.
 
 ## Tips and limits
 

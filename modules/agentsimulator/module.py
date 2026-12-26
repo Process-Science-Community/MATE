@@ -6,7 +6,7 @@ its own venv (built on 3.12 - the SDK requires >=3.12; the pinned deps ship
 cp312 wheels). The platform spawns a worker on that venv; handlers run there and
 reach the event log + cache + progress over the SDK's RPC bridge.
 
-The heavy work happens in a child `simulate.py` process (see `adapter.py`); this
+The heavy work happens in `adapter.py`, inside that worker; this
 class only orchestrates: load log → run → score fidelity → cache for the panel.
 
 Note on `**_kw`: in subprocess mode the host forwards the route stub's

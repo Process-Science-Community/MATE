@@ -11,10 +11,10 @@ A module is a self-contained folder under `modules/<folder>/`. The platform disc
 A module is **not**:
 
 - A patch to the platform – you never edit `apps/api` or `apps/web` to ship a module.
-- A long-running service – the platform owns the FastAPI process, the asyncio event loop, the job queue, and the WebSocket fan-out. Your code runs inside them.
+- A long-running service – the platform owns the FastAPI process, the asyncio event loop, the job queue, and the live event stream (Server-Sent Events). Your code runs inside them.
 - A privileged citizen – the same SDK is used by core, third-party, and user modules. There are no internal hooks reserved for first-party code.
 
-To remove a module: delete the folder. Everything it added (its venv, its bundled JS, its lockfile) lives inside the folder.
+To remove a module: delete the folder. Everything it added (its venv, its bundled JS) lives inside the folder.
 
 ---
 
@@ -27,8 +27,7 @@ modules/<folder>/
 ├── HOW_TO_USE.md           # required – the user guide (see "The how-to-use guide" below)
 ├── CHANGELOG.md            # required – one entry per version (docs/MODULE_REVIEW.md)
 ├── README.md               # optional – developer notes: provenance, method spec, setup
-├── pyproject.toml          # optional – synthesised from manifest if absent
-├── package.json            # optional – synthesised from manifest if absent
+├── pyproject.toml          # optional – synthesised from the manifest for the install if absent
 ├── events.py               # recommended – Pydantic schemas for emitted events
 ├── tests/                  # pytest tests for your handlers
 ├── layout.json            # optional – declarative module page (cards on a grid), see §7 "Layout"
@@ -38,8 +37,7 @@ modules/<folder>/
 │   └── *.tsx               # reusable widgets advertised in manifest.frontend.widgets
 ├── .venv/                  # auto-created; gitignored
 ├── .dist/                  # auto-bundled JS; gitignored
-├── node_modules/           # gitignored
-└── uv.lock                 # committed – pins your Python deps
+└── .installed-hash         # hash of the installed dependency block; gitignored
 ```
 
 `<folder>` is arbitrary on disk; the manifest's `id` is authoritative.
@@ -95,13 +93,13 @@ Where it is enforced:
 
 ## 3. `manifest.yaml`
 
-Every field is validated by the SDK ([`packages/module-sdk-py/src/mate/sdk/manifest.py`](../packages/module-sdk-py/src/mate/sdk/manifest.py)). Manifest errors fail loud at startup.
+Every field is validated by the SDK ([`packages/module-sdk-py/src/mate/sdk/manifest.py`](../packages/module-sdk-py/src/mate/sdk/manifest.py)). An invalid manifest is logged as an error at startup and that module is skipped; the rest of the platform boots.
 
 ```yaml
 id: my_module                       # lowercase snake_case, globally unique
 name: My Module                     # human-readable
 version: 0.1.0
-category: foundation                # foundation | attribute | external_input | advanced | other
+category: foundation                # foundation | attribute | external_input | advanced | comparison | other
 description: One-line summary shown on the module card.
 source: []                          # optional – cited works; also artifacts: (see below)
 license: MIT
@@ -137,8 +135,7 @@ dependencies:
       - pandas
       - duckdb
     isolation: in_process           # in_process (default, ABI-locked to platform Python) | subprocess
-  npm:
-    - "d3-sankey@^0.12"
+    execution: thread               # in_process jobs only: thread (default) | worker (killable child process)
 
 frontend:
   panel: ./panel/index.tsx
@@ -156,20 +153,20 @@ outputs:                            # typed data the platform renders itself –
     shape: table                    # table | graph | kpi | tree | blob
     route: /summary                 # one of your @route.get paths
 
-permissions:
+permissions:                        # informational, not enforced
   - read:event_log
   - write:module_results
 ```
 
-Rules the manifest validator enforces:
+Rules:
 
 - `id` is lowercase snake_case and globally unique across all modules.
 - A package cannot appear in both `dependencies.python.packages` and `dependencies.python.inherit` – pick one.
-- Hard-dep cycles in `requirements.modules` abort startup.
-- Two modules declaring the same `id` is a startup error.
+- A cycle or a missing hard dependency in `requirements.modules` drops the affected modules and everything that depends on them, with an error in the log. The rest boot.
+- If two folders declare the same `id`, the first one found is loaded and the other is skipped with a warning. `modules/` wins over uploaded modules, those over installed packages.
 - `datasets:` is the old name of `outputs:` and is rejected ("`datasets:` was renamed to `outputs:`"); rename the key, the entries keep their shape.
 
-`inherit` exists so process-mining modules don't reinstall pandas/numpy/pm4py per module – those weigh hundreds of MB. Anything not inherited is fully isolated to your `.venv`.
+`inherit` exists so process-mining modules don't reinstall pandas/numpy/pm4py per module – those weigh hundreds of MB. Anything listed under `packages` goes into your own `.venv`.
 
 ### Citing sources and linking artifacts
 
@@ -213,7 +210,7 @@ Thesis:     A. Author, "Title in sentence case," master's thesis, University of 
 
 Other rules:
 
-- `source[]` entries are `{ title (required), fullCitation (required), url? }`; `artifacts[]` entries are `{ name (required), url (required) }`. Each list caps at 20; more fails loud at startup.
+- `source[]` entries are `{ title (required), fullCitation (required), url? }`; `artifacts[]` entries are `{ name (required), url (required) }`. Each list caps at 20; more makes the manifest invalid.
 - `author`, `author_url`, `authors`, `paper_url` and `papers` are **removed**. A manifest still declaring any of them is rejected at startup with a migration hint – put the names in `fullCitation` instead.
 - Both lists render as rows in the platform's "About this module" box: a source shows its title (linked when `url` is set) with the full citation underneath, an artifact shows its name as a link. Omit a list and nothing renders.
 - `fullCitation` is the YAML spelling (the SDK field is `full_citation`, and the API serialises it back as `fullCitation`).
@@ -276,9 +273,7 @@ Rules:
 - One subclass of `Module` per module file. The loader instantiates it exactly once per process – never instantiate it yourself.
 - The class attribute `id` must equal `manifest.yaml::id`.
 - Decorators only attach metadata. There is no `register(...)` call – the manifest is the registration.
-- Handlers may be `async def` or plain `def`. Sync handlers are auto-wrapped so they cannot block the event loop:
-  - `@route.*` rides FastAPI's built-in `run_in_threadpool`.
-  - `@on_event` and `@job` are wrapped by the SDK with `asyncio.to_thread` ([`decorators.py`](../packages/module-sdk-py/src/mate/sdk/decorators.py)).
+- Handlers may be `async def` or plain `def`. The loader runs every sync handler (`@route`, `@on_event` and `@job`) through `asyncio.to_thread`, so it cannot block the event loop.
 - For anything expected to run more than a few seconds, add `@job` so the user sees a toast / dock entry / progress bar instead of a hung request.
 
 ### `@route.*`
@@ -294,9 +289,9 @@ Path parameters and request bodies use FastAPI semantics. Pydantic models for re
 
 ### `@on_event(topic)`
 
-Subscribes to a bus topic. Topics are dotted strings; wildcards are not supported on the subscriber side – subscribe to the exact topic you care about.
+Subscribes to a bus topic. Topics are dotted strings. `*` matches one segment (`log.*`) and `**` the rest; prefer the exact topic. An event without a `user_id` is not delivered to module handlers.
 
-Built-in platform topics include `log.imported`, `log.deleted`, and `job.queued|started|progress|completed|failed|cancelled`. Module-emitted topics are namespaced by module id (`my_module.something`).
+Built-in platform topics include `log.imported`, `ocel.imported`, `log.ready`, `<module_id>.completed`, and `job.queued|started|progress|completed|failed|cancelled`. Module-emitted topics are namespaced by module id (`my_module.something`).
 
 ### `@job(...)`
 
@@ -311,7 +306,7 @@ Stack `@job` on top of a `@route` or `@on_event` handler to make it asynchronous
 | `cancellable` | `True` | Whether the *Cancel* button is enabled. |
 | `result_url` | `None` | URL template for the toast's *Open* action on success. |
 
-When `@job` wraps a route, the route returns `{ "job_id": "..." }` immediately and the work runs on the platform's queue; the frontend handles the response generically.
+When `@job` wraps a route, the route returns `{ "job_id": "..." }` immediately and the work runs on the platform's queue. The handler's return value is discarded, so store the result in `ctx.cache`.
 
 ---
 
@@ -336,7 +331,7 @@ class PluginHost(Module):
 ```
 
 - The loader reads it after your module loads. After an install or removal call `await ctx.refresh_submodules()`: new entries load, missing ones unload, entries whose fields changed reload.
-- Everything `SubModule` does not name (requirements, settings schema, panel, permissions) comes from your manifest. Your panel bundle renders all of them; tell them apart by the `moduleId` prop.
+- Everything `SubModule` does not name (requirements, settings schema, panel, permissions) comes from your manifest, except `provides`, `outputs` and widgets, which stay with your module only. Your panel bundle renders all of them; tell them apart by the `moduleId` prop.
 - `ctx.module_id` and `ctx.config` are the submodule's own. `ctx.cache` is shared with your module and its other submodules, so one can build on another's result.
 - They are on by default for every user when your module is a bundled one, whatever your `default_enabled` says.
 - Only for reviewed `in_process` modules. `submodules()` runs while the platform starts, so keep it fast. `modules/ocelescope_bridge` is the reference.
@@ -350,7 +345,10 @@ Defined in [`packages/module-sdk-py/src/mate/sdk/context.py`](../packages/module
 class ModuleContext:
     log_id: str                     # the log this invocation is scoped to ("" for global routes)
     module_id: str
+    user_id: str
     event_log: EventLogAccessProtocol
+    object_log: ObjectCentricLogAccessProtocol | None   # bound for object_centric modules only
+    open_event_log: ...             # a second log, see below
     bus: EventBusProtocol
     registry: ModuleRegistryProtocol
     cache: ResultCacheProtocol
@@ -358,6 +356,12 @@ class ModuleContext:
     progress: ProgressReporterProtocol
     logger: structlog.BoundLogger
     workdir: Path                   # scratch space, auto-cleaned on completion
+    run_in_process: ...             # await ctx.run_in_process(module_level_fn, *args): CPU-bound work in a child process
+    is_admin: bool
+    refresh_submodules: ...         # see "submodules()" above
+
+    def is_cancelled(self) -> bool: ...
+    async def check_cancelled(self) -> None: ...        # raises mate.sdk.Cancelled
 ```
 
 ### `ctx.event_log`
@@ -441,7 +445,7 @@ config_schema:
 
 ### `ctx.progress`
 
-Inside a `@job(progress=True)` handler, emit progress to the dock + drawer + WebSocket stream. Pick whichever style fits – all three render a live bar, none requires you to know the total up front:
+Inside a `@job(progress=True)` handler, emit progress to the dock + drawer + live event stream. Pick whichever style fits – all three render a live bar, none requires you to know the total up front:
 
 ```python
 # 1. Fraction (0.0–1.0, no total) → determinate percentage bar.
@@ -484,7 +488,7 @@ After the log's data changes (committed filter, reimport/remap, cell edits) the 
 async def precompute(self, ctx, payload): ...
 ```
 
-Declare the edge so it validates: `consumes: [discovery.completed]` (+ `optional_modules: [discovery]`). Opening your module first runs the producer, then your job; if the producer fails or is cancelled, your module shows that error with a Retry instead of waiting forever. A module with **no precompute of its own but a hard `requirements.modules` dependency that has one** (Concept Drift Explainer → CV4CDD) is gated on that dependency the same way. A `@on_event` *without* `@job` (e.g. a cheap cache refresh) is fire-and-forget: never tracked, never shown, never part of any of this.
+Declare the edge: `consumes: [discovery.completed]` plus `discovery` under `requirements.optional_modules`. Opening your module first runs the producer, then your job; if the producer fails or is cancelled, your module shows that error with a Retry instead of waiting forever. A module with **no precompute of its own but a hard `requirements.modules` dependency that has one** (Concept Drift Explainer → CV4CDD) is gated on that dependency the same way. A `@on_event` *without* `@job` (e.g. a cheap cache refresh) is fire-and-forget: never tracked, never shown, never part of any of this.
 
 When a run is part of an import (an eager module), the jobs UI shows it in the import's step list in **execution order** (topological; alphabetical by module id within a layer) – rely on that order when writing progress copy.
 
@@ -500,7 +504,7 @@ A `structlog.BoundLogger` already bound with `module_id` and `log_id`. Use it: i
 
 ## 6. Communicating with other modules
 
-Two patterns. Both are typed.
+Two patterns. The event bus is the one to use today; the registry has no callable capabilities yet.
 
 ### (a) Event bus – fire-and-forget, fan-out
 
@@ -513,32 +517,28 @@ await ctx.bus.emit("my_module.kpi.computed", {"log_id": ctx.log_id, "kpis": kpis
 async def react(self, ctx: ModuleContext, payload: dict) -> None: ...
 ```
 
-Topics you emit must be listed in your manifest's `provides:` (or be one of the platform's built-in topics). Topics you subscribe to must be listed in your `consumes:`. The platform validates this at startup, so missing-dep bugs surface at boot – not at runtime.
+Topics you emit must be listed in your manifest's `provides:` (or be one of the platform's built-in topics). Topics you subscribe to must be listed in your `consumes:`. The platform does not enforce either list. It only logs `modules.precompute_subscription_unprovided` at startup when a job-backed `@on_event` waits for a topic no loaded module provides. `ctx.bus.emit` sets `user_id` itself and fills in `log_id` when you leave it out.
 
-Define payload shapes as Pydantic models in your `events.py` and use them on both sides. The bus rejects untyped emits.
+Payload checks are opt-in: map topics to Pydantic models in `EVENT_SCHEMAS` in your `events.py` (see `modules/agentsimulator/events.py`). The bus validates those topics on publish and raises on a mismatch; every other topic passes unchecked.
 
-### (b) Capability registry – typed RPC for synchronous queries
+### (b) Capability registry – request/response (not usable yet)
 
-When you need a result back from another module, use the registry instead of round-tripping through the bus:
+The registry is meant for asking another module for a value. Today only `has()` with a **module id** works. No capability is ever bound, so `has("<capability>")` is `False` and `call(...)` raises `LookupError`:
 
 ```python
-if ctx.registry.has("conformance"):
-    fitness = await ctx.registry.call("conformance.compute_fitness", log_id=ctx.log_id)
-else:
+if not ctx.registry.has("conformance"):
     ctx.logger.warning("conformance not installed; skipping fitness annotation")
 ```
 
-Capabilities you publish go in `provides:`. Capabilities you call must be in `consumes:` (hard) or `optional_modules:` (soft). The platform refuses to mount a module that calls undeclared capabilities.
-
-Rule of thumb:
-- Use the **bus** for "this happened, anyone interested can react." It is one-way.
-- Use the **registry** for "I need a value." It is request/response.
+To build on another module's result, depend on it (`requirements.modules` or `optional_modules`), run after its `<module_id>.completed` event, and recompute what you need from the log, or fetch its route from your panel.
 
 ---
 
 ## 7. Frontend
 
-The platform loads each module's frontend bundle from `modules/<folder>/.dist/` – your panel and widgets are bundled with esbuild at platform startup, not as part of the Next.js build. You don't import anything from `apps/web`.
+The platform loads each module's frontend bundle from `modules/<folder>/.dist/` – your panel and widgets are bundled with esbuild at platform startup, not as part of the Next.js build.
+
+**What you may import:** the specifiers listed in [`apps/web/lib/runtime-externals.json`](../apps/web/lib/runtime-externals.json), such as `react`, `@/components/ui/button`, `@/components/dashboards/kit` or `@/lib/api`. At runtime they resolve to the host's own instances, so theme and React context carry over. Any other `@/` path is copied into your bundle in dev and does not resolve in the production image. `packages/module-sdk-ts` re-exports much of this surface, but it is not installed as a package: importing `@mate/module-sdk-ts` fails the bundle. `import type` lines are erased and may point anywhere.
 
 ### Panel
 
@@ -546,18 +546,14 @@ The platform loads each module's frontend bundle from `modules/<folder>/.dist/` 
 
 ```tsx
 // modules/<folder>/panel/index.tsx
-import type { ModulePanelProps } from "@mate/module-sdk-ts";
-
-export default function Panel({ logId, moduleId, config }: ModulePanelProps) {
-  // render whatever you want; common building blocks (process visualiser,
-  // KPI card, ECharts wrapper, time-window picker) come from the TS SDK
+export default function Panel({ logId, moduleId }: { logId: string; moduleId: string }) {
   return <div>...</div>;
 }
 ```
 
-Use the shadcn-themed building blocks in `@mate/module-sdk-ts` rather than re-implementing tables, KPI cards, charts. They consume the same CSS variables as the host app, so light/dark and density switches just work.
+Use the platform's building blocks (the `@/components/ui/…` entries in that list, `@/components/dashboards/kit`) rather than re-implementing tables, KPI cards, charts. They consume the same CSS variables as the host app, so light/dark just works.
 
-**Linking entities.** Wherever your UI renders a variant or an activity, make it clickable: build the href with `variantHref(logId, variantId)` / `activityHref(logId, rawActivityName)` from the SDK (or `@/lib/dashboards/drill`) and render it with `next/link` (a runtime external) — the canonical entity views live at those URLs, and a real `<Link>` keeps route skeletons and cmd-click working. Both helpers take **raw** ids/names and encode once — never pre-encode. Filter-style jumps (e.g. "show variants with this activity") stay explicit buttons using the `DRILL_PARAMS` vocabulary; widgets emitting `onDrill({ params: { activity } })` (or `variant`) land on the entity view automatically unless they target a specific module.
+**Linking entities.** Wherever your UI renders a variant or an activity, make it clickable: build the href with `variantHref(logId, variantId)` / `activityHref(logId, rawActivityName)` from `@/lib/dashboards/drill` and render it with `next/link` (a runtime external) — the canonical entity views live at those URLs, and a real `<Link>` keeps route skeletons and cmd-click working. Both helpers take **raw** ids/names and encode once — never pre-encode. Filter-style jumps (e.g. "show variants with this activity") stay explicit buttons using the `DRILL_PARAMS` vocabulary; widgets emitting `onDrill({ params: { activity } })` (or `variant`) land on the entity view automatically unless they target a specific module.
 
 ### Outputs (data the platform renders for you)
 
@@ -597,7 +593,7 @@ A module page does not need React. `modules/<folder>/layout.json` describes it a
 }
 ```
 
-The schema is `mate.sdk.ModuleLayout` / `LayoutItem` (items mirror a dashboard card). Without a panel, the module page renders the layout read-only; with both, the page shows **Panel** and **Layout** tabs. Build it visually in the dev-only Studio (`/dev/studio/<id>` under `make lite`, see [`docs/DEV_LITE.md`](../docs/DEV_LITE.md)) instead of writing it by hand; `mate-module validate` checks that every card points at a declared output or widget.
+The schema is `mate.sdk.ModuleLayout` / `LayoutItem` (items mirror a dashboard card). Without a panel, the module page renders the layout read-only; with both, the layout's tabs come first and the panel is the last tab, **Panel**. Build it visually in the dev-only Studio (`/dev/studio/<id>` under `make lite`, see [`docs/DEV_LITE.md`](../docs/DEV_LITE.md)) instead of writing it by hand; `mate-module validate` checks that every card points at a declared output or widget.
 
 The Studio palette lists the platform's visualization catalog (Charts, Process models & graphs, Matrices, KPIs, Tables & lists, Text & status). A catalog card binds your first output of a shape it accepts; without one it is a "Needs data" placeholder that shows the manifest and route snippets to add, and `mate-module validate` fails until it is bound. Which route responses each shape accepts: [`docs/DEV_LITE.md` → Visualization catalog](../docs/DEV_LITE.md#visualization-catalog).
 
@@ -677,7 +673,7 @@ Don't hand-roll a card shell or pick your own chart colours — a board shows ca
 import {
   CardShell, KpiTile, KpiGrid, InfoHint,   // structure
   seriesColor, sequentialScale, statusColor, CHART_CHROME,   // colour
-} from "@mate/module-sdk-ts";
+} from "@/components/dashboards/kit";
 
 export default function Bottlenecks({ logId, config, onDrill }) {
   const { data, isLoading, isError } = useBottlenecks(logId);
@@ -711,7 +707,7 @@ Use the standard parameter names from `DRILL_PARAMS` (`activity`, `from`/`to`, `
 Widgets can also be embedded by *other* modules:
 
 ```tsx
-import { useWidget } from "@mate/module-sdk-ts";
+import { useWidget } from "@/lib/module-widgets";
 
 const ThroughputChart = useWidget("performance", "throughput-chart");
 return <ThroughputChart logId={logId} config={{}} />;
@@ -758,15 +754,19 @@ Both shared files are runtime externals (`apps/web/lib/runtime-externals.json`),
 Use the platform fetch helper – it injects the auth/session correctly and respects the API base URL:
 
 ```tsx
-import { api } from "@mate/module-sdk-ts";
-const kpis = await api.get(`/api/v1/modules/${moduleId}/kpis?log_id=${logId}`);
+import { api } from "@/lib/api";
+const kpis = await api(`/api/v1/modules/${moduleId}/kpis?log_id=${logId}`);
 ```
 
-For real-time updates, subscribe to the `WS /events` stream filtered by your topic:
+For real-time updates, subscribe to the `GET /api/v1/events` stream (Server-Sent Events) filtered by your topic:
 
 ```tsx
-import { useEvents } from "@mate/module-sdk-ts";
-useEvents(["my_module.kpi.computed"], (env) => { ... });
+import { subscribeBus } from "@/lib/ws";
+
+useEffect(() => {
+  const sub = subscribeBus(["my_module.kpi.computed"], (env) => { ... });
+  return () => sub.close();
+}, []);
 ```
 
 ---
@@ -775,14 +775,14 @@ useEvents(["my_module.kpi.computed"], (env) => { ... });
 
 ### Python
 
-The platform creates and owns `modules/<folder>/.venv`:
+The platform creates and owns `modules/<folder>/.venv`. An `in_process` module without `packages` and without a `pyproject.toml` gets none.
 
 - On every boot, the platform hashes your `dependencies` block. If unchanged, it skips reinstalling – boots are near-instant. (For `in_process` modules the hash also folds in the platform's Python version, so a venv built under a different Python – e.g. a host-mode 3.13 venv bind-mounted into a 3.12 container – rebuilds automatically instead of crashing on import.)
-- Your code resolves imports against `.venv/site-packages` first, then stdlib, then the platform's `inherit` set, then the SDK. Other modules' dependencies are not visible.
+- Your code resolves imports against `.venv/site-packages` first, then against everything the platform itself has installed. `inherit` names always come from the platform. Other modules' dependencies are not visible. List a platform package you use under `inherit` even though it would also import without that: nothing else records the dependency.
 
 **Python version (important).** `in_process` modules (the default) are imported into the *platform's own interpreter*, so their venv is always built on **exactly that Python** – currently 3.12. Your manifest's `requires-python` is a **validation gate**, not an interpreter selector: if the platform's Python doesn't satisfy it, the module fails to load with a clear, actionable message. You therefore **never hand-pin `<3.13`** to dodge ABI mismatches – the platform pins the interpreter for you. Declare `requires-python` only when your dependencies genuinely can't run on a newer Python (e.g. a C-extension with no wheels for it); the gate then turns that into a fast, clear failure instead of a cryptic wheel-build error.
 
-If you genuinely need a **different Python version** than the platform, set `isolation: subprocess`. The platform spawns a long-lived worker from your venv on its own interpreter (selected by `requires-python`; uv picks or auto-downloads it) and proxies handler calls over a Unix-socket JSON-RPC. The `ModuleContext` interface is unchanged – `@route`, `@job`, and `@on_event` all work, and `event_log.pandas()/polars()/pm4py()` stream the log to your process via a Parquet handoff. Caveats: each call adds 5–50 ms; `inherit` names are installed into your own venv (no shared interpreter to inherit from across a process boundary); job cancellation is best-effort; dynamic `@job(title=...)` callables fall back to a static label. Use subprocess only when you actually need a different Python or have a hard native-lib conflict (e.g. `numpy 1.x` while the platform ships `numpy 2.x`).
+If you genuinely need a **different Python version** than the platform, set `isolation: subprocess`. The platform spawns a long-lived worker from your venv on its own interpreter (selected by `requires-python`; uv picks or auto-downloads it) and proxies handler calls over a Unix-socket JSON-RPC. The `ModuleContext` interface is unchanged – `@route`, `@job`, and `@on_event` all work, and `event_log.pandas()/polars()/pm4py()` stream the log to your process via a Parquet handoff. Caveats: each call adds 5–50 ms; `inherit` names are installed into your own venv (no shared interpreter to inherit from across a process boundary); job cancellation is best-effort; dynamic `@job(title=...)` callables fall back to a static label; the context has no `user_id`, `open_event_log` or `object_log`. Use subprocess only when you actually need a different Python or have a hard native-lib conflict (e.g. `numpy 1.x` while the platform ships `numpy 2.x`).
 
 ### Other languages
 
@@ -798,7 +798,7 @@ transient scratch. Full contract + checklist: [`SIDECAR_SERVICES.md`](./SIDECAR_
 
 ### npm
 
-`pnpm install --dir modules/<folder>` runs at startup. Bundles land in `.dist/`. Same isolation story – your widgets bundle against your own `node_modules`.
+The manifest accepts `dependencies.npm`, but nothing installs it yet. A panel can use the runtime externals (§7) and, bundled into its own file, `bpmn-js`, `bpmn-auto-layout` and `diagram-js-minimap`. Other packages of `apps/web` resolve in dev but not in the production image. Bundles land in `.dist/`.
 
 ### Don't touch
 
@@ -811,21 +811,22 @@ transient scratch. Full contract + checklist: [`SIDECAR_SERVICES.md`](./SIDECAR_
 .dist/
 node_modules/
 __pycache__/
+.installed-hash
 ```
 
-Commit `manifest.yaml`, `module.py`, your tests, your frontend sources, and `uv.lock`.
+Commit `manifest.yaml`, `module.py`, `HOW_TO_USE.md`, `CHANGELOG.md`, your tests, `layout.json` and your frontend sources.
 
 ---
 
 ## 9. Lifecycle a module goes through
 
 1. **Discovery.** On boot the platform scans `modules/*/manifest.yaml` (one level deep) and any installed Python entry points exposing `mate.modules`.
-2. **Validation.** Manifests parsed; dep graph built; cycles or missing hard deps abort startup.
-3. **Materialise dependencies.** `uv sync` per module if its dep hash changed; same for the JS bundle.
+2. **Validation.** Manifests parsed; dep graph built; an invalid manifest, a cycle or a missing hard dep drops that module and its dependents with an error in the log.
+3. **Materialise dependencies.** `uv venv` + `uv pip install` per module if its dep hash changed. The web side bundles the panel and widgets.
 4. **Topological load.** Hard-dep order. Your module's `Module` subclass is instantiated once.
 5. **Mount.** Routes registered at `/api/v1/modules/{id}/*`, `@on_event` handlers subscribed, `@job` handlers registered with the queue.
 6. **Per-log gating.** When a log is opened, the platform re-evaluates `requirements.event_log` against that log's model and schema. The `log_model` gate runs first – a module whose declared model doesn't match the log is **unavailable** and hidden from the grid (case-centric and object-centric modules never cross). If the model matches, the column / `min_events` / `min_cases` checks decide **available** vs **unavailable**, with a tooltip explaining what's missing.
-7. **Hot reload (dev).** With `ENV=dev` (set by `make lite`), a watchdog on `modules/` re-loads changed files without a platform restart. Manifest dep changes trigger an in-place `uv sync` for that module only. `pyproject.toml`, `HOW_TO_USE.md` and `layout.json` are not watched; the layout is read fresh on every request anyway.
+7. **Hot reload (dev).** With `ENV=dev` (set by `make lite`), a watchdog on `modules/` re-loads changed files without a platform restart. A changed dependency block reinstalls that module's `.venv` only. `pyproject.toml`, `HOW_TO_USE.md` and `layout.json` are not watched; the layout is read fresh on every request anyway.
 
 If a module fails to load (manifest error, install error, import error), the failure is reported on the per-module card and in `/modules/{moduleId}` – the rest of the platform stays up.
 
@@ -872,7 +873,7 @@ make test ID=my_module        # = uv run --extra dev mate-module test my_module
 A module ships in one of three ways:
 
 1. **Bundled default** – commit the folder under `modules/`. Every user is seeded with it on first login.
-2. **Archive upload** – zip or tar.gz the folder and import it at *Modules → Install a module* (`/modules/import`, `POST /api/v1/modules/install`, at most 50 MB, 200 MB unpacked). For trying something out without a pull request. The module is validated, scanned, given its dependencies and started once; only then does it replace an earlier version, in `data/uploaded_modules/<id>/`. It is private to you. *Request release for everyone* on its page asks an administrator, who reads the code and the scan report under *Admin → Modules*. A new version starts private again, and an approved module must be withdrawn before you can change it.
+2. **Archive upload** – pack the folder as `.zip`, `.tar`, `.tar.gz` or `.tgz` and import it at *Modules → Install a module* (`/modules/import`, `POST /api/v1/modules/install`, at most 50 MB, 200 MB unpacked). For trying something out without a pull request. The module is validated, scanned, given its dependencies and started once; only then does it replace an earlier version, in `data/uploaded_modules/<id>/`. It is private to you. *Request release for everyone* on its page asks an administrator, who reads the code and the scan report under *Admin → Modules*. A new version starts private again, and an approved module must be withdrawn before you can change it.
 
    An uploaded module runs in the **sandbox**, whatever its manifest says, also after the approval. The same code works there and as a bundled module if it stays within these limits:
 
@@ -896,19 +897,18 @@ Run `make validate` before shipping. What a reviewer checks, how the version is 
 
 Before submitting a module:
 
-- [ ] `make validate` passes: the manifest loads, `HOW_TO_USE.md` passes the guide check (also `uv run python -m mate.sdk.guide modules/<folder>`), and every `layout.json` card points at a declared output or widget.
+- [ ] `make validate` passes: the manifest loads and carries a SemVer `version`, every widget file exists, `HOW_TO_USE.md` passes the guide check (also `uv run python -m mate.sdk.guide modules/<folder>`), and every `layout.json` card points at a declared output or widget.
 - [ ] `version` is raised and `CHANGELOG.md` has an entry for it (`docs/MODULE_REVIEW.md`); `make catalog` was run.
 - [ ] Every label, default and limit in `HOW_TO_USE.md` was checked against the panel and the code (§2).
 - [ ] `README.md`, if you keep one, holds developer notes only; what users need to know lives in the guide.
 - [ ] `requirements.event_log.log_model` is set to the model the module targets (`case_centric` or `object_centric`).
 - [ ] `id` matches between `manifest.yaml` and `module.py`.
 - [ ] Every emitted bus topic is in `provides:`; every subscribed topic is in `consumes:`.
-- [ ] Every `ctx.registry.call(...)` target is in `consumes:` or `optional_modules:`.
-- [ ] No imports from `apps/api/*` or `apps/web/*` – only `mate.sdk` and `@mate/module-sdk-ts`.
+- [ ] No imports of `mate.api`; in the frontend only paths from `apps/web/lib/runtime-externals.json` (§7).
 - [ ] Long operations use `@job(progress=True)` (progress is optional but recommended for long jobs).
 - [ ] Precompute that must run after another module subscribes to its `<module_id>.completed` event (not a phantom topic nobody emits) and/or lists it in `requirements.modules`; the handler is job-backed (`@on_event` + `@job`) – a plain `@on_event` is never tracked.
 - [ ] A precompute handler is idempotent and rebuilds from `ctx.event_log` alone (it also runs on demand, after data changes, and again after an interrupted run is restarted); `precompute: eager` is set only if the module is the first thing people open.
-- [ ] Sync `def` handlers are fine – don't reach for `asyncio.run` or `loop.run_until_complete`. The SDK auto-wraps.
+- [ ] Sync `def` handlers are fine – don't reach for `asyncio.run` or `loop.run_until_complete`. The loader runs them in a thread.
 - [ ] Tests run green against the platform's `inherit` versions.
 - [ ] Every graph/diagram view goes through `CanvasShell` (or `CanvasControlCluster` for a non-React-Flow viewer), with all its controls in the `settings` popover and no filter bar above the canvas.
 - [ ] Every widget declares `min_px_w`/`min_px_h` measured in the browser, and still reads correctly on a board at exactly that size.
@@ -918,7 +918,7 @@ Before submitting a module:
 - [ ] A widget showing more than one figure declares `kpis:` so a placement can show a subset.
 - [ ] A widget exposing knobs its module's panel also has declares `views:`/`config_schema` for them, so the card isn't a stripped-down version of the panel.
 - [ ] No platform-level files modified (`apps/api/pyproject.toml`, `apps/web/package.json`, etc.).
-- [ ] `.venv/`, `.dist/`, `node_modules/` gitignored.
+- [ ] `.venv/`, `.dist/`, `node_modules/`, `.installed-hash` gitignored.
 
 If all of those hold, dropping the folder into `modules/` and restarting is enough – the module is live.
 

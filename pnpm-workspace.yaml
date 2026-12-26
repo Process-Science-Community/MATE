@@ -1,7 +1,6 @@
 packages:
   - "apps/web"
   - "packages/module-sdk-ts"
-  - "packages/shared-types"
 
 # pnpm 11 refuses to run install scripts unless they're explicitly approved
 # here. Both packages need their postinstall to function:

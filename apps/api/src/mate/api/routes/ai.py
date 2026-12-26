@@ -37,6 +37,7 @@ from mate.api.ai_config import (
     mask_config,
     merge_ai_payload,
 )
+from mate.api.ai_guidance import ANTHROPIC_CUT_OFF, ANTHROPIC_MAX_TOKENS, anthropic_stop_error
 from mate.api.ai_models import FetchModelsResponse, ModelInfo, fetch_provider_models
 from mate.api.ai_nav import (
     RoutingResult,
@@ -585,7 +586,7 @@ async def _stream_anthropic(
     p = cfg.anthropic
     body: dict[str, Any] = {
         "model": cfg.selected_model,
-        "max_tokens": 8096,
+        "max_tokens": ANTHROPIC_MAX_TOKENS,
         "messages": [{"role": m.role, "content": m.content} for m in messages],
         "stream": True,
     }
@@ -621,6 +622,18 @@ async def _stream_anthropic(
                 delta = evt.get("delta", {})
                 if delta.get("type") == "text_delta" and delta.get("text"):
                     yield _sse({"delta": delta["text"]})
+            elif evt.get("type") == "message_delta":
+                delta = evt.get("delta", {})
+                if delta.get("stop_reason") == "max_tokens":
+                    yield _sse({"delta": ANTHROPIC_CUT_OFF})
+                elif error := anthropic_stop_error(
+                    delta.get("stop_reason"), delta.get("stop_details")
+                ):
+                    yield _sse({"error": error})
+                    return
+            elif evt.get("type") == "error":
+                yield _sse({"error": f"Anthropic: {evt.get('error', {}).get('message', 'error')}"})
+                return
     yield _sse({"done": True})
 
 

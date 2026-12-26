@@ -44,6 +44,11 @@ async def test_submodule_is_a_module_of_its_own(client: AsyncClient) -> None:
     log_id = await _seed_sample_log(client)
     await client.post(f"{M}/host_mod_alpha/note?log_id={log_id}")
     assert (await client.get(f"{M}/host_mod/note?log_id={log_id}")).json() == {"note": "alpha"}
+    # A changed analysis setting of the submodule clears them there, too.
+    await client.put(
+        f"{M}/host_mod_alpha/datasets/{log_id}/config", json={"overrides": {"threshold": 0.9}}
+    )
+    assert (await client.get(f"{M}/host_mod/note?log_id={log_id}")).json() == {"note": None}
 
 
 @pytest.mark.asyncio

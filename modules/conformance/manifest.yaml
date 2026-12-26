@@ -1,6 +1,6 @@
 id: conformance
 name: Conformance Checking
-version: 1.0.1
+version: 1.0.2
 category: advanced
 description: >-
   Upload a reference BPMN model and check your event log against it. Computes
@@ -151,6 +151,7 @@ config_schema:
       default: token_replay
       ui:
         scope: dataset
+        invalidates: false
         widget: select
         affects: compute
     conforming_fitness_threshold:
@@ -163,6 +164,7 @@ config_schema:
       default: 1.0
       ui:
         scope: dataset
+        invalidates: false
         widget: slider
         affects: compute
     precision_max_events:
@@ -177,6 +179,7 @@ config_schema:
       default: 150000
       ui:
         scope: dataset
+        invalidates: false
         widget: number
         affects: compute
     alignments_max_cases:
@@ -188,6 +191,7 @@ config_schema:
       default: 2000
       ui:
         scope: dataset
+        invalidates: false
         widget: number
     alignments_max_variants:
       type: integer
@@ -198,4 +202,5 @@ config_schema:
       default: 300
       ui:
         scope: dataset
+        invalidates: false
         widget: number

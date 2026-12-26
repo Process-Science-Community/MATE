@@ -206,6 +206,10 @@ def serialize_bpmn(bpmn_graph: Any) -> dict[str, Any]:
     return {"kind": "bpmn", "version": 1, "xml": xml}
 
 
+def _as_float(value: Any) -> float | None:
+    return float(value) if value is not None else None
+
+
 def serialize_heuristics_net(hnet: Any) -> dict[str, Any]:
     """Serialise pm4py HeuristicsNet (frequency + dependency)."""
     occurrences: dict[str, int] = dict(getattr(hnet, "activities_occurrences", {}) or {})
@@ -216,22 +220,19 @@ def serialize_heuristics_net(hnet: Any) -> dict[str, Any]:
     dfg = getattr(hnet, "dfg", None) or {}
     dependency_matrix = getattr(hnet, "dependency_matrix", None) or {}
 
-    edges = []
-    for (src, tgt), freq in dfg.items():
-        dep = None
-        if isinstance(dependency_matrix, dict):
-            row = dependency_matrix.get(src)
-            if isinstance(row, dict):
-                dep = row.get(tgt)
-        edges.append(
-            {
-                "id": f"{src}__{tgt}",
-                "source": src,
-                "target": tgt,
-                "frequency": int(freq),
-                "dependency": float(dep) if dep is not None else None,
-            }
-        )
+    # The mined arcs are the nodes' connections. `hnet.dfg` still holds every
+    # directly-follows pair, including those the thresholds removed.
+    edges = [
+        {
+            "id": f"{src}__{tgt.node_name}",
+            "source": src,
+            "target": tgt.node_name,
+            "frequency": int(dfg.get((src, tgt.node_name), 0)),
+            "dependency": _as_float((dependency_matrix.get(src) or {}).get(tgt.node_name)),
+        }
+        for src, node in (getattr(hnet, "nodes", None) or {}).items()
+        for tgt in node.output_connections
+    ]
 
     def _flatten(d: Any) -> dict[str, int]:
         if isinstance(d, dict):

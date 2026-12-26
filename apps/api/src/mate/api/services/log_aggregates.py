@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.auth import get_owned_event_log
 from mate.api.config import get_settings
-from mate.api.db.models import EventLog, Folder
+from mate.api.db.models import EventLog, Folder, LogModuleConfig
 from mate.api.events import get_event_bus
 from mate.api.ingest.compression import DecompressionLimitError, human_bytes
 from mate.api.ingest.detect import detect_format, original_extension, sniff_format
@@ -1246,6 +1246,13 @@ async def duplicate_log(session: AsyncSession, src: EventLog, user_id: str) -> E
         imported_at=now,
     )
     session.add(duplicate)
+    settings = await session.scalars(
+        select(LogModuleConfig).where(LogModuleConfig.log_id == src.id)
+    )
+    for row in settings.all():
+        session.add(
+            LogModuleConfig(log_id=new_id, module_id=row.module_id, config_json=row.config_json)
+        )
     await session.commit()
     # Mirror the cloned dir to the S3 primary store (no-op in local mode).
     await storage_sync.persist_log(user_id, new_id)

@@ -34,7 +34,7 @@ Batch questions where possible (the tool supports up to 4 per call) instead of i
 
 Notion MCP tools are deferred. Before anything else, load them in one call:
 
-`ToolSearch({query: "select:mcp__claude_ai_Notion__notion-search,mcp__claude_ai_Notion__notion-fetch,mcp__claude_ai_Notion__notion-query-database-view,mcp__claude_ai_Notion__notion-query-data-sources,mcp__claude_ai_Notion__notion-create-pages,mcp__claude_ai_Notion__notion-update-page,mcp__claude_ai_Notion__notion-get-comments"})`
+`ToolSearch({query: "select:mcp__claude_ai_Notion__notion-search,mcp__claude_ai_Notion__notion-fetch,mcp__claude_ai_Notion__notion-query-data-sources,mcp__claude_ai_Notion__notion-create-pages,mcp__claude_ai_Notion__notion-update-page,mcp__claude_ai_Notion__notion-get-comments"})`
 
 ## Phase 1 — extract the board
 
@@ -46,7 +46,7 @@ If the board is large (say 15+ cards), delegate this extraction to a `general-pu
 
 Working from the compact card list, group cards into clusters by actual overlap, not string matching — two cards can describe the same underlying problem in totally different words. This step needs the full list in view at once (a dedupe pass can't be parallelized across cards), so do it directly, not via sub-agents.
 
-Default categories: reuse this repo's own subsystem breakdown from `CLAUDE.md` (module system, event bus, job runtime, auth/tenant isolation, ingest, web app, dashboards, MCP server, storage backend, sharing, admin) — add a new category only when a cluster genuinely doesn't fit any of these. Within a cluster, keep the list of original card titles/URLs that were merged.
+Default categories: reuse this repo's own subsystem breakdown from `AGENT.md` (module system, module sandbox and review, dataset hub, event bus, job runtime, auth/tenant isolation, ingest, web app, dashboards, MCP server, storage backend, sharing, admin) — add a new category only when a cluster genuinely doesn't fit any of these. Within a cluster, keep the list of original card titles/URLs that were merged.
 
 ## Phase 3 — verify against the codebase
 

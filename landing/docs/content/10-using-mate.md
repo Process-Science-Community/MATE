@@ -85,8 +85,7 @@ A committed filter is part of the analysis: a bottleneck ranking after excluding
 
 | Action | How | Effect |
 | --- | --- | --- |
-| Edit a cell | Events tab → *Edit mode* → click a cell (<kbd>Enter</kbd> commits, <kbd>Esc</kbd> cancels) | Rewrites the value in `events.parquet` and appends to the edit history. |
-| Bulk fill | Select rows → *Bulk fill* | One value across many rows. |
+| Edit a cell | Events tab → *Edit* → click a cell (<kbd>Enter</kbd> commits, <kbd>Esc</kbd> cancels) | Rewrites the value in `events.parquet` and appends to the edit history. |
 | Rename an activity | Activities tab → *Display name* | Changes the label across the app without touching the data. |
 | Rename a column | Log settings → *Source & schema* | Sets a display label for a column. |
 
@@ -129,12 +128,15 @@ The card per folder shows mode, interval, last scan, and a status badge (`active
 | Section | Holds |
 | --- | --- |
 | General | Display name and description. |
+| Module settings | Analysis settings that belong to this log, one form per enabled module that has any. A field you leave alone uses the module's **Dataset defaults** ([Modules](modules.html#module-settings)). Saving a changed value usually clears the module's results for the log and computes them again; modules you start by hand, such as Conformance Checking, need a new run. |
 | Column roles | Required and optional roles with confidence hints; remap re-runs the import. |
 | Data quality | Completeness per column. |
 | Source & schema | Original filename, format, import time, time bounds, per-column labels. |
 | Edit history | Every cell edit with its timestamp. |
 | Maintenance | Re-run import, delete. |
-| Publish as dataset | Admins only: publish the log to the dataset catalog. |
+| Publish as dataset | Admins only, for a case-centric log that is not itself a copy: publish it to the dataset catalog. |
+
+An OCEL log has only *General*, *Module settings* and *Maintenance*.
 
 # Datasets
 
@@ -177,7 +179,7 @@ The process page is the workspace for one log. Its tabs are URL-backed, so any v
 
 ## Process page layout
 
-The breadcrumb carries the name and the Overview tab opens with the stat strip (format, cases, events, variants, date range, import time); OCEL logs are also badged object-centric. The data tabs — Events, Variants, Activities (or Objects/Events/Relationships on an OCEL log) — stay disabled until the log is `ready`; Overview and Settings are always available. Banners appear for a mapping that needs review, an import in progress, and a failure.
+The breadcrumb carries the name and the Overview tab opens with the stat strip (format, cases, events, variants, date range, import time); an OCEL log is badged object-centric and shows its object types, objects, events and activities instead. The data tabs — Events, Variants, Activities (or Objects/Events/Relationships on an OCEL log) — stay disabled until the log is `ready`; Overview and Settings are always available. Banners appear for a mapping that needs review, an import in progress, and a failure.
 
 | Tab | Contents |
 | --- | --- |
@@ -210,7 +212,7 @@ Wherever a module renders an activity or a variant, the label links into the mat
 
 # Modules
 
-Modules are the platform's capabilities. The **Modules** page manages which ones your account has.
+Modules are the platform's capabilities. The **Module Settings** page in the sidebar manages which ones your account has.
 
 ## Module library
 
@@ -218,14 +220,29 @@ Modules are the platform's capabilities. The **Modules** page manages which ones
 | --- | --- |
 | Row | Name, version, description, a *Configure* link, and the enable switch. Modules are grouped under category headings. |
 | Enable switch | Turns the module on or off for your account; disabled modules disappear from grids and dashboards. |
-| Configure | The settings form generated from the module's schema. |
-| Import | Upload an archive — `.zip`, `.tar`, `.tar.gz`, or `.tgz`. |
+| Configure | Opens the module's page with its settings form. |
+| Restore defaults | Re-adds the default modules you removed. |
+| Install a module | Upload an archive — `.zip`, `.tar`, `.tar.gz`, or `.tgz`. |
 
 Installation runs as a job: unpack, validate, scan the code, install its dependencies, start it once. A failed install names the reason and leaves the earlier version in place. No restart is needed. If import is turned off on your platform, the page explains the alternatives.
 
-A module you uploaded carries an *Uploaded* badge and is private to you. Its detail page shows the scan report and *Request release for everyone*: an administrator reads the code and decides. A new version starts private again.
+A module you uploaded carries an *Uploaded* badge and is private to you. The **Uploaded module** card on its page shows the status (*Private*, *Review requested*, *Approved* or *Not approved*), the scan report and *Request release for everyone*: an administrator reads the code and decides. After the approval everyone has the module. A new version starts private again.
+
+An uploaded module always runs in a sandbox, also after the approval: it has no network and sees only the event log it is opened with. This works for Python modules on case-centric logs whose page is a `layout.json`.
 
 The module detail page shows an About popover (description, longer *about*, cited works, artifacts), the *Provides*/*Consumes* lists, the configuration forms, a live tail of that module's log lines, and the *Uninstall* action in its danger zone.
+
+## Module settings
+
+A module's settings belong either to your account or to the event log.
+
+| Setting | Where | Applies to |
+| --- | --- | --- |
+| Of your account (layout options, connections, keys) | **Module Settings** → the module → **Configuration** | You, on every log. |
+| Of the event log (thresholds, window counts), as a default | The same card, under **Dataset defaults** | Every log of yours without its own value. |
+| Of the event log, for one log | The log's **Settings** tab → **Module settings** | That log. Only its owner can change it. |
+
+When an administrator controls a module's configuration, both places are read-only.
 
 ## How to use
 
@@ -251,30 +268,33 @@ Each module name links to its guide, the same text the app shows behind the modu
 
 | Module | Id | Category | Needs | Produces |
 | --- | --- | --- | --- | --- |
-| [Discovery](guide-discovery.html) | `discovery` | foundation | `case_id`, `activity`, `timestamp`; ≥50 events, ≥2 cases | DFG, Petri nets, process tree, heuristics net, BPMN; outputs + 3 widgets |
-| [Performance](guide-performance.html) | `performance` | foundation | case, activity, timestamp | Throughput, cycle and lead times, P90, bottleneck ranking; 3 widgets |
-| [OCEL discovery](guide-ocel-discovery.html) | `ocel_discovery` | foundation | object-centric log | OC-DFG, object-centric Petri net, per-type summaries; 4 widgets |
-| [Performance (JVM)](guide-performance-java.html) | `performance_java` | foundation | case, activity, timestamp; a JRE | Timing metrics computed in Java; 3 outputs |
-| [Complexity](guide-complexity.html) | `complexity` | advanced | ≥50 events, ≥2 cases | Entropy, Lempel-Ziv, affinity, structure, Pentland metrics; 2 widgets |
-| [Complexity v2](guide-complexity-v2.html) | `complexity_v2` | advanced | ≥50 events, ≥2 cases | A 28-metric suite plus a transition-probability matrix |
-| [Complexity over time](guide-complexity-over-time.html) | `complexity_over_time` | advanced | ≥50 events, ≥2 cases | Complexity metrics per time slice |
-| [Complexity v2 over time](guide-complexity-v2-over-time.html) | `complexity_v2_over_time` | advanced | ≥50 events, ≥2 cases | The 28-metric suite per time slice |
-| [Conformance](guide-conformance.html) | `conformance` | advanced | a reference BPMN; ≥50 events | Fitness, precision, ranked deviations; 2 widgets |
-| [CV4CDD](guide-cv4cdd.html) | `cv4cdd` | advanced | ≥200 events, ≥20 cases, model upload | CNN-based concept-drift detections |
-| [Concept drift explainer](guide-concept-drift-explainer.html) | `concept_drift_explainer` | advanced | `cv4cdd`; ≥200 events, ≥20 cases; OpenAI + Pinecone | Ranked, citation-backed explanations for each drift |
-| [Log evolution](guide-log-evolution.html) | `log_evolution` | advanced | case, activity, timestamp | Arrivals vs completions, WIP, activity mix, dotted chart; 4 widgets |
-| [Performance over time](guide-performance-over-time.html) | `performance_over_time` | advanced | case, activity, timestamp | Performance KPIs per time slice |
-| [Temporal mapper](guide-temporal-mapper.html) | `temporal_mapper` | advanced | case, activity, timestamp; ≥50 events, ≥2 cases | States of similar calendar periods, their directed transitions, a time-to-time distance heatmap |
-| [Actor performance](guide-actor-performance.html) | `actor_performance` | advanced | `resource`; ≥100 events, ≥5 cases; Neo4j sidecar | Waiting-time decomposition per actor behaviour |
-| [Agent simulator](guide-agentsimulator.html) | `agentsimulator` | advanced | case, activity, timestamp, `resource`; ≥200 events, ≥20 cases | Agent-based simulation plus a fidelity score; 3 widgets |
-| [PComp](guide-pcomp.html) | `pcomp` | comparison | two logs | Two-sample hypothesis test on Earth Mover's Distance |
-| [Process comparison](guide-process-comparison.html) | `process_comparison` | comparison | two logs | Side-by-side DFG diff, variant differences, EMD similarity |
+| [Discovery](guide-discovery.html) | `discovery` | foundation | `case_id`, `activity`, `timestamp`; ≥50 events, ≥2 cases | DFG, Petri nets, process tree, heuristics net, BPMN; 4 outputs + 3 widgets |
+| [Performance](guide-performance.html) | `performance` | foundation | case, activity, timestamp; ≥100 events, ≥5 cases | Throughput, cycle and lead times, P90, bottleneck ranking; 5 outputs + 3 widgets |
+| [Object-Centric Discovery](guide-ocel-discovery.html) | `ocel_discovery` | foundation | object-centric log | OC-DFG, object-centric Petri net, per-type summaries; 5 outputs + 4 widgets |
+| [Performance Metrics (Java)](guide-performance-java.html) | `performance_java` | foundation | case, activity, timestamp; ≥10 events; a JRE | Timing metrics computed in Java; 3 outputs |
+| [Complexity](guide-complexity.html) | `complexity` | advanced | ≥50 events, ≥2 cases | Entropy, Lempel-Ziv, affinity, structure, Pentland metrics; 1 output + 2 widgets |
+| [Complexity V2](guide-complexity-v2.html) | `complexity_v2` | advanced | ≥50 events, ≥2 cases | A 28-metric suite plus a transition-probability matrix; 1 output + 2 widgets |
+| [Complexity Over Time](guide-complexity-over-time.html) | `complexity_over_time` | advanced | ≥50 events, ≥2 cases | Complexity metrics per time slice; 1 widget |
+| [Complexity V2 Over Time](guide-complexity-v2-over-time.html) | `complexity_v2_over_time` | advanced | ≥50 events, ≥2 cases | The 28-metric suite per time slice; 1 widget |
+| [Conformance Checking](guide-conformance.html) | `conformance` | advanced | a reference BPMN; ≥50 events, ≥2 cases | Fitness, precision, ranked deviations; 2 outputs + 2 widgets |
+| [CV4CDD - Concept Drift Detection](guide-cv4cdd.html) | `cv4cdd` | advanced | ≥200 events, ≥20 cases, model upload | CNN-based concept-drift detections; 1 output + 1 widget |
+| [Concept Drift Explainer](guide-concept-drift-explainer.html) | `concept_drift_explainer` | advanced | `cv4cdd`; ≥200 events, ≥20 cases; OpenAI + Pinecone | Ranked, citation-backed explanations for each drift; 1 output + 1 widget |
+| [Log Evolution](guide-log-evolution.html) | `log_evolution` | advanced | case, activity, timestamp; ≥50 events, ≥2 cases | Arrivals vs completions, WIP, activity mix, dotted chart; 2 outputs + 4 widgets |
+| [Performance Over Time](guide-performance-over-time.html) | `performance_over_time` | advanced | case, activity, timestamp; ≥50 events, ≥2 cases | Performance KPIs per time slice; 1 widget |
+| [Temporal Mapper](guide-temporal-mapper.html) | `temporal_mapper` | advanced | case, activity, timestamp; ≥50 events, ≥2 cases | States of similar calendar periods, their directed transitions, a time-to-time distance heatmap |
+| [Actor Performance](guide-actor-performance.html) | `actor_performance` | advanced | `resource`; ≥100 events, ≥5 cases; Neo4j sidecar | Waiting-time decomposition per actor behaviour |
+| [AgentSimulator](guide-agentsimulator.html) | `agentsimulator` | advanced | case, activity, timestamp, `resource`; ≥200 events, ≥20 cases | Agent-based simulation plus a fidelity score; 3 widgets |
+| [Pcomp](guide-pcomp.html) | `pcomp` | comparison | two logs; ≥50 events, ≥2 cases | Two-sample hypothesis test on Earth Mover's Distance |
+| [Process Comparison](guide-process-comparison.html) | `process_comparison` | comparison | two logs; ≥50 events, ≥2 cases | Side-by-side DFG diff, variant differences, EMD similarity |
+| [Activity summary](guide-activity-summary.html) | `activity_summary` | other | case, activity, timestamp | Events and cases per activity; 1 output |
+| [ProM Bridge](guide-prom-bridge.html) | `prom_bridge` | other | case-centric log; the ProM engine | Runs ProM plugins on the log |
+| [Ocelescope Bridge](guide-ocelescope-bridge.html) | `ocelescope_bridge` | other | object-centric log | Installs Ocelescope plugins; each one becomes a module of its own |
 
-Three modules have notable behaviour: **Discovery** can derive Petri nets (Alpha, Alpha+, Inductive, ILP, IMF), process trees, heuristics nets, and BPMN, and publishes its models as outputs other modules can render. **Performance** declares an optional dependency on Discovery so graphs arrive labelled, and runs in a killable worker because its native work can be long. **Concept drift explainer** is the reference for a module with an external dependency chain and an `ai_models` block that renders its own model pickers.
+Three modules have notable behaviour: **Discovery** can derive Petri nets (Alpha, Alpha+, Inductive, ILP, IMF), process trees, heuristics nets, and BPMN, and publishes its models as outputs other modules can render. **Performance** declares an optional dependency on Discovery: without it, the module is marked **Limited**. **Concept Drift Explainer** is the reference for a module with an external dependency chain and an `ai_models` block that renders its own model pickers.
 
 ## Ownership
 
-Module ownership is per account and reference-counted: uninstalling removes *your* install, and shared artifacts (virtual environment, bundle, caches) are deleted when the last owner leaves. **Restore defaults** re-adds the modules you removed. Uploaded modules live in `data/uploaded_modules/`, never in the repository's `modules/` tree. Operators can withhold a module from new accounts, or change what new accounts get, on *Admin → Modules*; existing owners keep their install.
+Module ownership is per account and reference-counted: uninstalling removes *your* install, and shared artifacts (virtual environment, bundle, caches) are deleted when the last owner leaves. **Restore defaults** on the **Module Settings** page re-adds the default modules you removed. Uploaded modules live in `data/uploaded_modules/`, never in the repository's `modules/` tree. Operators can withhold a module from new accounts, or change what new accounts get, on *Admin → Modules*; existing owners keep their install.
 
 # Jobs and the interface
 
@@ -329,7 +349,7 @@ A dashboard is a canvas of cards from any module, scoped by one filter bar and s
 
 :::steps
 1. Open **Dashboards** and choose **New dashboard**, **Start from template**, or **Import** a JSON snapshot.
-2. Switch to edit mode: the palette lists widgets modules ship and module outputs the platform renders.
+2. Switch to edit mode: the **Cards & data** palette lists widgets modules ship and module outputs the platform renders.
 3. Drag a card onto the grid, move it by its body, resize it by its corner.
 4. Select a card to open the inspector: title, and the options the card declares.
 5. Leave edit mode — changes autosave, there is no save button.
@@ -339,7 +359,7 @@ A dashboard is a canvas of cards from any module, scoped by one filter bar and s
 | --- | --- |
 | Zoom | Buttons, <kbd>cmd</kbd>/<kbd>ctrl</kbd> + wheel, pinch, *Fit*. |
 | Selection | Click, shift-click, or drag; arrows nudge. |
-| Undo / redo | Toolbar buttons. |
+| Undo / redo | Toolbar buttons, or <kbd>cmd</kbd>/<kbd>ctrl</kbd> + <kbd>Z</kbd> and <kbd>cmd</kbd>/<kbd>ctrl</kbd> + <kbd>shift</kbd> + <kbd>Z</kbd>. |
 | Board filters | Column filters and a time range, applied to every card. |
 
 Card filtering is deliberately not per card: filtering belongs to the board or to the card's own declared options. Sizes are enforced in two units — grid units keep the layout tidy, and the card's declared pixel floors keep it readable.
@@ -407,7 +427,7 @@ Settings are per user and stored server-side, so they follow the account across 
 
 ## Onboarding
 
-The first login walks through a welcome step (experience level), the privacy choice (omitted when tracking is forced), an embedded import form, and then a seven-step product tour. Completion is per-user server state, resettable from *About*.
+The first login walks through a welcome step (experience level), the privacy choice (omitted when tracking is forced), an embedded import form, a step that shows the prepared analysis, and then a seven-step product tour. Completion is per-user server state, resettable from *About*.
 
 ## Admin
 
@@ -419,7 +439,7 @@ The `admin` realm role unlocks an **Admin** section. Every page is gated server-
 | Users | Search, per-user ownership detail, account deletion (Mate data plus the Keycloak identity). |
 | Teams | Create, rename, delete teams; manage members. |
 | Jobs | The whole queue: pause/resume, cancel, retry, force-kill a process tree, live per-job log tail. |
-| Modules | Per-user installs, defaults, withholding a module platform-wide. |
+| Modules | Approving or rejecting uploaded modules, per-user installs, defaults, precompute on import, withholding a module from new users. |
 | Controls | Platform-wide module configuration, the shared AI configuration, per-module model pins, worker-pool sizing. |
 | Event logs | Every log with owner, status, format, and a download of the original upload. |
 | System | Live CPU and memory, load by source, running jobs. |

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+- The heuristics net shows only the connections its thresholds keep. It used to draw every
+  directly-follows pair, whatever the thresholds were.
+- Dashboard cards and background runs use the log's own noise threshold instead of always 0.2.
+
 ## 1.1.0
 
 - New setting `imf_noise_threshold` for the Infrequent Inductive Miner.

@@ -253,7 +253,7 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
             plan.add("web", "module-bundle")
         return
 
-    if p.startswith(("packages/module-sdk-ts/", "packages/shared-types/")):
+    if p.startswith("packages/module-sdk-ts/"):
         plan.add("web", "ts-package")
         return
 

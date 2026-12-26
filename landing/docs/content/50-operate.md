@@ -16,16 +16,16 @@ Two deployments are supported: a local stack on one machine, and a production de
 | `make lite [MODULES=a,b]` | none | Low-memory native stack for module work: no `.env`, demo login, data under `data/lite/`. |
 | Production | `+ docker-compose.prod.yml` | A VM behind an edge proxy, with TLS and resource caps. |
 
-The production overlay adds a Caddy container as the only published port, resets the app ports to unpublished, points every URL at the public origin, serves the landing page from `./landing`, enables server-side sessions, applies memory limits per service, and caps container logs (`10m` × 3 files). A one-shot `keycloak-config` service applies realm hardening on every deploy.
+The production overlay adds a Caddy container as the only published port, resets the app ports to unpublished, points every URL at the public origin, serves the landing page from `./landing` (or `LANDING_DIR`), enables server-side sessions, applies memory and compute limits, and caps container logs (`10m` × 3 files). A one-shot `keycloak-config` service applies realm hardening on every deploy.
 
 :::stack title="Production topology" caption="One public port. Caddy terminates TLS and routes by path; only the API owns state."
 - Internet · TLS certificate on the edge proxy
 - Edge proxy · forwards `:80` and `:443` to the VM
 - Caddy (container) · TLS termination and path routing
-  - `api` · `/api/v1/*`, `/health`, `/mcp`
+  - `api` · `/api/v1/*`, `/health`, `/mcp`, `/.well-known/oauth-protected-resource`
   - `web` · everything else
   - `keycloak` · `/auth/*`
-  - landing page · `/` and `/assets/*`, served from disk
+  - landing page and this manual · `/`, `/assets/*` and `/docs/*`, served from disk
 - `api` · the one service that owns state
   - `app-db` · Postgres metadata
   - `data/` · Parquet logs and module results
@@ -39,13 +39,13 @@ Compression excludes `text/event-stream` on purpose, so streaming responses are 
 Each step rules out one layer, so a failure surfaces where it occurs.
 
 :::steps
-1. **Smoke-test the pipe** from outside the VM: `curl -sSI https://mate.example.org/health | head -1`. If this fails, nothing else will work.
+1. **Smoke-test the pipe** before anything runs: serve one line on the VM's port `443` with the real certificate and fetch it from outside ([`docs/DEPLOY.md`](https://github.com/Process-Science-Community/MATE/blob/main/docs/DEPLOY.md), §0). If this fails, nothing else will work.
 
 2. **Clone on the VM** into a stable directory: `git clone … ~/mate`.
 
-3. **Secrets and realm in one step**: `./infra/bootstrap-vm.sh` generates `.env` secrets, rewrites the realm export's redirect origins and client secret, and starts the stack (unless `--no-start`).
+3. **Secrets and realm in one step**: `./infra/bootstrap-vm.sh --no-start` generates the `.env` secrets, including `APP_DB_PASSWORD`, and rewrites the realm export's redirect origins and client secret. Without the flag it also starts the stack, once `TLS_CERT_DIR` is in `.env`.
 
-4. **Fill `.env`**: `AUTH_SECRET`, `KEYCLOAK_CLIENT_SECRET`, `NEXT_PUBLIC_API_URL`, `AUTH_URL`, `KEYCLOAK_ISSUER`, `API_BASE_URL`, and the tracking policy. Full list: [Configuration](configuration.html).
+4. **Complete `.env`**: `TLS_CERT_DIR` (required; or pass it to the script), the tracking policy, and `API_BASE_URL` if you use MCP. The public URLs are set in `docker-compose.prod.yml`; change them there for another domain. Full list: [Configuration](configuration.html).
 
 5. **Bring it up**:
 
@@ -57,7 +57,7 @@ Each step rules out one layer, so a failure surfaces where it occurs.
 6. **Verify in order**: `/health` answers · `/login` renders · sign-in works · a small import completes · Discovery opens · a dashboard loads · MATE AI answers (if configured) · `python -m mate.api.storage.migration check` passes (if S3).
 :::
 
-Optional components: the CV4CDD model files (uploaded on the module's settings page), the Neo4j sidecar (compose profile `graph`), and S3 storage.
+Optional components: the CV4CDD model files (uploaded on the module's settings page), the Neo4j sidecar (compose profile `graph`), the ProM engine (`prom`), the sandbox for uploaded modules (`sandbox`), and S3 storage.
 
 ## Identity setup
 
@@ -74,7 +74,7 @@ The realm JSON imports **only into an empty Keycloak database**; everything afte
 | MCP OAuth client | `./infra/keycloak/configure-mcp-client.sh` |
 | Change how Keycloak's own pages look | Edit the `mate` theme in `infra/keycloak/themes/mate`. Every deploy re-applies `loginTheme=mate`, so do not switch it in the console. |
 
-Deleting a user from *Admin → Users* purges their logs, results, jobs, dashboards, tokens, and settings, removes the Keycloak identity, and deletes their S3 prefix. This is intentionally irreversible.
+Deleting a user from *Admin → Users* purges their logs, results, jobs, dashboards, tokens, and settings, removes the Keycloak identity (only when the admin REST client above is configured), and deletes their S3 prefix. This is intentionally irreversible.
 
 ## Updating a deployment
 
@@ -103,9 +103,14 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 
 Rolling back the code does not roll back migrations. If the release included a destructive schema change, restore the metadata snapshot first.
 
+`docker compose down -v` is not a rollback: it deletes the app database and the Keycloak database.
+
 # Configuration
 
 Every knob a running platform reads. The deployment variables — URLs, identity, storage, MCP, tracking — are documented with inline commentary in [`.env.example`](https://github.com/Process-Science-Community/MATE/blob/main/.env.example); the job and compute knobs below are read from the environment and default as shown.
+
+> [!NOTE]
+> The production containers do not read `.env` directly; they get only the variables the compose files name. `EVENT_LOG_CACHE_ENTRIES` is not among them, and the overlay fixes `MODULE_PROCESS_POOL_SIZE=2`, `MAX_OFFLOADS_PER_USER=1`, `DUCKDB_THREADS=2` and `DUCKDB_MEMORY_LIMIT=2GB`. Change these under `api.environment` in `docker-compose.prod.yml`.
 
 ## URLs and identity
 
@@ -115,15 +120,17 @@ Every knob a running platform reads. The deployment variables — URLs, identity
 | `AUTH_URL` | `http://localhost:3000` | The web origin Auth.js believes in; decides secure-cookie behaviour. |
 | `AUTH_SECRET` | – | Encrypts the session cookie. `openssl rand -base64 32`. |
 | `CORS_ORIGINS` | `["http://localhost:3000"]` | Extend when the web origin changes. |
-| `KEYCLOAK_ISSUER` | dev realm URL | The `iss` claim the API validates. |
+| `KEYCLOAK_ISSUER` | `http://keycloak:8080/realms/flows-funds` | The `iss` claim the API validates. The browser needs `127.0.0.1 keycloak` in `/etc/hosts` to resolve it. |
 | `KEYCLOAK_JWKS_URL` | internal DNS | Where signing keys are fetched. |
 | `KEYCLOAK_AUDIENCE` | `flows-funds-api` | Expected audience on access tokens. |
 | `KEYCLOAK_CLIENT_ID` / `_SECRET` | seeded dev values | Must match the realm; rotate before any shared deployment. |
 | `KEYCLOAK_ADMIN` / `_PASSWORD` | `admin` / `admin` | The Keycloak console login. |
-| `KEYCLOAK_IDP_HINT` | empty | Jump straight to a brokered identity provider. |
+| `KEYCLOAK_IDP_HINT` | empty | Jump straight to a brokered identity provider. The production overlay replaces an empty value with `keycloak-oidc`. |
 | `KEYCLOAK_SOCIAL_IDPS` | empty | Comma-separated `google,microsoft,github`: the providers `configure-social-idps.sh` set up. Adds their buttons to the login page and *Profile → Sign-in methods*. |
+| `APP_DB_PASSWORD` / `KEYCLOAK_DB_PASSWORD` | `mate` / `keycloak` | Database passwords, read when the volume is created. `APP_DB_PASSWORD` is part of a URL: letters and digits only. |
+| `TLS_CERT_DIR` | – | Production only, required: host directory with `fullchain.pem` and `privkey.pem`. |
 | `SESSION_STORE_DIR` | unset | Server-side sessions; sidesteps the 4 KB cookie limit. |
-| `DEMO_MODE` / `DEMO_ADMIN` | `false` | Local-only login bypass. Never on a shared deployment. |
+| `DEMO_MODE` / `DEMO_ADMIN` | `false` | Local-only login bypass; needs `ENV=dev`. Never on a shared deployment. |
 
 ## Storage
 
@@ -139,6 +146,7 @@ Every knob a running platform reads. The deployment variables — URLs, identity
 | `STORAGE_S3_QUOTA_BYTES` | `0` | Ceiling for the prefix; imports answer `507` once reached. |
 | `LOCAL_CACHE_MAX_BYTES` | `0` | Cache budget for the eviction reaper; `0` never evicts. |
 | `CACHE_EVICT_DRY_RUN` | `true` | Log candidates without deleting — run in dry-run mode first. |
+| `CACHE_EVICT_MIN_AGE_SECONDS` | `600` | Never evict a directory used within this window. |
 | `JOB_RETENTION_DAYS` | `0` | Prune terminal jobs after N days. |
 
 ## Uploads
@@ -174,14 +182,17 @@ Compressed uploads and archives unpack behind zip-bomb guards. The caps count by
 | `MCP_READ_ONLY` | `false` | Unregisters write tools at boot. |
 | `MCP_REQUIRE_EGRESS_CONSENT` | `true` | Each user opts in before tools return their data. |
 | `MCP_OAUTH_CLIENT_ID` | unset | Pre-registered public client; empty means PAT-only. |
-| `MCP_RATE_LIMIT_PER_MINUTE` / `_BURST` | `120` / `40` | Per-user request budget. |
+| `MCP_RATE_LIMIT_PER_MINUTE` / `_BURST` | `120` / `40` | Per-user request budget. The burst value only matters above the rate. |
 | `MCP_WRITE_RATE_LIMIT_PER_MINUTE` / `_BURST` | `30` / `10` | Tighter bucket for mutating tools. |
+| `MCP_MAX_CONCURRENCY_PER_USER` / `_GLOBAL` | `4` / `32` | Tool calls running at once. |
 | `MCP_TOOL_TIMEOUT_SECONDS` | `30` | Per-call timeout. |
 | `USER_TRACKING_ONBOARDING` | `force` | `force`, `on`, or `off` — see [Security and privacy](security-and-privacy.html#usage-analytics). |
 | `USER_TRACKING_EXEMPT_ROLES` / `_USERS` | `reviewer` / empty | Accounts never tracked, even under `force`: holders of these realm roles, plus listed usernames or Keycloak ids. |
 | `SAMPLE_CONTENT_MANIFEST` | empty | Manifest of accounts to seed with sample logs and a starter dashboard at start, once each. |
+| `HUB_DATASETS_ENABLED` | `true` | The dataset hub at `/datasets`. |
 | `MODULE_UPLOAD_ENABLED` | `false` | Archive upload of modules in the UI and API. Takes effect only with a sandbox to run them in; lite mode turns it on for itself. |
 | `MODULE_SANDBOX_DIR` | – | `/sandbox` when the `module-sandbox` container runs (compose profile `sandbox`). Uploaded modules run there: no network, no secrets, no database. |
+| `MODULE_SANDBOX_MEMORY` | `2g` | Memory limit of that container, shared by all uploaded modules. |
 | `SANDBOXED_ROLES` | `reviewer` | Realm roles confined to their own account: no module upload, no watched folder on a custom path, no API tokens. |
 
 > [!NOTE]
@@ -190,25 +201,27 @@ Compressed uploads and archives unpack behind zip-bomb guards. The caps count by
 # Backup, storage and limits
 <!-- slug: backup-and-storage -->
 
-Three stores hold state: the metadata database, the filesystem (or the bucket), and the Keycloak volume.
+Three stores hold state: the metadata database, the filesystem (or the bucket), and the Keycloak database.
 
 ## Backup scope
 
 | Asset | Where | Why it matters |
 | --- | --- | --- |
 | Metadata | Postgres (`app-db`) | Users, logs, jobs, settings, dashboards, shares, tokens. |
-| Event data and results | `data/` or the S3 bucket | Parquet logs, module results, retained originals. |
-| Keycloak | the `kc-data` volume | Accounts, realm settings, roles, IdP configuration. |
-| Module sources | `modules/`, `data/uploaded_modules/` | Bundled and user-installed modules. |
+| Event data and results | `data/` or the S3 bucket | Parquet logs, module results, retained originals, published datasets. |
+| Keycloak | Postgres (`keycloak-db`) | Accounts, realm settings, roles, IdP configuration. |
+| Module sources | `modules/`, `data/uploaded_modules/` | Bundled and user-installed modules, plus files added at runtime (the CV4CDD model, Ocelescope plugins). |
 | Environment | `.env`, `scripts/deploy.env` | Secrets and deployment configuration — keep them in a secret manager. |
 
 ```bash title="Backup, in four commands"
 cd ~/mate
 docker compose exec -T app-db pg_dump -U mate -Fc mate > mate-db-$(date +%F).dump
 tar czf mate-data-$(date +%F).tgz data
-docker run --rm -v kc-data:/v -v "$PWD":/b alpine tar czf /b/kc-data-$(date +%F).tgz -C /v .
+docker compose exec -T keycloak-db pg_dump -U keycloak -Fc keycloak > mate-kc-$(date +%F).dump
 cp .env mate-env-$(date +%F).bak        # encrypt this
 ```
+
+In production, add both `-f` files to every `docker compose` command on this page. `scripts/backup-db.sh` dumps both databases as `.sql.gz` and suits a nightly cron job.
 
 In S3 mode the bucket already holds the authoritative event data; the platform also writes an hourly metadata snapshot to `_system/metadata.dump` (or `metadata.db` on SQLite deployments) and archives uploaded module sources to `_system/modules/`.
 
@@ -217,24 +230,30 @@ In S3 mode the bucket already holds the authoritative event data; the platform a
 :::steps
 1. **Stop the stack** so nothing writes during the restore: `docker compose down`.
 2. **Restore the files**: `tar xzf mate-data-<date>.tgz` into the repository root.
-3. **Restore identities**: unpack the `kc-data` archive into the volume.
-4. **Restore metadata into an empty database, before the API starts**:
+3. **Restore both databases while they are empty**, before the API and Keycloak start. On a host that was in use, `docker compose down -v` empties them; it deletes everything in both:
 
    ```bash title="Terminal"
-   docker compose up -d app-db
-   docker compose run --rm api python -m mate.api.storage.db_backup restore
+   docker compose up -d app-db keycloak-db
+   docker compose exec -T app-db pg_restore -U mate -d mate --no-owner < mate-db-<date>.dump
+   docker compose exec -T keycloak-db pg_restore -U keycloak -d keycloak --no-owner < mate-kc-<date>.dump
    ```
 
-5. **Start the stack**, then verify: sign in, open a process, run one module, check the storage gauge.
+   In S3 mode, load the metadata from the bucket instead of the first `pg_restore`:
+
+   ```bash title="Terminal"
+   docker compose run --rm --no-deps api python -m mate.api.storage.db_backup restore
+   ```
+
+4. **Start the stack**, then verify: sign in, open a process, run one module, check the storage gauge.
 :::
 
-`db_backup restore` refuses to write into a database that already has tables — deliberately, because restoring over a live schema produces an inconsistent platform that is harder to diagnose than an empty one. From S3, the same command restores on a fresh VM *before* the first boot, after which logs hydrate on demand as users open them.
+`db_backup restore` reads only from the bucket and refuses to write into a database that already has tables — deliberately, because restoring over a live schema produces an inconsistent platform that is harder to diagnose than an empty one. On a fresh VM, run it *before* the first boot, after which logs hydrate on demand as users open them.
 
 ## S3 mode
 
 | Aspect | Behaviour |
 | --- | --- |
-| Authoritative store | The bucket holds event logs, module results, the metadata snapshot, and uploaded module sources. |
+| Authoritative store | The bucket holds event logs, module results, published datasets, the metadata snapshot, and uploaded module sources. |
 | Local disk | A working cache. `LOCAL_CACHE_MAX_BYTES` bounds it; the reaper trims least-recently-used directories to 90 % of the budget. |
 | Safety | A directory is deleted locally only after its bucket prefix is confirmed non-empty, and never while a job holds a lease on it. |
 | Never synced | Staging, module virtual environments and bundles, cached interpreters — all reproducible. |
@@ -248,7 +267,7 @@ docker compose exec api python -m mate.api.storage.migration to_s3     # copy-on
 # to go back: run `to_local` while the mode still says s3, then flip the mode
 ```
 
-Both migration directions are copy-only: they never delete the source.
+Both migration directions are copy-only: they never delete the source. They cover `data/users/`; copy datasets published before the switch (`data/datasets/`) to the bucket's `datasets/` prefix yourself.
 
 ## Resource limits on a shared host
 
@@ -262,7 +281,7 @@ By default the platform behaves as if it owned the machine. On a shared VM, boun
 | `DUCKDB_THREADS` / `DUCKDB_MEMORY_LIMIT` | Half the cores, half the RAM |
 | Container memory limits | The shipped overlay: `api` 8 GB, `web` 768 MB, Keycloak 1 GB, databases 512 MB, proxy 128 MB |
 
-Capacity rules of thumb: RAM = 2 GB baseline + the largest expected module working set + 1 GB headroom; disk = total log size × 3 for caches and working copies, plus 20 %; and keep `MAX_OFFLOADS_PER_USER` × expected users below `MODULE_PROCESS_POOL_SIZE`, or the cap never bites.
+Capacity rules of thumb: RAM = 2 GB baseline + the largest expected module working set + 1 GB headroom; disk = total log size × 3 for caches and working copies, plus 20 %; and keep `MAX_OFFLOADS_PER_USER` below `MODULE_PROCESS_POOL_SIZE`, or the cap never bites.
 
 # Troubleshooting
 
@@ -273,13 +292,14 @@ Symptoms by area, with the cause that most often explains them.
 | Symptom | Likely cause |
 | --- | --- |
 | Every API call returns `401` after login | Issuer or JWKS mismatch — compare `KEYCLOAK_ISSUER` with the realm, and confirm the API can reach `KEYCLOAK_JWKS_URL`. |
+| Local sign-in fails with an issuer error | `KEYCLOAK_ISSUER` is `localhost:8080` (the default until December 2026), or `127.0.0.1 keycloak` is missing in `/etc/hosts` ([Quick start](install-and-start.html#quick-start)). |
 | Login redirects forever | The realm's valid redirect URIs do not match the deployment. |
 | Safari bounces between app and login | The session cookie exceeds 4 KB — set `SESSION_STORE_DIR`. |
 | A provider sign-in stops on "An account with this email already exists" | By design: a provider's email never attaches to an existing account. Sign in the way that account was made, then *Profile → Sign-in methods → Connect*. |
 | Someone lost their data after signing in with another provider | A different sign-in identity is a new, empty account. They sign in with the original method and connect the other one; two accounts cannot be merged. |
 | Google answers `redirect_uri_mismatch`, or GitHub or Microsoft show a redirect-URI error | The callback URL registered at the provider is not `…/auth/realms/flows-funds/broker/<alias>/endpoint`, with the alias `google`, `microsoft` or `github`. |
 | Microsoft answers `AADSTS50194` or `AADSTS700016` | `MICROSOFT_TENANT` does not match the app registration's *Supported account types* (or the client id is wrong); re-run the script. |
-| *Login with email* or a link from an MCP client lands on the university | The browser flow's Identity Provider Redirector has a default provider (`configure-university-idp.sh` sets one). Delete its config. |
+| *Login with email* or a link from an MCP client lands on the university | The browser flow's Identity Provider Redirector has a default provider (older runs of `configure-university-idp.sh` set one, newer ones only with `SET_DEFAULT_PROVIDER=1`). Delete its config. |
 | `/admin` returns `403` | The account lacks the `admin` realm role. |
 | A role change has no effect | Roles come from the access token; wait for the next refresh or sign in again. |
 
@@ -310,6 +330,7 @@ Symptoms by area, with the cause that most often explains them.
 
 | Symptom | Likely cause |
 | --- | --- |
+| Compose stops with an error about `TLS_CERT_DIR` | It is missing in `.env`. |
 | Proxy fails to start with TLS errors | Only `live/` was mounted, so the certificate symlinks into `archive/` break — mount all of `/etc/letsencrypt`. |
 | An `.env` change has no effect | The container was restarted, not recreated. |
 | A realm change has no effect | The JSON imports only into an empty database. |

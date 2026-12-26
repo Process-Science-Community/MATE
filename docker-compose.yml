@@ -127,6 +127,12 @@ services:
       # Realm roles confined to their own account: no module upload, no custom
       # watched-folder path, no API tokens (see docs/REVIEWER_ACCESS.md).
       SANDBOXED_ROLES: ${SANDBOXED_ROLES:-reviewer}
+      # Listed because the prod overlay drops `env_file`. Same defaults as config.py.
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      JOB_EXECUTION_TIMEOUT_SECONDS: ${JOB_EXECUTION_TIMEOUT_SECONDS:-1800}
+      INGEST_MAX_DECOMPRESSED_BYTES: ${INGEST_MAX_DECOMPRESSED_BYTES:-10737418240}
+      INGEST_MAX_COMPRESSION_RATIO: ${INGEST_MAX_COMPRESSION_RATIO:-1000}
+      INGEST_MAX_ARCHIVE_ENTRIES: ${INGEST_MAX_ARCHIVE_ENTRIES:-10000}
       DEMO_MODE: ${DEMO_MODE:-false}
       DEMO_ADMIN: ${DEMO_ADMIN:-false}
       # Allow the web container's browser-side origin (the host's port 3000).
@@ -137,7 +143,7 @@ services:
       # Keycloak: API validates `iss` against the browser-facing URL.
       # JWKS is fetched over the docker DNS name; the issuer string is what
       # tokens claim. With KC_HOSTNAME_STRICT_BACKCHANNEL=false this works.
-      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://localhost:8080/realms/flows-funds}
+      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://keycloak:8080/realms/flows-funds}
       KEYCLOAK_JWKS_URL: ${KEYCLOAK_JWKS_URL:-http://keycloak:8080/realms/flows-funds/protocol/openid-connect/certs}
       KEYCLOAK_AUDIENCE: ${KEYCLOAK_AUDIENCE:-flows-funds-api}
       # Storage backend (env-only config – no admin UI, no DB row; see
@@ -335,7 +341,7 @@ services:
       AUTH_URL: ${AUTH_URL:-http://localhost:3000}
       AUTH_TRUST_HOST: "true"
       # Keycloak (server-side; never exposed to the browser).
-      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://localhost:8080/realms/flows-funds}
+      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://keycloak:8080/realms/flows-funds}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-flows-funds-web}
       KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:-flows-funds-web-dev-secret}
       # Set to a brokered IdP alias (e.g. "keycloak-oidc") to skip Keycloak's

@@ -29,7 +29,7 @@ export function ModuleSettingsSection({ logId }: { logId: string }) {
   return (
     <SectionShell
       title="Module settings"
-      description="Analysis settings for this event log only. Anything not changed here uses the defaults from each module's settings page. Saving recomputes that module's results for this log."
+      description="Analysis settings for this event log only. Anything not changed here uses the defaults from each module's settings page. Saving recomputes the results a module computes on its own; for the others the new value applies from their next run."
     >
       <div className="max-w-2xl divide-y">
         {withSettings.map((m) => (

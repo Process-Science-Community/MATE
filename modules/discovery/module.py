@@ -74,6 +74,14 @@ def _heuristics_thresholds(
     return out
 
 
+def _imf_noise(config: Any, explicit: float | None = None) -> float:
+    """The IMf noise threshold: explicit query-param > the log's setting > default."""
+    if explicit is not None:
+        return float(explicit)
+    value = config.get("imf_noise_threshold", None) if config is not None else None
+    return float(value) if value is not None else 0.2
+
+
 def _heuristics_cache_key(thresholds: dict[str, float]) -> str:
     h = hashlib.blake2b(
         json.dumps(thresholds, sort_keys=True).encode("utf-8"),
@@ -789,7 +797,7 @@ class DiscoveryModule(Module):
     async def petri_imf(
         self, ctx: ModuleContext, *, noise_threshold: float | None = None
     ) -> dict[str, Any]:
-        nt = float(noise_threshold) if noise_threshold is not None else 0.2
+        nt = _imf_noise(ctx.config, noise_threshold)
         key = f"petri_net_imf__{nt:.3f}"
         return await _cached_or_compute(
             ctx, key, lambda: self._compute_petri_imf(ctx, noise_threshold=nt)
@@ -799,7 +807,7 @@ class DiscoveryModule(Module):
     async def process_tree_imf(
         self, ctx: ModuleContext, *, noise_threshold: float | None = None
     ) -> dict[str, Any]:
-        nt = float(noise_threshold) if noise_threshold is not None else 0.2
+        nt = _imf_noise(ctx.config, noise_threshold)
         key = f"process_tree_imf__{nt:.3f}"
         return await _cached_or_compute(
             ctx, key, lambda: self._compute_process_tree_imf(ctx, noise_threshold=nt)
@@ -850,7 +858,7 @@ class DiscoveryModule(Module):
         ``noise_threshold`` to structurally prune the least-used behaviour.
         """
         if algo == "imf":
-            nt = float(noise_threshold) if noise_threshold is not None else 0.2
+            nt = _imf_noise(ctx.config, noise_threshold)
             key = f"bpmn_imf__{nt:.3f}"
             return await _cached_or_compute(
                 ctx, key, lambda: self._compute_bpmn_imf(ctx, noise_threshold=nt)
@@ -887,7 +895,7 @@ class DiscoveryModule(Module):
     @job(progress=True, title="Discovery - precompute")
     async def precompute(self, ctx: ModuleContext, payload: dict[str, Any]) -> None:
         thresholds = _heuristics_thresholds(ctx.config)
-        default_nt = 0.2
+        default_nt = _imf_noise(ctx.config)
         stages: list[tuple[str, Any]] = [
             ("dfg", lambda: self._compute_dfg(ctx)),
             ("petri_net_alpha", lambda: self._compute_petri_alpha(ctx)),

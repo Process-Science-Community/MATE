@@ -1,6 +1,6 @@
 id: activity_summary
 name: "Activity summary"
-version: 0.1.0
+version: 0.2.0
 category: other
 description: Shows how often each activity occurs and in how many cases, busiest first.
 license: MIT

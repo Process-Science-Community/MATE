@@ -19,19 +19,19 @@ CV4CDD finds out when your process changed. It turns the log into an image of ho
 
 ## Settings
 
-The panel has no controls. The settings sit on the module's page: open **Module Settings** in the sidebar and choose this module. The **Detection model** card stands above the **Configuration** card.
+The panel has no controls. The settings sit on the module's page: open **Module Settings** in the sidebar and choose this module. The **Detection model** card stands above the **Configuration** card. The two detection settings can also be changed for a single log on its **Settings** tab under **Module settings**.
 
 ### Detection model card
 
 - **Upload model** adds a pretrained model to the platform. It accepts a `.tar.zst` archive that contains a TensorFlow SavedModel, and the model is shared with every account. The name comes from the file name, and a name that already exists is refused until you delete the old model. If your account has no model selected yet, the one you upload is selected automatically.
-- The list below shows every installed model with its size. Choose one to use it with your account. The choice is saved at once, together with any values in the Configuration card that you changed but did not save yet. The model in use is marked **in use**. Without a choice, MATE picks an installed model itself.
+- The list below shows every installed model with its size. Choose one to use it with your account. The choice is saved at once, together with any values in the Configuration card that you changed but did not save yet. Choosing a model alone does not run the detection again. The model in use is marked **in use**. Without a choice, MATE picks an installed model itself.
 - The trash icon deletes a model from disk for every account after you confirm.
 - When an administrator pins a model, the card shows **Admin-controlled**: the choice and deletion are read-only, and uploads stay possible.
 - The authors publish models and the training dataset on [Hugging Face](https://huggingface.co/datasets/pm-science/cv4cdd_4d).
 
 ### Configuration card
 
-Save the values with **Save configuration**. An administrator can lock the card, which makes it read-only. Saving does not start a run and does not change detections that already exist: new values apply the next time detection runs, for example after the log's data has changed.
+Both values stand under **Dataset defaults** and apply to every log that has no value of its own. Save them with **Save configuration**. An administrator can lock the values, which makes them read-only in both places. Saving a changed value, here or on a log's **Settings** tab, deletes the detections of the logs it applies to and runs the detection again for those where it had already run.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -64,9 +64,11 @@ Each card has an info icon with a short explanation and an arrow (**Open in modu
 
 - **CV drift detections**: the number of detections across the run's windows, and one row per detection with its type, its window numbers and its confidence. **Min confidence** (0 to 1, default 0) hides detections below that value on the card only. A card without results asks you to run detection in the module.
 
+The module also offers the output **Drift detections** in the **Cards & data** palette of a dashboard.
+
 ## Tips and limits
 
-- Start with the defaults. Raise the confidence threshold if you get too many doubtful drifts, and lower it if you expect one the model misses. Both need a new run to take effect.
+- Start with the defaults. Raise the confidence threshold if you get too many doubtful drifts, and lower it if you expect one the model misses. The detection runs again when you save.
 - Windows hold an equal number of cases, not an equal span of time, so busy periods get many windows and quiet ones few. The last window takes the remainder. With fewer cases than windows, each window gets one case and the remaining windows stay empty, so lower **Number of windows** for small logs.
 - The model was fine-tuned on synthetic logs with known drifts. A detection is a hint to look at that period, not proof of a change. Compare the periods in Process Comparison before you act on it.
 - Only the latest run is kept for a log, and it replaces the previous one. Detections only mark when behaviour shifted. Use Concept Drift Explainer for possible causes.

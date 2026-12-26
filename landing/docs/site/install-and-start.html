@@ -960,16 +960,17 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
   <pre><code>git clone https://github.com/Process-Science-Community/MATE.git mate
 cd mate</code></pre>
 </figure></div></li>
-    <li class="step"><span class="step-num" aria-hidden="true">2</span><div class="step-body"><p>Create the environment file, then rotate its two secrets before the stack is reachable by anyone else.</p><figure class="codeblock" data-lang="bash">
+    <li class="step"><span class="step-num" aria-hidden="true">2</span><div class="step-body"><p>Create the environment file and make the bundled Keycloak reachable under the name it announces, <code>keycloak</code>. In <code>.env</code>, set <code>AUTH_SECRET</code> (<code>openssl rand -base64 32</code>). Before anyone else can reach the stack, also rotate <code>KEYCLOAK_CLIENT_SECRET</code>, in <code>.env</code> and in the realm.</p><figure class="codeblock" data-lang="bash">
   <figcaption class="cb-head"><span class="cb-title">Terminal</span></figcaption>
-  <pre><code>cp .env.example .env</code></pre>
+  <pre><code>cp .env.example .env
+echo &quot;127.0.0.1 keycloak&quot; | sudo tee -a /etc/hosts</code></pre>
 </figure></div></li>
     <li class="step"><span class="step-num" aria-hidden="true">3</span><div class="step-body"><p>Build and start everything.</p><figure class="codeblock" data-lang="bash">
   <figcaption class="cb-head"><span class="cb-title">Terminal</span></figcaption>
   <pre><code>make up</code></pre>
 </figure></div></li>
     <li class="step"><span class="step-num" aria-hidden="true">4</span><div class="step-body"><p>Open <a href="http://localhost:3000">http://localhost:3000</a> and sign in as <code>admin@flows-funds.local</code> with <code>flowsfunds</code>. Keycloak forces a password change on first login.</p></div></li>
-    <li class="step"><span class="step-num" aria-hidden="true">5</span><div class="step-body"><p>Add users in the Keycloak console at <a href="http://localhost:8080/admin">http://localhost:8080/admin</a> (<code>admin</code> / <code>admin</code>), realm <code>flows-funds</code>.</p></div></li>
+    <li class="step"><span class="step-num" aria-hidden="true">5</span><div class="step-body"><p>Add users in the Keycloak console at <a href="http://keycloak:8080/admin">http://keycloak:8080/admin</a> (<code>admin</code> / <code>admin</code>), realm <code>flows-funds</code>.</p></div></li>
   </ol>
 <aside class="callout callout-warning"><span class="callout-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg></span><div class="callout-body"><span class="label">Warning</span><p>The seeded account is not an administrator. The <code>admin</code> realm role gates the admin pages and the metadata export; assign it in the Keycloak console, then sign in again.</p></div></aside>
 <h2 id="first-boot">First boot<a class="h-anchor" href="#first-boot" aria-label="Link to this section">#</a></h2>
@@ -984,8 +985,8 @@ cd mate</code></pre>
 make up                       # start again, reusing module environments
 docker compose logs -f api    # follow the API log (also: web, keycloak)</code></pre>
 </figure>
-<p><code>make clean</code> wipes event logs, module results, the metadata database, and the Keycloak volume. This cannot be undone. <code>make reset</code> deletes only the lite stack's <code>data/lite/</code>. <code>make help</code> lists every target.</p>
-<aside class="callout callout-note"><span class="callout-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg></span><div class="callout-body"><span class="label">Note</span><p>For a workshop without Keycloak, <code>DEMO_MODE=true</code> signs everyone in as a fixed local user. Never enable it on a shared deployment — the MCP server refuses the demo token by design.</p></div></aside>
+<p><code>docker compose down -v</code> deletes the database volumes: all metadata and all Keycloak users. <code>make clean</code> does the same and also deletes event logs, results, datasets and the host-development SQLite database under <code>data/</code>. Neither can be undone. <code>make reset</code> deletes only the lite stack's <code>data/lite/</code>. <code>make help</code> lists every target.</p>
+<aside class="callout callout-note"><span class="callout-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg></span><div class="callout-body"><span class="label">Note</span><p>For a workshop without Keycloak, <code>DEMO_MODE=true</code> together with <code>ENV=dev</code> signs everyone in as a fixed local user. Never enable it on a shared deployment — the MCP server refuses the demo token by design.</p></div></aside>
     </div>
   <nav class="pager" aria-label="Pagination">
     <a class="prev" href="introduction.html" rel="prev"><span class="dir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg> Previous</span><b>Introduction</b></a>

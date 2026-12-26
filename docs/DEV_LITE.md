@@ -45,6 +45,7 @@ Other targets:
 | `make test ID=x` | Run `modules/x/tests` (`mate-module test`) |
 | `make modules` | List every module: id, version, name, runtime (isolation/execution or jvm), UI (panel, layout, widgets, outputs), folder (`mate-module list`) |
 | `make validate` | Check every module's manifest, `HOW_TO_USE.md` and `layout.json` (`mate-module validate`) |
+| `make catalog` | Regenerate `modules/CATALOG.md` from every manifest |
 
 ## Why no Docker
 
@@ -72,6 +73,7 @@ anything. The values that matter:
 | `DATA_DIR`, `DATABASE_URL` | `data/lite/`, `data/lite/metadata.db` | Isolated from `make dev` data |
 | `STORAGE_MODE`, `MCP_ENABLED` | `local`, `false` | Nothing leaves the machine |
 | `MODULES_ONLY` | `$MODULES` | Module allowlist (applies to `modules/` and uploads) |
+| `MODULE_UPLOAD_ENABLED` | `true` | **Modules → Install a module** works; uploads run as a plain child process (see step 6 [below](#creating-a-module-new-run-build-ui-test-validate-ship)) |
 | `DEV_FORCE_THREAD` | `true` | `execution: worker` jobs run in the API process so breakpoints bind |
 | `DEBUGPY_PORT` | `5678` | The API listens for a debugger here; it never waits for one |
 | `CORS_ORIGINS`, `AUTH_URL`, `NEXT_PUBLIC_API_URL`, `INTERNAL_API_URL` | derived from the ports | Web and API find each other on non-default ports |
@@ -83,7 +85,7 @@ None of these are measured yet; the order is the expected impact.
 
 1. **`MODULES=`**. Every loaded `in_process` module imports its dependencies into
    the API process, every `isolation: subprocess` module keeps a worker running,
-   and the JVM module keeps a JVM. Loading two modules instead of eighteen is the
+   and the JVM module keeps a JVM. Loading two modules instead of all 21 is the
    biggest saving.
 2. **Job and offload slots**: `WORKER_CONCURRENCY=1`, `MODULE_PROCESS_POOL_SIZE=1`,
    `MAX_OFFLOADS_PER_USER=1`. One job and one `ctx.run_in_process` child at a time.
@@ -120,7 +122,7 @@ make lite MODULES=my_module,other_module
    `manifest.yaml` (`in_process`, inherits pandas and duckdb, one `summary` table
    output with a `top` param), a `module.py` (route `GET /summary?top=` with
    activity counts plus a `POST /recount` `@job` example that caches them), a
-   `HOW_TO_USE.md` that passes the guide check, a `layout.json` that shows every
+   `HOW_TO_USE.md` that passes the guide check, a `CHANGELOG.md`, a `layout.json` that shows every
    card kind (an intro text, a `top` slider, a **Recount** button and the
    `summary` table), and `tests/test_my_module.py` (named after the id so several
    modules' tests can run together). `PANEL=1` adds
@@ -145,7 +147,9 @@ make lite MODULES=my_module,other_module
 5. **Validate.** `make validate` checks the manifest, the guide and
    `layout.json` (rules under [Validation](#validation)). Exit code 1 on any
    problem.
-6. **Ship.** Open a pull request that adds the folder under `modules/` (it
+6. **Ship.** Add the version to `CHANGELOG.md`, run `make catalog` and
+   `make check-changed` (rules: [MODULE_REVIEW.md](./MODULE_REVIEW.md)), then open
+   a pull request that adds the folder under `modules/` (it
    becomes a bundled default for everyone once merged and deployed; see
    [modules/README.md §11](../modules/README.md#11-distribution)). To try the
    archive upload, use **Modules → Install a module**. Lite mode has no sandbox
@@ -287,7 +291,7 @@ shape, so most routes need no change:
 | `tree` | a process tree (`kind: "process_tree"`, operators kept); a prefix tree (`kind: "prefix_tree"`) |
 | `blob` | `value` (text) or `xml` |
 
-Modules with outputs: discovery, conformance, complexity, cv4cdd,
+Modules with outputs: activity_summary, discovery, conformance, complexity, cv4cdd,
 performance_java, performance, log_evolution, complexity_v2, ocel_discovery
 (OCEL logs) and concept_drift_explainer. `apps/web/e2e/fixtures/e2e_viz` has one
 sample route per shape and rule.

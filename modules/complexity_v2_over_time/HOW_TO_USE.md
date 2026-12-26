@@ -35,9 +35,9 @@ These controls sit in the bar above the chart. Number fields apply when you leav
 
 The checklist offers the metrics of Complexity V2, computed on each slice, in the order of its panel: the four entropies (Variant entropy, Sequence entropy and their normalized forms), the four enriched entropies, the size measures (number of events, event types and sequences, the minimum, average and maximum sequence length, and the average time between events), the variation measures (number of acyclic paths, ties, Lempel-Ziv complexity, number and percentage of unique sequences, average distinct events per sequence, order variation and activity variation) and the distance measures (average affinity, structure, deviation from random, average edit distance and structural process variety). Complexity V2 explains each of them.
 
-### On the module page
+### Settings of the event log
 
-Open **Module Settings** in the sidebar and choose this module. The **Configuration** card has three fields; save them with **Save configuration**. An administrator can lock the card, which makes it read-only. The values are part of what a result is stored under, so a changed value is computed the next time the chart is loaded.
+The three settings below belong to the event log. Change them for one log on its **Settings** tab under **Module settings** and press **Save**. Values for all your logs without a value of their own are under **Dataset defaults**: open **Module Settings** in the sidebar, choose this module and press **Save configuration**. An administrator can lock the values, which makes them read-only in both places. Saving a changed value deletes the results stored for the logs it applies to and computes the default view again, if the module was already opened for them. Other views are computed when you choose them.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |

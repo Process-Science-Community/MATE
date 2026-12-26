@@ -183,6 +183,21 @@ async def stream_interpretation(
 
 # ── Anthropic - tool-use for structured output ─────────────────────────────
 
+# Thinking tokens count towards max_tokens, and current models think by default.
+ANTHROPIC_MAX_TOKENS = 16_000
+# Appended to a streamed answer, so the part already shown is kept.
+ANTHROPIC_CUT_OFF = "\n\n(Cut off: the answer reached the output token limit.)"
+
+
+def anthropic_stop_error(stop_reason: str | None, stop_details: dict[str, Any] | None) -> str:
+    """Why a 200 response is not a finished answer, or "" when it is one."""
+    if stop_reason == "refusal":
+        category = (stop_details or {}).get("category")
+        return "The model declined this request" + (f" ({category})." if category else ".")
+    if stop_reason == "max_tokens":
+        return "The answer was cut off: it reached the output token limit."
+    return ""
+
 
 async def _anthropic_tool_use(
     cfg: AiConfigPayload,
@@ -194,8 +209,8 @@ async def _anthropic_tool_use(
     p = cfg.anthropic
     body: dict[str, Any] = {
         "model": cfg.selected_model,
-        "max_tokens": 4096,
-        "system": system,
+        "max_tokens": ANTHROPIC_MAX_TOKENS,
+        "system": f"{system}\n\nReturn the result by calling the `{tool_name}` tool once.",
         "messages": [{"role": "user", "content": user_text}],
         "tools": [
             {
@@ -204,9 +219,10 @@ async def _anthropic_tool_use(
                 "input_schema": schema,
             }
         ],
-        "tool_choice": {"type": "tool", "name": tool_name},
+        # Not forced: current models answer 400 to tool_choice "tool" and "any".
+        "tool_choice": {"type": "auto"},
     }
-    timeout = httpx.Timeout(120.0, connect=10.0)
+    timeout = httpx.Timeout(300.0, connect=10.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
         r = await client.post(
             "https://api.anthropic.com/v1/messages",
@@ -220,13 +236,22 @@ async def _anthropic_tool_use(
     if not r.is_success:
         raise GuidanceError(f"Anthropic {r.status_code}: {r.text[:300]}")
     data = r.json()
+    if error := anthropic_stop_error(data.get("stop_reason"), data.get("stop_details")):
+        raise GuidanceError(error)
+    text = ""
     for block in data.get("content", []):
-        if isinstance(block, dict) and block.get("type") == "tool_use":
+        if block.get("type") == "tool_use":
             result = block.get("input")
             if isinstance(result, dict):
                 return result
             raise GuidanceError("Anthropic tool_use input was not an object.")
-    raise GuidanceError("Anthropic response did not contain a tool_use block.")
+        if block.get("type") == "text":
+            text += block.get("text", "")
+    # With an unforced tool the model may write the JSON as text instead.
+    parsed = _extract_json(text)
+    if isinstance(parsed, dict):
+        return parsed
+    raise GuidanceError("Anthropic response contained no structured result.")
 
 
 async def _anthropic_stream_text(
@@ -235,7 +260,7 @@ async def _anthropic_stream_text(
     p = cfg.anthropic
     body: dict[str, Any] = {
         "model": cfg.selected_model,
-        "max_tokens": 4096,
+        "max_tokens": ANTHROPIC_MAX_TOKENS,
         "system": system,
         "messages": [{"role": "user", "content": user_text}],
         "stream": True,
@@ -268,6 +293,16 @@ async def _anthropic_stream_text(
                 delta = evt.get("delta", {})
                 if delta.get("type") == "text_delta" and delta.get("text"):
                     yield delta["text"]
+            elif evt.get("type") == "message_delta":
+                delta = evt.get("delta", {})
+                if delta.get("stop_reason") == "max_tokens":
+                    yield ANTHROPIC_CUT_OFF
+                elif error := anthropic_stop_error(
+                    delta.get("stop_reason"), delta.get("stop_details")
+                ):
+                    raise GuidanceError(error)
+            elif evt.get("type") == "error":
+                raise GuidanceError(f"Anthropic: {evt.get('error', {}).get('message', 'error')}")
 
 
 # ── OpenAI-compatible - json_schema response format, with prompted fallback ─

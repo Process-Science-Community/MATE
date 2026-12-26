@@ -1,6 +1,7 @@
 # MATE as the hub for process science: roadmap
 
-**Status:** working plan, started 2026-11-18. Update it as items land.
+**Status:** working plan, started 2026-11-18, checked against the code on 2026-12-26.
+Update it as items land. Statements about the production server were not re-checked.
 **Pitch:** MATE is the Hugging Face for process science: one hub where the
 community finds event-log datasets, modules (algorithms and methods), dashboards
 and the research behind them. MATE is the hub, not the publisher: research and
@@ -15,10 +16,14 @@ Session handover with operational follow-ups: [§7](#7-open-operational-items-fr
 
 ## 1. The core problem
 
+> **Status 2026-12-26.** Solved for uploaded modules: they run only in the module sandbox
+> (stage 2; with `ENV=dev` in a plain child process, which contains nothing). The first paragraph still describes modules in `modules/`, which are reviewed
+> and trusted. It was written on 2026-11-18, before the sandbox existed.
+
 Today a module's code runs **inside the API process** by default
 (`isolation: in_process`), and even `isolation: subprocess` passes the API's full
 environment (database URL, secrets) to the worker
-(`apps/api/src/mate/api/modules/subprocess_host.py:293`,
+(`apps/api/src/mate/api/modules/subprocess_host.py:360`,
 `apps/api/src/mate/api/modules/job_worker.py:149`). There is no uid drop, no
 rlimit and no filesystem or network restriction. A module can read every
 account's data. Until 2026-11-18 any non-`reviewer` account could upload one
@@ -27,16 +32,16 @@ for every user. That is now off by default (§5, stage 0).
 
 Other confirmed gaps, independent of upload:
 
-| Gap | Where | Note |
+| Gap | Where | Status 2026-12-26 |
 | --- | --- | --- |
-| Module routes check authentication, not module ownership | `modules/loader.py:1236-1244` (`_bind_route`) | Any signed-in user can call any loaded module by URL. Also named in `extensibility-strategy.md`. |
-| Module asset/bundle route has no ownership check | `routes/modules.py` (`/{module_id}/assets/{asset_path:path}`) | |
-| `events.py` is always imported in-process | `modules/loader.py:_register_module_events`, called from `_instantiate` | Even for `isolation: subprocess` modules. |
-| Install runs `uv pip install` of manifest-declared packages | `modules/installer.py:250` (`install_module`) | Install time is code execution. |
-| Module frontend bundles run via `new Function` in the browser | `apps/web/lib/module-panels.tsx:89`, `module-widgets.tsx:95` | Same origin as the app. |
-| Module config (may hold AI API keys) is sent to workers | `modules/ctx_rpc.py:106-112` | See invariant in `extensibility-strategy.md`. |
-| Entry-point packages (`mate.modules`) are a second code-loading path | `modules/discovery.py:126` | Operator-only (needs a pip install on the server). |
-| Archive extraction has no size or zip-bomb cap | `modules/install_jobs.py:131-140` | Path traversal is handled; size is not. |
+| Module routes check authentication, not module ownership | `modules/loader.py` (`_bind_route`) | Closed for uploads (`_require_usable`: 404 unless installed). Repository modules stay open on purpose: a viewer of a shared dashboard calls them without owning them. |
+| Module asset/bundle route has no ownership check | `routes/modules.py` (`/{module_id}/assets/{asset_path:path}`) | Unchanged. It serves only reviewed bundles: an upload's `.dist/` is deleted when it is unpacked and never built. |
+| `events.py` is always imported in-process | `modules/loader.py:_register_module_events`, called from `_instantiate` | Open for repository modules, also with `isolation: subprocess`. Never for uploads. |
+| Install runs `uv pip install` of manifest-declared packages | `modules/installer.py` (`install_module`) | Open for repository modules. Uploads install wheels only (`--no-build`), so no package code runs at install time. |
+| Module frontend bundles run via `new Function` in the browser | `apps/web/lib/module-panels.tsx:89`, `module-widgets.tsx:95` | Open. Uploads get no TSX bundle for this reason. |
+| Module config (may hold AI API keys) is sent to workers | `modules/ctx_rpc.py` (`build_ctx_meta`) | Open for repository modules. An upload gets its own settings, but `ai_models` is removed from its manifest. |
+| Entry-point packages (`mate.modules`) are a second code-loading path | `modules/discovery.py:126` | Still there. Operator-only (needs a pip install on the server). |
+| Archive extraction has no size or zip-bomb cap | `modules/install_jobs.py` | Closed: 200 MB unpacked, 5000 files. |
 
 ## 2. What Hugging Face does (researched 2026-11-18)
 
@@ -140,7 +145,7 @@ on the user's own machine, not in the Hub's own server process.
       and the import page explains the pull-request and lite-mode routes. Lite
       mode turns it on for itself. While it is off, modules uploaded earlier are
       not loaded either (`ModuleLoader.load_all` skips `data/uploaded_modules/`
-      and logs `modules.loader.uploads_skipped`; S3 restore of uploads is
+      while upload is off or there is no sandbox, and logs `modules.loader.uploads_skipped`; S3 restore of uploads is
       skipped). Folders and install rows stay, so switching it on restores them.
 - [x] Watched folders on a custom path are admin-only (REST and MCP).
 - [x] DuckDB `DUCKDB_THREADS` / `DUCKDB_MEMORY_LIMIT` applied to every
@@ -157,7 +162,10 @@ on the user's own machine, not in the Hub's own server process.
       repo-only modules, per-user installs are a display preference, not access
       control, and enforcing them breaks shared dashboards, admin controls and
       first visits. Replaced by the module-model simplification below.
-- [ ] Module-model simplification: replace per-user install/uninstall with
+- [ ] Module-model simplification, **reduced on 2026-12-26**: upload and the
+      `module_installs` table stay (the table is the access gate for uploads).
+      Still open is only the switch from "owned" to "loaded/active" for repository
+      modules. The original item read: replace per-user install/uninstall with
       catalog (loaded from `modules/`) + per-user active flag
       (`module_configs.enabled`, default from manifest `default_enabled`);
       remove upload machinery, install tables and the admin
@@ -165,17 +173,22 @@ on the user's own machine, not in the Hub's own server process.
       defuse S3 upload GC + backup → remove upload → switch owned→loaded/active
       with data migration → drop `module_installs`). Approved 2026-11-18; full
       plan and decisions in [`module-model-plan.md`](./module-model-plan.md).
-- [ ] Opt-in modules: `default_enabled: false` in the manifest (part of the
-      simplification above).
+- [x] Opt-in modules: `default_enabled: false` in the manifest; used by
+      `prom_bridge` and `ocelescope_bridge`. Rest: `actor_performance` has no such
+      flag (in production it is withheld by an admin setting), and AI guidance
+      ignores the flag (`routes/ai_guidance.py:160` falls back to `True`).
 - [ ] Users can download their own event logs (today only admins can, via
       `GET /admin/event-logs/{log_id}/download` in `routes/admin_insights.py`;
       the `/admin/export/*` routes in `routes/admin.py` export usage-tracking
       data, not logs), so they can test modules locally on real data.
 - [ ] Module card and dataset card spec (fields in §4.7), validated by
-      `mate-module validate`.
+      `mate-module validate`. **Partly done:** the manifest carries `source`
+      (citation, DOI link), `artifacts` and `license` (the licence also in `modules/CATALOG.md`);
+      dataset cards are checked on publish (`hub/service.py:validate_card`).
+      Missing for modules: required licence and source, authors with ORCID.
 - [ ] Migrate or drop the two production uploads `case_count` and `num_cases`
-      (they currently fail to load because of the removed `author:` field). The
-      upload code stays, see stage 2.
+      (they fail validation because of the removed `author:` field). The
+      upload code stays, see stage 2. Not verified on the server since 2026-11-19.
 
 ### Stage 2 – sandboxed module runner (MATE's Spaces)
 
@@ -192,19 +205,22 @@ on the user's own machine, not in the Hub's own server process.
       of `new Function` on the app origin. Until then uploads have no TSX panel, only
       `layout.json`.
 - [ ] OCEL, AI models, network access on request, and JVM modules in the sandbox.
-- [ ] Per-user quotas and per-run timeouts; failing modules suspended. Today the
-      container's memory, CPU and process limits are shared by all uploads.
+- [ ] Per-user quotas and failing modules suspended. Today the container's memory,
+      CPU and process limits are shared by all uploads; jobs have the platform-wide
+      `JOB_EXECUTION_TIMEOUT_SECONDS`, plain routes have no limit of their own.
 - [ ] Then: community modules from external repositories, pinned by commit, and a
       report button.
 
 ### Stage 3 – the hub
 
-- [ ] Dataset pages for event logs: card, preview (precomputed, as HF's dataset
-      viewer), licence and gated access for sensitive logs, mirroring of public
-      logs (4TU, BPI Challenges) with DOI and link to the source.
-- [ ] Shared example logs (stored once, visible to every user, read-only), see
-      §7.2; this is also the first step towards dataset pages.
-      Both items: proposal in [`dataset-hub-plan.md`](./dataset-hub-plan.md)
+- [x] Dataset pages for event logs: card, precomputed preview, licence, DOI and
+      source link, namespace pages (`/datasets`, 2026-11-19). Access is
+      `private | restricted (one team) | public`; terms acceptance was dropped.
+      Not built: linked datasets without a hosted copy, facets, new revisions of a
+      published dataset.
+- [x] Shared example logs, see §7.2. Built as a published dataset that each user
+      copies ("Use this dataset"), not as one shared read-only log.
+      Both items: plan and status in [`dataset-hub-plan.md`](./dataset-hub-plan.md)
       (brought forward for the course case-study log).
 - [ ] Research index keyed by DOI (arXiv when present): metadata only, link to
       the publisher, auto-link modules and datasets whose cards cite the DOI,
@@ -218,10 +234,11 @@ on the user's own machine, not in the Hub's own server process.
 | Date | Decision | Why |
 | --- | --- | --- |
 | 2026-11-18 | Module upload off by default on shared instances | Uploaded code runs unsandboxed in the API; any user could read all data and secrets. |
-| 2026-11-18 | Modules ship by reviewed PR into `modules/` for now | Review is the only control until the sandbox exists. |
+| 2026-11-18 | Modules ship by reviewed PR into `modules/` for now | Review is the only control until the sandbox exists. Still the way to a full-rights module; process in [`MODULE_REVIEW.md`](../MODULE_REVIEW.md). |
+| 2026-11-19 | Datasets are used by copy, not by reference | 579 MB XES became 18 MB Parquet, so copies are cheap and every owner check keeps working ([`dataset-hub-plan.md`](./dataset-hub-plan.md)). |
 | 2026-11-18 | Unpublished modules run locally (lite mode) | Same model as HF `trust_remote_code`. |
 | 2026-12-26 | Upload comes back: scan, then private in the sandbox, for everyone only after an admin approved it | Trying out a module must not need a pull request and a deploy. Supersedes "delete the upload code later" below. Still off by default: an operator turns it on together with the sandbox container. |
-| 2026-11-18 | Disable now, delete the upload code later | Disabling closes the hole immediately; deletion touches about 40 places across API, web, tests and docs. |
+| 2026-11-18 | Disable now, delete the upload code later (superseded 2026-12-26) | Disabling closes the hole immediately; deletion touches about 40 places across API, web, tests and docs. |
 
 ## 7. Open operational items from the 2026-11-18 session
 
@@ -242,7 +259,7 @@ role. Everyone else is tracked, including admins, and cannot opt out.
 - [ ] Retention: data is kept forever by default (`retention_days` is per user
       and unset).
 - [ ] Exempt staff from tracking (`USER_TRACKING_EXEMPT_USERS`) or filter at
-      export.
+      export. The setting exists; whether it is set in production was not checked.
 - [ ] Tracking gaps for analysing a case study:
   - module parameter values (Radix Select/Slider/Switch fire no native `change`);
   - Events-tab filter contents;
@@ -251,12 +268,17 @@ role. Everyone else is tracked, including admins, and cannot opt out.
   - visualisation interaction (pan, zoom, selection);
   - dashboard building (react-grid-layout moves are invisible);
   - exports;
-  - `page_leave` / dwell time;
+  - `page_leave` / dwell time (the name exists in `apps/web/lib/analytics/events.ts`,
+    nothing emits it);
   - batches dropped on network errors without retry.
 - Data export for analysis: `/admin/export` (XES, CSV, NDJSON, OCEL 2.0), the XES
   case can be session or user.
 
 ### 7.2 Large case-study log (591 MB XES, 30–40 students)
+
+> **Status 2026-12-26.** Solved by the dataset hub: an admin imports the log once and
+> publishes it, each student copies about 18 MB ([`dataset-hub-plan.md`](./dataset-hub-plan.md),
+> measured import peak 2.04 GB). The last two points below are the superseded alternatives.
 
 - Upload works (no size limit in Caddy, Next or the API; the university edge
   proxy is unverified). The import loads the whole log into memory inside the
@@ -264,11 +286,11 @@ role. Everyone else is tracked, including admins, and cannot opt out.
   `docker stats mate-api`** before the course.
 - Do not let every student upload it: each upload is a separate copy, import and
   discovery run, roughly 40 × (original + Parquet + results).
-- No "example log for every user" feature exists. Options today: a shared
+- (Before the dataset hub.) No "example log for every user" feature exists. Options: a shared
   dashboard via an admin team (one copy, read-only, no log pages; a student's
   filter recomputes live), or `SAMPLE_CONTENT_MANIFEST` seeding (one copy per
   listed account, listed accounts only, at API start).
-- Proposed feature: admin marks a log as an example log; it is stored once,
+- (Not built, replaced by copies.) Proposed feature: admin marks a log as an example log; it is stored once,
   visible to every user including new ones, read-only, shared result cache, with
   per-user filters. Medium-sized: relax owner-only checks on the read paths
   (`get_owned_event_log`, `EventLogAccess`, module context, dashboard binding)
@@ -306,7 +328,7 @@ users and an admin), then a read-only scan of the VM.
 
 | Finding | Fix |
 | --- | --- |
-| Uploaded module code ran unsandboxed (RCE for any account) | Upload off by default; earlier uploads not loaded (stage 0) |
+| Uploaded module code ran unsandboxed (RCE for any account) | Upload off by default; earlier uploads not loaded (stage 0). Since 2026-12-26 uploads run only in the sandbox |
 | Demo bypass (`Bearer demo-access-token`) not pinned off in prod | `Settings` refuses `ENV=prod` + `DEMO_MODE`; prod compose pins it off; `.env.example` defaults false. Prod was checked: never open |
 | SSRF via `POST /event-logs/from-url` and user-set AI `base_url` | `net_guard.assert_public_url` (public addresses only, redirects re-validated) |
 | `/event-logs/probe-xml`, `/probe-json` without auth or size cap | `CurrentUserDep` + capped sample stream |
@@ -338,4 +360,5 @@ pagination, CORS reflection, MCP scopes and PAT privilege, AI key read-back.
 - [ ] AI chat shared-log context still uses the log-wide share check (bounded by
       the AI data wall).
 - [ ] SSH on the VM still accepts passwords (owner decision); fail2ban mitigates.
-- [ ] Module code is not sandboxed (stage 2).
+- [x] Uploaded module code runs in the sandbox (stage 2, 2026-12-26). Repository
+      modules are reviewed and run with the platform's rights by design.

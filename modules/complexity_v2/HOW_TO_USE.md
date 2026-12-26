@@ -18,11 +18,11 @@ Complexity V2 scores your log with a suite of 28 complexity metrics covering ent
 
 ## Settings
 
-The panel has no controls. The module has one setting, on its module page: open **Module Settings** in the sidebar and choose this module. An administrator can lock the **Configuration** card, which makes it read-only. Save with **Save configuration**.
+The panel has no controls. The module has one setting, which belongs to the event log. Change it for one log on its **Settings** tab under **Module settings** and press **Save**. The value for all your logs without one of their own is under **Dataset defaults**: open **Module Settings** in the sidebar, choose this module and press **Save configuration**. An administrator can lock the setting, which makes it read-only in both places.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Distance-metric variant cap | 300 | How many distinct trace variants the two distance metrics, `avg-edit-distance` and `structural-var`, use (25 to 1000 in steps of 25). The most frequent variants are kept. Larger values are more faithful and cost memory and time that grow with the square of the number of variants. Saving does not recompute results that already exist; the new value applies the next time the metrics are computed, for example after the log's data has changed. |
+| Distance-metric variant cap | 300 | How many distinct trace variants the two distance metrics, `avg-edit-distance` and `structural-var`, use (25 to 1000 in steps of 25). The most frequent variants are kept. Larger values are more faithful and cost memory and time that grow with the square of the number of variants. Saving a changed value computes the metrics again for the logs it applies to, if the module was already opened for them. |
 
 ## Reading the results
 
@@ -78,6 +78,8 @@ Cards follow the filters of their dashboard. Each has an info icon with a short 
 
 - **Complexity suite (v2)**: up to eight tiles: `#-e`, `#-et`, `perc-unique-seq`, `nseq-e`, `activity-var`, `avg-edit-distance`, `structural-var` and `#-acyclic-paths`, each with an info icon. Until you choose, a card shows all eight. The **Figures** list in the card's settings has one checkbox per tile, named Events, Event types, Unique sequences, Normalized sequence entropy, Activity variation, Avg edit distance, Structural variation and Acyclic paths. It starts with the last three unticked, and once you change any box the card shows exactly the ticked tiles.
 - **Complexity metrics by category**: every metric, grouped by category, as a list of label, name and value.
+
+The module also offers the output **Transition matrix** in the **Cards & data** palette of a dashboard.
 
 ## Tips and limits
 

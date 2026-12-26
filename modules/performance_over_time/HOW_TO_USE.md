@@ -30,9 +30,9 @@ These controls sit in the bar above the chart. Number fields apply when you leav
 | Y-axis metrics | Avg cycle time | Which metrics are drawn, one line each. It opens a checklist of Cases, Events, Variants, Avg cycle time, Median cycle time, P90 cycle time, P95 cycle time, Min cycle time, Max cycle time, Throughput (cases/day) and Lead time. The last selected metric cannot be unticked. |
 | Normalise 0–1 | On | Only shown while two or more metrics are selected. It rescales each metric to its own minimum and maximum so that metrics with different units share one axis from 0 to 1. The tooltip keeps the raw values. |
 
-### On the module page
+### Settings of the event log
 
-Open **Module Settings** in the sidebar and choose this module. Its **Configuration** card has two fields; save them with **Save configuration**. An administrator can lock the card, which makes it read-only.
+The two settings below belong to the event log. Change them for one log on its **Settings** tab under **Module settings** and press **Save**. Values for all your logs without a value of their own are under **Dataset defaults**: open **Module Settings** in the sidebar, choose this module and press **Save configuration**. An administrator can lock the values, which makes them read-only in both places. Saving a changed value deletes the results stored for the logs it applies to and computes the default view again, if the module was already opened for them. Other views are computed when you choose them.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |

@@ -44,5 +44,4 @@ services:
       - /repo/apps/web/node_modules
       - /repo/apps/web/.next
       - ./packages/module-sdk-ts:/repo/packages/module-sdk-ts
-      - ./packages/shared-types:/repo/packages/shared-types
     working_dir: /repo

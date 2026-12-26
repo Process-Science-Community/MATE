@@ -962,7 +962,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 </figure>
 <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Relation</th><th>Contents</th></tr></thead><tbody><tr><td><code>events</code></td><td>The event table <strong>with the committed filter applied</strong> — what the user sees.</td></tr><tr><td><code>events_src</code></td><td>The unfiltered table, for comparisons against the whole log.</td></tr><tr><td><code>cases</code></td><td>Per-case aggregates: event count, start, end, duration.</td></tr></tbody></table></div></div>
 <p>Columns are the mapped roles plus every other column of the source file, with types coerced at import. <code>log.column_specs()</code> and <code>log.data_quality()</code> let a module adapt to what is actually there instead of assuming.</p>
-<aside class="callout callout-tip"><span class="callout-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V15h8v-.3A7 7 0 0 0 12 2Z"/></svg></span><div class="callout-body"><span class="label">Tip</span><p>Iterating a DataFrame row by row is the most common performance mistake in module code. Aggregate in DuckDB; if you need per-row work, push the function through <code>ctx.run_in_process(...)</code>.</p></div></aside>
+<aside class="callout callout-tip"><span class="callout-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V15h8v-.3A7 7 0 0 0 12 2Z"/></svg></span><div class="callout-body"><span class="label">Tip</span><p>Iterating a DataFrame row by row is the most common performance mistake in module code. Aggregate in DuckDB; if you need per-row work, push a module-level function through <code>ctx.run_in_process(...)</code>.</p></div></aside>
 <p>For object-centric logs, <code>ctx.object_log</code> exposes <code>events_pandas()</code>, <code>objects_pandas()</code>, <code>relations_pandas()</code>, <code>o2o_pandas()</code>, and <code>ocel()</code>, backed by the relations <code>ocel_events</code>, <code>ocel_objects</code>, <code>ocel_relations</code>, <code>ocel_o2o</code>.</p>
 <h2 id="precompute-jobs-and-progress">Precompute, jobs and progress<a class="h-anchor" href="#precompute-jobs-and-progress" aria-label="Link to this section">#</a></h2>
 <figure class="codeblock" data-lang="python">
@@ -974,7 +974,7 @@ async def precompute(self, ctx: ModuleContext, payload: dict) -&gt; None:
     async with ctx.event_log as log:
         df = await log.pandas()
     await ctx.progress.update(0.35, &quot;Computing&quot;)
-    result = await ctx.run_in_process(self._heavy, df)
+    result = await ctx.run_in_process(heavy, df)   # a module-level function, not a method
     await ctx.progress.update(0.9, &quot;Caching&quot;)
     await ctx.cache.set(&quot;result&quot;, result)
     await ctx.progress.update(1.0, &quot;Done&quot;)</code></pre>

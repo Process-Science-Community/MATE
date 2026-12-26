@@ -7,9 +7,9 @@
 > 4. Visibility is `private | restricted (team) | public`. Pseudonymised data is personal data: it can never be `public`, and anonymous `reviewer` accounts see only open-licensed, ungated data.
 > 5. The course case-study log is the first dataset. Stage 0 measures import RSS, Parquet size and Arrow `nbytes`, and the chair answers the rights and privacy questions before anything goes beyond `private`.
 
-Status: **Stage 1a + 1b implemented** (2026-11-19; see "Implementation status" below). The rest of this document is the plan as reviewed, revised after the security, storage-scale, legal-license and UX-scope reviews; where it disagrees with the owner decisions below, the decisions win. Scope: hub-roadmap Stage 3 items "Dataset pages" and "Shared example logs" (`docs/strategy/hub-roadmap.md:198-202`, §7.2 `:252-268`). They are brought forward for the course case-study log: 591 MB XES, 30-60 students; the load test targets 60.
+Status: **Stage 1a + 1b implemented** (2026-11-19; see "Implementation status" below), stages 2, 3, 5 and 6 open (§9), checked against the code on 2026-12-26. The rest of this document is the plan as reviewed, revised after the security, storage-scale, legal-license and UX-scope reviews; where it disagrees with the owner decisions below, the decisions win. Scope: hub-roadmap Stage 3 items "Dataset pages" and "Shared example logs" ([`hub-roadmap.md`](./hub-roadmap.md) §5 and §7.2). They are brought forward for the course case-study log: 591 MB XES, 30-60 students; the load test targets 60.
 
-Code claims below were checked against `/home/user/MATE` unless marked *(unverified)*.
+Code claims below were checked against the repository in November 2026 unless marked *(unverified)*; line numbers refer to that version.
 
 **Owner input (2026-11-19):**
 - Course start: as soon as possible. Ship the course path (Stage 0 → 1a → 1b) first.
@@ -67,6 +67,22 @@ from the plan text, all from the post-implementation reviews:
   catalog does). `use` obeys the S3 storage quota (507). A purge that cannot delete the files
   records nothing (500).
 
+**Built differently from §3-§6 (checked 2026-12-26).** The code wins:
+- Not built: `gating`, `hub_dataset_acceptances` and the accept route, `quarantine_until` and the
+  automatic purge, the structured `declaration` with per-attribute dispositions, status
+  `deprecated`, `hub.cli`, the admin page `admin/datasets`. Publishing starts from the log's
+  Settings tab; card edit, disable, enable and purge are on the dataset page.
+- `retention_until` is a field of the card form; nothing acts on it.
+- Tags, `search_text` and namespace pages came early (planned for Stage 3); there are no facets.
+- Only case-centric logs can be published, and only revision 1: there is no route that adds a
+  revision to an existing dataset.
+- The user guide is in the manual (`landing/docs/content/10-using-mate.md`), the operator steps and
+  takedown in [`DEPLOY.md`](../DEPLOY.md#publishing-a-dataset-the-course-log); `docs/DATASETS.md`
+  was not written.
+- Module settings are split since 2026-12-02 (migration `0019_log_module_configs`): keys with
+  `ui.scope: dataset` belong to one log. A copy starts without the curator's per-log values; the
+  seed check compares the resolved settings, so a difference leads to a new run, not a wrong result.
+
 ---
 
 ## 0. Core recommendation (TL;DR)
@@ -123,10 +139,10 @@ from the plan text, all from the post-implementation reviews:
   rewritten by migration `0017_rename_module_outputs`, so the hub migration in §3 takes the next
   free number).
 
-So "dataset" means only a published event log, and the hub concept is simply **dataset** in code
-and UI, as on HF: the UI says **"Datasets"** at `/datasets`. The `hub_` prefixes used further down
-this plan (`hub_datasets*`, `/api/v1/hub/datasets`, `search_hub_datasets`/`get_hub_dataset`) are the
-pre-rename draft names; drop the prefix when building them. "Hub dataset" in the prose below means
+So "dataset" means only a published event log, and the hub concept is simply **dataset** in
+the UI, as on HF: the UI says **"Datasets"** at `/datasets`. The `hub_` prefix stayed for the tables
+(`hub_datasets*`) and the API (`/api/v1/hub/datasets`), see the owner decisions above; MCP tools do not
+exist yet and should not carry it. "Hub dataset" in the prose below means
 the same thing. MCP tool descriptions should say "dataset (published event log)", because a client
 may have cached the old module-output tool `get_dataset` from an earlier session.
 
@@ -270,7 +286,7 @@ It covers cached results, AI guidance (`routes/ai_guidance.py`, 5 `ResultCache` 
 - `use()` does **not** publish `log.imported`, so no eager-module fan-out; test that no job is queued.
 - Only `hub/storage.py` writes under `data/datasets/`.
 
-**Privacy notice.** Acceptances, uses and the admin per-user lists are new processing. A privacy notice covering datasets (roadmap §7.1, none exists today) must be live before gating or `restricted` goes live.
+**Privacy notice** (open, no notice exists on 2026-12-26). Acceptances, uses and the admin per-user lists are new processing. A privacy notice covering datasets (roadmap §7.1, none exists today) must be live before gating or `restricted` goes live.
 
 ---
 
@@ -340,7 +356,7 @@ It covers cached results, AI guidance (`routes/ai_guidance.py`, 5 `ResultCache` 
 - `routes/ai.py`, `routes/ai_guidance.py`, MCP `processes.py`/`analysis.py`: `allow_external_ai` check; `source_dataset` in `list_processes`.
 - `schemas/event_logs.py`: `source_dataset: {slug, title, revision, license_id, attribution} | null`, joined in `GET /event-logs`.
 - `config.py`: `HUB_DATASETS_ENABLED` (default true).
-- Prerequisite fix (independent PR, pre-existing bug): `concept_drift_explainer/module.py:202` writes `docs_dir / file.filename` unsanitised, which is a path-traversal write. Use `safe_segment` / basename.
+- Prerequisite fix (independent PR, pre-existing bug, **still open 2026-12-26**): `concept_drift_explainer/module.py:202` writes `docs_dir / file.filename` unsanitised, which is a path-traversal write. Use `safe_segment` / basename.
 
 **MCP**
 - Stage 3: `hub.py` with `search_hub_datasets`, `get_hub_dataset`, and `use_hub_dataset` (behind `ensure_writable`, `mcp/core.py:109-120`; refused when gated and not accepted).
@@ -431,6 +447,9 @@ dictionary DD-EVL-2026-01):
   match BPI Challenge 2012, the 2025 log's match BPI Challenge 2017), which would need its own
   citation.
 
+*Answered since (owner decisions above): `allow_external_ai = true`; the 2020 log is a variant of BPI
+Challenge 2012 with its own citation; visibility `public` instead of `restricted`.*
+
 **Questions for the data owner (the chair answers before anything beyond `private`):**
 1. Rights holder and basis: chair-owned, partner under NDA/DUA (reference?), or a public source (DOI + version)? Is MATE permitted to host and redistribute it?
 2. Audience: the course only (→ `restricted` to a course team), or every platform account, **including anonymous external conference reviewers**?
@@ -496,7 +515,7 @@ Do not choose a CC license on someone else's behalf. The conservative default is
   `Action` attribute (Created, statechange, ...) over `concept:name` because it came first in
   each event. The data dictionary lists ~23 activities for the 2025 log. Re-measure after the
   fix; logs of this shape imported earlier need a re-map (Settings → Column roles).
-- Separate prerequisite PR: the CDE filename sanitisation.
+- Separate prerequisite PR: the CDE filename sanitisation (not done).
 
 **Stage 1a: data model + copy-on-use + takedown (API)** – *implemented 2026-11-19*
 - Migration 0018 (Stage 1 tables only, `down_revision = "0017_rename_module_outputs"`) + migration test.
@@ -521,15 +540,15 @@ Do not choose a CC license on someone else's behalf. The conservative default is
 - Verify: `make lite` + `make e2e` (search → use → open process → module page shows results with no run), and report what was seen.
 - Rollback: revert. Risk: low.
 
-**→ Course log goes live after 1a + 1b + privacy notice.**
+**→ Course log goes live after 1a + 1b + privacy notice.** (Whether it is published in production was not verified.)
 
-**Stage 2: hardening from the course**
+**Stage 2: hardening from the course** – *open*
 - Memory semaphore and DuckDB limit tuning from the load test; re-warm action for module upgrades; retention automation (`retention_until` → disable → purge).
 
-**Stage 3: discovery depth + lifecycle**
+**Stage 3: discovery depth + lifecycle** – *open, except tags and `search_text`*
 - Tags/facets/`search_text`, likes, MCP hub tools, JSON-LD, structured card validator, new revisions ("Update to r{n+1}" = new derived log), report queue, `admin/datasets` moderation, audit entries in the insights stream (with the actor's `user_id`).
 
-**Stage 4b (conditional, only if Stage 0/2 disk numbers require it): reference logs**
+**Stage 4b (conditional, only if Stage 0/2 disk numbers require it): reference logs** – *not needed (Stage 0: 60 copies ≈ 1 GB)*
 - Prerequisites, each its own PR with tests:
   - per-(user, log, module) sidecar dir + migration of `conformance`/`concept_drift_explainer`;
   - path-keyed single-flight S3 hydrate with a completion marker;
@@ -537,15 +556,18 @@ Do not choose a CC license on someone else's behalf. The conservative default is
   - `:ro` nested bind mount of `data/datasets`.
 - Then `resolve_log_storage` over the ~45 read sites (incl. `ai_guidance.py`, `analysis.py:453`, `processing.py:437`).
 
-**Stage 5: user-owned datasets**
+**Stage 5: user-owned datasets** – *open*
 - `curator` role, user cards on own logs, "request publish" with admin approval, team namespaces, per-user quotas. Gated on Stage 3 moderation.
 
-**Stage 6: linked datasets**
+**Stage 6: linked datasets** – *open*
 - Metadata + DOI + source URL only, with "Import from source" behind `net_guard.py` (SSRF guard), for 4TU/ocel-standard logs: "link, don't re-publish".
 
 ---
 
 ## 10. Open decisions for the owner
+
+Items 1-4, 6, 7, 9 and 11 are decided (owner decisions at the top); 10 lapsed with gating. Open:
+5, 8 and 12. As built for 8: unpublishing leaves copies working, disabling and purging cut them off.
 
 1. **Naming**: *Done.* Module data outputs were renamed (`datasets:` → `outputs:`, see §2) before Stage 1a, so "dataset" means only published event logs and the hub concept is simply "dataset" in code and UI.
 2. **Use model**: copy-on-use (Stage 1) vs reference logs. *Rec: copy-on-use; reference logs only if Stage 0 shows 60 × (Parquet + results) over the disk budget.*
@@ -574,7 +596,7 @@ Do not choose a CC license on someone else's behalf. The conservative default is
 - Non-admin dataset upload, YAML card import/export, Croissant export before Stage 3.
 - Rate limiting `use` (idempotency is enough at ~60 users).
 - Enforcing share-alike on exports (Stage 3 shows the inherited license only).
-- Renaming the module-output "datasets" concept.
+- ~~Renaming the module-output "datasets" concept.~~ Done, see §2.
 
 ---
 
@@ -596,7 +618,7 @@ Verified code anchors:
 - `tests/conftest.py:65` (`create_all`); `tests/test_card_migration.py`
 - `docker-compose.prod.yml:137,184-185`; `apps/api/Dockerfile` (no `USER`)
 - `apps/web/components/modules/guide-markdown.tsx`; `apps/web/components/sidebar.tsx`
-- latest migration `0017_rename_module_outputs.py`
+- latest migration at that time `0017_rename_module_outputs.py` (2026-12-26: `0020_module_reviews.py`)
 
 Unverified: prod `STORAGE_MODE` (`.env.example` says `local`); Parquet size and Arrow `nbytes` of the course log; XES extension exposure in `ingest/xes.py`; license terms of BPIC 2012/2019 per DOI; `ctx_rpc.py:126-128` and `PROTOCOL.md:204-210` (taken from reviews; only relevant to Stage 4b).
 

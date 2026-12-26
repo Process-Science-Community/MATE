@@ -11,7 +11,7 @@ Four contribution paths: ship a module, report a bug, improve this manual, or wo
 
 | Path | Start with |
 | --- | --- |
-| **Ship a module** — the highest-impact contribution | [Your first module](your-first-module.html), then the [author checklist](testing-and-publishing.html#author-checklist). Your citation travels with the manifest, so users always see whose method they are running. |
+| **Ship a module** — the highest-impact contribution | [Your first module](your-first-module.html), then the [author checklist](testing-and-publishing.html#author-checklist). The review process is in [`docs/MODULE_REVIEW.md`](https://github.com/Process-Science-Community/MATE/blob/main/docs/MODULE_REVIEW.md). Your citation travels with the manifest, so users always see whose method they are running. |
 | **Report a bug or request a feature** | [github.com/Process-Science-Community/MATE/issues](https://github.com/Process-Science-Community/MATE/issues). Attach the diagnostics blob from Settings → About, plus the steps and the expected result. A minimal reproduction beats a long description. |
 | **Improve this documentation** | Edit the markdown under `landing/docs/content/`, run `make docs`, open a pull request. The authoring syntax is documented in [`landing/docs/README.md`](https://github.com/Process-Science-Community/MATE/blob/main/landing/docs/README.md). |
 | **Work on the platform** | [How MATE works](architecture.html) for the mechanisms, then the setup below. |
@@ -22,7 +22,7 @@ Four contribution paths: ship a module, report a bug, improve this manual, or wo
 | --- | --- | --- |
 | Python | 3.12 (pinned by `.python-version`) | API, Python SDK, module backends |
 | uv | current | Dependency resolution and virtual environments |
-| Node.js + pnpm | 20+ / current | Web app, TypeScript SDK, docs build |
+| Node.js + pnpm | 22 (what CI and the images use) / current | Web app, TypeScript SDK, docs build |
 | Docker + Compose v2 | current | The full stack |
 | JDK 17+ | optional | JVM module SDK and its conformance tests |
 
@@ -42,11 +42,14 @@ make lite          # no .env: native API + web, demo login, sample log, data und
 | Low-memory native stack, chosen modules only | `make lite [MODULES=a,b] [PORT=] [WEB_PORT=]`; `make reset` wipes `data/lite/` |
 | Both servers with reload, against `.env` | `make dev` (or one of them: `make api`, `make web`) |
 | Both servers in containers with reload | `make up DEV=1` |
+| The CI checks your diff selects | `make check-changed` (everything: `make ci`) |
 | API tests | `make test` |
 | One test | `uv run --extra dev pytest apps/api/tests/test_x.py::test_y -v` |
 | One module's tests | `make test ID=<module>` |
 | Scaffold a module or widget | `make new ID=<module> [PANEL=1]`, `make widget ID=<module> NAME=<widget>` |
 | Check or list every module | `make validate`, `make modules` |
+| Regenerate the module catalogue | `make catalog` |
+| Try to break out of the module sandbox | `make sandbox-check` (Docker) |
 | Studio end-to-end check | `make e2e` |
 | JVM SDK, example and conformance jars | `make jvm` (JDK 17+) |
 | Python type check | `uv run pyright` (strict) |
@@ -54,13 +57,14 @@ make lite          # no .env: native API + web, demo login, sample log, data und
 | Format Python | `make fmt` |
 | Regenerate API types | `make codegen` (API on `:8000`) |
 | Rebuild this manual | `make docs` |
-| Wipe local state | `make clean` (irrevocable) |
+| Wipe all local data, including the Docker databases | `make clean` (irrevocable) |
 
 ## Migrations
 
 ```bash title="Adding a migration"
-cd apps/api && uv run alembic revision -m "add watched folder retry counter"
-# edit apps/api/alembic/versions/<rev>.py — additive only
+# from the repository root; number it after the newest file in apps/api/alembic/versions/
+uv run alembic -c apps/api/alembic.ini revision --rev-id 0021_watched_retry -m "add watched folder retry counter"
+# rename the file to 0021_watched_retry.py and edit it — additive only
 # make dev applies it on boot
 ```
 
@@ -94,7 +98,8 @@ Two testing conventions: name each test as an expectation (`test_returns_404_for
 
 ## Pull requests
 
-- The suite passes: `make test`, `uv run pyright`, `make typecheck`.
+- `make check-changed` passes. It runs the same commands as CI.
+- A changed module has a new version, a `CHANGELOG.md` entry and a current catalogue (`make catalog`).
 - New behaviour has a test that would fail without it.
 - Route or schema changes are followed by `make codegen`, with the regenerated types committed.
 - Documentation that is now wrong is fixed in the same pull request.
@@ -108,6 +113,8 @@ The manual explains how to use and extend MATE; these explain why it is built th
 | --- | --- |
 | [`docs/INSTRUCTIONS.md`](https://github.com/Process-Science-Community/MATE/blob/main/docs/INSTRUCTIONS.md) | The platform specification: principles, tech stack, storage strategy, the module system (§5), API surface (§6), frontend (§7), jobs and progress (§8). |
 | [`docs/DEPLOY.md`](https://github.com/Process-Science-Community/MATE/blob/main/docs/DEPLOY.md) | The production runbook in full: proxy chain, secrets and realm, resource limits, verification, MCP enablement. |
+| [`docs/MODULE_REVIEW.md`](https://github.com/Process-Science-Community/MATE/blob/main/docs/MODULE_REVIEW.md) | How a module gets into MATE: requirements, security scan, versions, uploaded modules. |
+| [`docs/DEV_LITE.md`](https://github.com/Process-Science-Community/MATE/blob/main/docs/DEV_LITE.md) | The lite stack and debugging recipes per execution mode. |
 | [`docs/MCP.md`](https://github.com/Process-Science-Community/MATE/blob/main/docs/MCP.md) | The MCP consumer reference in depth. |
 | [`docs/S3_OFFLOAD.md`](https://github.com/Process-Science-Community/MATE/blob/main/docs/S3_OFFLOAD.md) | The S3 design: cache and eviction, migration and quota, the still-open multi-node seams. |
 | [`modules/PROTOCOL.md`](https://github.com/Process-Science-Community/MATE/blob/main/modules/PROTOCOL.md) · [`modules/SIDECAR_SERVICES.md`](https://github.com/Process-Science-Community/MATE/blob/main/modules/SIDECAR_SERVICES.md) | The worker wire protocol, and the contract for modules with their own server. |
@@ -117,6 +124,6 @@ A decision that a reader would otherwise have to reverse-engineer belongs in a d
 
 ## Specified but unimplemented
 
-Documenting them prevents conflicting implementations: Node and R runtimes for modules (the protocol needs no host change), git-URL and registry module installs (today the only channel is an uploaded archive), multi-node deployments (the S3 layer is the groundwork, and the open seams are named in `S3_OFFLOAD.md`), and additional module-output shapes (the envelope is shape-tagged, so new shapes are additive).
+Documenting them prevents conflicting implementations: Node and R runtimes for modules (the protocol needs no host change), git-URL and registry module installs (today a module arrives by pull request, as an uploaded archive, or as an installed Python package with a `mate.modules` entry point), multi-node deployments (the S3 layer is the groundwork, and the open seams are named in `S3_OFFLOAD.md`), and additional module-output shapes (the envelope is shape-tagged, so new shapes are additive).
 
 Deliberately out of scope: a multi-tenant SaaS, a plugin marketplace with ranking, anything that requires a managed cloud service, and replacing the analyst — modules produce results and explanations; interpretation stays with people.

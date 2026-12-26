@@ -20,6 +20,10 @@ requests. There is no second module repository.
 
 Upload is available where the operator set up the sandbox.
 
+Plugins an administrator adds inside `ocelescope_bridge` or `prom_bridge` are a third case.
+They do not go through this process or the sandbox: the administrator who installs one vouches
+for it. An Ocelescope plugin becomes a module of its own, available to everyone.
+
 For an upload, the same blocking findings stop the installation, and a dependency that is
 reported as malware does too. The uploader asks for the release on the module's page. An
 administrator reads the code and the report under *Admin → Modules* and applies the
@@ -52,7 +56,8 @@ result locally.
 | Catalogue is current | `make catalog` |
 
 **Blocking findings:** compiled binaries, symbolic links, code that is decoded and then
-executed, credentials in a file, imports of `mate.api`, Python that does not parse.
+executed, credentials in a file, imports of `mate.api`, Python that does not parse, a
+manifest that cannot be read, a dependency that is an installer option (starts with `-`).
 
 **Findings for the reviewer:** network access, starting processes, reading the environment,
 `eval`, pickles, Java archives, dependencies without a version limit or from outside PyPI,

@@ -16,7 +16,7 @@ The transport is **streamable HTTP** at `/mcp`. Every call acts as exactly one a
 
 3. First calls: `get_server_info` → `list_processes` → pick a `log_id` → `get_process_overview(log_id)`.
 
-Local dev: `MCP_ENABLED=1` in `.env`, restart the API (`make api`), endpoint `http://localhost:8000/mcp`.
+Local dev: `MCP_ENABLED=1` in `.env`, restart the API (`make api`; recreate the container with `docker compose up -d api` in Docker), endpoint `http://localhost:8000/mcp`.
 
 ## Endpoint & availability
 
@@ -32,7 +32,7 @@ Local dev: `MCP_ENABLED=1` in `.env`, restart the API (`make api`), endpoint `ht
 
 Two credentials; both resolve to the same per-user principal:
 
-- **PAT (personal access token)** — `mate_pat_…`, minted at Settings → API & MCP. Carries its own scope grant; **empty grant = all read scopes**. PATs are role-less by construction: they can never reach the admin toolset, regardless of scopes. Revocable per token (UI, `revoke_api_token`, or admin). Minting can be admin-restricted (mint policy).
+- **PAT (personal access token)** — `mate_pat_…`, minted at Settings → API & MCP. Carries its own scope grant; **empty grant = all read scopes**. PATs are role-less by construction: they can never reach the admin toolset, regardless of scopes. Revocable per token (UI, `revoke_api_token`, or admin). Minting can be admin-restricted (mint policy) and is refused for sandboxed roles (`SANDBOXED_ROLES`, default `reviewer`).
 - **OAuth 2.1 (Keycloak)** — auth-code + PKCE against the pre-registered public client (`mate-mcp`). Compliant clients discover the flow from the `401` resource metadata automatically. MCP scopes ride the JWT `scope` claim; a token carrying none of Mate's scopes falls back to read-only. **The `admin` scope additionally requires the `admin` realm role on the same token** — this is the only way to use admin tools.
 
 **Egress consent**: independent of the credential, each user must opt in once (Settings → API & MCP → External data access) before any tool returns their data. Until then every data tool fails with `[consent_required]`.
@@ -90,7 +90,7 @@ claude mcp add --transport http mate https://<host>/mcp
 - **Output cap**: a single result is bounded at ~200 KB; larger payloads come back `{"truncated": true, "preview": ...}` — narrow the query (filters, `limit`, a specific variant/module) instead.
 - **Read-only mode**: the operator can lock the server (`MCP_READ_ONLY` at boot hides write tools entirely; the live admin toggle makes them fail `[read_only]`).
 - **Toolsets**: the registered tool list is `MCP_TOOLSETS`-configured at boot (default: everything except `admin`). `get_server_info` reports what's live.
-- **Rate limits** (defaults): 120 req/min per user (burst 40), plus a tighter write bucket of 30/min (burst 10); 4 concurrent tool calls per user; 30 s per-call timeout. `429`/`[rate_limited]` includes a retry hint.
+- **Rate limits** (defaults): 120 req/min per user, plus a tighter write bucket of 30/min (a full minute's budget may be spent at once; the burst settings only matter above the rate); 4 concurrent tool calls per user; 30 s per-call timeout. `429`/`[rate_limited]` includes a retry hint.
 - **Timestamps** are ISO-8601 UTC strings.
 
 ## The data wall (what you can never read)
@@ -141,14 +141,14 @@ Legend: **W** = write (needs the write scope; blocked in read-only mode) · **D*
 ### analysis (`modules:read` / `modules:write` / `modules:manage`)
 | Tool | |
 |---|---|
-| `list_modules` | Your installed modules + per-log availability + guidance capability + `run_status` (`idle`/`queued`/`running`/`ready`/`stale`/`failed`/`cancelled`) |
+| `list_modules` | Your installed modules + per-log availability + guidance capability + `run_status` (`idle`/`queued`/`running`/`ready`/`stale`/`failed`/`cancelled`/`unavailable`, null for a module without precompute) |
 | `get_module_output` | One module's curated output for a log (the primary analysis read; starts the module if it hasn't run) |
 | `get_process_overview` | Outputs of every guidance-capable module that has already run, in one call (never starts a module) |
 | `get_module_results` | A module's cached JSON results, canonical view (keys + parsed entries) |
 | `list_module_outputs` / `get_module_output_data` | Typed module outputs (manifest `outputs:`; table/graph/kpi/tree/blob) → canonical envelope |
 | `get_cached_guidance` | Stored AI guidance for a module or `"__platform__"` (never triggers an LLM call) |
 | `get_bottlenecks` / `get_conformance` / `get_process_model` / `get_drifts` | Curated shortcuts (performance / conformance / discovery / drift modules) |
-| **W** `set_module_config` | Per-user module config + enabled flag (admin-locked settings refuse) |
+| **W** `set_module_config` | Per-user module config + enabled flag, merged onto the current values (keys of an admin-locked card are ignored). With `log_id`: that event log's dataset settings instead (`enabled` is ignored) |
 | **WD** `uninstall_module` · **W** `restore_default_modules` | Install lifecycle (`modules:manage`) |
 
 ### dashboards (`dashboards:read` / `dashboards:write`)
@@ -174,7 +174,7 @@ Legend: **W** = write (needs the write scope; blocked in read-only mode) · **D*
 | Tool | |
 |---|---|
 | `list_watched_folders` / `get_watched_folder` | Auto-import sources + file ledger |
-| **W** `create_watched_folder` / `update_watched_folder` / `scan_watched_folder` | CRUD + scan-now (imports → jobs) |
+| **W** `create_watched_folder` / `update_watched_folder` / `scan_watched_folder` | CRUD + scan-now (imports → jobs). A custom `source_path` is admin-only; leave it empty for the managed folder. PATs carry no role, so it needs OAuth |
 | **WD** `delete_watched_folder` | Stop watching (imported logs are kept) |
 
 ### account (`account:read` / `account:write`)
@@ -185,7 +185,7 @@ Legend: **W** = write (needs the write scope; blocked in read-only mode) · **D*
 | **WD** `revoke_api_token` | Revoke one of your tokens. There is deliberately **no minting over MCP** |
 
 ### admin (`admin` — OAuth + admin realm role; toolset off unless `MCP_TOOLSETS` includes it)
-Cross-user platform control: `admin_list_jobs`, `admin_get_job_logs`, `admin_cancel_job`, `admin_retry_job`, **WD** `admin_kill_job`, **WD** `admin_cancel_all`, `admin_pause_user_queue`/`admin_resume_user_queue`, `admin_list_users`, `admin_insights(section=overview|users|storage|jobs|usage)`, `admin_list_event_logs` (metadata only — no downloads), `admin_get_worker_pool`/**W** `admin_set_worker_pool`, `admin_get_mcp_config`/**W** `admin_set_mcp_config` (live enable/read-only/mint policy — note: `enabled=false` cuts your own connection within ~5 s), teams CRUD + membership (**WD** on delete/remove), `admin_list_dashboard_shares`/**WD** `admin_revoke_dashboard_share`, `admin_list_api_tokens`/**WD** `admin_revoke_api_token`. Storage configuration, migrations and all raw exports are excluded by policy — UI only.
+Cross-user platform control: `admin_list_jobs`, `admin_get_job_logs`, `admin_cancel_job`, `admin_retry_job`, **WD** `admin_kill_job`, **WD** `admin_cancel_all`, `admin_pause_user_queue`/`admin_resume_user_queue`, `admin_list_users`, `admin_insights(section=overview|users|storage|jobs|usage)`, `admin_list_event_logs` (metadata only — no downloads), `admin_get_worker_pool`/**W** `admin_set_worker_pool`, `admin_get_mcp_config`/**W** `admin_set_mcp_config` (live enable/read-only/mint policy — note: `enabled=false` cuts your own connection within ~5 s), `admin_list_teams`, **W** `admin_create_team`/`admin_rename_team`/`admin_add_team_member`, **WD** `admin_delete_team`/`admin_remove_team_member`, `admin_list_dashboard_shares`/**WD** `admin_revoke_dashboard_share`, `admin_list_api_tokens`/**WD** `admin_revoke_api_token`. Storage configuration, migrations and all raw exports are excluded by policy — UI only.
 
 ### Resources
 `mate://docs/usage` (in-band usage guide) · `mate://processes` (your process list) · `mate://process/{log_id}/module/{module_id}` (one module output). Everything resources serve is also available as tools — prefer tools; client resource support varies.
@@ -221,7 +221,7 @@ Cross-user platform control: `admin_list_jobs`, `admin_get_job_logs`, `admin_can
 
 ## Guarantees & limits
 
-- **Tenant isolation**: a token reads and mutates only its owner's data; foreign ids 404. Dashboard sharing is the single read-only cross-account path.
+- **Tenant isolation**: a token reads and mutates only its owner's data; foreign ids 404. Dashboard sharing is the single read-only path into another account; a published dataset is copied into yours first (in the web app).
 - **Audit**: every tool call is logged (`mcp.tool_call` structlog + admin insights), including mutation flag and outcome.
 - **Single instance**: rate limits and sessions are in-process (matches the one-VM deployment).
 - Long-idle GET notification streams may be reaped by the upstream proxy; request/response tool calls are unaffected.

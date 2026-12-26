@@ -105,6 +105,8 @@ Cards follow the filters of their dashboard. Each has an info icon with a short 
 - **Activity / object-type matrix**: the compact matrix, counting events.
 - **Object lifecycles**: per object type the number of objects, the median lifecycle, the average number of events and, when available, the average number interacting.
 
+The module also offers the outputs **OCEL overview**, **Objects per type**, **Activity x object type**, **Object type lifecycles** and **OC-DFG edges** in the **Cards & data** palette of a dashboard.
+
 ## Tips and limits
 
 - The measures differ: a step that many objects of one type take together has a high **Unique objects** or **Total objects** value but a low **Events** value. Try the other measure before you conclude that a step is rare.

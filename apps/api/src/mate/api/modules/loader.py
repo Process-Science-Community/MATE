@@ -9,9 +9,9 @@ Mounts each loaded module's:
     route, replaces the route body with an enqueue-and-return-job-id stub.
   - Capabilities (``manifest.provides``) on the registry.
 
-`subprocess` isolation, watchdog hot-reload, and the entry-point discovery
-for installable third-party modules are flagged as gaps in the relevant
-helpers and not wired here.
+Modules with ``isolation: subprocess`` or a ``runtime:`` block get a stub that
+proxies to their worker (``subprocess_host.py``); uploads always do, in the
+sandbox (``sandbox.py``). ``hot_reload.py`` calls ``load_one`` / ``unload_one``.
 """
 
 from __future__ import annotations
@@ -843,6 +843,10 @@ class ModuleLoader:
         ):
             for mid in sorted(ids):
                 await self.bus.publish(topic, {"id": mid, "source": "default", "user_id": user_id})
+
+    def cache_owner(self, module_id: str) -> str:
+        """Whose result cache `module_id` uses: a submodule shares its parent's."""
+        return getattr(self.loaded.get(module_id), "parent_id", None) or module_id
 
     def _children(self, module_id: str) -> list[str]:
         # Read defensively: some tests register stub entries in `loaded`.
@@ -2143,8 +2147,6 @@ class ModuleLoader:
         else:
             event_log_access = _UnboundEventLog()
             object_log_access = None
-        this = self.loaded.get(module_id)
-        cache_owner = getattr(this, "parent_id", None) or module_id
         return ModuleContext(
             log_id=log_id,
             module_id=module_id,
@@ -2160,7 +2162,9 @@ class ModuleLoader:
                 # viewer's own id instead pointed at an always-empty directory, so
                 # every card on a shared dashboard read as uncomputed for anyone
                 # but the owner.
-                ResultCache(log_id, cache_owner, storage_user_id, variant=cache_variant)
+                ResultCache(
+                    log_id, self.cache_owner(module_id), storage_user_id, variant=cache_variant
+                )
                 if log_id
                 else _UnboundCache()
             ),

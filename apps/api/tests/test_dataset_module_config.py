@@ -310,3 +310,14 @@ async def test_admin_lock_value_is_validated(admin_client_with_sample_cards: Asy
         assert bad.status_code == 422, bad.text
     finally:
         await c.put(url, json={"control_mode": "user"})
+
+
+@pytest.mark.asyncio
+async def test_duplicating_a_log_keeps_its_settings(
+    admin_client_with_sample_cards: AsyncClient,
+) -> None:
+    c = admin_client_with_sample_cards
+    log_id = await _seed_sample_log(c)
+    assert (await c.put(_ds(log_id), json={"overrides": {"threshold": 0.9}})).status_code == 200
+    copy = (await c.post(f"/api/v1/event-logs/{log_id}/duplicate")).json()
+    assert (await _echo(c, copy["id"]))["threshold"] == 0.9

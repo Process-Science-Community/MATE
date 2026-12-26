@@ -13,6 +13,8 @@ Rules and rationale: `CLAUDE.md` ("Verification & CI rules") and `docs/ci/README
 2. **Run it:** `make check-changed` (or `make ci` for everything). Read the per-lane summary.
    - `static` red: `make fmt` fixes ruff. Pyright ratchet red means your change added type
      errors in that file; fix them, never `--update` to absorb them.
+   - `module_checks.py` red: a changed module needs a higher version, a `CHANGELOG.md` entry,
+     `make catalog`, or has a blocking scan finding. Rules: `docs/MODULE_REVIEW.md`.
    - `test_plan.py` red about undeclared inputs: an API test now reads a file outside
      `apps/api`. Declare it in `scripts/ci/plan.py` as the message says.
    - `modules` warning "no module tests ran": that suite needs module-only deps. It is not a pass.

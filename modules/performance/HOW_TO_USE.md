@@ -66,6 +66,8 @@ Cards follow the filters of their dashboard, so their figures can differ from th
 - **Bottlenecks**: horizontal bars for the activities flagged as bottlenecks, longest average time spent first. Hover a bar for its **Avg time spent**. **Activities shown** (3 to 20, default 8) sets how many bars appear, and fewer appear when fewer activities are flagged. Clicking a bar opens that activity's view. An empty card reads "No bottlenecks detected."
 - **Activity throughput**: vertical bars for the most frequent activities, counted in events, so an activity that occurs several times in a case counts each time. **Activities shown** (3 to 25, default 10) sets how many. Clicking a bar opens that activity's view.
 
+The module also offers the outputs **Performance KPIs**, **Activity sojourn times**, **Bottlenecks**, **Performance DFG** and **Cycle-time distribution** in the **Cards & data** palette of a dashboard.
+
 ## Tips and limits
 
 - Cycle time and time spent are wall-clock times: they include nights, weekends and every wait, and the module does not separate work from waiting. Performance Metrics (Java) can split them when your log has an `end_timestamp`.

@@ -8,7 +8,7 @@
 #   3. Starts the stack (docker compose … up -d --build) – unless --no-start.
 #
 # Run ONCE in the repo root on the VM, the very first time:
-#   ./infra/bootstrap-vm.sh                # set up AND start
+#   TLS_CERT_DIR=/etc/letsencrypt/live/<name> ./infra/bootstrap-vm.sh   # set up AND start
 #   ./infra/bootstrap-vm.sh --no-start     # only write .env + patch realm
 #
 # Idempotent: safe to re-run. Override the domain with PUBLIC_URL=… if needed.
@@ -45,7 +45,9 @@ KEYCLOAK_CLIENT_SECRET=$CLIENT_SECRET
 KEYCLOAK_DB_PASSWORD=$(openssl rand -base64 24)
 KEYCLOAK_ADMIN=admin
 KEYCLOAK_ADMIN_PASSWORD=$(openssl rand -base64 24)
+APP_DB_PASSWORD=$(openssl rand -hex 24)
 EOF
+  [[ -n "${TLS_CERT_DIR:-}" ]] && echo "TLS_CERT_DIR=$TLS_CERT_DIR" >> .env
   chmod 600 .env
   echo "• .env erstellt (chmod 600)."
 fi
@@ -83,6 +85,7 @@ if [[ "$start" == "0" ]]; then
   exit 0
 fi
 
+grep -qE '^TLS_CERT_DIR=.' .env || { echo "✗ TLS_CERT_DIR fehlt in .env (Ordner mit dem Zertifikat, DEPLOY.md §4)."; exit 1; }
 command -v docker >/dev/null || { echo "✗ docker fehlt – siehe DEPLOY.md, dann erneut ausführen."; exit 1; }
 if ss -ltn 2>/dev/null | grep -q ':443 '; then
   echo "✗ Port 443 ist belegt – bitte den Dienst dort stoppen und dann starten:"

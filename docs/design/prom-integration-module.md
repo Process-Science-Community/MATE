@@ -1,10 +1,22 @@
 # Design: ProM Integration Module for Mate (with auto-update)
 
-Status: PROPOSAL / architecture planning. No code is changed by this document.
+Status: design record (June 2026), **not built as proposed**. On 2026-12-09 ProM came as [`modules/prom_bridge`](../../modules/prom_bridge/README.md), a generic bridge. State on 2026-12-26:
+
+| Proposal | What exists |
+|---|---|
+| Curated wrappers, no generic bridge (§1) | The opposite: a catalogue of every plugin that runs without a ProM dialog, plus adapters (Inductive Miner, alignments) |
+| ProM 6 on Java 8 in its own container, HTTP (§2) | Built: `modules/prom_bridge/server/`, compose profile `prom`, `restart: unless-stopped`, 6 GB default limit, sessions per user and log |
+| `isolation: subprocess` module `prom` (§3.1) | Built as an `in_process` HTTP client, off by default (`default_enabled: false`) |
+| Data-Petri-Net decision mining as flagship | Not built. `DataPetriNets` is left out of the image because it needs the native library `lp_solve` |
+| Social networks | The package is in the image, reachable through the generic panel; no own widget |
+| DECLARE, Fuzzy, ETM | Not listed in `server/ivy.xml`. An admin can upload plugin jars |
+| Auto-update with pinned versions (§4) | Not built. An image build resolves each ProM package as `latest` (`server/ivy.xml`), so builds are not reproducible |
+| Licence review (§5) | No result recorded in the repository |
+
 Audience: Mate platform maintainers + module authors.
 Scope: a flagship non-Python module that surfaces ProM functionality inside Mate without losing the body of research already implemented as ProM plugins.
 
-All Mate paths are relative to `/Users/t_zimm11/Code/mate/FandFPMIF`.
+All Mate paths are relative to the repository root; line numbers refer to the code of June 2026.
 
 ---
 
@@ -319,6 +331,8 @@ Implications for Mate:
 ---
 
 ## 7. Phased implementation outline (phases only)
+
+State on 2026-12-26: phase 0 is done with another HTTP surface, phase 2 is partly done (container restart and limits, social network package). Phases 1, 3, 4, 5 and 6 are not built for ProM; the `runtime` block of phase 6 exists for other JVM modules.
 
 - **Phase 0 — Spike & validate the boundary.** Stand up `mate-prom` (JDK 8 + ProM 6.15) booting once with a minimal `/healthz`, `/cache`, `/plugin`, `/export`. Manually run one plugin (e.g. social-network handover) XES-in/JSON-out. Validate a pm4py→PNML (`export_prom5`) → ProM → PNML→pm4py round-trip. No Mate integration yet.
 - **Phase 1 — Flagship wrapper (Shape A).** Ship `modules/prom/` as a subprocess Python worker with **one** capability: Data-Petri-Net decision mining. Real panel + `decision-rules` widget. `@route`+`@job`, config via `ctx.config`, results via `ctx.cache`, completion on the bus. No loader changes. Pinned ProM, `auto_update: off`.

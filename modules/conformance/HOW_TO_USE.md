@@ -33,9 +33,11 @@ The **Reference model** card holds the model controls and the technique.
 | **Heatmap** | On | In the diagram's **Graph settings**: colours the tasks by their deviations. |
 | **Deviation counts** | On | In the diagram's **Graph settings**: puts a count badge on the tasks. |
 
-### On the module page
+### Settings of the event log
 
-Open **Module Settings** in the sidebar and choose this module. The values in its **Configuration** card apply to the next run, and saving does not start one. An administrator can lock the card, which makes it read-only. Save with **Save configuration**.
+The five settings below belong to the event log. Change them for one log on its **Settings** tab under **Module settings** and press **Save**. Values for all your logs without a value of their own are under **Dataset defaults**: open **Module Settings** in the sidebar, choose this module and press **Save configuration**. An administrator can lock the values, which makes them read-only in both places.
+
+A changed value applies to the next run. Saving does not start one, and earlier results stay as they are.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -77,7 +79,7 @@ Two tabs under the explanation of a deviation.
 
 ### Dashboard cards
 
-Cards follow the filters of their dashboard. Each has an info icon with a short explanation and an arrow (**Open in module**) that opens this page. They show the latest result for the active model and the technique set in the module's configuration, and ask you to run a check when there is none.
+Cards follow the filters of their dashboard. Each has an info icon with a short explanation and an arrow (**Open in module**) that opens this page. They show the latest result for the active model and the technique set for the log under **Conformance technique**, and ask you to run a check when there is none.
 
 - **Conformance score**: the tiles Fitness, Precision, Conforming and Deviations.
 - **Top deviations**: a bar chart of the activities with the most deviations. **Activities shown** (3 to 25, default 10) sets how many bars it draws.
@@ -86,7 +88,7 @@ The module also offers the outputs **Conformance KPIs** and **Per-activity devia
 
 ## Tips and limits
 
-- Start with token replay. It is fast. Alignments give more precise diagnostics but can take very long on large or varied logs, so MATE refuses them above the limits in the configuration. Then the run fails with "Alignments refused: log has N cases and M variants", and you can switch the technique or raise the limits.
+- Start with token replay. It is fast. Alignments give more precise diagnostics but can take very long on large or varied logs, so MATE refuses them above the limits in the settings. Then the run fails with "Alignments refused: log has N cases and M variants", and you can switch the technique or raise the limits.
 - On a large log the precision is skipped above the event limit, and fitness and deviations are still computed. Raise **Precision – max events** to compute it anyway, at the cost of memory.
 - A token-replay deviation is counted at the model task where the replay had trouble, and an alignment deviation at the activity that was added or skipped, so the two techniques do not give identical counts.
 - Only labelled tasks are matched. Gateways and events of the model are not coloured.

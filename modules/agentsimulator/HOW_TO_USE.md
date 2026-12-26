@@ -22,7 +22,7 @@ AgentSimulator learns from your log how the people and systems in your process w
 
 ### In the panel
 
-Four options sit under the title. Pressing the run button saves them, and a dashboard run uses the saved values. After a run, a badge "Settings changed" appears while the options differ from the result on screen. The same four fields are on the module page.
+Four options sit under the title. Pressing the run button saves them for this event log, and a dashboard run uses the saved values. After a run, a badge "Settings changed" appears while the options differ from the result on screen.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -35,7 +35,7 @@ The button reads **Run simulation** first, **Re-run** once a result exists and "
 
 ### On the module page
 
-Open **Module Settings** in the sidebar and choose this module. The **Configuration** card has the four fields above, and **Save configuration** saves them. An administrator can lock the card, which makes it read-only.
+Open **Module Settings** in the sidebar and choose this module. The **Configuration** card has the four fields above under **Dataset defaults**: they apply to every log that has no values of its own, and **Save configuration** saves them. You can also change them for one log on its **Settings** tab under **Module settings**. An administrator can lock the values, which makes them read-only in both places.
 
 ## Reading the results
 

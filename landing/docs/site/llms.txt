@@ -16,7 +16,7 @@ MATE is a self-hosted, modular process-mining platform. This file indexes the pu
 - [Working with logs](working-with-logs.html): Filtering, editing, and organising logs after the first import.
 - [Datasets](datasets.html): A dataset is a published, read-only event log in the catalog at Datasets (/datasets). Admins publish them; everyone uses them the same way.
 - [Exploring a process](exploring-a-process.html): The process page is the workspace for one log. Its tabs are URL-backed, so any view — a filtered event list, a variant, an activity — is a shareable link.
-- [Modules](modules.html): Modules are the platform's capabilities. The Modules page manages which ones your account has.
+- [Modules](modules.html): Modules are the platform's capabilities. The Module Settings page in the sidebar manages which ones your account has.
 - [Jobs and the interface](jobs-and-the-interface.html): Every long operation is a job, and the interface reports them consistently.
 - [Dashboards](dashboards.html): A dashboard is a canvas of cards from any module, scoped by one filter bar and shareable read-only.
 - [MATE AI](mate-ai.html): The assistant runs in a right-hand panel: context-aware, restricted by a data wall, and configured per account.
@@ -58,7 +58,7 @@ MATE is a self-hosted, modular process-mining platform. This file indexes the pu
 - [The manifest](the-manifest.html): manifest.yaml is the registration, the contract, and the documentation of a module. The SDK validates it locally; the loader validates it again at startup.
 - [Handlers and the context](handlers-and-the-context.html): module.py holds one Module subclass with three kinds of handler, all receiving an injected ModuleContext.
 - [Logs, jobs and results](logs-jobs-and-results.html): Reading the log, declaring long-running work, and storing results.
-- [Module communication](module-communication.html): Modules never import each other. They communicate through two declared mechanisms and order themselves through one reserved topic.
+- [Module communication](module-communication.html): Modules never import each other. They communicate through the event bus and order themselves through one reserved topic. A second mechanism, the capability registry, is specified but has no callable capabilities yet.
 - [Frontend: panels, widgets and outputs](frontend-panels-widgets-and-outputs.html): A module page is either a layout.json card grid built in the Studio, or a TSX panel. TSX (panels and widgets) is TypeScript regardless of the backend language; the platform bundles it with esbuild into .dist/ at start…
 - [Dependencies, isolation and runtimes](dependencies-isolation-and-runtimes.html): Where a module's code runs, and which libraries it can import.
 - [Testing and publishing](testing-and-publishing.html): Module tests are ordinary pytest in modules/<id>/tests/; make new writes a first one. mate.sdk.testing builds a fake ModuleContext over a small sample log, so a handler runs without the platform.
@@ -72,7 +72,7 @@ MATE is a self-hosted, modular process-mining platform. This file indexes the pu
 
 - [Deployment](deployment.html): Two deployments are supported: a local stack on one machine, and a production deployment behind a proxy with TLS. Both use the same compose file plus an overlay.
 - [Configuration](configuration.html): Every knob a running platform reads. The deployment variables — URLs, identity, storage, MCP, tracking — are documented with inline commentary in .env.example; the job and compute knobs below are read from the environ…
-- [Backup, storage and limits](backup-and-storage.html): Three stores hold state: the metadata database, the filesystem (or the bucket), and the Keycloak volume.
+- [Backup, storage and limits](backup-and-storage.html): Three stores hold state: the metadata database, the filesystem (or the bucket), and the Keycloak database.
 - [Troubleshooting](troubleshooting.html): Symptoms by area, with the cause that most often explains them.
 
 ## Project

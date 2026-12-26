@@ -40,7 +40,10 @@ module.jar`, ...) and appends **two positional arguments**:
 <prefix...> <socket_path> <module_folder>
 ```
 
-The worker MUST read them as the **last two** program arguments:
+(The platform's own Python worker also accepts a third, internal argument: a
+`site-packages` directory, used in the module sandbox and for `execution: worker`
+jobs. An SDK never receives it.) The worker MUST read them as the **last two**
+program arguments:
 
 - `socket_path` - filesystem path of a Unix stream socket the host is
   listening on. The worker connects to it (`AF_UNIX`, `SOCK_STREAM`).
@@ -205,7 +208,7 @@ Immutable per-call facts the worker answers locally, without a round-trip:
 | `log_id` | string | Event log the call is scoped to. `""` for log-independent routes. |
 | `module_id` | string | The module's own id. |
 | `workdir` | string | Absolute path of a per-call scratch directory on a filesystem **shared with the host**. Deleted by the host when the call ends. |
-| `config` | object | The module's per-user config values (validated against the manifest's `config_schema`). |
+| `config` | object | The module's config values: the user's own values merged with the log's dataset-scoped ones. |
 | `capabilities` | string[] | Module ids + capability names visible to the calling user - answers `registry.has(...)` locally. |
 | `events_path` | string? | Absolute path of the log's raw `events.parquet`. |
 | `cases_path` | string? | Absolute path of `cases.parquet` (when the log has one). |
@@ -257,9 +260,9 @@ Notes:
   flush (await/order) your last log lines before returning when they matter.
 - **`ctx.progress.update`**: `current` alone may be a fraction in `[0,1]`, a
   running counter, or paired with `total` for absolute progress.
-- **`ctx.bus.emit`**: topics must be declared in the manifest's `provides:`.
-  The platform stamps tenant fields (`user_id`, `log_id`) server-side -
-  workers cannot and must not set them.
+- **`ctx.bus.emit`**: declare the topics in the manifest's `provides:` (not
+  enforced). The platform always overwrites `user_id` server-side and fills in
+  `log_id` when the payload has none.
 - **`ctx.registry.call`** is specified for cross-module capability RPC but
   currently dormant platform-side (no capabilities are bound); expect
   `LookupError`-style errors until that lands.
@@ -332,7 +335,7 @@ Relative to Python in-process modules:
   one case-centric log the call is scoped to.
 - Routes take query parameters and one JSON body only if the worker declares them
   (`route.params`, §4). The Python worker does; it turns the body back into the handler's
-  Pydantic model. The JVM SDK does not yet: there the module's per-user **config is the
+  Pydantic model. The JVM SDK does not yet: there the module's **config is the
   input channel** (the panel `PUT`s config, the handler reads `ctx.config`).
 - Dynamic (callable) job titles/subtitles don't cross the socket - use static
   strings.

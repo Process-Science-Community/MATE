@@ -29,7 +29,7 @@ $DC ps                   # status
 $DC restart api          # restart one service
 $DC restart proxy        # after a Caddyfile-only change
 $DC down                 # stop (keeps volumes/data)
-$DC down -v              # stop + WIPE Keycloak users (re-imports realm next boot)
+$DC down -v              # stop + WIPE all volumes: the app database (every account's metadata) and Keycloak users
 
 # Logs
 $DC logs -f api                 # follow API
@@ -92,7 +92,7 @@ so the per-port CORS and `/etc/hosts` Keycloak hacks from the local setup are go
 
 | File | Purpose |
 | --- | --- |
-| [`docker-compose.prod.yml`](../docker-compose.prod.yml) | Prod overlay – adds the proxy, repoints URLs, drops public ports + the macOS cv4cdd mount. |
+| [`docker-compose.prod.yml`](../docker-compose.prod.yml) | Prod overlay – adds the proxy, repoints URLs, drops public ports, pins compute and memory limits. |
 | [`infra/caddy/Caddyfile`](../infra/caddy/Caddyfile) | TLS termination on `:443` + path routing. |
 | [`scripts/sync-landing.sh`](../scripts/sync-landing.sh) + [`infra/systemd/`](../infra/systemd) | Keeps the public landing page in step with `origin/main` – see [Landing page auto-sync](#landing-page-auto-sync). |
 | `.env` (you create it on the VM – see §4) | Rotated secrets + Keycloak admin creds. |
@@ -114,7 +114,8 @@ cat > /tmp/hello.Caddyfile <<'EOF'
 }
 EOF
 
-docker run --rm -p 443:443 \
+export TLS_CERT_DIR=<cert dir, same value as in .env>
+docker run --rm -p 443:443 -e TLS_CERT_DIR \
   -v /etc/letsencrypt:/etc/letsencrypt:ro \
   -v /tmp/hello.Caddyfile:/etc/caddy/Caddyfile:ro \
   caddy:2-alpine
@@ -137,18 +138,18 @@ if you clone elsewhere.)
 
 ## 2. Secrets + realm – one command
 
-`infra/bootstrap-vm.sh` does the two fiddly bits in one go (covers §4 too):
+`infra/bootstrap-vm.sh` does the two fiddly bits in one go (covers most of §4 too):
 
 ```bash
-sudo apt install -y jq        # the script needs jq
-./infra/bootstrap-vm.sh
+sudo apt install -y jq                 # the script needs jq (and openssl)
+TLS_CERT_DIR=<cert dir> ./infra/bootstrap-vm.sh --no-start   # write .env, patch the realm
 ```
 
 It (1) generates `.env` with fresh secrets, (2) patches the realm so the prod
-domain is allowed and the client secret matches `.env`, and (3) starts the
-stack (`docker compose … up -d --build`) after a free-port check – so it
-covers §4 and §5 too. Pass `--no-start` to only write config. It's idempotent
-and prints the Keycloak admin login at the end. Then jump to §6 (verify).
+domain is allowed and the client secret matches `.env`, and (3) unless
+`--no-start` is passed, starts the stack (`docker compose … up -d --build`) after a
+free-port check. It's idempotent and prints the Keycloak admin login. It does
+not start without `TLS_CERT_DIR` in `.env`. Continue with §5.
 
 ### Why this is needed / what it touches
 
@@ -313,28 +314,27 @@ How it is built and how to change it: `infra/keycloak/themes/README.md`.
 
 ## 3. cv4cdd model (optional)
 
-The base compose mounts a macOS-only path for the cv4cdd model; the prod
-overlay drops it. If you want cv4cdd on the VM, copy the model onto the host
-and add a mount under `api.volumes` in `docker-compose.prod.yml`:
-
-```yaml
-    volumes: !override
-      - ./data:/app/data
-      - ./modules:/app/modules
-      - /srv/flows-funds/cv4cdd_model:/srv/flows-funds/cv4cdd_model:ro
-```
-
-Then set its `model_path` under **Settings → Modules → Temporal Dynamics** to
-that absolute path. Otherwise just disable the cv4cdd module in the UI.
+The model (~0.5 GB) is not in the repo. Upload it as a `.tar.zst` archive on the
+settings page of **CV4CDD - Concept Drift Detection** (module page → Configure →
+*Detection model*). It is unpacked into `modules/cv4cdd/model/` on the host and
+shared by all accounts; each account selects which model it uses. No extra mount is
+needed. Without a model, disable the module.
 
 ## 4. Create `.env` (rotated secrets)
 
 ```dotenv
+# Host directory with fullchain.pem and privkey.pem (required by the overlay)
+TLS_CERT_DIR=<e.g. /etc/letsencrypt/live/<name>>
+
 # Public origin / Auth.js
 AUTH_SECRET=<openssl rand -base64 32>
 
 # Keycloak (the web client's confidential secret – must equal the realm JSON)
 KEYCLOAK_CLIENT_SECRET=<same fresh secret as in the realm JSON>
+
+# App database. Part of DATABASE_URL, so URL-safe characters only. Only read when
+# the volume is created: changing it later also needs ALTER USER in Postgres.
+APP_DB_PASSWORD=<openssl rand -hex 24>
 
 # Keycloak Postgres + admin console
 KEYCLOAK_DB_PASSWORD=<fresh>
@@ -350,8 +350,14 @@ The URL-derived, non-secret settings (issuer, JWKS, CORS, `NEXT_PUBLIC_API_URL`,
 
 One VM is shared across all tenants. These knobs bound how much CPU/RAM one user's
 heavy module mining can take and stop a runaway offload from starving others. All
-optional with safe defaults – add to `.env` only to tune. Env names are the
-uppercased field names (case-insensitive).
+optional with safe defaults. Env names are the uppercased field names
+(case-insensitive).
+
+**On the VM, `.env` changes only `WORKER_CONCURRENCY` and
+`JOB_EXECUTION_TIMEOUT_SECONDS`.** The prod overlay sets `MODULE_PROCESS_POOL_SIZE=2`,
+`MAX_OFFLOADS_PER_USER=1`, `DUCKDB_THREADS=2` and `DUCKDB_MEMORY_LIMIT=2GB` itself; edit
+`api.environment` in `docker-compose.prod.yml` to tune them. An admin can also change the
+job slots live. The `.env` form below applies to the base stack and host dev.
 
 ```dotenv
 # CPU offload (ctx.run_in_process – pm4py/networkx mining runs in its own process,
@@ -363,7 +369,7 @@ MAX_OFFLOADS_PER_USER=2       # per-tenant offload cap (default 0 = pool size, i
 # SIGKILL of the offload process, not just a flipped DB row.
 JOB_EXECUTION_TIMEOUT_SECONDS=1800   # default 1800 (30 min); lower if every job is known-fast
 
-# Parallel asyncio job slots (admin can also change this live at Settings → Jobs).
+# Parallel asyncio job slots (admin can also change this live at Settings → General → Jobs).
 WORKER_CONCURRENCY=2          # default 2
 
 # DuckDB, per query – stop one big-log query or a many-card dashboard from grabbing
@@ -517,12 +523,14 @@ fresh VM. Nothing here is a bug; each is an opt-in or a per-deployment secret.
 
 | # | Not live yet | What to do |
 | --- | --- | --- |
-| 1 | **Neo4j sidecar** – the `graph` profile is off | `COMPOSE_PROFILES=graph` + `NEO4J_PASSWORD` (+ `NEO4J_HEAP`) in `.env`, then `$DC up -d` (§4b). Without it `actor_performance` is installed and visible but fails on run (setup screen). It declares `consumes: []`, so no precompute → **no red jobs on import**. |
-| 2 | **cv4cdd has no model** – `default_enabled: true` + `consumes: log.imported` | Every log import starts a detect job that **hard-fails without a model** (`modules/cv4cdd/module.py`, `_do_detect`). Upload a `.tar.zst` model, pin one admin-globally (Admin → Controls), or disable the module/card. |
+| 1 | **Neo4j sidecar** – the `graph` profile is off | `COMPOSE_PROFILES=graph` + `NEO4J_PASSWORD` (+ `NEO4J_HEAP`) in `.env`, then `$DC up -d` (§4b). Without it `actor_performance` is installed and visible but fails on run (setup screen). It has no precompute, so nothing fails on import. |
+| 2 | **cv4cdd has no model** – `default_enabled: true` | Modules compute when opened, so its detect job **fails the first time someone opens it** (or a card that needs it) without a model (`modules/cv4cdd/module.py`, `_do_detect`). Upload a `.tar.zst` model (§3), pin one admin-globally (Admin → Controls), or disable the module/card. |
 | 3 | **No platform admin** – the seeded `admin@flows-funds.local` carries realm roles `[user, offline_access, uma_authorization]`, not `admin` | `/admin/*` stays closed until the `admin` realm role is assigned in the Keycloak console. |
-| 4 | **University login points at placeholders** – the realm JSON ships IdP `keycloak-oidc` with `https://idp.uni-muenster.de/REPLACE/...`, and the prod overlay defaults `KEYCLOAK_IDP_HINT: keycloak-oidc` | The first login redirects into nothing. Either set `KEYCLOAK_IDP_HINT=` (empty) in `.env` to keep Keycloak's own form, or run `configure-university-idp.sh` with real credentials (§2 – **delete the imported IdP first**, Keycloak ignores `providerId` on update and the imported type is the wrong one). |
+| 4 | **University login points at placeholders** – the realm JSON ships IdP `keycloak-oidc` with `https://idp.uni-muenster.de/REPLACE/...`, and the prod overlay defaults `KEYCLOAK_IDP_HINT: keycloak-oidc` | The first login redirects into nothing. Either sign in with **Login with email** (`/login/start?local=1`), which skips the hint, or run `configure-university-idp.sh` with real credentials (§2 – **delete the imported IdP first**, Keycloak ignores `providerId` on update and the imported type is the wrong one). |
 | 5 | **MCP server** – opt-in | `MCP_ENABLED=1`, `API_BASE_URL`, `MCP_OAUTH_CLIENT_ID=mate-mcp` in `.env`, then `$DC up -d api` – `restart` keeps the old env (see the MCP section). |
-| 6 | **Keycloak admin client** – user deletion doesn't remove the Keycloak account | `configure-admin-client.sh` + the four `KEYCLOAK_ADMIN_*` env vars, else that step no-ops (all Mate-side data is still purged). |
+| 6 | **Keycloak admin client** – user deletion doesn't remove the Keycloak account | `configure-admin-client.sh` + `KEYCLOAK_ADMIN_CLIENT_SECRET` in `.env`, else that step no-ops (all Mate-side data is still purged). |
+| 7 | **ProM engine** – the `prom` profile is off | `prom_bridge` is disabled by default and needs the engine (§4b-2). |
+| 8 | **Module upload** – off | Needs the sandbox (§4b-3). |
 
 ## 6. Verify (in order – each step rules out one layer)
 
@@ -543,10 +551,10 @@ Then in a browser:
 
 4. Log in with `admin@flows-funds.local` / `flowsfunds` (Keycloak forces a
    password reset) – exercises the full OIDC redirect chain.
-5. **Upload a log, run a job, and open Mate AI.** This confirms WebSockets
-   (live job/event updates) and SSE (AI streaming) survive *both* proxies. If
-   live updates stall but everything else works, the uni proxy likely needs
-   WebSocket/streaming passthrough enabled for this alias – that's the first
+5. **Upload a log, run a job, and open Mate AI.** This confirms Server-Sent
+   Events (live job/event updates and AI streaming) survive *both* proxies. If
+   live updates stall but everything else works, the uni proxy likely buffers
+   `text/event-stream` for this alias – that's the first
    thing to raise with FB4 IT.
 6. **Confirm the realm-hardening one-shot ran.** The `keycloak-config` service
    patches `sslRequired`, the session lifetimes and the `mate` login theme once
@@ -557,7 +565,7 @@ Then in a browser:
    `KEYCLOAK_ADMIN_PASSWORD` and re-run `$DC up -d`.
 7. **Log in once in Safari, not only Chrome.** Safari enforces cookie
    size/eviction more strictly. The server-side session store (`SESSION_STORE_DIR`
-   on the web service, §5) keeps the auth cookie ~64 B so the full Keycloak token
+   on the web service, set in the prod overlay) keeps the auth cookie ~64 B so the full Keycloak token
    never chunks — without it Safari drops a chunk and loops between the app and
    `/login` (Chrome tolerates the same chunked cookie). See Troubleshooting.
 8. **Sign out, then sign in again with each button.** Neither may let you
@@ -615,7 +623,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 
 - Changing `NEXT_PUBLIC_API_URL` (or any `NEXT_PUBLIC_*`) requires `--build` – it's inlined into the client bundle.
 - After editing only `infra/caddy/Caddyfile`: `docker compose -f docker-compose.yml -f docker-compose.prod.yml restart proxy`.
-- The realm JSON is **not** re-imported once the Keycloak DB exists – change realm settings in the admin console, or `docker compose down -v` to wipe the Keycloak volume and re-import (this also drops all Keycloak users).
+- The realm JSON is **not** re-imported once the Keycloak DB exists – change realm settings in the admin console, or remove only the Keycloak volume to re-import (drops all Keycloak users): `$DC rm -sf keycloak keycloak-db && docker volume rm mate_kc-data && $DC up -d`. Do **not** use `down -v` for this: it also deletes the app database.
 
 ## Landing page auto-sync
 
@@ -727,7 +735,9 @@ restricted module contexts that serve precomputed results and aggregates only
 - **Limits** (single-instance, in-process): per-user token bucket
   `MCP_RATE_LIMIT_PER_MINUTE`/`MCP_RATE_LIMIT_BURST` (120/40, 0 disables) plus
   a separate, tighter **write bucket**
-  `MCP_WRITE_RATE_LIMIT_PER_MINUTE`/`MCP_WRITE_RATE_LIMIT_BURST` (30/10);
+  `MCP_WRITE_RATE_LIMIT_PER_MINUTE`/`MCP_WRITE_RATE_LIMIT_BURST` (30/10). A burst
+  value only matters above its per-minute rate, so the defaults allow bursts of 120
+  and 30;
   `MCP_MAX_CONCURRENCY_PER_USER`/`MCP_MAX_CONCURRENCY_GLOBAL` (4/32);
   `MCP_TOOL_TIMEOUT_SECONDS` (30). **Scaling out to >1 API replica needs a
   shared store** for these and stateful sessions – not built; call it out
@@ -941,7 +951,9 @@ delete them.
 **Rollback.** `HUB_DATASETS_ENABLED=false` in `.env` + recreate the api container (`up -d api`;
 the web reads the flag from `/api/v1/hub/status`): the hub routes and nav disappear, existing
 copies stay governed (410/egress gates keep working). A schema rollback (`alembic downgrade
-0017_rename_module_outputs`) refuses while any copy exists – delete the copies first.
+0017_rename_module_outputs`) refuses while any log row still points at a dataset, deleted copies
+included: purge the datasets, delete the copies, then set `process_logs.dataset_revision_id` to
+`NULL`. It also undoes `0019` and `0020`, so per-log module settings and module reviews are lost.
 
 ## Admin user deletion (removing the Keycloak account)
 
@@ -962,15 +974,13 @@ KC_SERVER=http://localhost:8080/auth ./infra/keycloak/configure-admin-client.sh
 
 It creates `flows-funds-admin` (service account, `client_credentials`, no
 browser flow, `fullScopeAllowed=false`), grants its service account **only**
-`realm-management:manage-users`, and prints the four env vars. Add them to
-`.env` (the secret is powerful — `.env` only, never git) and recreate the api
-container (`restart` does **not** re-read `.env`):
+`realm-management:manage-users`, and prints four env vars. The prod overlay already
+sets the URL, realm and client id, so only the secret goes into `.env` (it is
+powerful — `.env` only, never git). Then recreate the api container (`restart` does
+**not** re-read `.env`):
 
 ```bash
-KEYCLOAK_ADMIN_BASE_URL=http://keycloak:8080/auth
-KEYCLOAK_REALM=flows-funds
-KEYCLOAK_ADMIN_CLIENT_ID=flows-funds-admin
-KEYCLOAK_ADMIN_CLIENT_SECRET=<printed secret>
+KEYCLOAK_ADMIN_CLIENT_SECRET=<printed secret>   # in .env
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d api
 ```
 
@@ -1049,30 +1059,32 @@ to the database dump (sources only, the venvs are rebuilt):
 tar czf ~/backups/uploaded-modules-$(date +%F).tgz --exclude=.venv --exclude=.dist -C ~/mate/data uploaded_modules
 ```
 
-
-`./data/` (SQLite metadata + Parquet logs + module results + cached runtimes)
-is bind-mounted – back it up by copying the directory. Keycloak users live in
-the `kc-data` Docker volume; include it if you need to preserve logins.
+**Files.** `./data/` (Parquet logs, module results, published datasets, uploaded
+modules, web sessions, cached runtimes) is bind-mounted – back it up by copying the
+directory. It does not contain the metadata: that is in the app database, and accounts
+are in the Keycloak database, both covered by `backup-db.sh` above. Uploaded cv4cdd
+models are in `modules/cv4cdd/model/`.
 
 With the S3 backend active (§4c) the bucket already holds the authoritative
-copy of all user data plus an hourly `_system/metadata.db` snapshot, so the
+copy of all user data plus an hourly `_system/metadata.dump` snapshot, so the
 `data/` tarball matters mainly for module runtimes/venvs; a lost VM is
 recovered with the `db_backup restore` pre-boot step in `docs/S3_OFFLOAD.md`.
+Keycloak is not in the bucket; it still needs its dump.
 
 ```bash
-tar czf mate-data-$(date +%F).tgz -C ~/mate data                                   # SQLite + Parquet + results
-docker run --rm -v kc-data:/v -v "$PWD":/b alpine tar czf /b/kc-data.tgz -C /v .   # Keycloak users
+tar czf mate-data-$(date +%F).tgz -C ~/mate data
 ```
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 | --- | --- |
+| Compose stops with an error about `TLS_CERT_DIR` | It is missing in `.env` (§4); every command with the prod overlay needs it. |
 | Every API call 401s after login | `KEYCLOAK_JWKS_URL` missing the `/auth` prefix, or `KEYCLOAK_ISSUER` ≠ the issuer Keycloak actually mints (check §6 step 3). |
 | Redirect loop / "invalid redirect_uri" at login | Prod `redirectUris`/`webOrigins` not added to the realm (§2), or realm imported before the edit. |
-| Safari (not Chrome) loops between the app and `/login` after a successful login | `SESSION_STORE_DIR` unset on the web service → the full Keycloak token rides in the session cookie, chunks past 4KB, and Safari drops/evicts a chunk so `auth()` can't decode it. Set `SESSION_STORE_DIR: /app/sessions` + the `./data/web-sessions` volume (§5) so the cookie holds only an opaque id. |
+| Safari (not Chrome) loops between the app and `/login` after a successful login | `SESSION_STORE_DIR` unset on the web service → the full Keycloak token rides in the session cookie, chunks past 4KB, and Safari drops/evicts a chunk so `auth()` can't decode it. The prod overlay sets `SESSION_STORE_DIR: /app/sessions` + the `./data/web-sessions` volume; check both are there, so the cookie holds only an opaque id. |
 | Login page styled wrong / 404 on `/auth/...` assets | `KC_HTTP_RELATIVE_PATH` and the Caddy `/auth/*` route out of sync. |
-| Live jobs/AI never update, page otherwise fine | WebSocket/SSE not passed through by the uni proxy (§6 step 5). |
+| Live jobs/AI never update, page otherwise fine | SSE (`text/event-stream`) buffered by the uni proxy (§6 step 5). |
 | `tls` cert errors on proxy start | Mounted only `live/` instead of all of `/etc/letsencrypt` – the symlinks into `archive/` break. |
 | MCP client gets 401 at `/mcp` | Token missing/revoked/expired. PAT: must be `mate_pat_…` (Settings → API & MCP). OAuth: JWT lacks the `flows-funds-api` audience – the `mate-mcp` client is missing its audience mapper (re-run `configure-mcp-client.sh`). |
 | MCP endpoint 404s | `MCP_ENABLED` never reached the api container (edit `.env` then `$DC up -d api` – `restart` keeps old env), or the Caddy `/mcp` matchers are missing (`$DC up -d --force-recreate proxy`). |

@@ -1,10 +1,10 @@
-"""Module activity_summary: TODO - say what this module computes."""
+"""Module activity_summary: events and cases per activity, busiest first."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from mate.sdk import Module, ModuleContext, job, route
+from mate.sdk import Module, ModuleContext, route
 
 
 class ActivitySummaryModule(Module):
@@ -12,22 +12,11 @@ class ActivitySummaryModule(Module):
 
     @route.get("/summary")
     async def summary(self, ctx: ModuleContext, top: int = 10) -> dict[str, Any]:
-        """The `top` busiest activities. Backs the `summary` dataset (a table); `top` is
+        """The `top` busiest activities. Backs the `summary` output (a table); `top` is
         its `params_schema` param, set by the `controls` card in layout.json. Computed
-        live: the platform clears no cache on filter or log edits for a module without
-        precompute, so reading /recount's cache here would serve stale counts."""
+        live: it is one grouped query, cheaper than keeping a cache right."""
         rows = await self._activity_counts(ctx)
         return {"rows": rows[:top]}
-
-    @route.post("/recount")
-    @job(progress=True, title="Activity summary - recount")
-    async def recount(self, ctx: ModuleContext) -> None:
-        """A job example: runs on the job queue and reports progress."""
-        await ctx.progress.update(0.0, "Counting activities")
-        rows = await self._activity_counts(ctx)
-        await ctx.cache.set("summary", {"rows": rows})
-        ctx.logger.info("activity_summary.recount.done", activities=len(rows))
-        await ctx.progress.update(1.0, "Done")
 
     async def _activity_counts(self, ctx: ModuleContext) -> list[dict[str, Any]]:
         async with ctx.event_log as log:

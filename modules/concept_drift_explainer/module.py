@@ -181,6 +181,8 @@ class ConceptDriftExplainerModule(Module):
     async def upload_doc(self, ctx: ModuleContext, file: UploadFile) -> dict[str, Any]:
         if not file.filename:
             raise HTTPException(status_code=422, detail="filename missing")
+        if re.search(r"[/\\\x00]", file.filename):
+            raise HTTPException(status_code=422, detail="The filename must not contain a path.")
         if not FILENAME_PREFIX_RE.match(file.filename):
             raise HTTPException(
                 status_code=422,

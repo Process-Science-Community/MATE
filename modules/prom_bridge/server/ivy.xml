@@ -4,7 +4,7 @@
 
      To add a package: add a line with its folder name from
      https://github.com/promworkbench/Releases/tree/main/Packages and rebuild
-     the image (make prom-image). Packages that need native libraries (lp_solve:
+     the image (docker compose --profile prom build prom). Packages that need native libraries (lp_solve:
      ILPMiner, HybridILPMiner, DataPetriNets) are left out on purpose. -->
 <ivy-module version="2.0">
     <info organisation="mate" module="mate-prom-server" revision="latest" />

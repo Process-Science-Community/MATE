@@ -396,7 +396,7 @@ class Settings(BaseSettings):
     )
 
     # MCP server (Model Context Protocol). When enabled the API mounts a
-    # read-only MCP endpoint at ``/mcp`` (streamable HTTP) so external MCP
+    # MCP endpoint at ``/mcp`` (streamable HTTP) so external MCP
     # clients (Claude Desktop, claude.ai, customer agents) can consume a user's
     # process-mining outputs. Authenticated by a per-user API token (PAT) minted
     # at Settings → API tokens. Default OFF - turning it on opens a network
@@ -404,7 +404,7 @@ class Settings(BaseSettings):
     # opt-in (consistent with the local-first default).
     mcp_enabled: bool = Field(
         default=False,
-        description="MCP_ENABLED - mount the read-only MCP server at /mcp.",
+        description="MCP_ENABLED - mount the MCP server at /mcp.",
     )
     # Public base URL of this API (e.g. https://mate.example.com), used only to
     # advertise the MCP endpoint URL in the UI. Empty falls back to deriving it
@@ -506,7 +506,7 @@ class Settings(BaseSettings):
 
         Kept separate from ``modules_dir`` (the git-tracked repo defaults) so an
         upload can never overwrite or sit next to a default's code. Discovery
-        scans both roots; a default and an upload sharing an id is a hard error.
+        scans both roots; of a default and an upload sharing an id, the default wins.
         """
         return self.data_dir / "uploaded_modules"
 

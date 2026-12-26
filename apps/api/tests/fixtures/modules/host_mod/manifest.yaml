@@ -13,3 +13,12 @@ requirements:
 dependencies:
   python:
     isolation: in_process
+
+config_schema:
+  type: object
+  properties:
+    threshold:
+      type: number
+      default: 0.5
+      ui:
+        scope: dataset

@@ -157,7 +157,7 @@ async def enabled_modules_with_guidance(session: SessionDep, user_id: str) -> li
     loader = get_module_loader()
     out: list[str] = []
     for mid, loaded in loader.loaded.items():
-        if not enabled_map.get(mid, True):
+        if not enabled_map.get(mid, loaded.manifest.default_enabled):
             continue
         if callable(getattr(loaded.instance, "guidance_payload", None)):
             out.append(mid)

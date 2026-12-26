@@ -195,13 +195,15 @@ async def invalidate_log(
 
     from mate.api.config import get_settings
     from mate.api.db.models import LogModuleRun
+    from mate.api.modules.loader import get_module_loader
     from mate.api.modules.processing import get_coordinator
 
     coordinator = get_coordinator()
     if coordinator is None:
         return False
     # Skip logs the module never touched - ResultCache() would create empty dirs.
-    cache_dir = get_settings().module_results_dir_for(user_id) / log_id / module_id
+    owner = get_module_loader().cache_owner(module_id)
+    cache_dir = get_settings().module_results_dir_for(user_id) / log_id / owner
     if not has_run and not cache_dir.exists():
         has_run = await session.get(LogModuleRun, (log_id, module_id)) is not None
         if not has_run:

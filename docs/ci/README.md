@@ -22,8 +22,8 @@ pull_request ─► plan ──► static ─┐
 | Lane | `make` target | What it proves | Local time (4 cores) |
 |---|---|---|---|
 | `static` | `ci-static` | ruff lint + format, module manifests, `HOW_TO_USE.md` guides, module versions + security scan (`module_checks.py`, rules in [`MODULE_REVIEW.md`](../MODULE_REVIEW.md)), planner tests, pyright ratchet | 25 s |
-| `api` | `ci-api` | `apps/api/tests` (981 tests), parallel via pytest-xdist | 62 s (176 s serial) |
-| `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s for all 16 |
+| `api` | `ci-api` | `apps/api/tests` (1129 tests on 2026-12-26), parallel via pytest-xdist | 62 s (176 s serial), measured with 981 tests |
+| `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s, measured with 16 suites (19 on 2026-12-26) |
 | `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel + a check that their Tailwind classes compile | 5-17 s |
 | `jvm` | `ci-jvm` | `make jvm` (incl. SDK unit tests) + cross-runtime conformance, on JDK 21 | see §6 |
 
@@ -53,6 +53,9 @@ names of the rules that selected it (shown in the job summary).
 - `packages/module-sdk-py/**`, `uv.lock` -> static + API + every module suite.
 - `modules/<id>/**` -> static + API (it loads every bundled manifest) + that module's
   suite; frontend files add `web`; `performance_java` adds `jvm`.
+- The host side of the worker bridge (`BRIDGE_HOST_PATHS`: `ctx_rpc.py`, `subprocess_*.py`,
+  `sandbox*.py`, `event_log_access.py`, ...) -> `jvm` in addition, because only that lane
+  runs the JVM conformance cases.
 - `modules/**/*.md`, `landing/docs/site/**` -> guide validation + only the API test
   files listed in `API_NARROW_INPUTS` (they are the only readers, guarded below).
 - `apps/web/**`, TS packages, `pnpm-lock.yaml` -> web. The API suite is added only for
@@ -80,13 +83,14 @@ and the `ocel_discovery` test that copies a whole module folder. Each was caught
 
 ### Backtest
 
-`python3 scripts/ci/backtest.py` replays history through the planner. On the 87
-non-merge commits up to 2026-11-18:
+`python3 scripts/ci/backtest.py` replays history through the planner. On the 157
+non-merge commits up to 2026-12-26:
 
-- owner recall: **404/404**. Every test file changed in a commit is still selected
-  when only that commit's non-test files are planned.
-- full suite 14%, nothing to run 18%, API suite 80% (30 of those narrowed to the
-  guide tests), module suites 18%, web 29%, jvm 14%.
+- owner recall: **301/301**. Every test file changed in a commit is still selected
+  when only that commit's non-test files are planned. Tests of modules that no longer
+  exist are not counted.
+- full suite 18%, nothing to run 18%, API suite 81% (32 of those narrowed to named
+  test files), module suites 29%, web 36%, jvm 22%.
 
 Re-run it after changing rules. A `MISS` is a rule bug: fix the rule or widen it.
 
@@ -123,7 +127,7 @@ full suite, ubuntu-latest, warm caches, 2026-11-18):
   plan → api → gate). The API lane is the critical path; serial it would be ~3 min longer.
 - Compute for a full run: ~5 runner-minutes. Per-job overhead (start, checkout, cached
   `uv sync`/`pnpm install`) is **13-19 s**, not the 40 s I assumed before measuring.
-- Replaying the 87 commits with these measured job times: always-full ≈ 454
+- Replaying the 87 non-merge commits up to 2026-11-18 with these measured job times: always-full ≈ 454
   runner-min, with selection ≈ 168 runner-min (**63% less**), and 60% fewer jobs.
   Conservative: a partial module selection is still priced as the full 55 s job. A docs-only PR (18% of
   history) costs plan + gate, about 10 s.
@@ -157,8 +161,8 @@ mainly **feedback time**, and the shared queue when agents push in parallel.
 
 - **Branch protection: enabled (2026-11-18).** Ruleset `main protection` on `main`:
   PR required, `CI gate` required and branch up to date, no force pushes or deletion,
-  empty bypass list. **CODEOWNERS deferred** until the project has more contributors.
-  Until then nothing stops a PR from editing `.github/workflows/` or `scripts/ci/`
+  empty bypass list. `.github/CODEOWNERS` (added 2026-12-26) asks the maintainers for a
+  review, but the ruleset as recorded here does not require one. So nothing stops a PR from editing `.github/workflows/` or `scripts/ci/`
   (a PR runs the workflow from its own head), so review those paths with extra care.
 - **JVM SDK deadlock on JDK 17: fixed** (found by the first CI run, 2026-11-18).
   `WireConnection` read and wrote one blocking `SocketChannel` through
@@ -171,7 +175,7 @@ mainly **feedback time**, and the shared queue when agents push in parallel.
 - **`modules/` is outside pyright's scope** (`[tool.pyright] include` covers
   `apps/api/src` and `packages/module-sdk-py/src` only), so the ratchet does not
   guard module code. Ruff does.
-- **No Docker build check.** Dockerfiles and compose changes run the API suite only.
+- **No Docker build check.** Dockerfile and compose changes run test lanes only; no image is built.
   An image build on `main`/schedule is a candidate if image breakage shows up.
 - **No ESLint gate.** `next lint` has no config. Add one (prefer a non-interactive flat
   config) before gating on it.

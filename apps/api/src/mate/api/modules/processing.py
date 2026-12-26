@@ -490,7 +490,7 @@ class ModuleProcessingCoordinator:
             if old_job_id:
                 await self._loader.runtime.cancel(old_job_id)
             await asyncio.to_thread(
-                ResultCache(log_id, module_id, user_id).clear, keep_reserved=True
+                self._cache(user_id, log_id, module_id).clear, keep_reserved=True
             )
             job_id = await self._loader.submit_precompute(
                 module_id,
@@ -538,7 +538,7 @@ class ModuleProcessingCoordinator:
         if seed.get("config_hash") != fp:
             return False
         keys = [str(k) for k in (seed.get("keys") or [])]
-        cache_dir = ResultCache(log_id, module_id, user_id).dir
+        cache_dir = self._cache(user_id, log_id, module_id).dir
         # S3 mode: the reaper may have evicted the copied results; pull them back
         # rather than recompute (no-op locally).
         from mate.api.storage import sync as storage_sync
@@ -609,6 +609,9 @@ class ModuleProcessingCoordinator:
                 break  # nothing after an unavailable module can run
         return states
 
+    def _cache(self, user_id: str, log_id: str, module_id: str) -> ResultCache:
+        return ResultCache(log_id, self._loader.cache_owner(module_id), user_id)
+
     async def invalidate(self, user_id: str, log_id: str, module_id: str) -> None:
         """Drop `module_id`'s results for a log after its dataset settings changed.
 
@@ -616,7 +619,7 @@ class ModuleProcessingCoordinator:
         keep serving the old output. Empties the cache and, when the module has a
         precompute run for the log, re-runs it (cancelling one in flight).
         """
-        await asyncio.to_thread(ResultCache(log_id, module_id, user_id).clear, keep_reserved=True)
+        await asyncio.to_thread(self._cache(user_id, log_id, module_id).clear, keep_reserved=True)
         async with self._sessionmaker() as session:
             has_run = await session.get(LogModuleRun, (log_id, module_id)) is not None
         if has_run:

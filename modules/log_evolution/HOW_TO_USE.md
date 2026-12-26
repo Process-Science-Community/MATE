@@ -52,6 +52,8 @@ Cards follow the filters of their dashboard. Each has an info icon with a short 
 - **Activity mix over time**: the stacked event counts per activity. **Granularity** (default Auto) sets the period, and **Activities shown** (2 to 12, default 8) sets how many activities keep their own band.
 - **Dotted chart**: one dot per event, with the **Activities** filter. **Max points** (500 to 20,000 in steps of 500, default 8,000) sets how many events are drawn.
 
+The module also offers the outputs **Arrivals, completions and WIP** and **Dotted chart points** in the **Cards & data** palette of a dashboard.
+
 ## Tips and limits
 
 - A case counts as completed in the period of its last recorded event. The module does not know about end activities, so a case that is still running when the log ends counts as completed in the period of its latest event.

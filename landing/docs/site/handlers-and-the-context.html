@@ -832,6 +832,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <a data-toc href="#handler-kinds">Handler kinds</a>
         <a data-toc href="#module-context">Module context</a>
         <a data-toc href="#configuration">Configuration</a>
+        <a data-toc href="#submodules">Submodules</a>
     </div>
   </div>
 </details>
@@ -900,7 +901,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <li><a class="side-link" href="your-first-module.html">Your first module</a></li>
         <li><a class="side-link" href="the-manifest.html">The manifest</a></li>
         <li><a class="side-link" href="handlers-and-the-context.html" aria-current="page">Handlers and the context</a></li>
-        <li><ul class="side-sub"><li><a data-toc href="#handler-kinds">Handler kinds</a></li><li><a data-toc href="#module-context">Module context</a></li><li><a data-toc href="#configuration">Configuration</a></li></ul></li>
+        <li><ul class="side-sub"><li><a data-toc href="#handler-kinds">Handler kinds</a></li><li><a data-toc href="#module-context">Module context</a></li><li><a data-toc href="#configuration">Configuration</a></li><li><a data-toc href="#submodules">Submodules</a></li></ul></li>
         <li><a class="side-link" href="logs-jobs-and-results.html">Logs, jobs and results</a></li>
         <li><a class="side-link" href="module-communication.html">Module communication</a></li>
         <li><a class="side-link" href="frontend-panels-widgets-and-outputs.html">Frontend: panels, widgets and outputs</a></li>
@@ -949,12 +950,12 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
     </div>
     <div class="prose">
 <h2 id="handler-kinds">Handler kinds<a class="h-anchor" href="#handler-kinds" aria-label="Link to this section">#</a></h2>
-<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Decorator</th><th>Registers</th><th>Notes</th></tr></thead><tbody><tr><td><code>@route.get(&quot;/path&quot;)</code></td><td>An HTTP route under <code>/api/v1/modules/{id}/*</code></td><td><code>route.get/post/put/patch/delete</code>; FastAPI semantics for path parameters and Pydantic bodies; <code>name=</code> sets the OpenAPI operation id, <code>response_model=</code> the shape.</td></tr><tr><td><code>@on_event(&quot;topic&quot;)</code></td><td>A bus subscription</td><td>Dotted topics; wildcards such as <code>log.*</code> match. Declare it in <code>consumes:</code>.</td></tr><tr><td><code>@job(...)</code></td><td>Makes the handler a persisted job</td><td>Stack it under a route or event handler. A route answers with <code>{&quot;job_id&quot;: …}</code> immediately.</td></tr></tbody></table></div></div>
+<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Decorator</th><th>Registers</th><th>Notes</th></tr></thead><tbody><tr><td><code>@route.get(&quot;/path&quot;)</code></td><td>An HTTP route under <code>/api/v1/modules/{id}/*</code></td><td><code>route.get/post/put/patch/delete</code>; FastAPI semantics for path parameters and Pydantic bodies; <code>name=</code> sets the OpenAPI operation id, <code>response_model=</code> the shape.</td></tr><tr><td><code>@on_event(&quot;topic&quot;)</code></td><td>A bus subscription</td><td>Dotted topics; wildcards such as <code>log.*</code> match. Declare it in <code>consumes:</code>.</td></tr><tr><td><code>@job(...)</code></td><td>Makes the handler a persisted job</td><td>Stack it under a route or event handler. A route answers with <code>{&quot;job_id&quot;: …}</code> immediately; the handler's return value is discarded, so store the result in <code>ctx.cache</code>.</td></tr></tbody></table></div></div>
 <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th><code>@job</code> parameter</th><th>Default</th><th>Effect</th></tr></thead><tbody><tr><td><code>progress</code></td><td><code>False</code></td><td>Enables <code>ctx.progress.update(...)</code> streaming.</td></tr><tr><td><code>title</code> / <code>subtitle</code></td><td>derived</td><td>Toast and drawer text; a <code>(ctx, payload) -&gt; str</code> callable works in-process.</td></tr><tr><td><code>priority</code></td><td><code>0</code></td><td>Higher is scheduled sooner.</td></tr><tr><td><code>cancellable</code></td><td><code>True</code></td><td>Shows the cancel affordance.</td></tr><tr><td><code>result_url</code></td><td><code>None</code></td><td>URL template for the toast's <em>Open</em> action.</td></tr></tbody></table></div></div>
-<p>Handlers may be <code>async def</code> or plain <code>def</code>; sync handlers are wrapped so they cannot block the event loop (routes ride FastAPI's thread pool, event and job handlers run through <code>asyncio.to_thread</code>).</p>
+<p>Handlers may be <code>async def</code> or plain <code>def</code>; sync handlers run through <code>asyncio.to_thread</code>, so they cannot block the event loop.</p>
 <h2 id="module-context">Module context<a class="h-anchor" href="#module-context" aria-label="Link to this section">#</a></h2>
 <p>Every member is a Protocol — depend on the contract, not an implementation.</p>
-<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Member</th><th>Purpose</th></tr></thead><tbody><tr><td><code>ctx.log_id</code> · <code>ctx.module_id</code> · <code>ctx.user_id</code></td><td>Scope of this invocation; <code>log_id</code> is empty for global routes.</td></tr><tr><td><code>ctx.event_log</code> · <code>ctx.object_log</code></td><td>Lazy views of the log; the object-centric one is bound only for <code>object_centric</code> modules.</td></tr><tr><td><code>ctx.open_event_log(log_id, filters)</code></td><td>A second, ownership-checked log — for comparisons.</td></tr><tr><td><code>ctx.cache</code></td><td>Per-<code>(log_id, module_id)</code> results: <code>get</code>, <code>set</code>, <code>exists</code>, <code>delete</code>.</td></tr><tr><td><code>ctx.config</code></td><td>The user's configuration, validated against your schema; read it defensively (<code>ctx.config.get(key, default)</code>).</td></tr><tr><td><code>ctx.progress</code></td><td><code>update(fraction, stage)</code>, <code>update(current=…, total=…, stage=…)</code>, or a running counter.</td></tr><tr><td><code>ctx.bus</code> · <code>ctx.registry</code></td><td>Emit topics; call other modules' capabilities.</td></tr><tr><td><code>ctx.logger</code></td><td>Structured logging bound with module and log ids. <code>print()</code> is dropped.</td></tr><tr><td><code>ctx.workdir</code></td><td>Scratch space, removed after the invocation.</td></tr><tr><td><code>ctx.run_in_process(fn, …)</code></td><td>Offload CPU-bound work to the platform's process pool.</td></tr><tr><td><code>ctx.is_cancelled()</code> · <code>await ctx.check_cancelled()</code></td><td>Cooperative cancellation.</td></tr></tbody></table></div></div>
+<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Member</th><th>Purpose</th></tr></thead><tbody><tr><td><code>ctx.log_id</code> · <code>ctx.module_id</code> · <code>ctx.user_id</code></td><td>Scope of this invocation; <code>log_id</code> is empty for global routes.</td></tr><tr><td><code>ctx.event_log</code> · <code>ctx.object_log</code></td><td>Lazy views of the log; the object-centric one is bound only for <code>object_centric</code> modules.</td></tr><tr><td><code>ctx.open_event_log(log_id, filters)</code></td><td>A second, ownership-checked log — for comparisons.</td></tr><tr><td><code>ctx.cache</code></td><td>Per-<code>(log_id, module_id)</code> results: <code>get</code>, <code>set</code>, <code>exists</code>, <code>delete</code>.</td></tr><tr><td><code>ctx.config</code></td><td>The user's configuration, validated against your schema; read it defensively (<code>ctx.config.get(key, default)</code>).</td></tr><tr><td><code>ctx.progress</code></td><td><code>update(fraction, message)</code>, <code>update(current=…, total=…, stage=…)</code>, or a running counter.</td></tr><tr><td><code>ctx.bus</code> · <code>ctx.registry</code></td><td>Emit topics; ask whether another module is installed.</td></tr><tr><td><code>ctx.logger</code></td><td>Structured logging bound with module and log ids. <code>print()</code> only reaches the API's stdout or the worker's captured output.</td></tr><tr><td><code>ctx.workdir</code></td><td>Scratch space, removed after the invocation.</td></tr><tr><td><code>ctx.run_in_process(fn, …)</code></td><td>Offload CPU-bound work to the platform's process pool.</td></tr><tr><td><code>ctx.is_cancelled()</code> · <code>await ctx.check_cancelled()</code></td><td>Cooperative cancellation.</td></tr><tr><td><code>ctx.is_admin</code></td><td>Whether the calling user is an administrator.</td></tr><tr><td><code>await ctx.refresh_submodules()</code></td><td>Load and unload <a href="#submodules">submodules</a> after your list changed.</td></tr></tbody></table></div></div>
 <figure class="codeblock" data-lang="python">
   <figcaption class="cb-head"><span class="cb-title">Cancellation and progress in a long loop</span></figcaption>
   <pre><code>for i, chunk in enumerate(chunks):
@@ -972,6 +973,26 @@ async def on_config_changed(self, ctx: ModuleContext) -&gt; dict:
     await ctx.cache.delete(&quot;ranking&quot;)
     return {&quot;invalidated&quot;: [&quot;ranking&quot;]}</code></pre>
 </figure>
+<p>The platform does not call this route by itself; your panel does after saving. It is simpler to put the value into the cache key.</p>
+<h2 id="submodules">Submodules<a class="h-anchor" href="#submodules" aria-label="Link to this section">#</a></h2>
+<p>A module that hosts other people's extensions can turn each one into a module with its own tile, page, settings and guide. Override <code>submodules()</code>:</p>
+<figure class="codeblock" data-lang="python">
+  <figcaption class="cb-head"><span class="cb-title">One module per installed plugin</span></figcaption>
+  <pre><code>class PluginHost(Module):
+    id = &quot;plugin_host&quot;
+
+    async def submodules(self) -&gt; list[SubModule]:   # from mate.sdk import SubModule
+        return [
+            SubModule(
+                id=f&quot;plugin_host_{p.slug}&quot;,          # must start with &quot;&lt;your id&gt;_&quot;
+                name=p.label, version=p.version, description=p.summary,
+                guide=p.guide_markdown,              # HOW_TO_USE.md format, optional
+                module=PluginPage(p.slug),           # a Module instance with its own handlers
+            )
+            for p in installed_plugins()
+        ]</code></pre>
+</figure>
+<ul><li>The loader reads the list after your module loads and again on <code>await ctx.refresh_submodules()</code>: new entries load, missing ones unload, changed ones reload.</li><li>Requirements, settings schema, panel and permissions come from your manifest. <code>provides</code>, <code>outputs</code> and widgets stay with your module only.</li><li><code>ctx.module_id</code> and <code>ctx.config</code> are the submodule's own; <code>ctx.cache</code> is shared with your module.</li><li>Only for reviewed <code>in_process</code> modules. <code>modules/ocelescope_bridge</code> is the reference.</li></ul>
     </div>
   <nav class="pager" aria-label="Pagination">
     <a class="prev" href="the-manifest.html" rel="prev"><span class="dir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg> Previous</span><b>The manifest</b></a>

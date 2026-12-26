@@ -66,6 +66,7 @@ Process mining has its own vocabulary; MATE adds a few terms.
 | **Precompute** | The job a module runs for a log to fill its cache. It starts the first time the module is opened (or right after import, for the few *eager* modules), so every later open is instant. |
 | **Capability** | A named request/response function one module publishes for another. |
 | **Event bus** | In-process pub/sub; modules emit and subscribe to declared topics. |
+| **Dataset** | An event log an administrator published in the dataset hub. Using it copies it into your workspace. |
 | **Job** | A persisted, observable long operation: import, precompute, install, re-import. |
 | **Output** | A typed data output a module declares under `outputs:` (`table`, `graph`, `kpi`, `tree`, `blob`); the platform renders it itself. |
 | **Widget** | A dashboard card a module ships as a React component. |
@@ -94,11 +95,14 @@ Python, Node, `uv`, and `pnpm` are only needed for host development ([Contributi
    cd mate
    ```
 
-2. Create the environment file, then rotate its two secrets before the stack is reachable by anyone else.
+2. Create the environment file and make the bundled Keycloak reachable under the name it announces, `keycloak`.
 
    ```bash title="Terminal"
    cp .env.example .env
+   echo "127.0.0.1 keycloak" | sudo tee -a /etc/hosts
    ```
+
+   In `.env`, set `AUTH_SECRET` (`openssl rand -base64 32`). Before anyone else can reach the stack, also rotate `KEYCLOAK_CLIENT_SECRET`, in `.env` and in the realm.
 
 3. Build and start everything.
 
@@ -108,7 +112,7 @@ Python, Node, `uv`, and `pnpm` are only needed for host development ([Contributi
 
 4. Open [http://localhost:3000](http://localhost:3000) and sign in as `admin@flows-funds.local` with `flowsfunds`. Keycloak forces a password change on first login.
 
-5. Add users in the Keycloak console at [http://localhost:8080/admin](http://localhost:8080/admin) (`admin` / `admin`), realm `flows-funds`.
+5. Add users in the Keycloak console at [http://keycloak:8080/admin](http://keycloak:8080/admin) (`admin` / `admin`), realm `flows-funds`.
 :::
 
 > [!WARNING]
@@ -144,10 +148,10 @@ make up                       # start again, reusing module environments
 docker compose logs -f api    # follow the API log (also: web, keycloak)
 ```
 
-`make clean` wipes event logs, module results, the metadata database, and the Keycloak volume. This cannot be undone. `make reset` deletes only the lite stack's `data/lite/`. `make help` lists every target.
+`docker compose down -v` deletes the database volumes: all metadata and all Keycloak users. `make clean` does the same and also deletes event logs, results, datasets and the host-development SQLite database under `data/`. Neither can be undone. `make reset` deletes only the lite stack's `data/lite/`. `make help` lists every target.
 
 > [!NOTE]
-> For a workshop without Keycloak, `DEMO_MODE=true` signs everyone in as a fixed local user. Never enable it on a shared deployment — the MCP server refuses the demo token by design.
+> For a workshop without Keycloak, `DEMO_MODE=true` together with `ENV=dev` signs everyone in as a fixed local user. Never enable it on a shared deployment — the MCP server refuses the demo token by design.
 
 # Your first analysis
 
@@ -157,7 +161,7 @@ One log from import to dashboard: import it, monitor the jobs, open a module, an
 
 :::steps
 1. Open **Processes** and click **Import event log**.
-2. Drop a file: `.xes`, `.xes.gz`, `.csv`, `.xml`, `.json`, `.jsonocel`, `.xmlocel`, `.sqlite`, and `.gz`/`.bz2`/`.xz`/`.zip` variants.
+2. Drop a file: `.xes`, `.xes.gz`, `.csv`, `.xml`, `.json`, `.jsonocel`, `.xmlocel`, `.sqlite`, `.ocelsqlite`, `.gz`/`.bz2`/`.xz`/`.zip` variants, and `.tar` archives.
 3. The upload stages, then the server probes a few hundred events and proposes column roles.
 4. Confirm the mapping — the only step where a wrong answer costs a re-import.
 5. Submit. The wizard switches to a live checklist: reading, processing, saving. The process is ready the moment it is saved.
@@ -198,7 +202,7 @@ Click the row. The process page opens on the module grid, grouped by category.
 
 ## 4. Read a module
 
-Open **Discovery** for the process as a directly-follows graph (and Petri net, process tree, heuristics net, or BPMN), **Performance** for throughput and bottlenecks, **Complexity v2** for a metric suite. The first time you open a module for a log it computes: you see live progress with a **Cancel**, and the page appears when it finishes. Later opens are instant, and the result refreshes by itself after the log's data changes. Each page is the module's own panel inside the platform's frame: breadcrumb, version, **Configure** (a form generated from the module's schema, saved per user), an info hint with the module's description and citations, and a **How to use** button that opens the module's guide beside the page: what the module needs, every setting, and how to read each view.
+Open **Discovery** for the process as a directly-follows graph (and Petri net, process tree, heuristics net, or BPMN), **Performance** for throughput and bottlenecks, **Complexity v2** for a metric suite. The first time you open a module for a log it computes: you see live progress with a **Cancel**, and the page appears when it finishes. Later opens are instant, and the result refreshes by itself after the log's data changes. Each page is the module's own panel inside the platform's frame: breadcrumb, version, **Configure** (a form generated from the module's schema, saved per user; analysis thresholds are saved per event log, under the log's *Settings → Module settings*), an info hint with the module's description and citations, and a **How to use** button that opens the module's guide beside the page: what the module needs, every setting, and how to read each view.
 
 ## 5. Compose a dashboard
 

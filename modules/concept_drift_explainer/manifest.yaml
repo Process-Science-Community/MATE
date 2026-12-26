@@ -1,6 +1,6 @@
 id: concept_drift_explainer
 name: Concept Drift Explainer
-version: 1.0.1
+version: 1.0.2
 category: advanced
 description: >-
   Explains why your process changed. It takes the drift points found by CV4CDD,
@@ -168,6 +168,7 @@ config_schema:
       default: 3
       ui:
         scope: dataset
+        invalidates: false
         widget: number
     confidence_threshold:
       type: number
@@ -179,4 +180,5 @@ config_schema:
       default: 0.25
       ui:
         scope: dataset
+        invalidates: false
         widget: slider

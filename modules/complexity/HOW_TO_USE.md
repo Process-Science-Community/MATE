@@ -17,11 +17,11 @@ Complexity puts numbers on how tangled your process is. It scores the log with e
 
 ## Settings
 
-The panel has no controls apart from the two tabs described below. The module has one setting, on its module page: open **Module Settings** in the sidebar and choose this module. An administrator can lock the **Configuration** card, which makes it read-only. Save with **Save configuration**.
+The panel has no controls apart from the two tabs described below. The module has one setting, which belongs to the event log. Change it for one log on its **Settings** tab under **Module settings** and press **Save**. The value for all your logs without one of their own is under **Dataset defaults**: open **Module Settings** in the sidebar, choose this module and press **Save configuration**. An administrator can lock the setting, which makes it read-only in both places.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Exponential forgetting k | 1.0 | The coefficient k of the exponentially forgetting sequence entropy (0.1 to 10 in steps of 0.1). Larger values make older events count less. The original paper uses 1. The panel shows the value in the row's name. Saving does not recompute results that already exist; the new value applies the next time the measures are computed, for example after the log's data has changed. |
+| Exponential forgetting k | 1.0 | The coefficient k of the exponentially forgetting sequence entropy (0.1 to 10 in steps of 0.1). Larger values make older events count less. The original paper uses 1. The panel shows the value in the row's name. Saving a changed value computes the measures again for the logs it applies to, if the module was already opened for them. |
 
 ## Reading the results
 

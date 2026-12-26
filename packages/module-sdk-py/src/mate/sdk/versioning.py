@@ -10,7 +10,7 @@ settings keys, routes, bus topics and the logs the module accepts.
 - before 1.0.0 the first number is fixed at 0, so a breaking change needs a minor bump
   and everything else a patch bump
 
-``scripts/ci/module_versions.py`` applies this to every module a change touches.
+``scripts/ci/module_checks.py`` applies this to every module a change touches.
 """
 
 from __future__ import annotations

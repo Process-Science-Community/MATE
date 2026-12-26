@@ -1,19 +1,24 @@
 # Plan: Docker-only install/start README
 
+> **Status 2026-12-26: carried out in part, then superseded. Nothing left to do.** The README
+> starts with the Docker stack (`make up`) for evaluation, but the "Docker-only" goal was given
+> up: module development uses the native lite stack (`make lite`, `docs/DEV_LITE.md`). The stack
+> now has five containers (Keycloak and two databases were added), not two.
+
 ## Context
 
-The current [README.md](README.md) opens with a no-docker `make install` / `make dev` quickstart and treats Docker as a secondary path. You want install/start to be **Docker-only** — one obvious way to run the app, no `uv` / `pnpm` / Python / Node prerequisites on the host.
+The current [README.md](../../README.md) opens with a no-docker `make install` / `make dev` quickstart and treats Docker as a secondary path. You want install/start to be **Docker-only** — one obvious way to run the app, no `uv` / `pnpm` / Python / Node prerequisites on the host.
 
 The Docker setup already exists and works:
-- [docker-compose.yml](docker-compose.yml) — production-style two-service stack (`api` on :8000, `web` on :3000), bind-mounts `./data` and `./modules`, has a healthcheck on the api.
-- [compose.dev.yml](compose.dev.yml) — overlay for hot-reload (uvicorn `--reload` + `next dev`, source-mounted), runs `alembic upgrade head` on api startup.
-- [Makefile](Makefile) — `make up`, `make up-dev`, `make down`, `make build` already wrap the docker commands.
+- [docker-compose.yml](../../docker-compose.yml) — production-style two-service stack (`api` on :8000, `web` on :3000), bind-mounts `./data` and `./modules`, has a healthcheck on the api.
+- [compose.dev.yml](../../compose.dev.yml) — overlay for hot-reload (uvicorn `--reload` + `next dev`, source-mounted), runs `alembic upgrade head` on api startup.
+- [Makefile](../../Makefile) — `make up`, `make up-dev`, `make down`, `make build` already wrap the docker commands.
 
-So the change is **purely documentation**: rewrite [README.md](README.md) so the install/start path is Docker, drop the host-toolchain quickstart, and keep the rest of the orienting content (what the project is, layout, what's not in v1, adding a module).
+So the change is **purely documentation**: rewrite [README.md](../../README.md) so the install/start path is Docker, drop the host-toolchain quickstart, and keep the rest of the orienting content (what the project is, layout, what's not in v1, adding a module).
 
 ## Approach
 
-Rewrite [README.md](README.md) in place. Single file changed.
+Rewrite [README.md](../../README.md) in place. Single file changed.
 
 ### New structure
 
@@ -36,7 +41,7 @@ Rewrite [README.md](README.md) in place. Single file changed.
    | `docker compose logs -f api` | Tail API logs |
    | `docker compose logs -f web` | Tail web logs |
 5. **Data & persistence** — `./data/` is bind-mounted (SQLite + Parquet); `./modules/` is bind-mounted (installed modules land here). Back up by copying `./data/`. `make clean` wipes the local data dir.
-6. **Configuration** — call out the env knobs that already exist in [docker-compose.yml](docker-compose.yml):
+6. **Configuration** — call out the env knobs that already exist in [docker-compose.yml](../../docker-compose.yml):
    - `NEXT_PUBLIC_API_URL` (default `http://localhost:8000`) — must be the URL the **browser** uses to reach the API. Override when running on a non-localhost host.
    - `CORS_ORIGINS` on the api (default `["http://localhost:3000"]`) — extend if you change the web origin.
 7. **Layout** — keep as-is (it's still accurate).
@@ -56,18 +61,18 @@ Rewrite [README.md](README.md) in place. Single file changed.
 
 ## Critical files
 
-- [README.md](README.md) — rewrite (only file touched).
+- [README.md](../../README.md) — rewrite (only file touched).
 
 ## Reused content
 
-- [docker-compose.yml](docker-compose.yml) — port + env values come from here verbatim, do not invent new ones.
-- [Makefile](Makefile) — every command in the README maps to an existing Make target.
+- [docker-compose.yml](../../docker-compose.yml) — port + env values come from here verbatim, do not invent new ones.
+- [Makefile](../../Makefile) — every command in the README maps to an existing Make target.
 
 ## Verification
 
-1. Read the rewritten [README.md](README.md) end-to-end — every command should be copy-pasteable.
+1. Read the rewritten [README.md](../../README.md) end-to-end — every command should be copy-pasteable.
 2. From a clean checkout (`make down && docker compose down -v` to reset), run the exact sequence in the README:
    - `make up` → wait for healthcheck → `curl http://localhost:8000/health` returns OK → open <http://localhost:3000> and confirm the empty `/processes` state.
    - `make down` cleanly stops both containers.
-3. Run `make up-dev`, edit a file under [apps/api/src/](apps/api/src/) and confirm uvicorn `--reload` picks it up; edit a file under [apps/web/](apps/web/) and confirm `next dev` HMRs.
+3. Run `make up-dev`, edit a file under [apps/api/src/](../../apps/api/src/) and confirm uvicorn `--reload` picks it up; edit a file under [apps/web/](../../apps/web/) and confirm `next dev` HMRs.
 4. Run the test commands from the README inside Docker (`docker compose run --rm api uv run pytest apps/api/tests -v`) and confirm they pass without any host toolchain installed.

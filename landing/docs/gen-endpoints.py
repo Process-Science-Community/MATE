@@ -47,6 +47,7 @@ GROUP_ORDER = [
     "Modules",
     "Module outputs",
     "Dashboards",
+    "Dataset hub",
     "Sharing",
     "AI",
     "Account",
@@ -105,6 +106,8 @@ def group_of(method: str, path: str) -> str:
         return "Module outputs"
     if path.startswith("/dashboards"):
         return "Dashboards"
+    if path.startswith("/hub"):
+        return "Dataset hub"
     if path.startswith("/sharing"):
         return "Sharing"
     if path.startswith("/ai"):
