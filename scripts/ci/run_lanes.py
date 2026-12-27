@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from plan import (
+    IMAGE_INPUTS,
     LANES,
     REPO,
     Plan,
@@ -33,19 +34,43 @@ from plan import (
 )
 
 
-def lane_commands(lane: str, modules: list[str], api_targets: list[str]) -> list[list[str]]:
+def docker_runs() -> bool:
+    docker = shutil.which("docker")
+    if not docker:
+        return False
+    try:
+        # A hanging Docker Desktop accepts the connection and never answers.
+        return subprocess.run([docker, "info"], capture_output=True, timeout=20).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def lane_commands(
+    lane: str, modules: list[str], api_targets: list[str], images: list[str]
+) -> list[list[str]]:
     if lane == "api" and api_targets:
         return [["make", "ci-api", f"API_TESTS={' '.join(api_targets)}"]]
     if lane == "modules":
         return [["make", "ci-modules", f"MODULES_TO_TEST={' '.join(modules)}"]] if modules else []
     if lane == "api":
         # In CI its own job, next to this one.
-        docker = shutil.which("docker")
-        if docker and subprocess.run([docker, "info"], capture_output=True).returncode == 0:
+        if docker_runs():
             return [["make", "ci-api"], ["make", "ci-postgres"]]
         print(
             "no running Docker here: the API suite on PostgreSQL (make ci-postgres) runs only in CI"
         )
+    if lane == "ops":
+        if docker_runs() and shutil.which("restic"):
+            return [["make", "ci-ops"], ["make", "ci-ops-docker"]]
+        print(
+            "no running Docker or no restic here: the proxy test and the restore drill "
+            "(make ci-ops-docker) run only in CI"
+        )
+    if lane == "images":
+        if docker_runs():
+            return [["make", "ci-images", f"IMAGES={' '.join(images)}"]]
+        print(f"no running Docker here: the images ({', '.join(images)}) are built only in CI")
+        return []
     return [["make", f"ci-{lane}"]]
 
 
@@ -83,6 +108,8 @@ def main() -> int:
         if "modules" in plan.lanes:
             for m in mods:
                 plan.add_module(m, "explicit")
+        if "images" in plan.lanes:
+            plan.images.update(IMAGE_INPUTS)
     else:
         try:
             files = sorted(set(changed_files(args.base, "HEAD")) | set(working_tree_changes()))
@@ -102,7 +129,7 @@ def main() -> int:
     for lane in LANES:
         if lane not in plan.lanes:
             continue
-        for cmd in lane_commands(lane, sorted(plan.modules), plan.api_targets):
+        for cmd in lane_commands(lane, sorted(plan.modules), plan.api_targets, sorted(plan.images)):
             print(f"\n=== {lane}: {' '.join(cmd)}", flush=True)
             start = time.monotonic()
             rc = subprocess.call(cmd, cwd=REPO)

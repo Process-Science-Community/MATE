@@ -30,7 +30,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
-LANES = ("static", "api", "modules", "web", "jvm")
+LANES = ("static", "api", "modules", "web", "jvm", "ops", "images")
 
 # ---------------------------------------------------------------------------
 # Inputs that the API test suite reads from *outside* apps/api. The API suite is
@@ -81,6 +81,44 @@ BRIDGE_HOST_PATHS: tuple[str, ...] = (
     "apps/api/tests/fixtures/conformance_worker/**",
 )
 
+# What decides whether an image builds and starts. Not here: application source, which the
+# other lanes test and which `COPY` cannot fail on. A full run (main, weekly) builds all.
+IMAGE_INPUTS: dict[str, tuple[str, ...]] = {
+    "api": (
+        "apps/api/Dockerfile",
+        "apps/api/pyproject.toml",
+        "packages/module-sdk-py/pyproject.toml",
+        "uv.lock",
+        ".dockerignore",
+        # This image is also the module sandbox, and only its attack test runs it.
+        "apps/api/src/mate/api/modules/sandbox.py",
+        "apps/api/src/mate/api/modules/sandbox_supervisor.py",
+        "scripts/sandbox_check.py",
+        "infra/preflight.sh",
+    ),
+    "web": (
+        "apps/web/Dockerfile",
+        "apps/web/package.json",
+        "apps/web/next.config.*",
+        "apps/web/scripts/bundle-modules.mjs",
+        "packages/module-sdk-ts/package.json",
+        "infra/web-bundler/**",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        ".dockerignore",
+    ),
+    "keycloak": ("infra/keycloak/Dockerfile", ".dockerignore"),
+}
+
+# Read by the ops lane besides infra/, scripts/, the compose files and .env.example: it
+# compares versions in them, and its restore drill runs the migrations on PostgreSQL.
+OPS_INPUTS: tuple[str, ...] = (
+    "apps/api/Dockerfile",
+    "apps/web/Dockerfile",
+    "apps/api/alembic/**",
+    "pnpm-lock.yaml",
+)
+
 FULL_TRIGGERS: tuple[str, ...] = (
     ".github/workflows/ci.yml",
     "scripts/ci/**",
@@ -106,7 +144,6 @@ NO_LANE: tuple[str, ...] = (
     ".github/CODEOWNERS",
     ".vscode/**",
     ".gitignore",
-    ".dockerignore",
     # Deployed by .github/workflows/pages.yml, no test reads it (except site/, declared above).
     "landing/**",
     ".github/workflows/pages.yml",
@@ -135,6 +172,7 @@ class Plan:
     modules: dict[str, set[str]] = field(default_factory=dict)  # module id -> reasons
     unknown: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
+    images: set[str] = field(default_factory=set)  # images to build
     api_all: bool = False  # the API lane runs the whole suite
     api_tests: set[str] = field(default_factory=set)  # else: only these files
 
@@ -162,6 +200,7 @@ class Plan:
             self.add(lane, reason)
         for m in all_modules:
             self.add_module(m, reason)
+        self.images.update(IMAGE_INPUTS)
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -169,6 +208,7 @@ class Plan:
             "lanes": {k: sorted(v) for k, v in sorted(self.lanes.items())},
             "modules": {k: sorted(v) for k, v in sorted(self.modules.items())},
             "api_targets": self.api_targets or "all",
+            "images": sorted(self.images),
             "unknown_paths": self.unknown,
             "changed_files": len(self.files),
         }
@@ -180,6 +220,15 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
 
     if _match(p, FULL_TRIGGERS):
         plan.make_full(f"ci-contract:{p}", all_modules)
+        return
+
+    for image, inputs in IMAGE_INPUTS.items():
+        if _match(p, inputs):
+            plan.images.add(image)
+            plan.add("images", "image-input")
+    if _match(p, OPS_INPUTS):
+        plan.add("ops", "ops-input")
+    if p == ".dockerignore":
         return
 
     # Python dependency lock: every Python lane, not the web.
@@ -261,8 +310,8 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
         plan.add("jvm", "jvm-sdk")
         return
 
-    # Ops files the API suite reads (compose, .env.example, keycloak realm/theme,
-    # lite scripts) - no dedicated lane, so run the API suite.
+    # The API suite reads several of these too (compose, .env.example, keycloak realm/theme,
+    # lite scripts).
     if (
         p.startswith(("infra/", "scripts/"))
         or fnmatch.fnmatchcase(p, "docker-compose*.yml")
@@ -270,6 +319,7 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
         or p in (".env.example",)
     ):
         plan.add("api", "ops-input")
+        plan.add("ops", "ops-input")
         return
 
     if hit:
@@ -315,6 +365,7 @@ def write_github_output(plan: Plan, dest: str) -> None:
         for lane in LANES:
             fh.write(f"run_{lane}={'true' if lane in plan.lanes else 'false'}\n")
         fh.write(f"modules_json={json.dumps(sorted(plan.modules))}\n")
+        fh.write(f"images={' '.join(sorted(plan.images))}\n")
         fh.write(f"api_targets={' '.join(plan.api_targets)}\n")
         fh.write(f"plan_json={json.dumps(plan.to_json(), separators=(',', ':'))}\n")
 
@@ -333,6 +384,8 @@ def summary_markdown(plan: Plan) -> str:
     mods = ", ".join(f"`{m}`" for m in sorted(plan.modules)) or "-"
     if "api" in plan.lanes and plan.api_targets:
         mods += "\n\nAPI tests (narrowed): " + ", ".join(f"`{t}`" for t in plan.api_targets)
+    if plan.images:
+        mods += "\n\nImages: " + ", ".join(f"`{i}`" for i in sorted(plan.images))
     unknown = (
         "\n\nUnknown paths (forced full): " + ", ".join(f"`{u}`" for u in plan.unknown)
         if plan.unknown
