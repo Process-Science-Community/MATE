@@ -7,7 +7,9 @@ community finds event-log datasets, modules (algorithms and methods), dashboards
 and the research behind them. MATE is the hub, not the publisher: research and
 datasets are indexed and linked to the original publisher, not re-published.
 
-Related: [`extensibility-strategy.md`](./extensibility-strategy.md) (isolation
+Related: [`platform-ecosystem-analysis.md`](./platform-ecosystem-analysis.md) (what
+research on platforms implies for this plan, 2026-12-27; suggests a pilot before stage 3),
+[`extensibility-strategy.md`](./extensibility-strategy.md) (isolation
 tiers T0/T1, polyglot wire protocol, MCP) and
 [`../design/polyglot-module-architecture.md`](../design/polyglot-module-architecture.md).
 Session handover with operational follow-ups: [§7](#7-open-operational-items-from-the-2026-11-18-session).
@@ -177,10 +179,8 @@ on the user's own machine, not in the Hub's own server process.
       `prom_bridge` and `ocelescope_bridge`. Rest: `actor_performance` has no such
       flag (in production it is withheld by an admin setting), and AI guidance
       ignores the flag (`routes/ai_guidance.py:160` falls back to `True`).
-- [ ] Users can download their own event logs (today only admins can, via
-      `GET /admin/event-logs/{log_id}/download` in `routes/admin_insights.py`;
-      the `/admin/export/*` routes in `routes/admin.py` export usage-tracking
-      data, not logs), so they can test modules locally on real data.
+- [x] Users can download their own event logs (`routes/event_logs.py:download_original`),
+      so they can test modules locally on real data.
 - [ ] Module card and dataset card spec (fields in §4.7), validated by
       `mate-module validate`. **Partly done:** the manifest carries `source`
       (citation, DOI link), `artifacts` and `license` (the licence also in `modules/CATALOG.md`);
