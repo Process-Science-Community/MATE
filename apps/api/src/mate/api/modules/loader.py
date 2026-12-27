@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast, get_type_hints
 
 import structlog
-from fastapi import APIRouter, FastAPI, Header, HTTPException
+from fastapi import APIRouter, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import BaseRoute, compile_path
@@ -66,7 +66,7 @@ from mate.api.modules.installs import user_module_ids, user_owns_module
 from mate.api.modules.job_logs import get_job_log_buffer
 from mate.api.modules.job_worker import JobWorker
 from mate.api.modules.object_centric_log_access import ObjectCentricLogAccess
-from mate.api.modules.reads import PATIENCE_S, ReadFlights, busy_error, read_key
+from mate.api.modules.reads import PATIENCE_S, Gone, ReadFlights, busy_error, read_key
 from mate.api.modules.registry import CapabilityRegistry
 from mate.api.modules.runtimes import runtime_for
 from mate.api.modules.sandbox import (
@@ -572,7 +572,12 @@ def _build_endpoint_signature(extras: list[inspect.Parameter]) -> inspect.Signat
                 annotation=annotation,
             )
         )
-    return inspect.Signature(parameters=[log_id_param, user_param, event_filter_param, *forwarded])
+    request_param = inspect.Parameter(
+        "__ff_request", kind=inspect.Parameter.KEYWORD_ONLY, annotation=Request
+    )
+    return inspect.Signature(
+        parameters=[request_param, log_id_param, user_param, event_filter_param, *forwarded]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1407,6 +1412,7 @@ class ModuleLoader:
 
             async def _endpoint(**kwargs: Any) -> Any:
                 handler = self._require_live_handler(module_id, attr_name)
+                request: Request = kwargs.pop("__ff_request")
                 log_id = kwargs.pop("log_id", None)
                 user: CurrentUser = kwargs.pop("__ff_user")
                 await self._require_usable(module_id, user.id)
@@ -1424,7 +1430,9 @@ class ModuleLoader:
                     ticket=ticket,
                 )
                 try:
-                    return await self._answer(handler, ctx, ticket, kwargs, shared=shared)
+                    return await self._answer(
+                        handler, ctx, ticket, kwargs, shared=shared, gone=request.is_disconnected
+                    )
                 except HTTPException:
                     raise
                 except Exception as exc:
@@ -1491,6 +1499,7 @@ class ModuleLoader:
             self.runtime.register(job_type, _job_handler, replace=True)
 
             async def _endpoint(**kwargs: Any) -> dict[str, str]:  # type: ignore[misc]
+                kwargs.pop("__ff_request")
                 ctx_log_id = kwargs.pop("log_id", None) or ""
                 user: CurrentUser = kwargs.pop("__ff_user")
                 await self._require_usable(module_id, user.id)
@@ -1766,6 +1775,7 @@ class ModuleLoader:
         *,
         shared: bool,
         restricted: bool = False,
+        gone: Gone | None = None,
     ) -> Any:
         """Run a route's *handler* for one request (`reads.py`): a *shared* one (a GET) is
         computed once for all who ask the same at the same time."""
@@ -1809,7 +1819,7 @@ class ModuleLoader:
             return await _run()
         limit = float(get_settings().job_execution_timeout_seconds) or None
         try:
-            return await self.reads.read(key, ticket, _run, limit)
+            return await self.reads.read(key, ticket, _run, limit, gone)
         finally:
             if not ran:  # answered by another request's handler
                 shutil.rmtree(ctx.workdir, ignore_errors=True)

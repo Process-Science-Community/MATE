@@ -10,7 +10,10 @@ kind can take a minute on a big log, so this module makes sure that
   - a request waits :data:`PATIENCE_S` for its turn and then gets a 503 with
     ``Retry-After``. The computation keeps its place in the queue, and the next try joins
     it. Once it is running, requests wait for it however long it takes;
-  - a client that goes away or an error in a handler never leaves a slot taken.
+  - a client that goes away or an error in a handler never leaves a slot taken. What only
+    waits for its turn is dropped. What already runs goes on, because its result is cached,
+    except a child process that nobody has waited for in :data:`UNATTENDED_CHILD_S` or that
+    keeps its own user from the next computation: some miners would run for half an hour.
 
 The turns themselves are `jobs/slots.py`. Only GET handlers come here: they may run without
 anyone waiting and be shared. Any other method runs inside its request and is turned away
@@ -35,12 +38,28 @@ from mate.api.jobs.slots import ComputeTicket, PlatformBusyError
 log = structlog.get_logger(__name__)
 
 PATIENCE_S = 25.0
-# How long a computation nobody waits for any more keeps its place in the queue.
+# How long a computation nobody waits for any more keeps its place in the queue, and how
+# long its child process may go on.
 ABANDONED_AFTER_S = 30.0
+UNATTENDED_CHILD_S = 600.0
+# How often a waiting request looks whether its client is still there. The server does not
+# cancel a handler when the browser closes the connection.
+CLIENT_CHECK_S = 5.0
 RETRY_AFTER_S = 5
 
 # What a second request may get as well. A Response object belongs to one request.
 _SHAREABLE = (dict, list, str, int, float, bool, type(None))
+
+
+# Whether the client of a request has closed its connection.
+Gone = Callable[[], Awaitable[bool]]
+
+
+class ClientGoneError(HTTPException):
+    """Nobody is left to read the answer (the status is for the log only)."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=499, detail="Client closed the request.")
 
 
 def busy_error() -> HTTPException:
@@ -67,6 +86,9 @@ class _Flight:
     ticket: ComputeTicket
     task: asyncio.Task[Any]
     waiters: int = 0
+    # When the last waiter left (loop time), and whether `_check_abandoned` is due.
+    left_at: float = 0.0
+    watched: bool = False
 
 
 class ReadFlights:
@@ -88,6 +110,7 @@ class ReadFlights:
         ticket: ComputeTicket,
         handler: Callable[[], Awaitable[Any]],
         time_limit: float | None,
+        gone: Gone | None = None,
     ) -> Any:
         """The result of *handler*, or of an identical read that is already running."""
         user_id = ticket.user_id
@@ -98,18 +121,18 @@ class ReadFlights:
         if flight is None:
             other = next((f for f in self._flights.values() if f.key == key), None)
             if other is not None and other.user_id != user_id:
-                await self._wait(other, deadline)
+                await self._wait(other, deadline, gone)
                 flight = self._flights.get(mine)
         joined = flight is not None
         if flight is None:
             flight = self._start(mine, key, ticket, handler, time_limit)
-        await self._wait(flight, deadline)
+        await self._wait(flight, deadline, gone)
         if flight.task.cancelled():
             raise busy_error()
         result = flight.task.result()
         if joined and not isinstance(result, _SHAREABLE):
             flight = self._start(None, key, ticket, handler, time_limit)
-            await self._wait(flight, deadline)
+            await self._wait(flight, deadline, gone)
             if flight.task.cancelled():
                 raise busy_error()
             return flight.task.result()
@@ -139,8 +162,9 @@ class ReadFlights:
         flight.task.add_done_callback(_finished)
         return flight
 
-    async def _wait(self, flight: _Flight, deadline: float) -> None:
-        """Until *flight* is done. 503 if it is still waiting for its turn at *deadline*."""
+    async def _wait(self, flight: _Flight, deadline: float, gone: Gone | None) -> None:
+        """Until *flight* is done or the client is gone. 503 if it is still waiting for its
+        turn at *deadline*."""
         loop = asyncio.get_running_loop()
         flight.waiters += 1
         try:
@@ -149,15 +173,32 @@ class ReadFlights:
                 if left <= 0 and flight.ticket.waiting:
                     raise busy_error()
                 # Later on the turn can still be ahead (a handler reads the log late).
-                await asyncio.wait({flight.task}, timeout=max(left, 1.0))
+                pause = max(left, 1.0) if gone is None else min(max(left, 1.0), CLIENT_CHECK_S)
+                await asyncio.wait({flight.task}, timeout=pause)
+                if gone is not None and not flight.task.done() and await gone():
+                    raise ClientGoneError
         finally:
             flight.waiters -= 1
             if flight.waiters == 0 and not flight.task.done():
-                loop.call_later(ABANDONED_AFTER_S, self._drop_abandoned, flight)
+                flight.left_at = loop.time()
+                if not flight.watched:
+                    flight.watched = True
+                    loop.call_later(ABANDONED_AFTER_S, self._check_abandoned, flight)
 
-    def _drop_abandoned(self, flight: _Flight) -> None:
-        if flight.waiters == 0 and flight.ticket.waiting:
+    def _check_abandoned(self, flight: _Flight) -> None:
+        """Whether a read that nobody waits for may go on; looked at again until it ends."""
+        if flight.task.done() or flight.waiters:
+            flight.watched = False
+            return
+        loop = asyncio.get_running_loop()
+        ticket = flight.ticket
+        # Only a child process stops when its task is cancelled, a thread would go on.
+        too_long = ticket.in_child and loop.time() - flight.left_at >= UNATTENDED_CHILD_S
+        if ticket.waiting or ticket.in_own_way or too_long:
+            log.info("module_read.abandoned", user_id=flight.user_id, waiting=ticket.waiting)
             flight.task.cancel()
+        else:
+            loop.call_later(ABANDONED_AFTER_S, self._check_abandoned, flight)
 
     async def close(self) -> None:
         """Stop every read (shutdown)."""

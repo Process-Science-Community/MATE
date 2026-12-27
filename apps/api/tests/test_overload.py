@@ -7,6 +7,8 @@ The slot pool and the job queue are tested on their own; the read path (single f
 from __future__ import annotations
 
 import asyncio
+import functools
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -185,6 +187,12 @@ class _Probe(Module):
     async def file(self, ctx: Any) -> Response:
         return Response(str(await self._work(ctx)))
 
+    @route.get("/mine")
+    async def mine(self, ctx: Any, n: int = 0) -> int:
+        """``n`` seconds in a child process of the runtime."""
+        self.calls += 1
+        return await ctx.run_in_process(time.sleep, n) or n
+
     @route.post("/change")
     async def change(self, ctx: Any) -> dict[str, int]:
         return {"rows": await self._work(ctx)}
@@ -214,7 +222,7 @@ def probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(event_log_access, "log_paths", lambda _log, _user: paths)
     workdirs: list[Path] = []
 
-    async def ask(user: str, handler: str, **params: Any) -> Any:
+    async def ask(user: str, handler: str, gone: Any = None, **params: Any) -> Any:
         shared = handler != "change"
         ticket = runtime.compute_ticket(user, patience=None if shared else 0.01)
         workdir = tmp_path / f"work-{len(workdirs)}"
@@ -229,8 +237,11 @@ def probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
             config=SimpleNamespace(value={}),
             is_admin=False,
             workdir=workdir,
+            run_in_process=functools.partial(runtime.run_offloaded_for, ticket, None),
         )
-        return await loader._answer(getattr(module, handler), ctx, ticket, params, shared=shared)
+        return await loader._answer(
+            getattr(module, handler), ctx, ticket, params, shared=shared, gone=gone
+        )
 
     def idle() -> bool:
         pools = (runtime._heavy, runtime._light)
@@ -318,6 +329,43 @@ async def test_a_client_that_leaves_and_an_error_free_the_slot(
     with pytest.raises(ValueError, match="boom"):
         await probe.ask("a", "value", n=-1)
     await _until(probe.idle)
+
+
+@pytest.mark.asyncio
+async def test_a_closed_tab_is_noticed_and_its_miner_makes_way(
+    probe: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server does not cancel a request whose client is gone. The same user's next model
+    must not wait for the miner they left, which may need half an hour."""
+    monkeypatch.setattr(reads, "CLIENT_CHECK_S", 0.01)
+    monkeypatch.setattr(reads, "ABANDONED_AFTER_S", 0.01)
+    closed = False
+
+    async def gone() -> bool:
+        return closed
+
+    left = asyncio.create_task(probe.ask("a", "mine", gone, n=600))
+    await _until(lambda: probe.runtime._heavy.held == 1)
+    closed = True
+    with pytest.raises(reads.ClientGoneError):
+        await left
+    assert probe.runtime._heavy.held == 1  # its result will be cached
+
+    async with asyncio.timeout(60):
+        assert await probe.ask("a", "mine", n=0) == 0
+    await _until(probe.idle)
+
+
+@pytest.mark.asyncio
+async def test_a_miner_nobody_waits_for_ends(probe: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(reads, "ABANDONED_AFTER_S", 0.01)
+    monkeypatch.setattr(reads, "UNATTENDED_CHILD_S", 0.05)
+    left = asyncio.create_task(probe.ask("a", "mine", n=600))
+    await _until(lambda: probe.runtime._heavy.held == 1)
+    left.cancel()
+    async with asyncio.timeout(60):
+        while not probe.idle():
+            await asyncio.sleep(0.01)
 
 
 @pytest.mark.asyncio
