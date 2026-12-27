@@ -9,8 +9,8 @@ import { InfoHint } from "./info-hint";
  * over-time metric keys carried in each slice.
  *
  * Each measure is credited to the author who introduced it (as compiled in
- * Langer's thesis, §2.4.3–2.4.5), grounded in the papers under
- * `modules/complexity/papers/`:
+ * Langer's thesis, §2.4.3–2.4.5), grounded in the papers listed in
+ * `docs/REFERENCES.md`:
  * - Augusto et al. (2022) — the EPA entropy measures (§3.2).
  * - Günther (2009), van der Aalst (2016), Pentland (2003) and Hærem et al.
  *   (2015) — the size / variation / distance measures.
@@ -29,7 +29,7 @@ const HAEREM = "Hærem et al., 2015";
 export interface MetricInfo {
   title: string;
   text: string;
-  /** Author who introduced the measure (paper is in `modules/complexity/papers/`). */
+  /** Author who introduced the measure (see `docs/REFERENCES.md`). */
   source: string;
 }
 

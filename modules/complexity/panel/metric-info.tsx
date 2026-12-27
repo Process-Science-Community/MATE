@@ -8,7 +8,8 @@ import { InfoHint } from "./info-hint";
  * Plain-language hover explanations for the measures this module surfaces.
  *
  * Each measure is credited to the author who introduced it (as compiled in
- * Langer's thesis, §2.4.3–2.4.5), grounded in the papers under `papers/`:
+ * Langer's thesis, §2.4.3–2.4.5), grounded in the papers listed in
+ * `docs/REFERENCES.md`:
  * - Augusto et al. (2022), "The connection between process complexity of
  *   event sequences and models discovered by process mining",
  *   Information Sciences 598 — §3.2 (the EPA entropy measures).
@@ -29,7 +30,7 @@ const HAEREM = "Hærem et al., 2015";
 export interface MetricInfo {
   title: string;
   text: string;
-  /** Author who introduced the measure (paper is in `papers/`). */
+  /** Author who introduced the measure (see `docs/REFERENCES.md`). */
   source: string;
 }
 

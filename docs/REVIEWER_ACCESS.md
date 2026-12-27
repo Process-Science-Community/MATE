@@ -1,5 +1,8 @@
 # Anonymous reviewer access (ICPM 2027 demo review)
 
+> **Status 2026-12-27: the access period is over** (14 Dec 2026). Whether the accounts are really
+> disabled on the server was not checked here. Kept because the scripts can serve a next review.
+
 Five local Keycloak accounts for the demo-track reviewers. They have no email
 address and no personal data. Each account is preloaded with sample logs and an
 example dashboard, nothing a reviewer does is usage-tracked, and every account

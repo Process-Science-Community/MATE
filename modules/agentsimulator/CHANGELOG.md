@@ -4,6 +4,7 @@
 
 - The panel's run options are read-only and show the administrator's values when an administrator has locked the settings. Before, the panel let you change them, but the run used the locked values.
 - The run button waits for the saved settings. A click before they had loaded replaced them with the defaults.
+- Removed upstream files the module does not use (figure, command list, requirements file, a leftover test input).
 
 ## 1.0.1
 
