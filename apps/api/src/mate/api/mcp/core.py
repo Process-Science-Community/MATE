@@ -2,7 +2,7 @@
 
 Every tool follows the same shape::
 
-    @mcp_tool(toolset="processes", write=True, destructive=True)
+    @mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_WRITE, write=True, destructive=True)
     async def delete_process(ctx: MCPContext, log_id: str, confirm: bool = False) -> dict:
         p = await authz(ctx, SCOPE_PROCESSES_WRITE, write=True)
 
@@ -12,14 +12,14 @@ Every tool follows the same shape::
 
 ``authz`` enforces scope + egress consent (+ read-only mode and the write rate
 bucket for mutations); ``guarded`` runs the body under the concurrency cap and
-timeout while recording metrics + audit. ``user_id`` is never a tool argument -
+timeout while recording metrics + audit. The registry turns the return value into compact
+JSON of bounded size (:mod:`mate.api.mcp.output`). ``user_id`` is never a tool argument -
 it always comes from the authenticated principal (tenant invariant).
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Awaitable
 from typing import Any
 
@@ -50,7 +50,6 @@ from mate.api.mcp.limits import check_write_rate_limit, concurrency_gate
 from mate.api.mcp.scopes import SCOPE_ADMIN
 
 MCP_SERVER_VERSION = "2.0"
-_MAX_OUTPUT_BYTES = 200_000
 
 MCPContext = Context[Any, Any, Any]
 
@@ -209,18 +208,6 @@ async def ensure_log_egress(session: AsyncSession, row: EventLog) -> None:
     """``forbidden`` when the log's dataset license forbids external AI."""
     if row.dataset_revision_id is not None and not await external_ai_allowed(session, row):
         raise tool_error(CODE_FORBIDDEN, NO_EGRESS_DETAIL)
-
-
-def cap(obj: Any) -> Any:
-    """Bound a tool's serialized output so one call can't return an unbounded blob."""
-    raw = json.dumps(obj, default=str)
-    if len(raw) <= _MAX_OUTPUT_BYTES:
-        return obj
-    return {
-        "truncated": True,
-        "reason": f"output exceeded {_MAX_OUTPUT_BYTES} bytes",
-        "preview": raw[:_MAX_OUTPUT_BYTES],
-    }
 
 
 def confirm_preview(action: str, details: dict[str, Any]) -> dict[str, Any]:

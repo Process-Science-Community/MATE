@@ -61,6 +61,7 @@ The table is generated from that schema: after changing a route, a request model
 | Log data | `POST /event-logs/{log_id}/events/bulk-fill` | `{"row_indices":[25],"field":"…","value":null}` | `200` `{"updated":25,"header":{"events_count":25,"cases_count":25,…}}` |
 | Log data | `PATCH /event-logs/{log_id}/events/{row_index}` | `{"field":"…","value":null}` | `200` `{"row":null,"row_index":25,"new_row_index":25,"header":{…}}` |
 | Log data | `GET /event-logs/{log_id}/modules/{module_id}/origin` | — | `200` `{"module_id":"018f2c9a…","module_name":"…","module_version":"…","data_revision":5,…}` |
+| Log data | `GET /event-logs/{log_id}/modules/{module_id}/origin/method` | — | `200` `{"module_id":"018f2c9a…","settings":{…},"software":{…},"text":"…",…}` |
 | Log data | `GET /event-logs/{log_id}/module-runs` | — | `200` `[{"module_id":"018f2c9a…","status":"idle","job_id":"018f2c9a…","precompute":"eager",…}]` |
 | Log data | `POST /event-logs/{log_id}/module-runs/{module_id}` | `{"force":false}` | `200` `[{"module_id":"018f2c9a…","status":"idle","job_id":"018f2c9a…","precompute":"eager",…}]` |
 | Log data | `GET /event-logs/{log_id}/original` | — | `200` `null` |
@@ -355,7 +356,7 @@ Independently of the credential, each user opts in once to *external data access
 | --- | --- |
 | `meta` (always on) | `get_server_info`, `whoami` |
 | `processes` | Log listing and detail, activities, variants, data quality, OCEL views, folders, import, remap, re-import, duplicate, delete |
-| `analysis` | Module inventory and availability, curated module outputs, the typed module-output catalogue (`list_module_outputs` / `get_module_output_data`), cached guidance, module configuration, plus the convenience readers `get_bottlenecks`, `get_conformance`, `get_process_model`, `get_drifts` |
+| `analysis` | Module inventory and availability, curated module outputs, the typed module-output catalogue (`list_module_outputs` / `get_module_output_data`), how a result was produced (`get_result_method`), cached guidance, module configuration, plus the convenience readers `get_bottlenecks`, `get_conformance`, `get_process_model`, `get_drifts` |
 | `dashboards` | Board CRUD, card catalogue, export and import, shares, share targets |
 | `jobs` | List, get, wait, cancel, retry, queue control |
 | `watched` | Watched-folder CRUD and scan |
@@ -369,7 +370,8 @@ Independently of the credential, each user opts in once to *external data access
 | Dry runs | Destructive tools take `confirm: bool`; without it they return a preview and mutate nothing. |
 | Long operations | Answer with `{ job_id }`; follow up with `get_job` or block on `wait_for_job`, where a timeout returns the current state with `timed_out: true` rather than an error. |
 | Pagination | `cursor` and `limit` (max 200), returning `{ items, next_cursor, total }`. |
-| Output cap | About 200 KB per result, truncated with a preview — narrow the query instead. |
+| Output limit | About 40 KB per result, always valid JSON. Items that do not fit are left out whole; `omitted` names the `path` and `offset` to continue with. |
+| Visible tools | `tools/list` shows only the tools the token's scopes allow. |
 | Rate limits | 120 requests/min per user (burst 40), writes 30/min (burst 10), 4 concurrent calls, 30 s per call. |
 | Errors | A stable prefix: `[not_found]`, `[forbidden]`, `[conflict]`, `[invalid]`, `[rate_limited]`, `[timeout]`, `[read_only]`, `[consent_required]`, `[scope_missing]`, `[confirm_required]`, `[gone]`, `[internal]`. |
 

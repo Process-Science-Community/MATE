@@ -24,7 +24,7 @@ from mate.api.db.models import WatchedFolder, WatchedFolderFile
 from mate.api.ingest.source import default_source_path, ensure_managed_dir, list_source
 from mate.api.ingest.watch import scan_watch
 from mate.api.jobs.runtime import get_job_runtime
-from mate.api.mcp.core import MCPContext, authz, cap, confirm_preview, guarded
+from mate.api.mcp.core import MCPContext, authz, confirm_preview, guarded
 from mate.api.mcp.errors import CODE_INVALID, from_http_exception, tool_error
 from mate.api.mcp.registry import mcp_tool
 from mate.api.mcp.scopes import SCOPE_WATCHED_READ, SCOPE_WATCHED_WRITE
@@ -68,7 +68,7 @@ async def _ensure_owned_watch(
         raise from_http_exception(exc) from exc
 
 
-@mcp_tool(toolset="watched", idempotent=True)
+@mcp_tool(toolset="watched", scope=SCOPE_WATCHED_READ, idempotent=True)
 async def list_watched_folders(ctx: MCPContext) -> list[dict[str, Any]]:
     """List your watched import folders with imported/failed file counts."""
     p = await authz(ctx, SCOPE_WATCHED_READ)
@@ -96,7 +96,7 @@ async def list_watched_folders(ctx: MCPContext) -> list[dict[str, Any]]:
     return await guarded(p, "list_watched_folders", {}, _impl())
 
 
-@mcp_tool(toolset="watched", idempotent=True)
+@mcp_tool(toolset="watched", scope=SCOPE_WATCHED_READ, idempotent=True)
 async def get_watched_folder(ctx: MCPContext, watched_folder_id: str) -> dict[str, Any]:
     """One watched folder's detail plus its most recent file-ledger entries (max 200)."""
     p = await authz(ctx, SCOPE_WATCHED_READ)
@@ -122,12 +122,12 @@ async def get_watched_folder(ctx: MCPContext, watched_folder_id: str) -> dict[st
             detail.imported_count = counts.get("imported", 0)
             detail.failed_count = counts.get("failed", 0)
             detail.files = [WatchedFileSummary.model_validate(f) for f in files]
-        return cap(detail.model_dump(mode="json"))
+        return detail.model_dump(mode="json")
 
     return await guarded(p, "get_watched_folder", {"watched_folder_id": watched_folder_id}, _impl())
 
 
-@mcp_tool(toolset="watched", write=True)
+@mcp_tool(toolset="watched", scope=SCOPE_WATCHED_WRITE, write=True)
 async def create_watched_folder(
     ctx: MCPContext,
     name: str,
@@ -138,12 +138,11 @@ async def create_watched_folder(
     interval_seconds: int | None = None,
     default_mapping: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Create a watched import folder (a persistent, auto-scanned import source).
+    """Create a folder that is scanned for new event logs.
 
-    Empty ``source_path`` uses a Mate-managed location. ``mode`` is
-    manual|interval|continuous (``interval_seconds`` >= 30 required for
-    interval). Pass ``dest_folder_id`` to land imports in an existing folder,
-    or ``create_dest_folder=true`` to create one named after the watch.
+    Empty ``source_path``: a location Mate manages. ``mode``: manual|interval|
+    continuous; interval needs ``interval_seconds`` >= 30. Imports go to
+    ``dest_folder_id``, or to a new folder with ``create_dest_folder``.
     """
     p = await authz(ctx, SCOPE_WATCHED_WRITE, write=True)
     try:
@@ -210,7 +209,7 @@ async def create_watched_folder(
     )
 
 
-@mcp_tool(toolset="watched", write=True)
+@mcp_tool(toolset="watched", scope=SCOPE_WATCHED_WRITE, write=True)
 async def update_watched_folder(
     ctx: MCPContext,
     watched_folder_id: str,
@@ -280,13 +279,10 @@ async def update_watched_folder(
     )
 
 
-@mcp_tool(toolset="watched", write=True)
+@mcp_tool(toolset="watched", scope=SCOPE_WATCHED_WRITE, write=True)
 async def scan_watched_folder(ctx: MCPContext, watched_folder_id: str) -> dict[str, int]:
-    """Scan a watched folder now: import any new/changed source files.
-
-    Enqueues one import job per new/changed file and returns the scan counts
-    ``{found, imported, skipped, failed}``. Track the imports via list_jobs /
-    wait_for_job.
+    """Scan a watched folder now. Starts one import job per new or changed file (see
+    list_jobs) and returns ``{found, imported, skipped, failed}``.
     """
     p = await authz(ctx, SCOPE_WATCHED_WRITE, write=True)
 
@@ -311,7 +307,7 @@ async def scan_watched_folder(ctx: MCPContext, watched_folder_id: str) -> dict[s
     )
 
 
-@mcp_tool(toolset="watched", write=True, destructive=True)
+@mcp_tool(toolset="watched", scope=SCOPE_WATCHED_WRITE, write=True, destructive=True)
 async def delete_watched_folder(
     ctx: MCPContext, watched_folder_id: str, confirm: bool = False
 ) -> dict[str, Any]:

@@ -87,9 +87,10 @@ claude mcp add --transport http mate https://<host>/mcp
 - **Destructive tools** (marked **D** below) take `confirm: bool`. Without `confirm=true` they mutate **nothing** and return a dry-run preview (`{"confirmed": false, "preview": {...}}`) describing exactly what would happen — inspect, then re-call with `confirm=true`.
 - **Long operations** (imports, remap, reimport, committed filters, retries) return `{"job_id": …}` immediately. Follow up with `get_job(job_id)` or block on `wait_for_job(job_id, timeout_seconds)` — hitting the timeout is not an error, you get the current state with `"timed_out": true`; call it again to keep waiting. An imported log is `ready` as soon as it is parsed; module analyses compute lazily, the first time you read them (see **The data wall** below: a module's first read starts it).
 - **Pagination**: list tools take `cursor` + `limit` (max 200) and return `{"items": [...], "next_cursor": ..., "total": ...}`. Pass `next_cursor` back verbatim; it is opaque.
-- **Output cap**: a single result is bounded at ~200 KB; larger payloads come back `{"truncated": true, "preview": ...}` — narrow the query (filters, `limit`, a specific variant/module) instead.
+- **Format**: a tool result is one text block with compact JSON (no `structuredContent` copy of the same data).
+- **Output limit**: a result holds at most about 40 KB and is always valid JSON. What does not fit is left out as whole list items or whole objects: the result then has `"truncated": true`, `omitted: [{path, next_offset, total}]` and a `hint`. To continue, call the same tool with `path` and `offset` from one `omitted` entry (`get_module_output`, `get_module_results`, `get_module_output_data`); on the other tools, narrow the query. A page of a list tool ends early at the limit; its `next_cursor` continues there.
 - **Read-only mode**: the operator can lock the server (`MCP_READ_ONLY` at boot hides write tools entirely; the live admin toggle makes them fail `[read_only]`).
-- **Toolsets**: the registered tool list is `MCP_TOOLSETS`-configured at boot (default: everything except `admin`). `get_server_info` reports what's live.
+- **Visible tools**: `tools/list` shows only what this token may use: its scopes, minus write tools while the server is read-only. A hidden tool that is called anyway answers `[scope_missing]` or `[read_only]`. The registered set is `MCP_TOOLSETS`-configured at boot (default: everything except `admin`). `get_server_info` reports what is live.
 - **Rate limits** (defaults): 120 req/min per user, plus a tighter write bucket of 30/min (a full minute's budget may be spent at once; the burst settings only matter above the rate); 4 concurrent tool calls per user; 30 s per-call timeout. `429`/`[rate_limited]` includes a retry hint.
 - **Timestamps** are ISO-8601 UTC strings.
 
@@ -102,7 +103,7 @@ MCP serves **aggregates and curated module outputs only**. Structurally unavaila
 - File downloads/exports of any kind (original uploads, XES/CSV exports, the metadata DB, analytics exports)
 - Simulated event rows (agentsimulator) and other row-shaped module artifacts
 
-Module outputs are read under a restricted context that raises on any raw-log accessor, so they only ever see a module's *computed* results — never raw events. **Modules compute on demand:** the first read of a module that hasn't run for the process (`get_module_output`, `get_bottlenecks` / `get_conformance` / `get_process_model` / `get_drifts`, `get_module_output_data`, `get_module_results`) starts its job and fails with `[conflict] Module '…' is computing for this process - call wait_for_job('<job_id>') and retry`; once it finishes, the same call returns data. A module whose run failed is reported as `[conflict]` with the module's own error. `get_process_overview` never starts anything: modules that haven't run appear under `skipped`. Case-*level* metadata (case ids, durations, event counts in `get_variant_cases`) is deliberately available; event-level is not. On a log copied from a published dataset, `get_module_output` and `get_module_output_data` add an `attribution` object (`slug`, `title`, `revision`, `license_id`, `citation`); `list_processes` / `get_process` carry `source_dataset`.
+Module outputs are read under a restricted context that raises on any raw-log accessor, so they only ever see a module's *computed* results — never raw events. **Modules compute on demand:** the first read of a module that hasn't run for the process (`get_module_output`, `get_bottlenecks` / `get_conformance` / `get_process_model` / `get_drifts`, `get_module_output_data`, `get_module_results`) starts its job and fails with `[conflict] Module '…' is computing for this process - call wait_for_job('<job_id>') and retry`; once it finishes, the same call returns data. A module without such a job (for example `performance`) is computed within the call. A module whose run failed is reported as `[conflict]` with the module's own error. `get_process_overview` never starts anything: modules that haven't run appear under `skipped`. Case-*level* metadata (case ids, durations, event counts in `get_variant_cases`) is deliberately available; event-level is not. On a log copied from a published dataset, `get_module_output` and `get_module_output_data` add an `attribution` object (`slug`, `title`, `revision`, `license_id`, `citation`); `list_processes` / `get_process` carry `source_dataset`.
 
 ## Tool catalog
 
@@ -143,10 +144,11 @@ Legend: **W** = write (needs the write scope; blocked in read-only mode) · **D*
 ### analysis (`modules:read` / `modules:write` / `modules:manage`)
 | Tool | |
 |---|---|
-| `list_modules` | Your installed modules + per-log availability + guidance capability + `run_status` (`idle`/`queued`/`running`/`ready`/`stale`/`failed`/`cancelled`/`unavailable`, null for a module without precompute) |
+| `list_modules` | Your installed modules with `availability` for the log (`reasons` only when it is not available), guidance capability and `run_status` (`idle`/`queued`/`running`/`ready`/`stale`/`failed`/`cancelled`/`unavailable`, null for a module without precompute) |
 | `get_module_output` | One module's curated output for a log (the primary analysis read; starts the module if it hasn't run) |
-| `get_process_overview` | Outputs of every guidance-capable module that has already run, in one call (never starts a module) |
+| `get_process_overview` | Outputs of every guidance-capable module that has already run, in one call (never starts a module); at most 20 KB |
 | `get_module_results` | A module's cached JSON results, canonical view (keys + parsed entries) |
+| `get_result_method` | How a stored result was produced: module and library versions, settings, filter, data revision, SHA-256 of the uploaded file, literature, what was not recorded, and a `text` to cite. The log's name and the filter's values only with `include_log_name` / `include_filter_values` |
 | `list_module_outputs` / `get_module_output_data` | Typed module outputs (manifest `outputs:`; table/graph/kpi/tree/blob) → canonical envelope |
 | `get_cached_guidance` | Stored AI guidance for a module or `"__platform__"` (never triggers an LLM call) |
 | `get_bottlenecks` / `get_conformance` / `get_process_model` / `get_drifts` | Curated shortcuts (performance / conformance / discovery / drift modules) |
@@ -167,7 +169,7 @@ Legend: **W** = write (needs the write scope; blocked in read-only mode) · **D*
 ### jobs (`jobs:read` / `jobs:control`)
 | Tool | |
 |---|---|
-| `list_jobs` / `get_job` | Your background jobs (status/type filters; includes progress + payload) |
+| `list_jobs` / `get_job` | Your background jobs (status/type filters) with `log_id`, progress and error |
 | `wait_for_job` | Block until terminal; timeout returns current state with `timed_out: true` |
 | **W** `cancel_job` / `retry_job` / `pause_my_queue` / `resume_my_queue` | Job control |
 | **WD** `cancel_all_jobs` | Cancel everything of yours |
@@ -194,7 +196,7 @@ Cross-user platform control: `admin_list_jobs`, `admin_get_job_logs`, `admin_can
 
 ## Typical workflows
 
-**Explore a process**: `list_processes` → `get_process` + `get_activities` + `get_variants` → `get_process_overview` (or targeted `get_bottlenecks` / `get_conformance` / `get_drifts`) → drill into `get_variant` / `get_variant_cases`.
+**Explore a process**: `list_processes` → `get_process` + `get_activities` + `get_variants` → `get_process_overview` (or targeted `get_bottlenecks` / `get_conformance` / `get_drifts`) → drill into `get_variant` / `get_variant_cases` → `get_result_method` for every result you report.
 
 **Import and analyse**: `import_process_from_url` → `wait_for_job(job_id)` → log is `ready` once parsed → `get_module_output` (a module that hasn't run starts and answers `[conflict] … computing … wait_for_job('<id>')`; wait, then call again) → read outputs. Same pattern after `set_committed_filter` / `remap_columns` / `reimport_process`.
 

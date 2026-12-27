@@ -351,7 +351,7 @@ def test_duplicate_tool_name_fails_at_registration() -> None:
         return None
 
     with pytest.raises(ValueError, match="Duplicate MCP tool name 'get_module_output'"):
-        mcp_tool(toolset="analysis")(get_module_output)
+        mcp_tool(toolset="analysis", scope=None)(get_module_output)
 
 
 # ── Admin governance gating ─────────────────────────────────────────────────
