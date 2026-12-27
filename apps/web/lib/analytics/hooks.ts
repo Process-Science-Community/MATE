@@ -11,7 +11,7 @@ import type { EventName } from "@/lib/analytics/events";
  */
 export function useTrack() {
   return useCallback(
-    (name: EventName | string, properties?: Record<string, unknown>) => {
+    (name: EventName, properties?: Record<string, unknown>) => {
       trackCustom(name, properties);
     },
     [],
@@ -20,7 +20,7 @@ export function useTrack() {
 
 /** Fires the given event exactly once per mount lifecycle. */
 export function useTrackOnce(
-  name: EventName | string,
+  name: EventName,
   properties?: Record<string, unknown>,
 ) {
   const fired = useRef(false);

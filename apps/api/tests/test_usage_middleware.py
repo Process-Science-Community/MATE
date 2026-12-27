@@ -16,6 +16,9 @@ import pytest
 from httpx import AsyncClient
 
 from .conftest import TEST_USER_ID
+from .usage_helpers import accept_notice, purge_usage, stored_events
+
+LOG_ID = "01a1c648-b005-7206-9eaa-b764228a3076"
 
 
 def test_excluded_paths() -> None:
@@ -43,9 +46,7 @@ def test_business_op_names_kept() -> None:
 
 @pytest.mark.asyncio
 async def test_enqueued_request_becomes_operation_event(client: AsyncClient) -> None:
-    # `client` boots the app so the engine/settings point at the test DB; the
-    # config GET seeds the consent row (repo default policy: force → enabled).
-    await client.get("/api/v1/usage/config")
+    await accept_notice(client)
 
     from sqlalchemy import select
 
@@ -57,9 +58,9 @@ async def test_enqueued_request_becomes_operation_event(client: AsyncClient) -> 
     mw = UsageTrackingMiddleware(app=None)
     scope = {
         "route": SimpleNamespace(path_format="/api/v1/event-logs/{log_id}"),
-        "path_params": {"log_id": "log-123"},
+        "path_params": {"log_id": LOG_ID},
     }
-    mw._enqueue(scope, "GET", "/api/v1/event-logs/log-123", TEST_USER_ID, 200, 42)
+    mw._enqueue(scope, "GET", f"/api/v1/event-logs/{LOG_ID}", TEST_USER_ID, 200, 42)
     await flush_pending_for_tests()
 
     sm = get_sessionmaker()
@@ -76,7 +77,7 @@ async def test_enqueued_request_becomes_operation_event(client: AsyncClient) -> 
         assert row.event_type == "operation"
         assert row.duration_ms == 42
         assert row.properties is not None
-        assert row.properties["path_params"] == {"log_id": "log-123"}
+        assert row.properties["path_params"] == {"log_id": LOG_ID}
 
         # The path param materialised as an OCEL resource object.
         e2o = (
@@ -87,36 +88,64 @@ async def test_enqueued_request_becomes_operation_event(client: AsyncClient) -> 
             )
         ).all()
         object_ids = {str(oid) for (oid,) in e2o}
-        assert "log:log-123" in object_ids
+        assert f"log:{LOG_ID}" in object_ids
         assert "app:mate-api" in object_ids
 
 
-@pytest.mark.asyncio
-async def test_consent_cache_invalidated_on_config_change(client: AsyncClient) -> None:
-    from mate.api.db.engine import get_sessionmaker
-    from mate.api.routes.analytics import cached_config
+async def test_address_parts_that_are_not_ids_are_not_stored(client: AsyncClient) -> None:
+    """A dataset's name and a variant are content; the route says what was called."""
+    from mate.api.middleware.usage import UsageTrackingMiddleware
+    from mate.api.services.usage_recorder import flush_pending_for_tests
 
-    await client.get("/api/v1/usage/config")
-    sm = get_sessionmaker()
-    async with sm() as session:
-        first = await cached_config(session, TEST_USER_ID)
-    # A config save must drop the cached entry so the next read sees the new
-    # seed immediately (no 60s staleness window after an explicit change).
-    put = await client.put(
-        "/api/v1/usage/config",
-        json={"enabled": True, "anon_user_id_seed": "11111111-1111-4111-8111-111111111111"},
+    await accept_notice(client)
+    template = "/api/v1/hub/datasets/{namespace}/{name}"
+    scope = {
+        "route": SimpleNamespace(path_format=template),
+        "path_params": {"namespace": "acme", "name": "layoffs"},
+    }
+    UsageTrackingMiddleware(app=None)._enqueue(
+        scope, "GET", "/api/v1/hub/datasets/acme/layoffs", TEST_USER_ID, 200, 1
     )
-    assert put.status_code == 200
-    async with sm() as session:
-        second = await cached_config(session, TEST_USER_ID)
-    assert first.anon_user_id_seed != second.anon_user_id_seed
-    assert second.anon_user_id_seed == "11111111-1111-4111-8111-111111111111"
+    await flush_pending_for_tests()
+    [row] = await stored_events(TEST_USER_ID)
+    assert row.path == "/api/v1/hub/datasets/*/*"
+    assert row.properties == {"method": "GET", "status": 200, "route": template}
+
+
+async def test_privacy_signal_keeps_a_request_out(client: AsyncClient) -> None:
+    from mate.api.middleware.usage import UsageTrackingMiddleware
+    from mate.api.services.usage_recorder import flush_pending_for_tests
+
+    await accept_notice(client)
+
+    async def app(scope, receive, send) -> None:
+        scope.setdefault("state", {})["user_id"] = TEST_USER_ID
+
+    middleware = UsageTrackingMiddleware(app)
+    for headers in ([(b"sec-gpc", b"1")], [(b"dnt", b"1")], [(b"dnt", b"0")]):
+        scope = {"type": "http", "method": "GET", "path": "/api/v1/modules", "headers": headers}
+        await middleware(scope, None, None)
+    await flush_pending_for_tests()
+    assert len(await stored_events(TEST_USER_ID)) == 1
+
+
+async def test_a_deleted_account_does_not_cost_others_their_events(client: AsyncClient) -> None:
+    """The queue holds events of several accounts; one of them may be gone by now."""
+    from mate.api.services.usage_recorder import (
+        ServerEventDraft,
+        enqueue_server_event,
+        flush_pending_for_tests,
+    )
+
+    await accept_notice(client)
+    for user_id in ("99999999-0000-7000-8000-000000000000", TEST_USER_ID):
+        enqueue_server_event(ServerEventDraft(user_id, "operation", "GET /x", "/x", 1, None))
+    await flush_pending_for_tests()
+    assert len(await stored_events(TEST_USER_ID)) == 1
 
 
 @pytest.fixture(autouse=True)
-async def _reset_state() -> AsyncIterator[None]:
-    from .test_analytics_objects import _purge_analytics_state
-
-    await _purge_analytics_state()
+async def _clean(client: AsyncClient) -> AsyncIterator[None]:
+    await purge_usage(TEST_USER_ID)
     yield
-    await _purge_analytics_state()
+    await purge_usage(TEST_USER_ID)

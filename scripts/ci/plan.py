@@ -218,6 +218,9 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
     if p.startswith("apps/api/"):
         plan.add("api", "api-owner")
         plan.add("static", "api-owner")
+        if p == "apps/api/src/mate/api/services/usage_vocabulary.json":
+            # check-usage-vocabulary.mjs compares it with the browser's list.
+            plan.add("web", "usage-vocabulary")
         return
 
     if p.startswith("packages/module-sdk-py/"):

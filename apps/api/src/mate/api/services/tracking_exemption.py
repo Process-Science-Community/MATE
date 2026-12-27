@@ -1,8 +1,7 @@
 """Per-account exemption from usage tracking.
 
-``USER_TRACKING_ONBOARDING`` sets one policy for every account, and ``force``
-gives no opt-out. Some accounts must never be recorded, whatever that policy
-says. The anonymous conference-reviewer accounts are the example: whatever
+Every account can switch tracking off, but some must never be recorded and never
+be asked. The anonymous conference-reviewer accounts are the example: whatever
 they click must not end up in the platform's own usage log. An account is
 exempt when:
 
@@ -16,8 +15,7 @@ exempt when:
 Roles live only on the request-time ``CurrentUser``. Most recorders (the request
 middleware's batched writer, job outcomes, MCP audit) only know a ``user_id``, so
 the role is persisted as the flag above. That way every recorder can see it
-through ``routes.analytics.cached_config``, which is the single gate they all
-share.
+through ``usage_config.effective_config``, the single gate they all share.
 """
 
 from __future__ import annotations
@@ -64,9 +62,7 @@ async def mark_tracking_exempt(
 ) -> bool:
     """Persist the exemption flag for ``user_id``; True if it was added.
 
-    Flushes, does not commit. The caller commits and then calls
-    :func:`invalidate_tracking_cache`: invalidating before the commit would let
-    a recorder in another session re-cache the pre-flag state.
+    Flushes, does not commit.
     """
     row = await session.get(UserSetting, (user_id, TRACKING_EXEMPT_KEY))
     if row is not None:
@@ -101,12 +97,3 @@ async def sync_role_exemption(session: AsyncSession, user_id: str, roles: Iterab
         await session.flush()
         return True
     return False
-
-
-def invalidate_tracking_cache(user_id: str) -> None:
-    """Drop the cached consent state for ``user_id``; call after committing a change."""
-    # Imported lazily: routes.analytics depends on the auth layer, which calls
-    # into this module, so a top-level import would be circular.
-    from mate.api.routes.analytics import invalidate_consent_cache
-
-    invalidate_consent_cache(user_id)

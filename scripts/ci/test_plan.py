@@ -55,6 +55,10 @@ def test_api_change_runs_static_and_api_only() -> None:
     assert lanes("apps/api/src/mate/api/routes/admin.py") == {"static", "api"}
 
 
+def test_usage_vocabulary_is_checked_against_the_browsers() -> None:
+    assert lanes("apps/api/src/mate/api/services/usage_vocabulary.json") == {"static", "api", "web"}
+
+
 def test_sdk_change_runs_every_module_suite() -> None:
     p = plan_for(["packages/module-sdk-py/src/mate/sdk/context.py"], MODS)
     assert set(p.modules) == set(MODS) and {"static", "api", "modules"} <= set(p.lanes)

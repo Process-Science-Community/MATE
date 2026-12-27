@@ -3,6 +3,7 @@
 import { apiUrl } from "@/lib/api";
 import { useAnalytics } from "@/lib/stores/analytics";
 import { deriveUaClass } from "@/lib/analytics/dnt";
+import { pagePath } from "@/lib/analytics/dom";
 
 import type { EventName } from "@/lib/analytics/events";
 
@@ -29,7 +30,6 @@ interface QueuedEvent {
   event_name: string;
   occurred_at: string;
   path?: string | null;
-  referrer?: string | null;
   properties?: Record<string, unknown> | null;
 }
 
@@ -93,7 +93,7 @@ function sessionMeta(sessionId: string, started: number) {
     id: sessionId,
     anon_user_id: s.anonUserId ?? "",
     started_at: new Date(started).toISOString(),
-    entry_path: typeof window !== "undefined" ? window.location.pathname : null,
+    entry_path: typeof window !== "undefined" ? pagePath(window.location.pathname) : null,
     viewport_w: typeof window !== "undefined" ? window.innerWidth : null,
     viewport_h: typeof window !== "undefined" ? window.innerHeight : null,
     ua_class: deriveUaClass(),
@@ -109,14 +109,18 @@ function sessionMeta(sessionId: string, started: number) {
 export function enqueueEvent(event: Omit<QueuedEvent, "occurred_at">): void {
   const s = useAnalytics.getState();
   if (!s.enabled || !s.anonUserId) return;
-  queue.push({ ...event, occurred_at: new Date().toISOString() });
+  queue.push({
+    ...event,
+    path: event.path ? pagePath(event.path) : null,
+    occurred_at: new Date().toISOString(),
+  });
   if (queue.length >= MAX_QUEUE_BEFORE_FLUSH) {
     void flush();
   }
 }
 
 export function trackCustom(
-  name: EventName | string,
+  name: EventName,
   properties?: Record<string, unknown>,
 ): void {
   enqueueEvent({

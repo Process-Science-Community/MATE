@@ -1062,19 +1062,18 @@ async def route_intent(
     # whitelist (None → no action chip). Independent of navigation intent.
     action = resolve_action(raw.get("action"))
     actions = [action] if action is not None else []
-    # Diagnostic: shows exactly what the classifier returned vs what resolved,
-    # so a "no chip appeared" report can be traced to intent/target/process.
+    # Diagnostic for "no chip appeared" reports. Counts only: what the classifier returned
+    # repeats the user's message (process names, a new system prompt).
     log.info(
         "ai.route.classified",
         intent=raw["intent"],
-        targets=raw["targets"],
-        process_hint=raw.get("process"),
-        action=raw.get("action"),
         confidence=raw["confidence"],
-        resolved=[t.href for t in targets],
+        n_targets=len(raw["targets"]),
+        named_process=bool(raw.get("process")),
+        resolved=len(targets),
         resolved_actions=[a.setting for a in actions],
         n_processes=len(processes or []),
-        dest_ids=[d.id for d in destinations],
+        n_destinations=len(destinations),
     )
     return RoutingResult(
         intent=raw["intent"], confidence=raw["confidence"], targets=targets, actions=actions

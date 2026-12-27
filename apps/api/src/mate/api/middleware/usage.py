@@ -27,6 +27,7 @@ from typing import Any
 import structlog
 
 from mate.api.services.usage_recorder import ServerEventDraft, enqueue_server_event
+from mate.api.services.usage_sanitizer import safe_route_path
 
 log = structlog.get_logger(__name__)
 
@@ -78,6 +79,14 @@ def _excluded(method: str, path: str) -> bool:
     return path.startswith("/api/v1/jobs/") and path.endswith("/stream")
 
 
+def privacy_signal(scope: Any) -> bool:
+    """The browser says "do not track me" (Global Privacy Control or Do Not Track)."""
+    return any(
+        name in (b"sec-gpc", b"dnt") and value.strip() == b"1"
+        for name, value in scope.get("headers") or ()
+    )
+
+
 class UsageTrackingMiddleware:
     def __init__(self, app: Any) -> None:
         self.app = app
@@ -108,12 +117,12 @@ class UsageTrackingMiddleware:
             # ``get_current_user`` stamps this onto the shared ASGI scope state.
             state = scope.get("state") or {}
             user_id = state.get("user_id")
-            if user_id:
+            if user_id and not privacy_signal(scope):
                 try:
                     self._enqueue(scope, method, path, user_id, status_code["code"], duration_ms)
                 except Exception:
                     # Tracking must never surface to / break the response.
-                    log.warning("usage_middleware.record_failed", path=path, exc_info=True)
+                    log.warning("usage_middleware.record_failed", exc_info=True)
 
     def _enqueue(
         self,
@@ -128,20 +137,22 @@ class UsageTrackingMiddleware:
         # template (`/api/v1/event-logs/{log_id}`) is the stable activity name
         # and its params carry the resource ids for the OCEL object layer.
         route = scope.get("route")
-        template = getattr(route, "path_format", None) or path
+        # The address itself is never stored: it can hold a dataset name or a variant.
+        template = getattr(route, "path_format", None) or "/unmatched"
         op = _match_op(method, path)
-        path_params = {
-            k: str(v) for k, v in (scope.get("path_params") or {}).items() if v is not None
+        path_params = scope.get("path_params") or {}
+        properties: dict[str, Any] = {
+            "method": method,
+            "status": status,
+            "route": template,
+            "path_params": path_params,
         }
-        properties: dict[str, Any] = {"method": method, "status": status, "route": template}
-        if path_params:
-            properties["path_params"] = path_params
         enqueue_server_event(
             ServerEventDraft(
                 user_id=user_id,
                 event_type="operation",
                 event_name=op or f"{method} {template}",
-                path=path,
+                path=safe_route_path(template, path_params),
                 duration_ms=duration_ms,
                 properties=properties,
             )

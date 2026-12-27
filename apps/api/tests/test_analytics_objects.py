@@ -16,6 +16,7 @@ import pytest
 from httpx import AsyncClient
 
 from .conftest import TEST_USER_ID
+from .usage_helpers import accept_notice, purge_usage
 
 UUID_A = "123e4567-e89b-12d3-a456-426614174000"
 UUID_B = "9f0e8d7c-6b5a-4321-8765-4321fedcba98"
@@ -29,7 +30,7 @@ def _click_batch(
             "id": session_id,
             "anon_user_id": anon,
             "started_at": datetime.now(UTC).isoformat(),
-            "ua_class": "chromium-mac",
+            "ua_class": "desktop",
         },
         "events": [
             {
@@ -39,21 +40,12 @@ def _click_batch(
                 "path": path,
                 "properties": {
                     "kind": "click",
-                    "activity": 'click button "Import"',
-                    "selector": 'main>form#import-form>button[data-testid="import"]',
-                    "target": {
-                        "tag": "button",
-                        "id": None,
-                        "testid": "import",
-                        "role": "button",
-                        "label": "Import",
-                        "text": "Import",
-                        "type": None,
-                    },
+                    "selector": "main>form>button:nth-of-type(2)",
+                    "target": {"tag": "button", "role": "button", "name": "import-log"},
                     "state": {"disabled": False},
                     "ui_groups": [
-                        {"kind": "form", "id": "import-form", "label": "Import"},
-                        {"kind": "main", "id": None, "label": None},
+                        {"kind": "form"},
+                        {"kind": "main"},
                     ],
                 },
             }
@@ -62,8 +54,7 @@ def _click_batch(
 
 
 async def _seed(client: AsyncClient) -> str:
-    cfg = (await client.get("/api/v1/usage/config")).json()
-    return str(cfg["anon_user_id_seed"])
+    return str((await accept_notice(client))["anon_user_id_seed"])
 
 
 async def _objects_by_type() -> dict[str, list[str]]:
@@ -201,41 +192,8 @@ async def test_wipe_removes_object_layer(client: AsyncClient) -> None:
     assert await _e2o_qualifiers() == set()
 
 
-async def _purge_analytics_state() -> None:
-    """Remove the test user's analytics rows + config and drop the consent cache.
-
-    Runs before AND after each test: other suites emit server events (jobs,
-    MCP audit, operations) for the same shared test user, and the assertions
-    here are exact-count, so a dirty starting state would flake.
-    """
-    from sqlalchemy import delete
-
-    from mate.api.db.engine import get_sessionmaker
-    from mate.api.db.models import (
-        AnalyticsEvent,
-        AnalyticsObject,
-        AnalyticsObjectRelation,
-        AnalyticsSession,
-        UserSetting,
-    )
-    from mate.api.routes.analytics import ANALYTICS_CONFIG_KEY, _consent_cache
-
-    _consent_cache.clear()
-    sm = get_sessionmaker()
-    async with sm() as session:
-        for model in (AnalyticsEvent, AnalyticsObject, AnalyticsObjectRelation, AnalyticsSession):
-            await session.execute(delete(model).where(model.user_id == TEST_USER_ID))
-        await session.execute(
-            delete(UserSetting).where(
-                UserSetting.user_id == TEST_USER_ID,
-                UserSetting.key == ANALYTICS_CONFIG_KEY,
-            )
-        )
-        await session.commit()
-
-
 @pytest.fixture(autouse=True)
-async def _reset_state() -> AsyncIterator[None]:
-    await _purge_analytics_state()
+async def _clean(client: AsyncClient) -> AsyncIterator[None]:
+    await purge_usage(TEST_USER_ID)
     yield
-    await _purge_analytics_state()
+    await purge_usage(TEST_USER_ID)

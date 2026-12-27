@@ -9,25 +9,20 @@ import { cn } from "@/lib/cn";
 import { useOnboarding } from "@/lib/stores/onboarding";
 import { useOnboardingState, useUpdateOnboarding } from "@/lib/onboarding-queries";
 import { useTour } from "@/lib/stores/tour";
-import { useAnalytics } from "@/lib/stores/analytics";
-import { useUpdateAnalyticsConfig, useAnalyticsConfig } from "@/lib/analytics-queries";
+import { useAnalyticsConfig } from "@/lib/analytics-queries";
 
 import { WelcomeStep } from "./steps/welcome-step";
-import { PrivacyStep } from "./steps/privacy-step";
 import { UploadStep } from "./steps/upload-step";
 import { AnalysisStep } from "./steps/analysis-step";
 
-type StepKey = "welcome" | "privacy" | "upload" | "analysis";
+const STEPS = ["welcome", "upload", "analysis"] as const;
 
 export function OnboardingOverlay() {
   const router = useProgressRouter();
   const onboardingQuery = useOnboardingState();
   const updateOnboarding = useUpdateOnboarding();
   const experienceLevel = useOnboarding((s) => s.experienceLevel);
-  const promptResolved = useAnalytics((s) => s.promptResolved);
-  const resolvePrompt = useAnalytics((s) => s.resolvePrompt);
   const cfgQuery = useAnalyticsConfig();
-  const updateMut = useUpdateAnalyticsConfig();
   const startTour = useTour((s) => s.start);
 
   const [step, setStep] = useState(0);
@@ -37,42 +32,15 @@ export function OnboardingOverlay() {
   // overlay for a user who already finished it.
   if (onboardingQuery.isLoading || !onboardingQuery.data) return null;
   if (onboardingQuery.data.completed) return null;
-  // Hold until the tracking config is settled so the step list (which depends
-  // on the mode) is stable before the user can navigate. On error, fall back
-  // to showing the privacy step rather than silently hiding the choice.
-  if (cfgQuery.data === undefined && !cfgQuery.isError) return null;
+  // The tracking notice comes first (components/tracking-notice.tsx). If its state cannot
+  // be read, go on: nothing is recorded without an answer.
+  if (cfgQuery.isLoading || cfgQuery.data?.notice_required) return null;
 
-  const mode = cfgQuery.data?.onboarding_mode ?? "on";
-  // `force` removes the privacy step entirely – tracking is mandated and the
-  // choice is never presented.
-  const steps: StepKey[] =
-    mode === "force"
-      ? ["welcome", "upload", "analysis"]
-      : ["welcome", "privacy", "upload", "analysis"];
-
-  const current = steps[Math.min(step, steps.length - 1)];
-  const isLast = step === steps.length - 1;
+  const current = STEPS[Math.min(step, STEPS.length - 1)];
+  const isLast = step === STEPS.length - 1;
   const canGoBack = step > 0;
 
-  const ensurePrivacyDefault = () => {
-    // The privacy step pre-selects a choice based on the mode (opt-in for
-    // `on`/`force`, opt-out for `off`). Finishing or skipping without an
-    // explicit click persists that default to the server.
-    if (promptResolved) return;
-    const optIn = mode !== "off";
-    resolvePrompt(optIn);
-    const cfg = cfgQuery.data;
-    if (cfg && cfg.enabled !== optIn) {
-      updateMut.mutate({
-        ...cfg,
-        enabled: optIn,
-        opted_in_at: optIn ? new Date().toISOString() : null,
-      });
-    }
-  };
-
   const finish = () => {
-    ensurePrivacyDefault();
     // Persist completion per-user so it never re-shows for this account.
     updateOnboarding.mutate({ completed: true, experience_level: experienceLevel });
     // Chain straight into the interactive product tour the first time the wizard
@@ -105,12 +73,11 @@ export function OnboardingOverlay() {
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background">
       <div className="flex justify-center pt-10">
-        <StepIndicator current={step} total={steps.length} />
+        <StepIndicator current={step} total={STEPS.length} />
       </div>
 
       <div className="flex flex-1 items-center justify-center overflow-y-auto px-6 py-8">
         {current === "welcome" && <WelcomeStep />}
-        {current === "privacy" && <PrivacyStep />}
         {current === "upload" && (
           <UploadStep uploadedLogId={uploadedLogId} onUploaded={setUploadedLogId} />
         )}

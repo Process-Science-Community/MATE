@@ -92,6 +92,7 @@ def _configure_env(session_data_dir: Path) -> Iterator[None]:
     # test_module_upload_toggle covers the off switch. Uploaded modules run as a plain
     # child process here; `make sandbox-check` covers the real container.
     os.environ["MODULE_UPLOAD_ENABLED"] = "true"
+    os.environ["SECRETS_ENCRYPTION_KEY"] = "test-only-key-of-more-than-32-characters"
     # Default modules dir: an empty subdir so unrelated tests don't see the fixture mod.
     empty_modules = session_data_dir / "modules-empty"
     empty_modules.mkdir(exist_ok=True)
