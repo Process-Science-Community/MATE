@@ -24,7 +24,7 @@ from datetime import UTC, datetime, timedelta
 sys.setrecursionlimit(10_000)
 
 import structlog
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
@@ -56,7 +56,7 @@ from mate.api.modules.sandbox import uploads_active
 from mate.api.modules.subprocess_host import SubprocessHostError
 from mate.api.routes import v1
 from mate.api.routes.analytics import prune_expired, record_server_event
-from mate.api.schemas.common import HealthResponse
+from mate.api.schemas.common import HealthResponse, ReadyResponse
 from mate.api.services.analytics_objects import ObjectRef
 from mate.api.services.sample_content import seed_from_settings as seed_sample_content
 from mate.api.services.usage_recorder import server_event_writer_loop
@@ -66,6 +66,7 @@ from mate.api.storage.db_backup import backup_sync, db_backup_loop
 from mate.api.storage.eviction import eviction_loop
 from mate.api.storage.module_archive import restore_missing_modules_sync
 from mate.api.system.metrics import ResourceSampler, set_resource_sampler
+from mate.api.system.readiness import ReadinessProbe
 
 # On-demand thread-stack dump for diagnosing an event-loop wedge without killing the
 # process first: `docker exec mate-api kill -USR1 1` writes every thread's real stack
@@ -264,6 +265,7 @@ def _configure_logging(level: str) -> None:
     # after ``sys.setrecursionlimit`` above), and the renderer is only needed here.
     from mate.api.system.log_buffer import ring_buffer_renderer
 
+    # A no-op in production: the `mate-api` runner has set up JSON lines already.
     logging.basicConfig(level=level.upper())
     structlog.configure(
         processors=[
@@ -541,6 +543,16 @@ async def _module_worker_unavailable(_: Request, exc: Exception) -> JSONResponse
     return JSONResponse({"detail": str(exc)}, status_code=503)
 
 
+async def _ready(request: Request, response: Response) -> ReadyResponse:
+    """Can the API do its work? Which check failed is in the log and, for admins, in
+    GET /api/v1/system/readiness; an anonymous caller only gets yes or no."""
+    report = await request.app.state.readiness.report()
+    response.headers["Cache-Control"] = "no-store"
+    if not report.ready:
+        response.status_code = 503
+    return ReadyResponse(status="ready" if report.ready else "not_ready")
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     if settings.demo_mode and settings.mcp_enabled:
@@ -589,9 +601,21 @@ def create_app() -> FastAPI:
         # OAuth protected-resource metadata at the root (RFC 9728 well-known path).
         app.include_router(mcp_oauth_router)
 
+    # Liveness: the process answers. Touches nothing, so a slow database never makes
+    # an orchestrator kill a healthy API.
     @app.get("/health", response_model=HealthResponse, tags=["meta"])
     async def health() -> HealthResponse:
         return HealthResponse(status="ok", version=__version__)
+
+    app.state.readiness = ReadinessProbe()
+
+    app.add_api_route(
+        "/health/ready",
+        _ready,
+        response_model=ReadyResponse,
+        responses={503: {"model": ReadyResponse}},
+        tags=["meta"],
+    )
 
     return app
 

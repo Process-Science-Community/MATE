@@ -318,6 +318,15 @@ class Settings(BaseSettings):
         description="JOB_RETENTION_DAYS - prune terminal jobs older than N days (0=keep forever).",
     )
 
+    # Readiness (`GET /health/ready`): below this much free space on the data volume
+    # the API reports "not ready". Imports and result caches fail when it is full, and
+    # SQLite and DuckDB can lose a write.
+    readiness_min_free_mb: int = Field(
+        default=1024,
+        ge=0,
+        description="READINESS_MIN_FREE_MB - free space the data volume needs to count as ready.",
+    )
+
     # Live system-resource sampler (Admin → System). A background task samples
     # CPU/RAM every ``metrics_sample_interval_seconds`` into a ring buffer of the
     # last ``metrics_history_samples`` points (default 90 x 2s = 3 min of history).
