@@ -351,3 +351,18 @@ async def test_run_loads_a_log_like_the_import_job(
     imported = pd.read_parquet(log_paths(resp.json()["log_id"], TEST_USER_ID).events)
     local, _ = load_log(source, {})
     pd.testing.assert_frame_equal(local, imported)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_import_marks_the_log_failed_with_the_reason(client: AsyncClient) -> None:
+    """The log used to stay `importing` for good: only the job knew it had failed."""
+    broken = (FIXTURES / "sample.xes").read_bytes()[:-200]
+    resp = await client.post(
+        "/api/v1/event-logs",
+        files={"file": ("broken.xes", broken, "application/xml")},
+        data={"name": "Broken"},
+    )
+    assert resp.status_code == 202, resp.text
+
+    with pytest.raises(AssertionError, match=r"Import failed: ."):
+        await _wait_until_ready(client, resp.json()["log_id"])

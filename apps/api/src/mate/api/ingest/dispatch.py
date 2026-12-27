@@ -40,7 +40,7 @@ from mate.api.ingest.json_parser import parse_json
 from mate.api.ingest.ocel import OcelParseResult, parse_ocel
 from mate.api.ingest.storage import LogPaths, log_paths
 from mate.api.ingest.xml_parser import parse_xml
-from mate.api.jobs.runtime import JobHandle, JobRuntime
+from mate.api.jobs.runtime import JobCancelled, JobHandle, JobRuntime
 from mate.api.schemas.common import utc_isoformat
 from mate.api.schemas.event_logs import (
     CsvColumnMapping,
@@ -145,6 +145,35 @@ def _parse_ocel_source(original_path: Path, flavor: str) -> OcelParseResult:
 
 
 async def _import_handler(handle: JobHandle) -> None:
+    """Run the import and settle the log row when it does not get through.
+
+    The runtime only records the outcome on the *job*; without this the log itself
+    stayed ``importing`` for good and the app showed "Reading the file..." forever.
+    """
+    try:
+        await _run_import(handle)
+    except (JobCancelled, asyncio.CancelledError):
+        # The runtime has set the token for a user cancel or a timeout. A task cancel
+        # without it is the server shutting down, which says nothing about the file.
+        if handle.cancelled:
+            await _mark_log_failed(handle, "The import was cancelled before it finished.")
+        raise
+    except Exception as exc:
+        await _mark_log_failed(handle, str(exc) or type(exc).__name__)
+        raise
+
+
+async def _mark_log_failed(handle: JobHandle, error: str) -> None:
+    async with handle.sessionmaker() as session:
+        await session.execute(
+            update(EventLog)
+            .where(EventLog.id == handle.payload["log_id"], EventLog.status == "importing")
+            .values(status="failed", error=error)
+        )
+        await session.commit()
+
+
+async def _run_import(handle: JobHandle) -> None:
     payload = handle.payload
     log_id: str = payload["log_id"]
     source_format: str = payload["source_format"]
