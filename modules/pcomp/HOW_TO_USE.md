@@ -31,7 +31,7 @@ Start it with **Run permutation test**.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| **Distribution size** | 1000 | How many random permutations make up the reference distribution. The field is set up for 100 to 20000 in steps of 100; typed values are not checked. More permutations give a more precise p-value and take longer. |
+| **Distribution size** | 1000 | How many random permutations make up the reference distribution. From 100 to 20000; a typed value outside is corrected to the nearest limit. More permutations give a more precise p-value and take longer. |
 | **Seed** | 42 | Seeds the random sampling (0 or higher). The same seed on the same logs repeats a run; another seed shows how far the p-value moves with the sampling. |
 | **Weighted time cost** | On | Divides the time part of the trace distance by the number of time bins, so that control flow and time count equally. On the logs MATE imports, which have no service times, it only rescales the distances by a constant factor and leaves the p-value unchanged. |
 
@@ -41,7 +41,7 @@ Start it with **Run bootstrap test**.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| **Bootstrap dist size** | 1000 | How many resampled distances make up the reference distribution. The field is set up for 100 to 20000 in steps of 100. More resamples give a more stable p-value and take longer. |
+| **Bootstrap dist size** | 1000 | How many resampled distances make up the reference distribution. From 100 to 20000. More resamples give a more stable p-value and take longer. |
 | **Resample size (0.1 – 1.0)** | 1.0 | The size of each resample as a share of the baseline's cases, in steps of 0.1. At 1.0 a resample has as many cases as the baseline. |
 | **Seed** | 42 | As for the permutation test. |
 

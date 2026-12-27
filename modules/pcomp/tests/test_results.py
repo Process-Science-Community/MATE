@@ -6,7 +6,13 @@ from typing import Any
 
 import pytest
 from fastapi import HTTPException
-from modules.pcomp.module import PcompModule, _rows_served
+from modules.pcomp.module import (
+    BootstrapTestRequest,
+    PcompModule,
+    PermutationTestRequest,
+    _rows_served,
+)
+from pydantic import BaseModel, ValidationError
 
 from mate.sdk.testing import build_test_context, sample_log
 
@@ -35,3 +41,18 @@ async def test_a_result_ends_when_either_log_changes() -> None:
     ctx.cache.outdated.add("permutation__b")
     with pytest.raises(HTTPException, match="changed since the test"):
         await results()
+
+
+@pytest.mark.parametrize(
+    ("model", "values"),
+    [
+        (BootstrapTestRequest, {"resample_size": 0}),
+        (BootstrapTestRequest, {"bootstrapping_dist_size": 10**9}),
+        (PermutationTestRequest, {"distribution_size": 0}),
+        (PermutationTestRequest, {"seed": -1}),
+    ],
+)
+def test_a_meaningless_test_is_refused(model: type[BaseModel], values: dict[str, Any]) -> None:
+    """Resampling nothing gave p = 0, shown as a highly significant difference."""
+    with pytest.raises(ValidationError):
+        model.model_validate({"other_log_id": "b", **values})

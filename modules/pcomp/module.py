@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from mate.sdk import Module, ModuleContext, job, route
 
@@ -73,18 +73,19 @@ def _to_pcomp_df(df: Any) -> Any:
     )
 
 
+# The bounds the panel shows. Without them a resample size of 0 gave p = 0, "highly significant".
 class PermutationTestRequest(BaseModel):
     other_log_id: str
-    distribution_size: int = 1000
-    seed: int = 42
+    distribution_size: int = Field(1000, ge=100, le=20_000)
+    seed: int = Field(42, ge=0, lt=2**32)
     weighted_time_cost: bool = True
 
 
 class BootstrapTestRequest(BaseModel):
     other_log_id: str
-    bootstrapping_dist_size: int = 1000
-    resample_size: float = 1.0
-    seed: int = 42
+    bootstrapping_dist_size: int = Field(1000, ge=100, le=20_000)
+    resample_size: float = Field(1.0, ge=0.1, le=1)
+    seed: int = Field(42, ge=0, lt=2**32)
 
 
 class PcompModule(Module):

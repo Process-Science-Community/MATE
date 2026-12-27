@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/empty-state";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -57,6 +57,11 @@ type JobStatus = "idle" | "running" | "completed" | "failed";
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 const MOD = "/api/v1/modules/pcomp";
+
+/** A typed value, corrected to the nearest limit when the field is left. */
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
 
 function pvalueColor(pvalue: number): string {
   if (pvalue < 0.01) return "text-red-600 dark:text-red-400";
@@ -105,6 +110,7 @@ function useJobTracker() {
   const [result, setResult] = useState<TestResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const subRef = useRef<{ close: () => void } | null>(null);
+  const qc = useQueryClient();
 
   const track = (jobId: string, logId: string, otherId: string, test: "permutation" | "bootstrap") => {
     subRef.current?.close();
@@ -119,17 +125,30 @@ function useJobTracker() {
         const fraction =
           typeof p.fraction === "number" ? p.fraction : typeof p.current === "number" ? 0 : 0;
         setProgress({ fraction, stage: String(p.stage ?? p.message ?? "") });
-      } else if (env.topic === "job.completed") {
+        return;
+      }
+      // A short job can be over before the stream opens: then only the snapshot says so.
+      const state = env.topic === "job.snapshot" ? p.status : env.topic.replace("job.", "");
+      if (state === "completed") {
         setJobStatus("completed");
         subRef.current?.close();
-        api<TestResult>(
-          `${MOD}/results?log_id=${logId}&other_log_id=${otherId}&test=${test}`,
-        )
+        // Through the query client, so that the line on the result's origin is read again.
+        qc.fetchQuery({
+          queryKey: ["pcomp", "result", logId, otherId, test],
+          queryFn: () =>
+            api<TestResult>(
+              `${MOD}/results?log_id=${logId}&other_log_id=${otherId}&test=${test}`,
+            ),
+          staleTime: 0,
+        })
           .then(setResult)
           .catch(() => setError("Job finished but could not fetch the result."));
-      } else if (env.topic === "job.failed") {
+      } else if (state === "failed") {
         setJobStatus("failed");
         setError(String(p.error ?? "Unknown error"));
+        subRef.current?.close();
+      } else if (state === "cancelled") {
+        setJobStatus("idle");
         subRef.current?.close();
       }
     });
@@ -244,6 +263,7 @@ function PermutationTab({
             step={100}
             value={distSize}
             onChange={(e) => setDistSize(Number(e.target.value))}
+            onBlur={() => setDistSize(clamp(distSize, 100, 20000))}
             disabled={running}
             className="flex h-8 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
           />
@@ -255,6 +275,7 @@ function PermutationTab({
             min={0}
             value={seed}
             onChange={(e) => setSeed(Number(e.target.value))}
+            onBlur={() => setSeed(clamp(seed, 0, 2 ** 32 - 1))}
             disabled={running}
             className="flex h-8 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
           />
@@ -331,6 +352,7 @@ function BootstrapTab({
             step={100}
             value={distSize}
             onChange={(e) => setDistSize(Number(e.target.value))}
+            onBlur={() => setDistSize(clamp(distSize, 100, 20000))}
             disabled={running}
             className="flex h-8 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
           />
@@ -344,6 +366,7 @@ function BootstrapTab({
             step={0.1}
             value={resampleSize}
             onChange={(e) => setResampleSize(Number(e.target.value))}
+            onBlur={() => setResampleSize(clamp(resampleSize, 0.1, 1))}
             disabled={running}
             className="flex h-8 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
           />
@@ -355,6 +378,7 @@ function BootstrapTab({
             min={0}
             value={seed}
             onChange={(e) => setSeed(Number(e.target.value))}
+            onBlur={() => setSeed(clamp(seed, 0, 2 ** 32 - 1))}
             disabled={running}
             className="flex h-8 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
           />
