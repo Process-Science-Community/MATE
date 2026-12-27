@@ -8,7 +8,8 @@ import type { LabelReport } from "./types";
  * Surfaces activity-label mismatches between the reference model and the log -
  * the #1 reason a conformance run looks alarmingly red. Model tasks with no
  * matching log activity will deviate on every trace; log activities absent from
- * the model can never be replayed. Renders nothing when both sides line up.
+ * the model can never be replayed: alignments lower the fitness for them, token
+ * replay passes over them. Renders nothing when both sides line up.
  */
 export function LabelReportBanner({ report }: { report: LabelReport | undefined }) {
   if (!report) return null;
@@ -33,7 +34,8 @@ export function LabelReportBanner({ report }: { report: LabelReport | undefined 
           <p className="text-muted-foreground">
             {missingInModel.length} log{" "}
             {missingInModel.length === 1 ? "activity is" : "activities are"} not in the reference
-            model: <ChipList items={missingInModel} />
+            model. Every event of {missingInModel.length === 1 ? "it" : "them"} counts as a deviation,
+            but token replay leaves the fitness unchanged: <ChipList items={missingInModel} />
           </p>
         )}
         <p className="text-muted-foreground">

@@ -106,8 +106,13 @@ def test_injected_deviation_is_localised() -> None:
     assert out["kpis"]["perc_fit_traces"] < 100.0
     # The unknown activity is reported as present in the log but not the model.
     assert "hack" in out["label_report"]["in_log_not_model"]
-    # At least one activity carries a non-zero deviation count.
-    assert any(a["deviations"] > 0 for a in out["per_activity"])
+    # Token replay passes over "hack" with a fitness of 1. It is a deviation all the same,
+    # and the case does not conform: 2 of the 5 variants do not follow the model.
+    hack = next(a for a in out["per_activity"] if a["activity"] == "hack")
+    assert (hack["log_moves"], hack["matched"]) == (hack["cases_affected"], False)
+    assert hack["deviations"] > 0
+    n = len(deviant)
+    assert out["kpis"]["perc_fit_traces"] == round(100 * (n - 2) / n, 2)
 
 
 def test_label_mismatch_is_flagged() -> None:

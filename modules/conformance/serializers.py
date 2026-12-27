@@ -9,7 +9,9 @@ Two techniques feed the same output contract:
 
 * **token-based replay** - per trace: ``trace_fitness``, ``trace_is_fit``,
   ``missing/remaining/produced/consumed_tokens`` and ``transitions_with_problems``
-  (transition *names*, mapped to labels via ``name_to_label``).
+  (transition *names*, mapped to labels via ``name_to_label``). The replay passes over
+  events whose activity the model does not have, without a missing token and with a
+  fitness of 1. They are counted here as log moves, and such a trace does not fit.
 * **alignments** - per trace: ``fitness``, ``cost`` and ``alignment`` (a list of
   ``(log_step, model_step)`` moves where ``">>"`` is a skip).
 """
@@ -133,10 +135,10 @@ def serialize_conformance(
             detail = {"cost": diag.get("cost"), "log_moves": log_moves, "model_moves": model_moves}
         else:
             problems = _token_problem_labels(diag, name_to_label)
-            log_moves = []
+            log_moves = [a for a in acts if a not in model_labels]
             model_moves = problems  # token replay attributes problems to model transitions
             fitness = float(diag.get("trace_fitness", 0.0) or 0.0)
-            is_fit = bool(diag.get("trace_is_fit", fitness >= 1.0))
+            is_fit = bool(diag.get("trace_is_fit", fitness >= 1.0)) and not log_moves
             detail = {
                 "missing_tokens": int(diag.get("missing_tokens", 0) or 0),
                 "remaining_tokens": int(diag.get("remaining_tokens", 0) or 0),
@@ -156,7 +158,9 @@ def serialize_conformance(
         for lbl in case_dev_labels:
             cases_affected[lbl] += 1
 
-        if fitness >= conforming_threshold:
+        # A threshold of 1 asks for cases that follow the model in full; below it the
+        # fitness alone decides.
+        if fitness >= conforming_threshold and (is_fit or conforming_threshold < 1.0):
             n_conforming += 1
 
         case_row = {

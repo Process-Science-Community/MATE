@@ -356,8 +356,8 @@ class ConformanceModule(Module):
         async with ctx.event_log as log:
             rows = await log.duckdb_fetch(
                 "SELECT COUNT(*) AS n_cases, COUNT(DISTINCT v) AS n_variants FROM ("
-                "  SELECT case_id, string_agg(activity, '>' ORDER BY timestamp) AS v"
-                "  FROM events GROUP BY case_id"
+                "  SELECT case_id, string_agg(activity, chr(31) ORDER BY timestamp, rn) AS v"
+                "  FROM (SELECT *, row_number() OVER () AS rn FROM events) GROUP BY case_id"
                 ")"
             )
         n_cases = int(rows[0][0]) if rows and rows[0][0] is not None else 0

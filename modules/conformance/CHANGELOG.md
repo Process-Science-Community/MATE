@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0
+
+- With token-based replay, an event whose activity the model does not have counts as a deviation, and its case no longer counts as conforming at the default threshold. The replay passes over such events, so a case full of them used to count as conforming. Fitness and precision are unchanged.
+- The deviation table marks such an activity "not in model". With alignments it used to say "not in log".
+
 ## 1.0.4
 
 - A BPMN file that defines its own XML entities is refused. Such a file could read other files on the server.
