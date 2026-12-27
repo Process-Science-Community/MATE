@@ -7,12 +7,16 @@
 # patches the handful of hardening attributes directly, idempotently, on every
 # deploy — after Keycloak reports healthy.
 #
-# Scope is deliberately tiny: three hardening attributes plus the login theme
-# (loginTheme=mate, infra/keycloak/themes - the same reason: the import-once JSON
-# can't set it on an existing DB). It does NOT manage clients, roles, users, or
-# identity providers, so it can never clobber the brokered WWU IdP
-# (configure-university-idp.sh) or any other admin-console change. Re-running
-# with the same values is a no-op.
+# Scope is deliberately tiny:
+#   - three hardening attributes plus the login theme (loginTheme=mate,
+#     infra/keycloak/themes);
+#   - the web client's secret, set to KEYCLOAK_CLIENT_SECRET, so the development secret
+#     from the public realm file cannot stay valid and web and Keycloak cannot disagree;
+#   - the demo account from the public realm file is disabled while its published
+#     password is still in place (nobody has completed the forced password change).
+# It does NOT manage other clients, roles, users, or identity providers, so it can never
+# clobber the brokered WWU IdP (configure-university-idp.sh) or any other admin-console
+# change. Re-running with the same values is a no-op.
 #
 # Safe failure: `set -e` makes the container exit non-zero on any kcadm error;
 # Keycloak and the app keep running, the settings just stay unpatched. Check
@@ -38,3 +42,16 @@ REALM=flows-funds
   -s loginTheme=mate
 
 echo "realm '$REALM' hardening applied: sslRequired=EXTERNAL ssoSessionIdleTimeout=28800 ssoSessionMaxLifespan=86400 loginTheme=mate"
+
+# csv output, because the image has no jq: "id" without quotes, one per line.
+web_client="$("$KCADM" get clients -r "$REALM" -q clientId=flows-funds-web --fields id --format csv --noquotes)"
+[[ -n "$web_client" ]] || { echo "client flows-funds-web not found in realm '$REALM'" >&2; exit 1; }
+# From stdin, so the secret is in no process list.
+printf '{"secret": "%s"}' "$KEYCLOAK_CLIENT_SECRET" | "$KCADM" update "clients/$web_client" -r "$REALM" -m -f -
+echo "client 'flows-funds-web': secret set from KEYCLOAK_CLIENT_SECRET"
+
+demo="$("$KCADM" get users -r "$REALM" -q username=admin@flows-funds.local -q exact=true --fields id,requiredActions)"
+if [[ "$demo" == *UPDATE_PASSWORD* && "$demo" =~ \"id\"\ :\ \"([0-9a-f-]+)\" ]]; then
+  "$KCADM" update "users/${BASH_REMATCH[1]}" -r "$REALM" -s enabled=false
+  echo "demo account admin@flows-funds.local still had its published password: disabled"
+fi

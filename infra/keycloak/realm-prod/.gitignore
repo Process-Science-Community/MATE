@@ -1,0 +1,3 @@
+# infra/bootstrap-vm.sh writes the production realm here. It holds the client secret.
+*
+!.gitignore

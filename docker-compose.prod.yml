@@ -10,12 +10,19 @@
 #   3. Repoints every browser-facing URL at https://mate.uni-muenster.de
 #      (single same-origin) and moves Keycloak under /auth.
 #   4. Drops the macOS-only cv4cdd model bind mount from the base file.
-#   5. Caps per-container memory and bounds the API's in-process fan-out,
-#      so one runaway analysis can no longer take the whole 15 GiB VM down
-#      with it (see the `x-log` anchor and the api `environment:` block).
+#   5. Divides the VM's 15 GiB and 4 cores among the containers and bounds the API's
+#      in-process fan-out, so one runaway analysis cannot take the whole machine down.
+#   6. Refuses to start without real secrets: `${VAR:?}` stops compose when one is
+#      missing, the `preflight` service when one is a known default. They stay in .env
+#      (DEPLOY.md §4).
 #
-# Secrets (AUTH_SECRET, KEYCLOAK_CLIENT_SECRET, KEYCLOAK_DB_PASSWORD,
-# KEYCLOAK_ADMIN_PASSWORD) stay in .env – see DEPLOY.md §4.
+# Memory: api 7g + sandbox 2g + keycloak 1g + web 768m + two databases 512m each + proxy
+# 128m = 11.9 GiB. The rest is for the host, the page cache and the image build of a
+# deployment. neo4j and prom (3g each) are optional: with one of them, and more so with
+# both, lower the others. scripts/ci/test_compose.py adds this up.
+# CPU: under load the databases and the proxy go first (`cpu_shares`), so the platform
+# answers while jobs use every core. If the host itself runs out of memory, the kernel
+# ends a job or a sandboxed module before a database (`oom_score_adj`).
 
 # Container logs: the json-file driver's default is unbounded, and the VM's
 # disk was at ~70%. Applied per service below (compose has no global default).
@@ -26,6 +33,21 @@ x-log: &log
     max-file: "3"
 
 services:
+  preflight:
+    environment:
+      PREFLIGHT_SECRETS: "1"
+      COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
+      AUTH_SECRET: ${AUTH_SECRET:?set it in .env - see docs/DEPLOY.md}
+      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:?set it in .env - see docs/DEPLOY.md}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set it in .env - see docs/DEPLOY.md}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?set it in .env - see docs/DEPLOY.md}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set it in .env - see docs/DEPLOY.md}
+      # Compose fills in variables of inactive profiles too, so these cannot use `:?`.
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-}
+      MATE_PROM_TOKEN: ${MATE_PROM_TOKEN:-}
+    mem_limit: 128m
+    logging: *log
+
   proxy:
     # Pinned to the 2.11 minor: the bare `caddy:2-alpine` tag silently rolled
     # to v2.11.3 and its stricter parser crash-looped on the old encode syntax
@@ -36,6 +58,20 @@ services:
     restart: unless-stopped
     mem_limit: 128m
     memswap_limit: 128m
+    cpu_shares: 2048
+    oom_score_adj: -300
+    # Root inside, because the certificate's private key is readable by root only, but with
+    # nothing of root's except opening port 443.
+    cap_drop: ["ALL"]
+    cap_add: ["NET_BIND_SERVICE"]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      # Caddy's own admin endpoint, reachable inside the container only. A check through
+      # :443 would report the API's problems as the proxy's.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     logging: *log
     environment:
       # Let's Encrypt live dir for the VM's own cert, e.g.
@@ -79,6 +115,7 @@ services:
     env_file: !reset []
     mem_limit: 768m
     memswap_limit: 768m
+    pids_limit: 512
     logging: *log
     build:
       args:
@@ -87,6 +124,8 @@ services:
         NEXT_PUBLIC_API_URL: https://mate.uni-muenster.de
     environment:
       NEXT_PUBLIC_API_URL: https://mate.uni-muenster.de
+      AUTH_SECRET: ${AUTH_SECRET:?set it in .env - see docs/DEPLOY.md}
+      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:?set it in .env - see docs/DEPLOY.md}
       AUTH_URL: https://mate.uni-muenster.de
       KEYCLOAK_ISSUER: https://mate.uni-muenster.de/auth/realms/flows-funds
       # Redirect every login straight to the university IdP (no Keycloak form).
@@ -131,14 +170,17 @@ services:
 
   api:
     env_file: !reset []
-    # 8 GiB of the VM's 15 GiB. Sized so the four capped services total
-    # ~10.4 GiB, leaving headroom for the host and for `pnpm build` during
-    # a deploy. Equal mem/memswap => no swap for this container.
-    mem_limit: 8g
-    memswap_limit: 8g
+    # Equal mem/memswap => no swap for this container.
+    mem_limit: 7g
+    memswap_limit: 7g
+    cpus: 3 # of 4: the rest of the platform keeps answering while jobs compute
+    pids_limit: 4096
+    oom_score_adj: 300
     logging: *log
     environment:
       FORWARDED_ALLOW_IPS: "*"
+      DATABASE_URL: postgresql+asyncpg://mate:${APP_DB_PASSWORD:?set it in .env - see docs/DEPLOY.md}@app-db:5432/mate
+      MATE_NEO4J_PASSWORD: ${NEO4J_PASSWORD:-}
       # Force production mode on the VM. The deployed `.env` (secrets) may still
       # carry `env=dev`, and pydantic-settings would read it from the in-image
       # `/app/.env` – an OS env var outranks the dotenv file, so this pins prod
@@ -195,9 +237,12 @@ services:
       - module-sandbox:/sandbox
     ports: !reset []
 
-  # Unreviewed uploaded modules (profile "sandbox"): only the log rotation differs here.
+  # Unreviewed uploaded modules (profile "sandbox").
   module-sandbox:
     profiles: ["sandbox"]
+    cpus: 1
+    cpu_shares: 256
+    oom_score_adj: 500
     logging: *log
 
   # Graph sidecar: internal-only in prod. bolt is plain TCP – it must never be
@@ -206,11 +251,18 @@ services:
   neo4j:
     env_file: !reset []
     profiles: ["graph"]
+    # Heap (NEO4J_HEAP, 2G) plus page cache and overhead: raise both together.
+    mem_limit: ${NEO4J_MEMORY:-3g}
+    memswap_limit: ${NEO4J_MEMORY:-3g}
+    logging: *log
     ports: !reset []
 
   # ProM engine: internal-only in prod; the api reaches it as http://prom:8095.
   prom:
     profiles: ["prom"]
+    mem_limit: ${MATE_PROM_MEMORY:-3g}
+    memswap_limit: ${MATE_PROM_MEMORY:-3g}
+    logging: *log
     ports: !reset []
 
   keycloak:
@@ -225,7 +277,7 @@ services:
     # x86-64-v2 (the official UBI9 image fatally aborts there). See
     # infra/keycloak/Dockerfile. Remove this block once the VM's CPU model
     # exposes x86-64-v2 (host-passthrough) to go back to the upstream image.
-    image: mate-keycloak:26-debian
+    image: mate-keycloak:${MATE_IMAGE_TAG:-26-debian}
     build:
       context: .
       dockerfile: infra/keycloak/Dockerfile
@@ -250,6 +302,16 @@ services:
       # login theme would stay stale in returning browsers for weeks. An hour keeps
       # a theme deploy from lingering and is nothing for ~15 KB of assets.
       KC_SPI_THEME_STATIC_MAX_AGE: "3600"
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?set it in .env - see docs/DEPLOY.md}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set it in .env - see docs/DEPLOY.md}
+    volumes: !override
+      # NOT the repo's realm-export: that one has a public client secret and a demo account.
+      # infra/bootstrap-vm.sh writes this one. Read on the first start only.
+      - ./infra/keycloak/realm-prod:/opt/keycloak/data/import:ro
+      - ./infra/keycloak/themes/mate:/opt/keycloak/themes/mate:ro
+    depends_on:
+      preflight:
+        condition: service_completed_successfully
     ports: !reset []
 
   app-db:
@@ -257,6 +319,14 @@ services:
     # Same envelope as keycloak-db: a handful of small tables, idles low.
     mem_limit: 512m
     memswap_limit: 512m
+    cpu_shares: 2048
+    oom_score_adj: -500
+    environment:
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?set it in .env - see docs/DEPLOY.md}
+    # A database created with a default password would keep it, so check before that.
+    depends_on:
+      preflight:
+        condition: service_completed_successfully
     logging: *log
 
   keycloak-db:
@@ -264,14 +334,21 @@ services:
     # Postgres for Keycloak only – a handful of tiny tables. Idles at ~30 MiB.
     mem_limit: 512m
     memswap_limit: 512m
+    cpu_shares: 2048
+    oom_score_adj: -500
+    environment:
+      POSTGRES_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?set it in .env - see docs/DEPLOY.md}
+    depends_on:
+      preflight:
+        condition: service_completed_successfully
     logging: *log
 
-  # One-shot: waits for Keycloak to be healthy, patches the realm hardening
-  # settings that the import-once realm JSON can't change on an existing DB
-  # (sslRequired + session lifetimes), then exits. Reuses the keycloak image so
+  # One-shot: waits for Keycloak to be healthy, patches what the import-once realm
+  # JSON can't change on an existing DB (sslRequired, session lifetimes, the web client's
+  # secret, a leftover demo account), then exits. Reuses the keycloak image so
   # kcadm.sh + its JRE are already present. `restart: no` → runs once per deploy.
   keycloak-config:
-    image: mate-keycloak:26-debian
+    image: mate-keycloak:${MATE_IMAGE_TAG:-26-debian}
     build:
       context: .
       dockerfile: infra/keycloak/Dockerfile
@@ -281,7 +358,10 @@ services:
         condition: service_healthy
     environment:
       KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
-      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set it in .env - see docs/DEPLOY.md}
+      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:?set it in .env - see docs/DEPLOY.md}
+    mem_limit: 512m
+    logging: *log
     entrypoint: ["/bin/bash", "/opt/keycloak/apply-realm-hardening.sh"]
     volumes:
       - ./infra/keycloak/apply-realm-hardening.sh:/opt/keycloak/apply-realm-hardening.sh:ro

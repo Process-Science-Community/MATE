@@ -1,4 +1,27 @@
 services:
+  # Runs first and ends: hands data/ and modules/ to the user below and, in production,
+  # refuses to start on missing or known secrets (infra/preflight.sh).
+  preflight:
+    image: postgres:16-alpine # any image with a shell; this one is needed anyway
+    container_name: mate-preflight
+    user: "0:0"
+    entrypoint: ["sh", "/preflight.sh"]
+    network_mode: none
+    read_only: true
+    cap_drop: ["ALL"]
+    # Reading and changing the owner of files that belong to somebody else, nothing more.
+    cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      MATE_UID: ${MATE_UID:-1000}
+      MATE_GID: ${MATE_GID:-1000}
+    volumes:
+      - ./infra/preflight.sh:/preflight.sh:ro
+      - ./data:/work/data
+      - ./modules:/work/modules
+      - module-sandbox:/work/sandbox
+    restart: "no"
+
   # Application database. Deliberately a separate instance from keycloak-db:
   # different failure domain, different backup cadence, and on Kubernetes the
   # two become separate CloudNativePG clusters anyway.
@@ -17,6 +40,8 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    # Time for a clean shutdown with a checkpoint; the default 10 s can end in recovery.
+    stop_grace_period: 60s
     restart: unless-stopped
 
   keycloak-db:
@@ -34,6 +59,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    stop_grace_period: 60s
     restart: unless-stopped
 
   keycloak:
@@ -85,9 +111,16 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
-    image: mate-api:latest # also what the module-sandbox service runs
+    # Also what the module-sandbox service runs. scripts/deploy.sh sets the tag to a commit.
+    image: mate-api:${MATE_IMAGE_TAG:-latest}
     container_name: mate-api
     env_file: .env
+    # Not root. On Linux: the owner of this checkout (`id -u`, `id -g`), see .env.example.
+    user: "${MATE_UID:-1000}:${MATE_GID:-1000}"
+    security_opt: ["no-new-privileges:true"]
+    # Longer than the API needs to end its streams, stop the running jobs and record them
+    # (10 s for requests, then twice 6 s); after that Docker kills it.
+    stop_grace_period: 45s
     # PID-1 init (tini) so SIGTERM is forwarded to uvicorn and orphaned
     # grandchildren (offload/forkserver workers) are reaped instead of zombied.
     init: true
@@ -166,6 +199,8 @@ services:
       CACHE_EVICT_DRY_RUN: ${CACHE_EVICT_DRY_RUN:-true}
       CACHE_EVICT_MIN_AGE_SECONDS: ${CACHE_EVICT_MIN_AGE_SECONDS:-600}
       JOB_RETENTION_DAYS: ${JOB_RETENTION_DAYS:-0}
+      # Below this much free space the readiness check fails (GET /health/ready).
+      READINESS_MIN_FREE_MB: ${READINESS_MIN_FREE_MB:-1024}
       # MCP server (opt-in). The api image doesn't bake .env, so every MCP
       # knob must be interpolated through here to reach the container.
       MCP_ENABLED: ${MCP_ENABLED:-false}
@@ -194,15 +229,19 @@ services:
     ports:
       - "8000:8000"
     depends_on:
+      preflight:
+        condition: service_completed_successfully
       app-db:
         condition: service_healthy
       keycloak:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health').read()"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
+      # Readiness, not liveness: Docker restarts nothing on "unhealthy", it only holds back
+      # what depends on the API. /health stays the cheap "is the process there".
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=8).read()"]
+      interval: 15s
+      timeout: 10s
+      retries: 4
       # First boot installs every module's Python deps before the HTTP server
       # comes up – cv4cdd alone pulls TensorFlow (~500 MB). Subsequent boots
       # reuse the wheels in /app/data/uv-python and start in seconds, but the
@@ -216,10 +255,16 @@ services:
   # Enable with COMPOSE_PROFILES=sandbox + MODULE_SANDBOX_DIR=/sandbox +
   # MODULE_UPLOAD_ENABLED=true.
   module-sandbox:
-    image: mate-api:latest
+    image: mate-api:${MATE_IMAGE_TAG:-latest}
     pull_policy: never # built as the api service's image
     container_name: mate-module-sandbox
     profiles: ["sandbox"]
+    # Root with three capabilities, to start each module as a user of its own. The group is
+    # how the API, which is not root, reaches the control socket.
+    user: "0:${MATE_GID:-1000}"
+    depends_on:
+      preflight:
+        condition: service_completed_successfully
     command:
       - python
       - -I
@@ -296,6 +341,7 @@ services:
       timeout: 10s
       retries: 10
       start_period: 120s
+    stop_grace_period: 60s
     restart: unless-stopped
 
   # Optional ProM engine (compose profile "prom") for modules/prom_bridge:
@@ -330,8 +376,11 @@ services:
         # apps/web/lib/api.ts). Set this to the URL the *browser* will use to
         # reach the api – for local docker-compose that's the host's port 8000.
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    image: mate-web:${MATE_IMAGE_TAG:-latest}
     container_name: mate-web
     env_file: .env
+    user: "${MATE_UID:-1000}:${MATE_GID:-1000}"
+    security_opt: ["no-new-privileges:true"]
     volumes:
       # Same modules/ bind-mount as the api container so the entrypoint can
       # esbuild each module's panel into modules/<id>/.dist/ at container
@@ -362,6 +411,8 @@ services:
     ports:
       - "3000:3000"
     depends_on:
+      preflight:
+        condition: service_completed_successfully
       api:
         condition: service_healthy
       keycloak:
