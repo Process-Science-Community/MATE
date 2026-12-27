@@ -1,0 +1,12 @@
+[Unit]
+Description=Check MATE and send alerts
+Documentation=https://github.com/Process-Science-Community/MATE/blob/main/docs/DEPLOY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Environment=HOME=/root MATE_DIR=__MATE_DIR__
+ExecStart=__MATE_DIR__/scripts/monitor.sh alert
+TimeoutStartSec=120

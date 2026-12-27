@@ -1,0 +1,18 @@
+[Unit]
+Description=Encrypted off-site backup of MATE (databases and data/)
+Documentation=https://github.com/Process-Science-Community/MATE/blob/main/docs/DEPLOY.md
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# root: the docker socket, files owned by the containers' users, and /etc/mate.
+User=root
+Environment=HOME=/root MATE_DIR=__MATE_DIR__
+ExecStart=__MATE_DIR__/scripts/backup.sh run
+# The script resumes the frozen api itself. This is for the case that it was killed.
+ExecStopPost=-/bin/sh -c 'docker inspect -f "{{.State.Paused}}" mate-api | grep -q true && docker unpause mate-api'
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=12h

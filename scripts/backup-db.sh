@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Nightly database backup for a hosted MATE instance (docs/DEPLOY.md, "Backup").
+# The older backup: databases only, on this machine only. Kept so that an installed cron job
+# goes on until scripts/backup.sh has taken over (docs/DEPLOY.md, "Backup").
 #
 # Dumps both Postgres databases - the app metadata (users, logs, dashboards,
 # usage tracking) and Keycloak (accounts, password hashes) - into BACKUP_DIR,
 # readable by the owner only, and deletes dumps older than KEEP_DAYS.
 # The dumps contain personal data: keep the directory private and off the repo.
 #
-#   crontab -e   →   17 3 * * * $HOME/mate/scripts/backup-db.sh >> $HOME/backups/backup.log 2>&1
 set -euo pipefail
 
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
