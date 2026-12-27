@@ -37,7 +37,9 @@ def lanes(*files: str) -> set[str]:
 
 
 def test_docs_only_runs_nothing() -> None:
-    assert lanes("docs/DEPLOY.md", "README.md", "CITATION.cff", "landing/index.html") == set()
+    assert lanes("docs/DEPLOY.md", "README.md", "CITATION.cff", "landing/assets/shot.png") == set()
+    # The landing page's module counts are checked against the manifests.
+    assert lanes("landing/index.html") == {"static"}
     assert lanes("data/demo/users/demo-user/event_logs/x/events.parquet") == set()
 
 

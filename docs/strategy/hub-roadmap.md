@@ -2,10 +2,20 @@
 
 **Status:** working plan, started 2026-11-18, checked against the code on 2026-12-26.
 Update it as items land. Statements about the production server were not re-checked.
-**Pitch:** MATE is the Hugging Face for process science: one hub where the
-community finds event-log datasets, modules (algorithms and methods), dashboards
-and the research behind them. MATE is the hub, not the publisher: research and
-datasets are indexed and linked to the original publisher, not re-published.
+**Vision:** methods from papers become tools that others apply to their own event logs.
+MATE is software that anyone can host, plus one hosted instance (ERCIS, University of
+Münster). What it is for whom, and what it is not: [`README.md`](../../README.md#overview).
+
+**Order** (proposed to the owner on 2026-12-27):
+
+1. **Course and research.** Students and researchers work with it every week; what they
+   trip over is fixed first.
+2. **One pilot with one partner organisation**, on an agreement about their data. It
+   decides what is built for partners
+   ([`platform-ecosystem-analysis.md`](./platform-ecosystem-analysis.md), section 7).
+3. **The hub**: one place where the community finds event logs, methods, dashboards and
+   the research behind them, comparable to Hugging Face. MATE indexes and links to the
+   original publisher; it does not re-publish.
 
 Related: [`platform-ecosystem-analysis.md`](./platform-ecosystem-analysis.md) (what
 research on platforms implies for this plan, 2026-12-27; suggests a pilot before stage 3),
@@ -13,6 +23,24 @@ research on platforms implies for this plan, 2026-12-27; suggests a pilot before
 tiers T0/T1, polyglot wire protocol, MCP) and
 [`../design/polyglot-module-architecture.md`](../design/polyglot-module-architecture.md).
 Session handover with operational follow-ups: [§7](#7-open-operational-items-from-the-2026-11-18-session).
+
+---
+
+## How we would know that it works (proposal)
+
+Not agreed with the owner. No target numbers on purpose: the first course run gives the
+baseline. All but the pilot row can be counted from data MATE already stores.
+
+| Step | Measure | Why this one |
+| --- | --- | --- |
+| Course | Share of students who get a first module result on their own log copy in the first session | Shows whether the start works without help |
+| Course | Module runs that fail, per module | Shows what to repair first |
+| Research | Modules contributed by people outside the core team | A platform needs outsiders |
+| Research | Users per module other than its author | A method is used, not only stored |
+| Pilot | Questions of the partner answered with a MATE result, counted with the partner | Partners come with questions |
+| Hub | Published datasets used by accounts outside the publisher's group | Exchange happens |
+
+Page views and account numbers are left out: they rise without anyone being helped.
 
 ---
 
@@ -213,7 +241,7 @@ on the user's own machine, not in the Hub's own server process.
 - [ ] Then: community modules from external repositories, pinned by commit, and a
       report button.
 
-### Stage 3 – the hub
+### Stage 3 – the hub (new items only after the course and the pilot)
 
 - [x] Dataset pages for event logs: card, precomputed preview, licence, DOI and
       source link, namespace pages (`/datasets`, 2026-11-19). Access is
@@ -305,9 +333,8 @@ role. Everyone else is tracked, including admins, and cannot opt out.
 
 - [ ] Uploaded modules `case_count` and `num_cases` fail validation because of
       the removed `author:` manifest field (use `source:`); see stage 1.
-- [ ] The production deploy uses a server-local `docker-compose.limits.yml`
-      (API 8 GB, web 768 MB, log rotation). The deploy command must include it;
-      the server's `~/.bashrc` sets `DC` accordingly.
+- [x] Memory limits and log rotation are part of `docker-compose.prod.yml`. Whether the
+      server still uses its local `docker-compose.limits.yml` was not checked.
 - [ ] Module routes triggered over HTTP skip `MAX_OFFLOADS_PER_USER`
       (`jobs/runtime.py`, `_CURRENT_USER` is only set inside jobs).
 - [x] `docs/INSTRUCTIONS.md` documents git-URL and registry module installs that

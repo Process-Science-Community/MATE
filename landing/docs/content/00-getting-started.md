@@ -4,14 +4,15 @@
 
 # Introduction
 
-MATE is a self-hosted platform for process mining: it turns event logs into process models, performance figures, conformance results, and drift reports, and it treats every analysis as an installable module.
+MATE is an open-source platform for process mining. It turns methods from papers into tools that you apply to your own event log: process models, performance figures, conformance results, drift reports. Every analysis is a module. You can host MATE yourself or use the hosted instance of ERCIS, University of Münster, at [mate.uni-muenster.de](https://mate.uni-muenster.de).
 
 ## Audience
 
 | Role | What MATE gives you |
 | --- | --- |
+| **Student or lecturer** | Published event logs and ready-made methods in the browser, one workspace per person. |
+| **Researcher** | Methods from papers on your own log, with a record of how each result was produced. For your own method: scheduling, progress, caching, a settings UI, dashboard cards, and your citation next to the result. |
 | **Analyst** | A guided path from an uploaded log to charts, models, and dashboards — no code. |
-| **Researcher** | A runtime for your method: scheduling, progress, caching, isolation, a settings UI, dashboard cards, and citations that travel with the code. |
 | **Operator** | One compose stack to deploy, back up, and monitor. |
 
 ## How a log becomes a result
@@ -30,9 +31,17 @@ MATE is a self-hosted platform for process mining: it turns event logs into proc
 
 Three properties shape everything else in this manual:
 
-- **Local-first.** Logs, results, and metadata stay on your host. Nothing is sent anywhere unless you configure an external service on purpose.
+- **Data stays on the instance.** Logs, results, and metadata are stored on the server MATE runs on: yours if you host it, the operator's on the hosted instance. Data leaves it only through a service that someone configures on purpose, such as an AI provider, S3 storage, or an MCP client.
 - **Modular.** The bundled analyses use the same SDK, loader, and gating rules as modules you install later. There are no privileged hooks.
 - **Typed end to end.** Pydantic defines the API, one OpenAPI schema generates the web app's types, and module authors program against Protocols.
+
+## What MATE is not
+
+- **Not a store for confidential company data by default.** On the hosted instance, the people who run the server can access the stored logs. Upload confidential or personal data only after an agreement with the operator, or host MATE yourself.
+- **Not a finished product with support.** It is research software under the MIT license, without a service level or a warranty.
+- **Not a judge of methods.** A module review checks that the code is safe to run, not that its results are right.
+- **Not a publisher.** Papers and datasets stay with their publishers; MATE links to them.
+- **Not monitoring in real time.** MATE analyses logs that you import, once or from a watched folder.
 
 ## Reading paths
 

@@ -10,7 +10,7 @@ import { Providers } from "@/components/providers";
 
 export const metadata: Metadata = {
   title: "MATE",
-  description: "Local-first process analysis platform.",
+  description: "Methods from papers, applied to your own event log.",
 };
 
 // Defensive cleanup for any rogue service worker left over from a previous

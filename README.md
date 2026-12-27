@@ -7,7 +7,7 @@
 
 **A modular process science platform.**
 
-MATE is an open-source platform for process mining research and teaching. Analysis methods are packaged as modules, so that a method published in a paper becomes a tool that other researchers can apply to their own event logs.
+MATE is an open-source platform for process mining. Analysis methods are packaged as modules, so that a method published in a paper becomes a tool that others can apply to their own event logs.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
@@ -45,14 +45,36 @@ MATE is an open-source platform for process mining research and teaching. Analys
 
 ## Overview
 
-MATE is developed at the European Research Center for Information Systems (ERCIS), University of Münster. It provides:
+MATE is developed at the European Research Center for Information Systems (ERCIS), University of Münster. It is software that you can host yourself, and one hosted instance at <https://mate.uni-muenster.de>.
+
+### Who it is for
+
+| You | What MATE gives you |
+| --- | --- |
+| Teach or take a course | Published event logs and ready-made methods in the browser, one workspace per student |
+| Research a method | A runtime for it: jobs, progress, caching, settings, user interface, dashboard cards and your citation next to its results |
+| Work with process data | Current methods on your own event log without programming, and for every result a record of how it was produced |
+
+The order of work is teaching and research first, then one pilot with a partner organisation, then a hub where the community exchanges logs and methods ([`docs/strategy/hub-roadmap.md`](./docs/strategy/hub-roadmap.md)).
+
+### What MATE is not
+
+- **Not a finished product with support.** It is research software under the MIT license, without a service level or a warranty.
+- **Not a store for confidential company data by default.** On the hosted instance, logs are stored with the operator, and the people who run the server can access them. Upload confidential or personal data only after an agreement with the operator, or host MATE yourself.
+- **Not a publisher.** Papers, methods and datasets stay with their publishers; MATE links to them and names their authors.
+- **Not a judge of methods.** The review of a module checks that it is safe to run, not that its results are right.
+- **Not monitoring in real time.** MATE analyses event logs that you import, once or from a watched folder.
+
+### What it provides
+
 
 - **Event log management.** Import of XES, XES.gz, CSV and OCEL (`.jsonocel`, `.xmlocel`, OCEL 2.0 SQLite), also inside `.gz`, `.bz2`, `.xz`, `.zip` and tar archives. Logs are stored as Parquet files and queried with DuckDB.
 - **Analysis modules.** Discovery, conformance checking, performance, complexity, concept drift detection, simulation and further methods (see [Bundled modules](#bundled-modules)). Each module is a self-contained folder under [`modules/`](./modules/) and is loaded at startup.
 - **Dashboards.** Results of different modules can be combined on one canvas.
 - **Dataset hub.** Administrators publish event logs as datasets (`/datasets`); users copy them into their own workspace.
 - **Isolated workspaces.** Event logs, jobs, AI settings and module configuration are scoped to the signed-in user.
-- **MATE AI.** An optional chat assistant that uses an LLM provider configured by each user.
+- **Citable results.** Every module page exports how its result was produced: versions, settings, filter, checksum of the log file and literature (*Cite this result*).
+- **MATE AI.** An optional chat assistant that uses an LLM provider configured by each user or by the administrator.
 - **MCP server.** An optional [Model Context Protocol](https://modelcontextprotocol.io) endpoint for external AI clients, disabled by default (see [`docs/MCP.md`](./docs/MCP.md)).
 
 The platform consists of a FastAPI backend, a Next.js frontend and Keycloak for authentication. All services run under Docker Compose.

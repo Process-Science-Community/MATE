@@ -165,8 +165,9 @@ fmt: ## Format Python with ruff
 codegen: ## Regenerate TS types from the running API's /openapi.json
 	cd apps/web && pnpm codegen
 
-catalog: ## Regenerate modules/CATALOG.md from every manifest
+catalog: ## Regenerate modules/CATALOG.md and the landing page's module counts
 	uv run mate-module list --markdown > modules/CATALOG.md.tmp && mv modules/CATALOG.md.tmp modules/CATALOG.md
+	uv run python scripts/ci/module_checks.py --write-counts
 
 sandbox-check: ## Try to break out of the module sandbox (Docker; run after changing it)
 	uv run python scripts/sandbox_check.py

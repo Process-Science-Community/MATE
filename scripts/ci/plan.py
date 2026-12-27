@@ -202,6 +202,11 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
         plan.add("web", "js-lock")
         return
 
+    # Its module counts are compared with the manifests (module_checks.py).
+    if p == "landing/index.html":
+        plan.add("static", "module-counts")
+        return
+
     hit = False
 
     for pattern, tests in API_NARROW_INPUTS.items():

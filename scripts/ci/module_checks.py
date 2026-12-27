@@ -9,7 +9,8 @@ For each module the diff touches (merge-base of BASE and HEAD vs. the working tr
   * the new version has an entry in the module's CHANGELOG.md.
 For every module: no blocking finding in the security scan (mate.sdk.scan).
 Files that several modules carry as copies are still identical (VENDORED).
-And modules/CATALOG.md is up to date (`make catalog`).
+And modules/CATALOG.md and the module counts on the landing page are up to date
+(`make catalog`; `--write-counts` writes the counts).
 
 Tests, docs and dotfiles do not ship behaviour, so changing only them needs no version.
 """
@@ -39,6 +40,7 @@ from mate.sdk.versioning import (
 )
 
 REPO = Path(__file__).resolve().parents[2]
+LANDING = "landing/index.html"
 
 # Blocking findings that predate the scan: (module, rule). Never add a new one; remove an
 # entry once the module is fixed.
@@ -201,10 +203,37 @@ def check_catalog(repo: Path) -> list[str]:
     return ["modules/CATALOG.md is out of date; run `make catalog`"]
 
 
+def with_module_counts(html: str, repo: Path) -> str:
+    """The landing page with its `data-count` numbers taken from the manifests."""
+    manifests = [Manifest.load_yaml(p) for p in sorted((repo / "modules").glob("*/manifest.yaml"))]
+    counts = {"modules": len(manifests), "sourced": sum(bool(m.source) for m in manifests)}
+    for name, count in counts.items():
+        html, found = re.subn(rf'(data-count="{name}">)\d+(<)', rf"\g<1>{count}\g<2>", html)
+        if found != 1:
+            raise ValueError(
+                f'landing/index.html: expected data-count="{name}" once, found {found}'
+            )
+    return html
+
+
+def check_counts(repo: Path) -> list[str]:
+    html = (repo / LANDING).read_text("utf-8")
+    try:
+        current = with_module_counts(html, repo)
+    except ValueError as exc:
+        return [str(exc)]
+    return [] if current == html else [f"{LANDING} shows an old module count; run `make catalog`"]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--base", default="origin/main")
+    ap.add_argument("--write-counts", action="store_true", help="only update the landing page")
     args = ap.parse_args(argv)
+    if args.write_counts:
+        page = REPO / LANDING
+        page.write_text(with_module_counts(page.read_text("utf-8"), REPO), "utf-8")
+        return 0
 
     try:
         problems = check_versions(REPO, args.base)
@@ -214,6 +243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     blocked, report = check_scan(REPO)
     problems += blocked + check_vendored(REPO) + check_catalog(REPO)
+    problems += check_counts(REPO)
 
     changed = changed_modules(REPO, git("merge-base", args.base, "HEAD", cwd=REPO).strip())
     review = [line for line in report if line.split(":")[0] in changed]

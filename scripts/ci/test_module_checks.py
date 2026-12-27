@@ -6,7 +6,13 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from module_checks import check_scan, check_vendored, check_versions
+from module_checks import (
+    check_counts,
+    check_scan,
+    check_vendored,
+    check_versions,
+    with_module_counts,
+)
 
 from mate.sdk.scan import scan_module, versioned_files
 
@@ -212,3 +218,18 @@ def test_a_copy_that_drifted_from_its_source_is_a_problem(tmp_path: Path) -> Non
     assert "modules/b/core.py differs" in check_vendored(tmp_path, group)[0]
     (modules / "b" / "core.py").unlink()
     assert "modules/b/core.py is missing" in check_vendored(tmp_path, group)[0]
+
+
+def test_the_landing_page_count_follows_the_manifests(tmp_path: Path) -> None:
+    folder = tmp_path / "modules" / "demo"
+    folder.mkdir(parents=True)
+    (folder / "manifest.yaml").write_text(MANIFEST.format(version="1.0.0", extra=""))
+    page = tmp_path / "landing" / "index.html"
+    page.parent.mkdir()
+    page.write_text('<b data-count="modules">17</b><data data-count="sourced">9</data>')
+    assert "make catalog" in check_counts(tmp_path)[0]
+    page.write_text(with_module_counts(page.read_text(), tmp_path))
+    assert page.read_text() == '<b data-count="modules">1</b><data data-count="sourced">0</data>'
+    assert check_counts(tmp_path) == []
+    page.write_text("<b>17</b>")
+    assert "expected data-count" in check_counts(tmp_path)[0]
