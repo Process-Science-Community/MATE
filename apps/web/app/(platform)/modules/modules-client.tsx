@@ -12,6 +12,7 @@ import { Switch } from "@/components/ui/switch";
 import { TableSkeleton } from "@/components/skeletons";
 import { PageContainer, PageHeader } from "@/components/page";
 import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { FileBox, Lock, Plus, RotateCcw, X } from "lucide-react";
 import { ResourceNotice } from "@/components/modules/module-about";
 import { ModuleSearchBar, matchesModule } from "@/components/processes/module-grid";
@@ -123,8 +124,8 @@ function ModuleRow({ m }: { m: ModuleSummary }) {
     try {
       await update.mutateAsync({ id: m.id, config: cfg.config, enabled: val });
       toast.success(val ? `${m.name} enabled` : `${m.name} disabled`);
-    } catch {
-      toastError("Failed to update module");
+    } catch (err: unknown) {
+      toastError(`Could not change ${m.name}: ${(err as Error).message}`);
     }
   };
 
@@ -180,9 +181,9 @@ function CatalogRow({ m }: { m: CatalogModule }) {
           {m.is_recommended && <Badge variant="secondary">Recommended</Badge>}
         </div>
         {m.description && <p className="text-xs text-muted-foreground">{m.description}</p>}
-        <p className="text-xs text-muted-foreground/80">{facts.join(" · ")}</p>
+        <p className="text-xs text-muted-foreground">{facts.join(" · ")}</p>
         {m.is_uploaded && (
-          <p className="text-xs text-muted-foreground/80">
+          <p className="text-xs text-muted-foreground">
             Reviewed for safety and runs in a sandbox. Not a statement about its results.
           </p>
         )}
@@ -210,7 +211,7 @@ function CatalogRow({ m }: { m: CatalogModule }) {
 }
 
 export function ModulesClient() {
-  const { data: modules, isLoading } = useModules(null);
+  const { data: modules, isLoading, error, refetch } = useModules(null);
   const { data: catalog } = useModuleCatalog();
   const [query, setQuery] = useState("");
   const groups = useMemo(
@@ -228,6 +229,8 @@ export function ModulesClient() {
 
       {isLoading ? (
         <TableSkeleton rows={9} />
+      ) : error && !modules ? (
+        <ErrorState error={error} what="your modules" onRetry={() => void refetch()} back={null} />
       ) : !modules || modules.length === 0 ? (
         <EmptyState
           icon={FileBox}

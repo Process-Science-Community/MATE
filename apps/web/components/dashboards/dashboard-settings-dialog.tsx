@@ -172,7 +172,7 @@ export function DashboardSettingsDialog({
                         variant="ghost"
                         size="icon"
                         aria-label={`Delete ${p.name}`}
-                        className="h-7 w-7 shrink-0 text-muted-foreground opacity-0 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+                        className="h-7 w-7 shrink-0 text-muted-foreground opacity-0 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                         onClick={() => deletePreset(p.id)}
                       >
                         <Trash2 className="h-3.5 w-3.5" />

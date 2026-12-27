@@ -228,7 +228,7 @@ export default function ConformancePanel({ logId }: { logId: string; moduleId: s
               </CardHeader>
               <CardContent>
                 <div className="h-64 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
                     <BarChart
                       layout="vertical"
                       data={chartRows}

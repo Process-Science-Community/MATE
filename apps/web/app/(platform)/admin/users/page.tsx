@@ -25,7 +25,7 @@ export default function AdminUsersPage() {
   const users = useAdminUsers();
   const [q, setQ] = useState("");
 
-  const all = users.data ?? [];
+  const all = useMemo(() => users.data ?? [], [users.data]);
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     if (!needle) return all;

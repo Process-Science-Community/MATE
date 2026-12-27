@@ -39,7 +39,7 @@ export default function ActiveCases({
       empty={isError || points.length === 0}
       emptyText="No time series for this log yet."
     >
-      <ResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <AreaChart data={points} margin={{ left: 0, right: 8, top: 4, bottom: 4 }}>
           <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
           <XAxis

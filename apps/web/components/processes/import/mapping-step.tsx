@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { AlertTriangle, Boxes, Check, ChevronDown, Loader2 } from "lucide-react";
 
 import { BorderBeam } from "@/components/glass/border-beam";
@@ -24,6 +24,7 @@ import {
   ROLE_LABELS,
   RoleCard,
 } from "@/components/processes/import/role-card";
+import { formatBytes } from "@/lib/quota-queries";
 
 export interface MappingState {
   roles: Record<string, string>;
@@ -142,7 +143,7 @@ export function MappingStep({
 
   if (!probe.needs_mapping) {
     return (
-      <ObjectCentricSummary probe={probe} confirmed={confirmed} onConfirm={onConfirm} />
+      <ObjectCentricSummary probe={probe} />
     );
   }
 
@@ -266,7 +267,7 @@ function ParserSettings({
             value={mapping.delimiter}
             onValueChange={(v) => onChange({ ...mapping, delimiter: v })}
           >
-            <SelectTrigger className="cursor-pointer">
+            <SelectTrigger className="cursor-pointer" aria-label="Delimiter">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -367,18 +368,8 @@ function ConfirmBar({
   );
 }
 
-/** OCEL logs have no roles to map – the user acknowledges what was detected. */
-function ObjectCentricSummary({
-  probe,
-  confirmed,
-  onConfirm,
-}: {
-  probe: LogProbeResponse;
-  confirmed: boolean;
-  onConfirm: () => void;
-}) {
-  const size = useMemo(() => (probe.size_bytes / 1024 / 1024).toFixed(1), [probe.size_bytes]);
-
+/** OCEL logs have no roles to map, so there is nothing to confirm either. */
+function ObjectCentricSummary({ probe }: { probe: LogProbeResponse }) {
   return (
     <div className="space-y-4">
       <header className="space-y-1">
@@ -394,12 +385,11 @@ function ObjectCentricSummary({
         <div className="min-w-0 text-sm">
           <div className="truncate font-medium">{probe.filename}</div>
           <div className="text-xs text-muted-foreground">
-            {probe.source_format.toUpperCase()} · {size} MB
+            {probe.source_format.toUpperCase()} · {formatBytes(probe.size_bytes)}
           </div>
         </div>
       </div>
 
-      <ConfirmBar confirmed={confirmed} onConfirm={onConfirm} disabled={false} missing={[]} />
     </div>
   );
 }

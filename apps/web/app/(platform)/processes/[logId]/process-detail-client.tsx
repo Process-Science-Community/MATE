@@ -4,14 +4,14 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState, useTransition } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Inbox, Settings2 } from "lucide-react";
+import { AlertTriangle, Settings2 } from "lucide-react";
 
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PageContainer } from "@/components/page";
 import { DetailSkeleton } from "@/components/skeletons";
-import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { ModuleGrid, ModuleSearchBar } from "@/components/processes/module-grid";
 import { ProcessTabs, type ProcessTabItem } from "@/components/processes/process-tabs";
 import { EventsTab } from "@/components/processes/events-tab";
@@ -54,7 +54,7 @@ export function ProcessDetailClient({ logId }: { logId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const qc = useQueryClient();
-  const { data: log, isLoading, isError, error } = useEventLog(logId);
+  const { data: log, isLoading, isError, error, refetch } = useEventLog(logId);
   // Module search lives in the tab row (see below), so its state is lifted out
   // of ModuleGrid.
   const [moduleQuery, setModuleQuery] = useState("");
@@ -112,11 +112,9 @@ export function ProcessDetailClient({ logId }: { logId: string }) {
   }
   if (isError || !log) {
     return (
-      <EmptyState
-        icon={Inbox}
-        title="Process not found"
-        description={(error as Error)?.message ?? "It may have been deleted."}
-      />
+      <PageContainer>
+        <ErrorState error={error} what="this process" onRetry={() => void refetch()} />
+      </PageContainer>
     );
   }
 

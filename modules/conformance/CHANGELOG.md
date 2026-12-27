@@ -4,6 +4,9 @@
 
 - A BPMN file that defines its own XML entities is refused. Such a file could read other files on the server.
 - Reads only the columns it needs, so large logs need less memory. The results are the same as before.
+- The top deviations card shows the name of every activity. It used to leave out every other one.
+- The link to a variant also shows on touch screens and when reached by keyboard.
+- The charts no longer write size warnings to the browser console.
 
 ## 1.0.3
 

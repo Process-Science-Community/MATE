@@ -139,8 +139,6 @@ export default function AdminTeamsPage() {
             {teams.data!.map((t) => (
               <Card
                 key={t.id}
-                role="button"
-                tabIndex={0}
                 onClick={() => setSelectedTeam(selectedTeam === t.id ? null : t.id)}
                 className={cn(
                   "cursor-pointer transition-colors",
@@ -165,7 +163,14 @@ export default function AdminTeamsPage() {
                   ) : (
                     <CardTitle className="flex min-w-0 items-center gap-2 text-base">
                       <Users className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      <span className="truncate">{t.name}</span>
+                      {/* The whole card takes the mouse; this is its button for the keyboard. */}
+                      <button
+                        type="button"
+                        aria-expanded={selectedTeam === t.id}
+                        className="cursor-pointer truncate rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {t.name}
+                      </button>
                     </CardTitle>
                   )}
                   <div className="flex shrink-0 items-center gap-0.5">
@@ -244,7 +249,7 @@ function TeamMembersPanel({ teamId }: { teamId: string }) {
       <CardContent className="space-y-3">
         <div className="flex items-center gap-2">
           <Select value={pick} onValueChange={setPick}>
-            <SelectTrigger className="max-w-xs">
+            <SelectTrigger className="max-w-xs" aria-label="Member to add">
               <SelectValue placeholder="Add a member…" />
             </SelectTrigger>
             <SelectContent>

@@ -11,8 +11,17 @@ function Slider({
   value,
   min = 0,
   max = 100,
+  "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledby,
+  thumbLabels,
+  formatValue,
   ...props
-}: React.ComponentProps<typeof SliderPrimitive.Root>) {
+}: React.ComponentProps<typeof SliderPrimitive.Root> & {
+  /** One name per thumb, for a range. A single thumb takes `aria-label`. */
+  thumbLabels?: string[]
+  /** Reads a thumb's value out in words, for values a bare number does not explain. */
+  formatValue?: (value: number) => string
+}) {
   const _values = React.useMemo(
     () =>
       Array.isArray(value)
@@ -53,6 +62,10 @@ function Slider({
         <SliderPrimitive.Thumb
           data-slot="slider-thumb"
           key={index}
+          // The thumb is the element with role="slider", so the name belongs here.
+          aria-label={thumbLabels?.[index] ?? ariaLabel}
+          aria-valuetext={formatValue?.(_values[index])}
+          aria-labelledby={ariaLabelledby}
           className="block size-4 shrink-0 rounded-full border border-primary bg-white shadow-sm ring-ring/50 transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50"
         />
       ))}

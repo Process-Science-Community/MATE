@@ -4,6 +4,9 @@
 
 - Opens much faster on large logs and needs a fraction of the memory: the figures are the same as before.
 - Logs with events that have no activity name no longer end in an error.
+- The bottleneck card shows the name of every activity. It used to leave out every other one.
+- The link to an activity also shows on touch screens and when reached by keyboard.
+- The charts no longer write size warnings to the browser console.
 
 ## 1.0.2
 

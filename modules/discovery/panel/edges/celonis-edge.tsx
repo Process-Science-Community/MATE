@@ -1,11 +1,14 @@
 "use client";
 
+import { type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   BaseEdge,
-  EdgeLabelRenderer,
   getBezierPath,
   useInternalNode,
+  useStore,
   type EdgeProps,
+  type ReactFlowState,
 } from "@xyflow/react";
 
 import {
@@ -98,6 +101,25 @@ export function CelonisEdge(props: EdgeProps) {
   );
 }
 
+/** The layer React Flow keeps for edge labels, one per canvas. */
+const labelLayers = new WeakMap<Element, Element>();
+
+function labelLayer({ domNode }: ReactFlowState): Element | null {
+  if (!domNode) return null;
+  const known = labelLayers.get(domNode);
+  if (known?.isConnected) return known;
+  const found = domNode.querySelector(".react-flow__edgelabel-renderer");
+  if (found) labelLayers.set(domNode, found);
+  return found;
+}
+
+/** React Flow's `EdgeLabelRenderer`, without its search through the whole canvas for every
+ *  label on every pan step: with 1,000 labels that left two frames a second. */
+function EdgeLabelPortal({ children }: { children: ReactNode }) {
+  const layer = useStore(labelLayer);
+  return layer ? createPortal(children, layer) : null;
+}
+
 export function renderLabel({
   label,
   labelX,
@@ -115,7 +137,7 @@ export function renderLabel({
 }) {
   if (label === undefined || label === null || label === "") return null;
   return (
-    <EdgeLabelRenderer>
+    <EdgeLabelPortal>
       <div
         style={{
           position: "absolute",
@@ -136,6 +158,6 @@ export function renderLabel({
       >
         {label}
       </div>
-    </EdgeLabelRenderer>
+    </EdgeLabelPortal>
   );
 }

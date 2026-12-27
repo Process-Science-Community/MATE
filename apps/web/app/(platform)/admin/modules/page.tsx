@@ -117,7 +117,7 @@ export default function AdminModulesPage() {
       ) : rows.length === 0 ? (
         <p className="text-xs text-muted-foreground">No modules loaded.</p>
       ) : (
-        <div className="overflow-x-auto rounded-md border border-border">
+        <div className="relative overflow-x-auto rounded-md border border-border">
           <Table>
             <TableHeader>
               <TableRow>
@@ -345,7 +345,7 @@ function ModuleDetail({ m, users }: { m: AdminModuleRow; users: AdminUser[] }) {
 
       <div className="flex flex-wrap items-center gap-2">
         <Select value={pick} onValueChange={setPick}>
-          <SelectTrigger className="h-8 w-64 text-xs">
+          <SelectTrigger className="h-8 w-64 text-xs" aria-label="User to install for">
             <SelectValue placeholder="Select a user…" />
           </SelectTrigger>
           <SelectContent>

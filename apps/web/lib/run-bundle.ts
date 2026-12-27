@@ -32,7 +32,7 @@ export function runBundle(
   const factory = slots[SLOT];
   delete slots[SLOT];
   if (!factory) throw new Error("The bundle is not valid JavaScript.");
-  const module = { exports: {} as Record<string, unknown> };
-  factory(module, module.exports, require);
-  return module.exports;
+  const bundle = { exports: {} as Record<string, unknown> };
+  factory(bundle, bundle.exports, require);
+  return bundle.exports;
 }

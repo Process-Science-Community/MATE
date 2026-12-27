@@ -177,6 +177,8 @@ function commonOptions(entry, outdir) {
     // panel.js.map instead – inline maps double-to-triple panel.js (discovery:
     // 2.3MB inline vs ~0.7MB linked) and every user downloads them.
     sourcemap: WATCH ? "inline" : "linked",
+    // Every visitor downloads and evaluates these files; the linked map keeps them debuggable.
+    minify: !WATCH,
     legalComments: "none",
     logLevel: WATCH ? "info" : "warning",
     // Runtime externals stay as require() calls; the frontend loader resolves

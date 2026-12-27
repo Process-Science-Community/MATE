@@ -37,7 +37,11 @@ export function DayLineChart({
   valueFormat?: (value: number) => string;
 }) {
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer
+      width="100%"
+      height="100%"
+      initialDimension={{ width: 1, height: 1 }}
+    >
       <LineChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
         <XAxis
           dataKey="day"
@@ -72,7 +76,11 @@ export function DayLineChart({
 export function LabelBarChart({ data, horizontal }: { data: LabelCount[]; horizontal?: boolean }) {
   if (horizontal) {
     return (
-      <ResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer
+      width="100%"
+      height="100%"
+      initialDimension={{ width: 1, height: 1 }}
+    >
         <BarChart data={data} layout="vertical" margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
           <XAxis type="number" tick={{ fontSize: 10 }} allowDecimals={false} />
           <YAxis
@@ -89,7 +97,11 @@ export function LabelBarChart({ data, horizontal }: { data: LabelCount[]; horizo
     );
   }
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer
+      width="100%"
+      height="100%"
+      initialDimension={{ width: 1, height: 1 }}
+    >
       <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
         <XAxis dataKey="label" tick={{ fontSize: 10 }} interval={0} />
         <YAxis tick={{ fontSize: 10 }} allowDecimals={false} width={28} />

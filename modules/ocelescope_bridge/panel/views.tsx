@@ -206,7 +206,7 @@ function PlotlyView({ figure }: { figure: { data?: PlotlyTrace[]; layout?: Recor
       {title && <h4 className="text-sm font-medium">{title}</h4>}
       {chart ? (
         <div className="w-full" style={{ height: 360 }}>
-          <ResponsiveContainer width="100%" height="100%">
+          <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
             {chart as React.ReactElement}
           </ResponsiveContainer>
         </div>

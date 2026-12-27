@@ -93,13 +93,13 @@ Modules compute lazily; a log is `ready` once parsed. Details: `docs/INSTRUCTION
 - **Module GETs that compute** go through `modules/reads.py`: one computation per question, a slot from `jobs/slots.py`, `503` + `Retry-After` when none is free. Read only the columns you need: `ctx.event_log.pandas(columns=[...])`.
 
 ### Auth & tenant isolation
-Login is mandatory. Web side: Auth.js v5 (`apps/web/auth.ts`), JWT-only sessions (no DB adapter), Keycloak OIDC, token rotation in the `jwt` callback. API side: PyJWT + JWKS validation (`apps/api/src/mate/api/auth/`). Every resource is keyed by the Keycloak `sub` claim; `CurrentUserDep` resolves it and upserts the `users` row on first sighting. On-disk data lives under `data/users/{user_id}/`. The realm role `admin` gates `/admin/export`. The browser calls the FastAPI backend **directly** via `NEXT_PUBLIC_API_URL` (CORS-configured); server components use `apiServer()` with the cookie-backed token.
+Login is mandatory. Web side: Auth.js v5 (`apps/web/auth.ts`), JWT-only sessions (no DB adapter), Keycloak OIDC, token rotation in the `jwt` callback. API side: PyJWT + JWKS validation (`apps/api/src/mate/api/auth/`). Every resource is keyed by the Keycloak `sub` claim; `CurrentUserDep` resolves it and upserts the `users` row on first sighting. On-disk data lives under `data/users/{user_id}/`. The realm role `admin` gates `/admin/export`. The browser calls the FastAPI backend **directly** via `NEXT_PUBLIC_API_URL` (CORS-configured); server components read the session with `auth()` and fetch over `INTERNAL_API_URL`.
 
 ### Event log ingest
 Upload XES / XES.gz / CSV → parsed (`apps/api/src/mate/api/ingest/`) → stored as Parquet, queried via a pooled DuckDB connection (`duckdb/pool.py`). Modules read logs through `ctx.event_log`; prefer DuckDB for aggregations.
 
 ### Web app
-Next.js App Router under `apps/web/app/`: `(auth)/` for login, `(platform)/` for the authed app (`processes`, `models`, `dashboards`, `settings`, `admin`, `profile`). Data fetching via TanStack Query (`lib/queries.ts`, `lib/*-queries.ts`); client state via Zustand (`lib/stores/`). The typed fetch wrapper is `lib/api.ts` (browser) / `lib/api-server.ts` (server). `@/*` → `apps/web/`, `@modules/*` → `modules/`.
+Next.js App Router under `apps/web/app/`: `(auth)/` for login, `(platform)/` for the authed app (`processes`, `models`, `dashboards`, `settings`, `admin`, `profile`). Data fetching via TanStack Query (`lib/queries.ts`, `lib/*-queries.ts`); client state via Zustand (`lib/stores/`). The typed fetch wrapper is `lib/api.ts`. `@/*` → `apps/web/`, `@modules/*` → `modules/`.
 
 ## Current direction (read before module, security or hub work)
 

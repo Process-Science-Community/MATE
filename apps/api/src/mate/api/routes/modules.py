@@ -160,7 +160,12 @@ async def _reconcile_default_modules(
     await seed_default_modules(session, user_id, new_ids)
     merged = sorted(recorded | default_ids)
     if row is None:
-        session.add(UserSetting(user_id=user_id, key=_DEFAULTS_SEEDED_KEY, value_json=merged))
+        # A first page view sends several of these at once; whoever is first writes the row.
+        await session.execute(
+            upsert_insert(session, UserSetting)
+            .values(user_id=user_id, key=_DEFAULTS_SEEDED_KEY, value_json=merged)
+            .on_conflict_do_nothing()
+        )
     else:
         row.value_json = merged
 

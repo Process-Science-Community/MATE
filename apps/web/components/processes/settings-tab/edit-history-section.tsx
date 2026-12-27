@@ -16,7 +16,7 @@ import { useEventEdits } from "@/lib/queries";
 import { SectionShell } from "./general-section";
 
 export function EditHistorySection({ logId }: { logId: string }) {
-  const { data, isLoading } = useEventEdits(logId, 0, 25);
+  const { data, isLoading, error } = useEventEdits(logId, 0, 25);
 
   return (
     <SectionShell
@@ -29,6 +29,10 @@ export function EditHistorySection({ logId }: { logId: string }) {
             <Skeleton key={i} className="h-7 w-full" />
           ))}
         </div>
+      ) : error && !data ? (
+        <p role="alert" className="text-sm text-destructive">
+          Could not load the edit history. {error.message}
+        </p>
       ) : !data || data.rows.length === 0 ? (
         <p className="text-sm italic text-muted-foreground">
           No manual edits yet - use the Events tab&apos;s edit mode to fix missing values.

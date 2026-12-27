@@ -35,7 +35,7 @@ export function LogStatStrip({ log }: { log: EventLogDetail }) {
 function Stat({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="min-w-0 space-y-0.5">
-      <dt className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">
+      <dt className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
         {label}
       </dt>
       <dd className="truncate text-sm font-semibold tabular-nums text-foreground">{value}</dd>

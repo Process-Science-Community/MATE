@@ -1,17 +1,17 @@
 import { QueryClient } from "@tanstack/react-query";
 
+const MAX_RETRY_WAIT_MS = 10_000;
+
+/** The wait a 503 asked for in `Retry-After` (see `ApiError`), in ms. */
+function retryAfterMs(err: unknown): number | null {
+  const seconds = (err as { retryAfter?: number | null } | null)?.retryAfter;
+  return typeof seconds === "number" ? seconds * 1000 : null;
+}
+
 /**
- * Single source of truth for QueryClient defaults, shared by the browser
- * provider (`components/providers.tsx`) and the server prefetch layer
- * (`lib/prefetch.ts`).
- *
- * `staleTime` is > 0 on purpose: SSR-prefetched data is hydrated with a fresh
- * `dataUpdatedAt`, so a > 0 window means the client does NOT immediately refetch
- * on mount (the classic SSR double-fetch). 0 would negate every prefetch.
- *
- * This file is intentionally pure (no `cache()` / `next/headers`) so it is safe
- * to import from client code. The request-scoped server client lives in
- * `lib/prefetch.ts`.
+ * The app's QueryClient defaults. `staleTime` is > 0 on purpose: a hover or
+ * route prefetch (`lib/client-prefetch.ts`) must still be fresh when the page
+ * mounts, or the page would fetch the same data twice.
  */
 export function makeQueryClient(): QueryClient {
   return new QueryClient({
@@ -23,8 +23,13 @@ export function makeQueryClient(): QueryClient {
           // Don't retry on 4xx – they're our fault, not the network's.
           const status = (err as { status?: number } | null)?.status;
           if (status && status >= 400 && status < 500) return false;
+          // A server that asks for a long pause gets it: show its message instead of
+          // keeping the page on a skeleton.
+          if ((retryAfterMs(err) ?? 0) > MAX_RETRY_WAIT_MS) return false;
           return count < 2;
         },
+        retryDelay: (count, err) =>
+          retryAfterMs(err) ?? Math.min(1000 * 2 ** count, MAX_RETRY_WAIT_MS),
       },
     },
   });
@@ -34,9 +39,7 @@ let browserClient: QueryClient | undefined;
 
 /**
  * The app-wide QueryClient. Browser: one client for the tab's lifetime, so
- * SSR-hydrated caches persist across client-side navigations. Server: a
- * throwaway (RSC prefetch uses the request-scoped client in `lib/prefetch.ts`,
- * never this one).
+ * the cache persists across client-side navigations. Server: a throwaway.
  *
  * Exported - rather than read through `useQueryClient()` - because module pages
  * and dashboards wrap their content in their own isolated clients (a filter

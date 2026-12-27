@@ -174,7 +174,7 @@ export function SchemaField({
       )}
 
       {control === "segmented" && (
-        <div className="flex flex-wrap gap-1" role="group" aria-labelledby={id}>
+        <div className="flex flex-wrap gap-1" role="group" aria-label={label}>
           {prop.enum?.map((opt, i) => {
             const active = String(current ?? "") === opt;
             return (
@@ -200,7 +200,7 @@ export function SchemaField({
       )}
 
       {control === "multiselect" && (
-        <div className="flex flex-wrap gap-1" role="group" aria-labelledby={id}>
+        <div className="flex flex-wrap gap-1" role="group" aria-label={label}>
           {prop.enum?.map((opt, i) => {
             const selected = Array.isArray(current) ? (current as unknown[]).includes(opt) : false;
             return (
@@ -243,6 +243,7 @@ export function SchemaField({
       {control === "slider" && (
         <Slider
           id={id}
+          aria-label={label}
           min={prop.minimum ?? 0}
           max={prop.maximum ?? 100}
           step={prop.step ?? 1}

@@ -42,7 +42,7 @@ export default function Bottlenecks({
       emptyText="No bottlenecks detected."
       errorText="Could not load bottlenecks."
     >
-      <ResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <BarChart layout="vertical" data={items} margin={{ left: 8, right: 16, top: 4, bottom: 4 }}>
           {/* Solid hairline, not dashed: a dashed rule reads as a threshold or
               a projection, and this is only a grid. */}
@@ -57,6 +57,8 @@ export default function Bottlenecks({
           <YAxis
             type="category"
             dataKey="activity"
+            // recharts leaves out every other name by default, even with room to spare.
+            interval={items.length <= 12 ? 0 : "preserveStart"}
             width={110}
             tick={{ fontSize: 10 }}
             stroke="currentColor"

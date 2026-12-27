@@ -82,6 +82,12 @@ export function CellEditor({
 
   const save = async (next: string) => {
     setErrorMsg(null);
+    // Leaving a cell as it was is no edit. Sending it would put a line in the history and
+    // mark every module's result as out of date.
+    if (next === toInputValue(value, column)) {
+      cancel();
+      return;
+    }
     try {
       const parsed = parseDraft(next, column);
       await patch.mutateAsync({
@@ -90,12 +96,7 @@ export function CellEditor({
       });
       setEditing(false);
     } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? typeof err.detail === "object" && err.detail !== null && "detail" in err.detail
-            ? String((err.detail as { detail: unknown }).detail)
-            : err.message
-          : (err as Error).message;
+      const { message } = err as Error;
       setErrorMsg(message);
       toastError(message);
     }
@@ -117,7 +118,7 @@ export function CellEditor({
           void save(v);
         }}
       >
-        <SelectTrigger className="h-7 text-sm">
+        <SelectTrigger className="h-7 text-sm" aria-label={`New value for ${column.name}`}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

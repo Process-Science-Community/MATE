@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { RotateCcw, Search } from "lucide-react";
+import { Download, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
 
 import { toastError } from "@/lib/toast";
@@ -24,6 +24,8 @@ import { formatNumber } from "@/lib/format";
 import { getActivityRenameMap } from "@/lib/activity-rename";
 import { activityHref } from "@/lib/dashboards/drill";
 import { cn } from "@/lib/cn";
+import { toCsv } from "@/lib/csv";
+import { fileSlug, saveCsv } from "@/lib/download";
 
 export interface ActivitiesTabProps {
   logId: string;
@@ -94,6 +96,19 @@ export function ActivitiesTab({ logId, log }: ActivitiesTabProps) {
     setDrafts({ ...persistedMap });
   };
 
+  const onDownload = () =>
+    saveCsv(
+      toCsv(
+        [
+          { header: "activity", value: (r) => r.activity },
+          { header: "display_name", value: (r) => persistedMap[r.activity] ?? r.activity },
+          { header: "events", value: (r) => r.count },
+        ],
+        filteredRows,
+      ),
+      `${fileSlug(log.name)}-activities.csv`,
+    );
+
   if (isError) {
     return (
       <div className="rounded-lg border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
@@ -117,6 +132,7 @@ export function ActivitiesTab({ logId, log }: ActivitiesTabProps) {
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder="Filter activities…"
+            aria-label="Filter activities"
             className="pl-8 h-9"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
@@ -131,7 +147,17 @@ export function ActivitiesTab({ logId, log }: ActivitiesTabProps) {
             "No renames yet"
           )}
         </span>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onDownload}
+            disabled={filteredRows.length === 0}
+            className="cursor-pointer"
+          >
+            <Download className="mr-1.5 h-3.5 w-3.5" />
+            Download CSV
+          </Button>
           <Button
             variant="outline"
             size="sm"
@@ -206,6 +232,7 @@ export function ActivitiesTab({ logId, log }: ActivitiesTabProps) {
                           value={draft}
                           onChange={(e) => setDraft(row.activity, e.target.value)}
                           placeholder={row.activity}
+                          aria-label={`Display name for ${row.activity}`}
                         />
                       </TableCell>
                     </TableRow>

@@ -109,7 +109,7 @@ export function BottleneckTable({
                     href={activityHref(logId, item.activity)}
                     title="Open activity view"
                     aria-label={`Open activity view for ${item.activity}`}
-                    className="ml-1.5 inline-flex align-middle text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
+                    className="ml-1.5 inline-flex align-middle text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <ArrowUpRight className="h-3.5 w-3.5" />
@@ -129,7 +129,7 @@ export function BottleneckTable({
                 </TableCell>
                 <TableCell>
                   <div className="h-6 w-20">
-                    <ResponsiveContainer width="100%" height="100%">
+                    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
                       <BarChart data={item.histogram.map((h) => ({ count: h.count }))}>
                         <Bar dataKey="count" fill="var(--chart-1)" radius={1} />
                       </BarChart>

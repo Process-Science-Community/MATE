@@ -113,7 +113,10 @@ export function RoleCard({
         value={value ?? NONE_VALUE}
         onValueChange={(v) => onChange(v === NONE_VALUE ? undefined : v)}
       >
-        <SelectTrigger className="w-full cursor-pointer">
+        <SelectTrigger
+          className="w-full cursor-pointer"
+          aria-label={`Column for ${ROLE_LABELS[role] ?? role}`}
+        >
           <SelectValue placeholder="Pick a column" />
         </SelectTrigger>
         <SelectContent>
@@ -181,7 +184,7 @@ function QualityChip({
 function SampleValues({ column }: { column: ProbeColumn | undefined }) {
   if (!column) {
     return (
-      <p className="text-xs text-muted-foreground/70">
+      <p className="text-xs text-muted-foreground">
         Pick a column to preview its values.
       </p>
     );

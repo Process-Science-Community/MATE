@@ -44,7 +44,7 @@ export interface ResolvePageCtx {
 
 // Anything that looks like a UUID (log / dashboard id). Module ids are slugs
 // (e.g. "cv4cdd"), so they are matched positionally instead.
-const UUID_RE = /^[0-9a-f-]{8,}$/i;
+export const UUID_RE = /^[0-9a-f-]{8,}$/i;
 
 const STATIC: Record<string, PageMeta> = {
   "/processes": {

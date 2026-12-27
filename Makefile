@@ -49,7 +49,7 @@ lite: ## Low-memory native stack, no .env needed: make lite [MODULES=a,b] [PORT=
 reset: ## Wipe the lite stack's data (data/lite only)
 	rm -rf data/lite
 
-e2e: ## Playwright check that the Studio matches the module page (scaffolds a throwaway module)
+e2e: ## Playwright checks: sign-in to shared dashboard, and the Studio (own ports and data)
 	bash scripts/e2e-studio.sh
 
 new: ## Scaffold modules/<ID>: make new ID=my_module [PANEL=1]
@@ -113,7 +113,7 @@ ci-static: ## Lane: ruff, format, module manifests + guides + versions + scan, d
 	uv run --extra dev mate-module validate
 	uv run python -m mate.sdk.guide modules
 	uv run --extra dev python scripts/ci/module_checks.py --base $(BASE)
-	uv run --extra dev pytest scripts/ci/test_plan.py scripts/ci/test_module_checks.py scripts/ci/test_audit_deps.py -q -p no:cacheprovider
+	uv run --extra dev pytest scripts/ci/test_plan.py scripts/ci/test_module_checks.py scripts/ci/test_audit_deps.py scripts/ci/test_web_audit.py -q -p no:cacheprovider
 	uv run --extra dev python scripts/ci/audit_deps.py --base $(BASE) $(AUDIT)
 	uv run --extra dev python scripts/ci/pyright_ratchet.py
 	python3 scripts/ci/sdk_wheel_proof.py
@@ -142,7 +142,9 @@ ci-modules: ## Lane: module test suites (MODULES_TO_TEST="a b", default all)
 	  elif [ $$rc -ne 0 ]; then echo "::error title=$$m::module tests failed (rc=$$rc)"; fail=1; fi; \
 	done; exit $$fail
 
-ci-web: ## Lane: web typecheck + module panel bundles + their CSS + usage vocabulary
+ci-web: ## Lane: web dependency audit, lint, typecheck, module panel bundles + their CSS + usage vocabulary
+	python3 scripts/ci/web_audit.py
+	cd apps/web && pnpm lint
 	cd apps/web && pnpm typecheck
 	cd apps/web && node scripts/bundle-modules.mjs
 	cd apps/web && node scripts/check-module-css.mjs

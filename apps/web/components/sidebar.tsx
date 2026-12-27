@@ -192,6 +192,7 @@ export function Sidebar({ isAdmin = false }: { isAdmin?: boolean }) {
                 prefetch={true}
                 data-tour={item.href === "/processes" ? "nav-processes" : undefined}
                 aria-current={active ? "page" : undefined}
+                aria-label={item.label}
                 onMouseEnter={() => item.prefetch?.(qc)}
                 onFocus={() => item.prefetch?.(qc)}
                 className={cn(

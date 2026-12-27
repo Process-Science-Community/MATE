@@ -42,7 +42,7 @@ export function ImportProgress({
         <h2 className="text-base font-semibold">
           {ready ? "Import complete" : error ? "Import failed" : "Importing"}
         </h2>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-sm text-muted-foreground" role={error ? "alert" : undefined}>
           {ready
             ? "Your process is ready to explore."
             : error

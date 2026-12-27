@@ -98,9 +98,10 @@ export function CardPalette({
   /** Restrict the palette to one module's widgets and outputs (the Studio). */
   moduleId?: string;
 }) {
-  const { data: cards, isLoading: cardsLoading } = useCardCatalog();
-  const { data: outputs, isLoading: outputsLoading } = useOutputCatalog();
+  const { data: cards, isLoading: cardsLoading, error: cardsError } = useCardCatalog();
+  const { data: outputs, isLoading: outputsLoading, error: outputsError } = useOutputCatalog();
   const isLoading = cardsLoading || outputsLoading;
+  const error = cardsError ?? outputsError;
   const [query, setQuery] = useState("");
   // Group ids the user toggled away from their default (module groups open,
   // catalog groups collapsed). A search overrides this so matches are never
@@ -239,13 +240,14 @@ export function CardPalette({
         <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Cards &amp; data
         </p>
-        <p className="mt-0.5 text-[11px] text-muted-foreground">Drag onto the board to add.</p>
+        <p className="mt-0.5 text-[11px] text-muted-foreground">Drag onto the board, or click to add at the bottom.</p>
         <div className="relative mt-2">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search cards & data…"
+            aria-label="Search cards and data"
             className="h-8 pl-7 text-xs"
           />
         </div>
@@ -254,9 +256,14 @@ export function CardPalette({
       <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
         <div className="space-y-3 p-3">
           {isLoading && <p className="text-xs text-muted-foreground">Loading…</p>}
-          {!isLoading && groups.length === 0 && (
+          {error && (
+            <p role="alert" className="text-xs text-destructive">
+              Could not load all cards. {error.message}
+            </p>
+          )}
+          {!isLoading && !error && groups.length === 0 && (
             <p className="text-xs text-muted-foreground">
-              No matches. Modules expose cards and outputs via their manifest.
+              {query.trim() ? "No card matches your search." : "Your modules offer no cards yet."}
             </p>
           )}
           {groups.map((group, gi) => {
@@ -360,7 +367,7 @@ export function CardPalette({
                                     → {entry.output.title}
                                   </span>
                                 ) : (
-                                  <span className="mt-0.5 block text-[10px] text-muted-foreground/70">
+                                  <span className="mt-0.5 block text-[10px] text-muted-foreground">
                                     needs data
                                   </span>
                                 ))}

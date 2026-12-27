@@ -29,6 +29,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { EmptyState } from "@/components/empty-state";
+import { fileSlug, saveBlob } from "@/lib/download";
+import { ErrorState } from "@/components/error-state";
 import { DatasetAttribution } from "@/components/datasets/dataset-attribution";
 import { CardPalette } from "@/components/dashboards/card-palette";
 import { CardInspector } from "@/components/dashboards/card-inspector";
@@ -99,7 +101,7 @@ function boardPatch(s: {
 }
 
 export function DashboardView({ dashboardId }: { dashboardId: string }) {
-  const { data: dashboard, isLoading, isError } = useDashboard(dashboardId);
+  const { data: dashboard, isLoading, isError, error, refetch } = useDashboard(dashboardId);
   const { data: logs } = useEventLogs({ status: "ready" });
   // Shared with the palette and the canvas via react-query's cache; the
   // inspector needs it to resolve the selected card's views/kpis/schema/help.
@@ -360,12 +362,7 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
       settings,
     };
     const blob = new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${(name || "dashboard").replace(/[^\w.-]+/g, "-").toLowerCase()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    saveBlob(blob, `${fileSlug(name || "dashboard")}.json`);
   };
 
   if (isLoading) {
@@ -373,15 +370,11 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
   }
   if (isError || !dashboard) {
     return (
-      <EmptyState
-        icon={LayoutDashboard}
-        title="Dashboard not found"
-        description="It may have been deleted."
-        primaryAction={
-          <Button asChild variant="outline">
-            <Link href="/dashboards">Back to dashboards</Link>
-          </Button>
-        }
+      <ErrorState
+        error={error}
+        what="this dashboard"
+        onRetry={() => void refetch()}
+        back={{ href: "/dashboards", label: "Back to dashboards" }}
       />
     );
   }
@@ -417,7 +410,7 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
               value={logId ?? "__none__"}
               onValueChange={(v) => setLogId(v === "__none__" ? null : v)}
             >
-              <SelectTrigger className="h-8 w-48 text-xs">
+              <SelectTrigger className="h-8 w-48 text-xs" aria-label="Event log">
                 <SelectValue placeholder="Select event log" />
               </SelectTrigger>
               <SelectContent>
@@ -529,10 +522,13 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
               </Button>
             </>
           ) : (
-            <Badge variant="outline" className="shrink-0 font-normal text-muted-foreground">
-              <Eye className="mr-1.5 h-3.5 w-3.5" />
-              Shared · read-only
-            </Badge>
+            <>
+              <FilteredNote />
+              <Badge variant="outline" className="shrink-0 font-normal text-muted-foreground">
+                <Eye className="mr-1.5 h-3.5 w-3.5" />
+                Shared · read-only
+              </Badge>
+            </>
           )}
         </div>
       </div>
@@ -542,7 +538,7 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
           skeletons and refetches them all without touching the rest of the app. */}
         <div className="flex min-h-0 flex-1 flex-col">
           <AnimatePresence initial={false}>
-            {logId && (
+            {logId && isOwner && (
               <motion.div
                 key="filter-bar"
                 initial={{ height: 0, opacity: 0 }}
@@ -703,7 +699,7 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
             </DashboardWidgetScope>
           </div>
           <AnimatePresence initial={false}>
-            {logId && (
+            {logId && isOwner && (
               <motion.div
                 key="time-range"
                 initial={{ height: 0, opacity: 0 }}
@@ -750,6 +746,18 @@ function DashboardFilterBarConnected({ logId }: { logId: string }) {
       filters={columnFilters}
       onChange={setColumnFilters}
     />
+  );
+}
+
+/** For someone the board was shared with: they cannot see or change its filters, but have
+ *  to know that the figures do not cover the whole log. */
+function FilteredNote() {
+  const { columnFilters, timeFilters } = useDashboardFilter();
+  if (columnFilters.length + timeFilters.length === 0) return null;
+  return (
+    <Badge variant="outline" className="shrink-0 font-normal text-muted-foreground">
+      Filtered by the owner: not the full log
+    </Badge>
   );
 }
 

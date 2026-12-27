@@ -304,7 +304,7 @@ function ModelSelect({
         onValueChange={(v) => onChange(v === "__none" ? null : v)}
         disabled={readOnly || (disabled && !savedNotInList)}
       >
-        <SelectTrigger className="text-xs">
+        <SelectTrigger className="text-xs" aria-label={title}>
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>

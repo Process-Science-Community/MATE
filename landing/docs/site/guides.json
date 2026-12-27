@@ -9,15 +9,15 @@
   "guide-concept-drift-explainer": "a4d4b44598079638f014dcd89b54ab2fe2e9b8ce412b423ac1ef516bd5806008",
   "guide-conformance": "a8376d2751ed7f676351c5865076b72acfd658b1a2b8037d3a380f5481b28fab",
   "guide-cv4cdd": "012e68e372f1611ff12d0ceb489c37f65e56358910340379a46f6cc61206723a",
-  "guide-discovery": "b91d4720b894c95285a418bfbde6c1007d753f843e878a23dac016370824741d",
+  "guide-discovery": "e2579c5a8268c943c81e0326c7d8a943d3775a47432af88b9aa454da408f9f51",
   "guide-log-evolution": "ad6a1300708ef12040e2634cf85de12f3ce313d7978d963e89bb547d8c3a1ee7",
-  "guide-ocel-discovery": "f0a7ab5639dedcf4f0acd9808186e7df803631a64a9ab9355e0677890dc371e8",
+  "guide-ocel-discovery": "2a37563a9c1b7ae814e0296227fa4c931c91541b7d181e8aec739b3ce6512b9c",
   "guide-ocelescope-bridge": "5ec4c822b8de1d62cf8ff827a9e0d1f21ff579877690c1f05eb61d275c1c5a97",
   "guide-pcomp": "a0974c6b2520c6780c1324797ca380842baefda8ed9480aea2791fe3a0a5ac08",
   "guide-performance": "857e06b654a350ee3132796c547eb2f1f377ac54726dbe935d157d43b81ee0c4",
   "guide-performance-java": "6b17d9afe1ffeb9da23827c654e47c280f2c58c30238b264e8e5f6c5de0f1d28",
   "guide-performance-over-time": "a1d80af881a42b179e49c1c0eefec6935db6e9f866c59e08feceacf5edf86e93",
-  "guide-process-comparison": "f2c68664ac5b621da1c48b0c7b91e727da80b1318ea6ac2bcaa48cb560d18386",
+  "guide-process-comparison": "232b3ec6b82b2855ffd5140e59640af2d5468d1f052e19b95237e705778b74b8",
   "guide-prom-bridge": "6ea65c3ad8770e571a02c686f6311bd8c8042228ee28272967e4f78541f55436",
   "guide-temporal-mapper": "7f7faa2bc138f8ba66c348a5b79bcc9312e902a9a0d595ce70cc67b65a7496a1"
 }

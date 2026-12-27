@@ -4,6 +4,10 @@
 
 - Computes the first time you open it for a log, no longer right after every import. An administrator can switch that back on.
 - Reads only the columns it needs, so large logs need less memory. The models are the same as before.
+- Large graphs move smoothly while you pan and zoom.
+- Graphs can be downloaded as an image.
+- The activity frequency card shows the name of every activity. It used to leave out every other one.
+- The activity frequency card no longer writes size warnings to the browser console.
 
 ## 1.1.2
 

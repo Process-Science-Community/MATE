@@ -41,7 +41,7 @@ export default function LogEvolutionPanel({ logId }: { logId: string; moduleId: 
         <CardContent className="flex flex-wrap items-end gap-4">
           <Field label="Granularity">
             <Select value={granularity} onValueChange={(v) => setGranularity(v as Granularity)}>
-              <SelectTrigger className="w-36">
+              <SelectTrigger aria-label="Granularity" className="w-36">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -56,7 +56,7 @@ export default function LogEvolutionPanel({ logId }: { logId: string; moduleId: 
 
           <Field label="Activities shown">
             <Select value={String(topN)} onValueChange={(v) => setTopN(Number(v))}>
-              <SelectTrigger className="w-28">
+              <SelectTrigger aria-label="Activities shown" className="w-28">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -71,7 +71,7 @@ export default function LogEvolutionPanel({ logId }: { logId: string; moduleId: 
 
           <Field label="Dotted-chart points">
             <Select value={String(maxPoints)} onValueChange={(v) => setMaxPoints(Number(v))}>
-              <SelectTrigger className="w-32">
+              <SelectTrigger aria-label="Dotted-chart points" className="w-32">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

@@ -310,6 +310,7 @@ export default function AgentSimulatorPanel({ logId }: { logId: string; moduleId
                 <span className="text-xs font-medium tabular-nums">{form.num_simulations}</span>
               </div>
               <Slider
+                aria-label="Simulated logs"
                 min={1}
                 max={10}
                 step={1}
@@ -610,7 +611,7 @@ function ChartBox({ caption, children }: { caption?: string; children: ReactNode
 function ActivityMix({ data }: { data: AgentSimResult }) {
   const rows = data.activities ?? [];
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <BarChart
         layout="vertical"
         data={rows}
@@ -642,7 +643,7 @@ function ActivityMix({ data }: { data: AgentSimResult }) {
 function Circadian({ data }: { data: AgentSimResult }) {
   const rows = data.circadian ?? [];
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <BarChart data={rows} margin={{ left: 0, right: 8, top: 4, bottom: 0 }}>
         <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" vertical={false} />
         <XAxis
@@ -784,7 +785,12 @@ function ToggleRow({
         <Label className="text-xs">{label}</Label>
         <p className="text-[11px] text-muted-foreground">{hint}</p>
       </div>
-      <Switch checked={checked} onCheckedChange={onChange} disabled={disabled} />
+      <Switch
+        aria-label={label}
+        checked={checked}
+        onCheckedChange={onChange}
+        disabled={disabled}
+      />
     </div>
   );
 }

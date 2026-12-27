@@ -42,7 +42,7 @@ export function OcelEventsTab({ logId }: { logId: string }) {
             setOffset(0);
           }}
         >
-          <SelectTrigger className="h-9 w-[240px]">
+          <SelectTrigger className="h-9 w-[240px]" aria-label="Activity">
             <SelectValue placeholder="All activities" />
           </SelectTrigger>
           <SelectContent>

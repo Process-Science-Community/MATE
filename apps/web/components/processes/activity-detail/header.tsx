@@ -47,7 +47,7 @@ export function ActivityHeader({ detail }: { detail: ActivityDetail }) {
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div className="space-y-0.5">
-      <dt className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">{label}</dt>
+      <dt className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">{label}</dt>
       <dd className="text-sm font-semibold tabular-nums text-foreground">{value}</dd>
     </div>
   );

@@ -42,7 +42,7 @@ export function OcelObjectsTab({ logId }: { logId: string }) {
             setOffset(0);
           }}
         >
-          <SelectTrigger className="h-9 w-[200px]">
+          <SelectTrigger className="h-9 w-[200px]" aria-label="Object type">
             <SelectValue placeholder="All object types" />
           </SelectTrigger>
           <SelectContent>

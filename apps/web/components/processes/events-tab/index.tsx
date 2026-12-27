@@ -267,7 +267,7 @@ export function EventsTab({ logId, log }: { logId: string; log: EventLogDetail }
               setPage(0);
             }}
           >
-            <SelectTrigger className="h-8 w-[80px]">
+            <SelectTrigger className="h-8 w-[80px]" aria-label="Rows per page">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

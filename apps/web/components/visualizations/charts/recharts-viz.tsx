@@ -181,7 +181,14 @@ function Cartesian({
 
   const valueTick = percent ? pctTick : fmt;
   const catAxis = horizontal ? (
-    <YAxis type="category" dataKey={x} width={96} {...AXIS} />
+    <YAxis
+      type="category"
+      dataKey={x}
+      width={96}
+      // recharts leaves out every other name by default, even with room to spare.
+      interval={data.length <= 12 ? 0 : "preserveStart"}
+      {...AXIS}
+    />
   ) : (
     <XAxis dataKey={x} {...AXIS} />
   );
@@ -211,7 +218,7 @@ function Cartesian({
 
   const offset = percent ? "expand" : undefined;
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       {kind === "bar" ? (
         <BarChart
           data={data}
@@ -272,7 +279,7 @@ export function ScatterViz({ output, mapping, options }: VizComponentProps) {
   const yFmt = (v: unknown) => (yNum ? formatValue(v, columnFormat(cols, y)) : String(v ?? ""));
   const legend = series && groups.size > 1 ? legendPos(options) : "off";
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <ScatterChart margin={MARGIN}>
         <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" />
         <XAxis
@@ -332,7 +339,7 @@ export function PieViz({ output, mapping, options }: VizComponentProps) {
   }
   if (data.length === 0) return <VizEmpty />;
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <PieChart>
         <Tooltip {...TOOLTIP} formatter={(v, _n, item) => formatValue(v, item?.payload?.format)} />
         <Pie data={data} dataKey="value" nameKey="name" innerRadius="45%" outerRadius="80%" paddingAngle={1}>
@@ -410,7 +417,7 @@ export function HistogramViz({ output, mapping, options }: VizComponentProps) {
   }
 
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <BarChart data={buckets} margin={MARGIN}>
         <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" />
         <XAxis dataKey="label" {...AXIS} />

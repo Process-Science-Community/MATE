@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { FileBox, Lock, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -262,6 +263,11 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
         icon={FileBox}
         title={`Module "${moduleId}" not found`}
         description="It may have been uninstalled or failed to load."
+        primaryAction={
+          <Button asChild variant="outline">
+            <Link href="/modules">All modules</Link>
+          </Button>
+        }
       />
     );
   }

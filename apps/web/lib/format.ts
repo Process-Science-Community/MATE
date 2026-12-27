@@ -201,3 +201,9 @@ export function inferFormat(key: string): ValueFormat | undefined {
   if (/(_pct|_percent)$/.test(k)) return "percent100";
   return undefined;
 }
+
+/** A job's error without the Python exception class in front ("RuntimeError: No model
+ * is available." -> "No model is available."). The jobs drawer keeps the full text. */
+export function plainReason(error: string): string {
+  return error.replace(/^(?:[A-Za-z_]\w*\.)*[A-Z]\w*(?:Error|Exception|Failed): (?=\S)/, "");
+}

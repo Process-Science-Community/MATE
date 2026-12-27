@@ -4,8 +4,8 @@
  * - The browser hits the FastAPI backend directly via `NEXT_PUBLIC_API_URL`
  *   (CORS is configured on the API side). It reads the token through Auth.js's
  *   `getSession()` (works in client components and event handlers).
- * - Server-side callers (RSCs, route handlers) should use `apiServer()` from
- *   `./api-server` so the token comes from the cookie-backed `auth()` helper.
+ * - Browser only: a server component reads the session with `auth()` itself
+ *   (see `app/(platform)/layout.tsx`).
  *
  * If the session is missing or `session.error === "RefreshAccessTokenError"`,
  * there is no usable bearer token, so we don't fire an unauthenticated request
@@ -142,34 +142,112 @@ async function isSessionAuth401(res: Response): Promise<boolean> {
   }
 }
 
-/** Human-readable message for an error response. FastAPI wraps errors as
- * `{"detail": ...}` — unwrap one level so toasts show `API 404: Event log
- * not found.` instead of a JSON blob. The raw parsed body stays on `.detail`. */
-function apiErrorMessage(status: number, detail: unknown): string {
+/** What to tell the user when the server sent no usable words of its own (an empty
+ * body, a proxy's HTML error page, a bare "Internal Server Error"). */
+function fallbackMessage(status: number): string {
+  switch (status) {
+    case 0:
+      return "Can't reach the server. Check your connection and try again.";
+    case 401:
+      return "You are not signed in.";
+    case 403:
+      return "You don't have access to this.";
+    case 404:
+      return "This doesn't exist, or it was removed.";
+    case 409:
+      return "This changed in the meantime. Reload the page and try again.";
+    case 413:
+      return "This is too large for the server to accept.";
+    case 429:
+      return "Too many requests.";
+    case 502:
+    case 503:
+    case 504:
+      return "The server is busy or restarting.";
+    case 507:
+      return "There is not enough storage left for this.";
+    default:
+      return status >= 500
+        ? "Something went wrong on the server."
+        : `The request was rejected (${status}).`;
+  }
+}
+
+/** The server's own words. FastAPI wraps errors as `{"detail": ...}`, where the detail
+ * is a sentence, an object with a `message`, or a list of validation errors. */
+function serverMessage(detail: unknown): string | null {
   const inner =
     detail && typeof detail === "object" && !Array.isArray(detail) && "detail" in detail
       ? (detail as { detail: unknown }).detail
       : detail;
-  if (status === 401 && inner === AUTH_401_DETAIL) {
-    return "Your session has expired. Please sign in again.";
+  if (typeof inner === "string") {
+    const text = inner.trim();
+    // A proxy's HTML page or Starlette's bare 500 body tells the user nothing.
+    return !text || text.startsWith("<") || text === "Internal Server Error" ? null : text;
   }
-  if (typeof inner === "string" && inner) return `API ${status}: ${inner}`;
-  if (inner == null || inner === "") return `API ${status}`;
   // FastAPI request validation: [{loc, msg, type}, ...] -> "msg; msg".
   if (Array.isArray(inner) && inner.length && inner.every((e) => typeof e?.msg === "string")) {
-    return `API ${status}: ${inner.map((e: { msg: string }) => e.msg).join("; ")}`;
+    return inner.map((e: { msg: string }) => e.msg).join("; ");
   }
-  return `API ${status}: ${JSON.stringify(inner)}`;
+  if (inner && typeof inner === "object" && !Array.isArray(inner)) {
+    const message = (inner as { message?: unknown }).message;
+    return typeof message === "string" && message ? message : JSON.stringify(inner);
+  }
+  return null;
+}
+
+function waitText(seconds: number): string {
+  if (seconds < 90) return `${seconds} second${seconds === 1 ? "" : "s"}`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 90) return `${minutes} minutes`;
+  return `${Math.ceil(minutes / 60)} hours`;
+}
+
+/** Human-readable message for an error response: the server's words when it sent any,
+ * else a plain sentence for the status, plus how long to wait when it said so. The raw
+ * parsed body stays on `.detail`, the code on `.status`. */
+function apiErrorMessage(status: number, detail: unknown, retryAfter: number | null): string {
+  if (status === 401 && isAuthDetail(detail)) {
+    return "Your session has expired. Please sign in again.";
+  }
+  const message = serverMessage(detail) ?? fallbackMessage(status);
+  if (retryAfter === null || /try again|retry/i.test(message)) return message;
+  return `${message.replace(/[.\s]*$/, "")}. Try again in ${waitText(retryAfter)}.`;
+}
+
+/** `Retry-After` as whole seconds (the header is either seconds or an HTTP date). */
+export function parseRetryAfter(value: string | null): number | null {
+  if (!value) return null;
+  const seconds = /^\d+$/.test(value.trim())
+    ? Number(value)
+    : Math.ceil((Date.parse(value) - Date.now()) / 1000);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
 }
 
 export class ApiError extends Error {
+  /** HTTP status, or 0 when no response arrived (offline, server unreachable). */
   status: number;
   detail: unknown;
-  constructor(status: number, detail: unknown) {
-    super(apiErrorMessage(status, detail));
+  /** Seconds the server asked us to wait (429 / 503), when it said so. */
+  retryAfter: number | null;
+  constructor(status: number, detail: unknown, retryAfter: number | null = null) {
+    super(apiErrorMessage(status, detail, retryAfter));
+    this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.retryAfter = retryAfter;
   }
+}
+
+/** The `ApiError` for a response that is not OK. Reads the body. */
+export async function errorFromResponse(res: Response): Promise<ApiError> {
+  let detail: unknown = await res.text().catch(() => "");
+  try {
+    detail = JSON.parse(detail as string);
+  } catch {
+    /* keep as text */
+  }
+  return new ApiError(res.status, detail, parseRetryAfter(res.headers.get("Retry-After")));
 }
 
 // ── Cached session ─────────────────────────────────────────────────────────
@@ -358,7 +436,13 @@ async function attachAuth(headers: Headers): Promise<void> {
 async function authedFetch(path: string, init: RequestInit, headers: Headers): Promise<Response> {
   applyAmbientHeaders(headers, path);
   await attachAuth(headers);
-  const doFetch = () => fetch(`${apiBase()}${path}`, { ...init, headers });
+  const doFetch = () =>
+    fetch(`${apiBase()}${path}`, { ...init, headers }).catch((err: unknown) => {
+      // `fetch` rejects with a TypeError ("Failed to fetch", "Load failed", ...) when no
+      // response arrived. An abort is the caller's own doing and passes through.
+      if (err instanceof TypeError) throw new ApiError(0, null);
+      throw err;
+    });
   const res = await doFetch();
   if (res.status !== 401 || typeof window === "undefined") return res;
   if (signingOut) return res; // /logout navigation already underway
@@ -417,14 +501,8 @@ export async function api<T = unknown>(
   }
   const res = await authedFetch(path, { ...init, cache: "no-store" }, headers);
   if (!res.ok) {
-    let detail: unknown = await res.text();
-    try {
-      detail = JSON.parse(detail as string);
-    } catch {
-      /* keep as text */
-    }
     if (res.status === 410) refreshLogMetadataOnGone();
-    throw new ApiError(res.status, detail);
+    throw await errorFromResponse(res);
   }
   if (res.status === 204) return undefined as T;
   const text = await res.text();
@@ -481,10 +559,15 @@ export async function apiUpload<T = unknown>(
         if (xhr.status >= 200 && xhr.status < 300) {
           resolve((xhr.status === 204 ? undefined : detail) as T);
         } else {
-          reject(new ApiError(xhr.status, detail));
+          reject(
+            new ApiError(xhr.status, detail, parseRetryAfter(xhr.getResponseHeader("Retry-After"))),
+          );
         }
       };
-      xhr.onerror = () => reject(new ApiError(0, "Network error during upload"));
+      xhr.onerror = () =>
+        reject(
+          new ApiError(0, "The upload was interrupted. Check your connection and try again."),
+        );
       xhr.send(body);
     });
   try {

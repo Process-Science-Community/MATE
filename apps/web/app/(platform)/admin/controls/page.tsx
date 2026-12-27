@@ -210,7 +210,12 @@ function ControlHeader({
         <span className="text-xs text-muted-foreground">
           {locked ? "Admin-controlled" : "Per-user"}
         </span>
-        <Switch checked={locked} onCheckedChange={onToggle} disabled={saving} />
+        <Switch
+          aria-label={`Lock ${item.label} for every user`}
+          checked={locked}
+          onCheckedChange={onToggle}
+          disabled={saving}
+        />
       </div>
     </div>
   );
@@ -495,7 +500,12 @@ function ModelCardControl({ item }: { item: ControlItem }) {
             <span className="text-xs text-muted-foreground">
               {locked ? "Admin-controlled" : "Per-user"}
             </span>
-            <Switch checked={locked} onCheckedChange={onToggleLock} disabled={set.isPending} />
+            <Switch
+              aria-label="Lock the detection model for every user"
+              checked={locked}
+              onCheckedChange={onToggleLock}
+              disabled={set.isPending}
+            />
           </div>
         </div>
       </CardHeader>

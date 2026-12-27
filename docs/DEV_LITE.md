@@ -329,12 +329,17 @@ refused.
 
 `make e2e` scaffolds a throwaway `modules/e2e_studio`, copies the fixture module
 `apps/web/e2e/fixtures/e2e_viz` to `modules/e2e_viz`, starts the lite stack with
-both on ports 8777/3777 with a temporary data dir (your `data/lite` is not
-touched) and runs two Playwright specs: `studio-parity.spec.ts` checks that the
+both and `discovery` on ports 8777/3777 with a temporary data dir (your
+`data/lite` is not touched) and runs three Playwright specs. `core-flows.spec.ts`
+signs in as two ordinary users, through a stand-in for Keycloak
+(`e2e/fixtures/oidc.mjs`, port 13777), and follows a file to its first result, a
+dashboard and a colleague's read-only view, plus a file that fails to import;
+`studio-parity.spec.ts` checks that the
 Studio's cards sit exactly where the module page puts them (1600x1000 and
 1280x800); `studio-catalog.spec.ts` checks the catalog groups, the footer,
 catalog cards that bind data and render, placeholders and the inspector. Then it
-stops the stack and deletes both folders and the data dir. It downloads no browser itself.
+stops the stack and deletes both folders and the data dir. It downloads no browser
+itself; `E2E_CHANNEL=chrome make e2e` uses the installed Chrome.
 `@playwright/test` is pinned to 1.58.2 (Chromium r1208); if Playwright says no
 browser is available on your machine, run once
 `pnpm --filter web exec playwright install chromium`.

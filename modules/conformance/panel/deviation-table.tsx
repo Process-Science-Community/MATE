@@ -194,7 +194,7 @@ function VariantTable({ logId, rows }: { logId: string; rows: PerVariant[] }) {
                         href={variantHref(logId, r.variant_id)}
                         title="Open variant view"
                         aria-label={`Open variant view for variant ${i + 1}`}
-                        className="ml-0.5 inline-flex align-middle text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
+                        className="ml-0.5 inline-flex align-middle text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <ArrowUpRight className="h-3.5 w-3.5" />

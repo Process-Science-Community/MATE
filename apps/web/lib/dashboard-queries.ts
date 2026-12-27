@@ -8,7 +8,7 @@ import { dashboardKeys, dashboardsListPath, dashboardPath } from "@/lib/query-ke
 import type { ColumnSpec, EventsPage, FilterEntry, LogModel, SourceDataset } from "@/lib/api-types";
 
 export type { LogModel };
-// Re-exported from the pure `lib/query-keys.ts` (shared with the SSR prefetch layer).
+// Re-exported from the pure `lib/query-keys.ts`.
 export { dashboardKeys };
 
 /**
@@ -340,16 +340,6 @@ export function configDefaults(schema: WidgetConfigSchema | null | undefined): R
     if (prop.default !== undefined) out[key] = prop.default;
   }
   return out;
-}
-
-export interface DashboardExport {
-  kind: string;
-  version: number;
-  name: string;
-  description: string | null;
-  log_model: LogModel;
-  items: DashboardItem[];
-  settings: CanvasSettings;
 }
 
 export function useDashboards() {

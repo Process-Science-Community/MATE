@@ -175,7 +175,6 @@ function checkDrift(): void {
   const missing = [...expected].filter((k) => !provided.has(k));
   const extra = [...provided].filter((k) => !expected.has(k));
   if (missing.length || extra.length) {
-    // eslint-disable-next-line no-console
     console.error("[module-runtime] drift between LOADERS and runtime-externals.json", {
       missing,
       extra,

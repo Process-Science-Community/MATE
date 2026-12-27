@@ -3,6 +3,7 @@
 ## 1.0.4
 
 - Reads only the columns it needs, so large logs need less memory. The results are the same as before.
+- The panel no longer recomputes its drift list on every render.
 
 ## 1.0.3
 

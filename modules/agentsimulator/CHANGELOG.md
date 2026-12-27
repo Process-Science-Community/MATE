@@ -3,6 +3,8 @@
 ## 1.0.3
 
 - Reads only the columns it needs, so large logs need less memory. The results are the same as before.
+- Every control has a name a screen reader can read out.
+- The charts no longer write size warnings to the browser console.
 
 ## 1.0.2
 

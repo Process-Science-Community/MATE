@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 
-import { rawFetch } from "@/lib/api";
+import { errorFromResponse, rawFetch } from "@/lib/api";
 
 /** Fetch an authenticated file and save it client-side as `filename`.
  *
@@ -14,17 +14,14 @@ export async function downloadBlob(path: string, filename: string): Promise<void
     return;
   }
   if (!res.ok) {
-    let detail = `Download failed (${res.status}).`;
-    try {
-      const body = (await res.json()) as { detail?: string };
-      if (body?.detail) detail = body.detail;
-    } catch {
-      // Non-JSON error body – keep the generic message.
-    }
-    toast.error(detail);
+    toast.error((await errorFromResponse(res)).message);
     return;
   }
-  const blob = await res.blob();
+  saveBlob(await res.blob(), filename);
+}
+
+/** Hand data the page already has to the browser as a file. */
+export function saveBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -33,4 +30,14 @@ export async function downloadBlob(path: string, filename: string): Promise<void
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+/** Save CSV text. The byte order mark is what makes Excel read umlauts correctly. */
+export function saveCsv(csv: string, filename: string): void {
+  saveBlob(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }), filename);
+}
+
+/** "Orders 2026 (Q1)" → "orders-2026-q1", for use in a file name. */
+export function fileSlug(name: string): string {
+  return name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "") || "export";
 }

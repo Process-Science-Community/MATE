@@ -3,12 +3,13 @@
 import Link from "next/link";
 import { Suspense, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
-import { Database, FolderPlus, Inbox, Plus, RefreshCw, Upload } from "lucide-react";
+import { Database, ExternalLink, FolderPlus, Inbox, RefreshCw, Upload } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageContainer, PageHeader, PageActions } from "@/components/page";
 import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import {
   NewFolderDialog,
   ProcessesTable,
@@ -84,7 +85,7 @@ function ModelFilterTabs({
   onChange: (m: ModelFilter) => void;
 }) {
   return (
-    <div className="inline-flex w-fit items-center gap-1 rounded-lg border border-border bg-muted/50 p-1">
+    <div className="inline-flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-lg border border-border bg-muted/50 p-1">
       {MODEL_FILTERS.map(({ value, label }) => (
         <Button
           key={value}
@@ -111,7 +112,7 @@ function ProcessList({ model }: { model: ModelFilter }) {
   const sp = useSearchParams();
   const q = sp.get("q") ?? undefined;
   const status = sp.get("status") ?? undefined;
-  const { data, isLoading, isError, error } = useEventLogs({ q, status });
+  const { data, isLoading, isError, error, refetch } = useEventLogs({ q, status });
   const hubEnabled = useHubStatus().data?.enabled === true;
 
   // The server always renders the skeleton. A warmed cache may already hold the
@@ -121,10 +122,11 @@ function ProcessList({ model }: { model: ModelFilter }) {
   if (!hydrated || isLoading) return <ListSkeleton />;
   if (isError) {
     return (
-      <EmptyState
-        icon={Inbox}
-        title="Couldn't load processes"
-        description={(error as Error)?.message ?? "Unknown error"}
+      <ErrorState
+        error={error}
+        what="your processes"
+        onRetry={() => void refetch()}
+        back={null}
       />
     );
   }
@@ -133,7 +135,7 @@ function ProcessList({ model }: { model: ModelFilter }) {
       <EmptyState
         icon={Inbox}
         title="Import your first event log"
-        description="Drop a XES, XES.gz, or CSV to start. The platform stores it as Parquet so analytics modules can query it in milliseconds."
+        description="Start with a XES, CSV, XML, JSON or OCEL file, plain or compressed. Once it is read, every analysis is one click away."
         primaryAction={
           <Button asChild className="cursor-pointer">
             <Link href="/processes/import" className="gap-2">
@@ -151,9 +153,16 @@ function ProcessList({ model }: { model: ModelFilter }) {
               </Link>
             </Button>
           ) : (
-            <Button variant="outline" disabled className="gap-2 cursor-not-allowed">
-              <Plus className="h-4 w-4" />
-              Try with sample data
+            <Button asChild variant="outline" className="cursor-pointer">
+              <a
+                href="https://www.processmining.org/event-data.html"
+                target="_blank"
+                rel="noreferrer"
+                className="gap-2"
+              >
+                <ExternalLink className="h-4 w-4" />
+                Find public event logs
+              </a>
             </Button>
           )
         }

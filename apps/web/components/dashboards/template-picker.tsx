@@ -33,7 +33,7 @@ export function TemplatePicker({
   /** The template currently being created (spinner + disabled), if any. */
   pendingId: string | null;
 }) {
-  const { data: templates, isLoading } = useDashboardTemplates();
+  const { data: templates, isLoading, error } = useDashboardTemplates();
   const busy = pendingId !== null;
 
   return (
@@ -46,6 +46,10 @@ export function TemplatePicker({
         <div className="grid gap-2">
           {isLoading ? (
             [0, 1, 2].map((i) => <Skeleton key={i} className="h-[4.5rem] w-full" />)
+          ) : error && !templates ? (
+            <p role="alert" className="py-6 text-center text-sm text-destructive">
+              Could not load the templates. {error.message}
+            </p>
           ) : !templates || templates.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">
               No templates available.

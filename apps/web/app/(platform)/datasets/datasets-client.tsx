@@ -10,6 +10,7 @@ import { useDatasets, useHubStatus, useLicenses } from "@/lib/hub-queries";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { PageContainer, PageHeader } from "@/components/page";
 import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { CardGridSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -141,10 +142,11 @@ export function DatasetsClient({ namespace }: { namespace?: string } = {}) {
       {list.isLoading ? (
         <CardGridSkeleton />
       ) : list.isError ? (
-        <EmptyState
-          icon={Database}
-          title="Couldn't load datasets"
-          description={(list.error as Error)?.message ?? "Unknown error"}
+        <ErrorState
+          error={list.error}
+          what="the datasets"
+          onRetry={() => void list.refetch()}
+          back={null}
         />
       ) : items.length === 0 ? (
         filtered ? (

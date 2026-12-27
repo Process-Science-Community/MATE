@@ -161,6 +161,8 @@ export function DashboardTimeRange({
         step={step}
         value={value}
         onValueChange={(v) => setValue([v[0], v[1]] as [number, number])}
+        thumbLabels={["Start of the time range", "End of the time range"]}
+        formatValue={fmt}
         className="flex-1"
       />
       <span className="shrink-0 tabular-nums text-xs text-muted-foreground">{fmt(end)}</span>

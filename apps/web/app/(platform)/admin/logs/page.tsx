@@ -36,7 +36,7 @@ interface AdminLogList {
 type SortKey = "created_at" | "imported_at" | "name" | "events_count";
 
 const PAGE_SIZE = 50;
-const STATUSES = ["", "ready", "importing", "error"];
+const STATUSES = ["", "ready", "importing", "failed"];
 
 export default function AdminLogsPage() {
   const [q, setQ] = useState("");
@@ -131,6 +131,7 @@ export default function AdminLogsPage() {
               />
             </div>
             <select
+              aria-label="Status"
               value={status}
               onChange={(e) => {
                 setStatus(e.target.value);
@@ -146,7 +147,7 @@ export default function AdminLogsPage() {
             </select>
           </div>
 
-          <div className="overflow-x-auto rounded-md border border-border">
+          <div className="relative overflow-x-auto rounded-md border border-border">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border bg-muted/40 text-left text-xs text-muted-foreground">
@@ -342,7 +343,7 @@ function StatusBadge({ status }: { status: string }) {
   const tone =
     status === "ready"
       ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-      : status === "error"
+      : status === "failed"
         ? "bg-destructive/15 text-destructive"
         : "bg-muted text-muted-foreground";
   return (
