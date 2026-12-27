@@ -1,6 +1,6 @@
 id: performance
 name: Performance
-version: 1.0.3
+version: 1.0.4
 category: foundation
 description: >-
   Measures process speed and bottlenecks: throughput, cycle times, and the

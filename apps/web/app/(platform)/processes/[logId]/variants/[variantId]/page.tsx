@@ -6,6 +6,7 @@ import { Inbox } from "lucide-react";
 
 import { ErrorState } from "@/components/error-state";
 import { Badge } from "@/components/ui/badge";
+import { ActiveFilterBanner } from "@/components/processes/active-filter-banner";
 import { PageContainer } from "@/components/page";
 import { ChartCardSkeleton } from "@/components/skeletons";
 import { useEventLog, useVariant, useVariantCases } from "@/lib/queries";
@@ -54,6 +55,7 @@ export default function VariantDetailPage() {
 
   return (
     <PageContainer className="space-y-8">
+      {log && <ActiveFilterBanner log={log} />}
       <header className="space-y-3">
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-sm font-medium text-muted-foreground">#{variant.rank}</span>

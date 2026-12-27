@@ -11,6 +11,7 @@ import { ErrorState } from "@/components/error-state";
 import { PageContainer } from "@/components/page";
 import { PanelSkeleton } from "@/components/skeletons";
 import { ModuleLayoutPage } from "@/components/module-layout/module-layout-page";
+import { ActiveFilterBanner } from "@/components/processes/active-filter-banner";
 import { DatasetLineageBanner, isWithdrawn } from "@/components/datasets/dataset-lineage-banner";
 import { useEventLog, useModules } from "@/lib/queries";
 import { prefetchModulePanel } from "@/lib/module-panels";
@@ -102,6 +103,7 @@ export default function ModulePage() {
   return (
     <PageContainer>
       {log && <DatasetLineageBanner log={log} />}
+      {log && <ActiveFilterBanner log={log} />}
       <ModuleLayoutPage logId={logId} mod={mod} layout={layoutQuery.data ?? null} />
     </PageContainer>
   );

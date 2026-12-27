@@ -44,6 +44,7 @@ export const queryKeys = {
     ["event-logs", logId, "variants", variantId] as const,
   variantCases: (logId: string, variantId: string, offset: number, limit: number) =>
     ["event-logs", logId, "variants", variantId, "cases", offset, limit] as const,
+  logCounts: (logId: string) => ["event-logs", logId, "counts"] as const,
   dataQuality: (logId: string) => ["event-logs", logId, "data-quality"] as const,
   activities: (logId: string) => ["event-logs", logId, "activities"] as const,
   // Nested under the `activities` prefix so existing invalidations cover them.

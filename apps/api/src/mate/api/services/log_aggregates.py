@@ -53,6 +53,7 @@ from mate.api.schemas.event_log_data import (
     AttributeBreakdownEntry,
     ColumnSpec,
     DataQuality,
+    EventsHeader,
     TimeBounds,
     VariantCase,
     VariantCasesPage,
@@ -307,6 +308,41 @@ async def variant_table(
     return entries
 
 
+def _cases_in(entries: list[VariantEntry]) -> int:
+    """All cases under the applied filter: what a share of cases is a share of. The log row
+    counts the unfiltered log."""
+    return sum(e.case_count for e in entries)
+
+
+async def log_counts(
+    log_row: EventLog, user_id: str, override: list[dict[str, Any]] | None = None
+) -> EventsHeader:
+    """The log's size as every tab and module sees it: under the applied filter, or under the
+    one that replaces it for this request (`X-FF-Event-Filter`)."""
+    applied = log_row.active_filter if override is None else override
+    if not applied:
+        return EventsHeader(
+            events_count=int(log_row.events_count or 0),
+            cases_count=int(log_row.cases_count or 0),
+            variants_count=int(log_row.variants_count or 0),
+            date_min=log_row.date_min,
+            date_max=log_row.date_max,
+        )
+    entries = await variant_table(log_row.id, user_id, applied)
+    async with EventLogAccess(log_row.id, user_id, applied) as access:
+        rows = await access.duckdb_fetch(
+            "SELECT COUNT(*), MIN(timestamp), MAX(timestamp) FROM events"
+        )
+    events, first, last = rows[0]
+    return EventsHeader(
+        events_count=int(events),
+        cases_count=_cases_in(entries),
+        variants_count=len(entries),
+        date_min=first,
+        date_max=last,
+    )
+
+
 def _sort_variants(
     entries: list[VariantEntry], sort_col: str, direction: str
 ) -> list[VariantEntry]:
@@ -329,7 +365,6 @@ async def variant_rows(
     sort: str,
     activity_contains: str | None,
     min_case_count: int | None,
-    total_cases: int,
     active_filter: list[dict[str, Any]] | None = None,
 ) -> tuple[list[VariantRow], int]:
     """One page of the variants listing + the (filtered) total."""
@@ -341,6 +376,7 @@ async def variant_rows(
         raise HTTPException(status_code=422, detail="sort direction must be asc/desc.")
 
     entries = await variant_table(log_id, user_id, active_filter)
+    total_cases = _cases_in(entries)
     if activity_contains:
         needle = activity_contains.lower()
         entries = [e for e in entries if needle in e.activities_str.lower()]
@@ -373,11 +409,10 @@ async def variant_rows(
 
 async def variant_detail(log_row: EventLog, user_id: str, variant_id: str) -> VariantDetail:
     """Rank, aggregates, duration histogram + attribute breakdowns for one variant."""
-    total_cases = int(log_row.cases_count or 0)
-
     # Rank + aggregates come from the cached variant table (default order is
     # already case_count desc).
     entries = await variant_table(log_row.id, user_id, log_row.active_filter)
+    total_cases = _cases_in(entries)
     rank = 0
     target: VariantEntry | None = None
     for i, e in enumerate(entries, start=1):
@@ -557,13 +592,12 @@ async def variant_cases_page(
 
 async def activity_detail(log_row: EventLog, user_id: str, activity: str) -> ActivityDetail:
     """Frequency, case coverage, start/end role + containing variants for one activity."""
-    total_cases = int(log_row.cases_count or 0)
-
     # Containing variants come from the cached variant table (default order is
     # already case_count desc, so rank is positional). Membership is exact -
     # the variants listing's `activity_contains` is a substring match, this
     # must not treat "ship" as contained in "ship extra".
     entries = await variant_table(log_row.id, user_id, log_row.active_filter)
+    total_cases = _cases_in(entries)
     variant_count = 0
     top_variants: list[VariantRow] = []
     for i, e in enumerate(entries, start=1):

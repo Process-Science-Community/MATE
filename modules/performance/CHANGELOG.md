@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4
+
+- With a filter applied to the log, the tiles Cases, Events, Variants and Time span show the filtered log, like all other figures on the page. They used to show the whole log.
+
 ## 1.0.3
 
 - Opens much faster on large logs and needs a fraction of the memory: the figures are the same as before.

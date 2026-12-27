@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 from pathlib import Path
 
 import pytest
@@ -284,6 +286,36 @@ async def test_variant_detail_and_cases(client: AsyncClient) -> None:
     assert cases["total"] == 2
     case_ids = {r["case_id"] for r in cases["rows"]}
     assert case_ids == {"case-1", "case-3"}
+
+
+@pytest.mark.asyncio
+async def test_figures_agree_under_an_applied_filter(client: AsyncClient) -> None:
+    """Counts, variants and shares are those of the filtered log, not of the whole one."""
+    log_id = await _seed_log(client)
+    base = f"/api/v1/event-logs/{log_id}"
+    whole = (await client.get(f"{base}/counts")).json()
+    assert (whole["cases_count"], whole["events_count"]) == (3, 9)
+
+    keep = [{"field": "case_id", "op": "in", "value": ["case-1", "case-2"]}]
+    assert (await client.put(f"{base}/active-filter", json={"filter": keep})).status_code == 200
+
+    counts = (await client.get(f"{base}/counts")).json()
+    variants = (await client.get(f"{base}/variants")).json()
+    quality = (await client.get(f"{base}/data-quality")).json()
+    assert counts["cases_count"] == 2
+    assert counts["events_count"] == quality["total_events"] < 9
+    assert counts["variants_count"] == variants["total"]
+    assert counts["date_max"] <= whole["date_max"]
+    assert sum(v["case_pct"] for v in variants["rows"]) == pytest.approx(1)
+    detail = (await client.get(f"{base}/variants/{variants['rows'][0]['variant_id']}")).json()
+    assert detail["case_pct"] == pytest.approx(0.5)
+
+    # The filter of a module page replaces the applied one, also here.
+    one = base64.b64encode(
+        json.dumps({"filter": [{"field": "case_id", "op": "equals", "value": "case-3"}]}).encode()
+    ).decode()
+    narrowed = await client.get(f"{base}/counts", headers={"X-FF-Event-Filter": one})
+    assert narrowed.json()["cases_count"] == 1
 
 
 # ── data quality ─────────────────────────────────────────────────────────────

@@ -28,6 +28,7 @@ import type {
   EventLogCreateResponse,
   EventLogDetail,
   EventLogSummary,
+  EventsHeader,
   EventLogUpdatePayload,
   EventsPage,
   FilterEntry,
@@ -877,6 +878,18 @@ export function useColumnValues(
 
 /** Commit the Events-tab filter as the applied dataset filter, re-running all
  * modules. Pass `[]` to clear it (Restore). */
+/** Cases, events, variants and period as the tabs and modules see them. Differs from the log
+ * row only while a filter is applied, so it is asked for only then. */
+export function useLogCounts(log: EventLogDetail | undefined): EventsHeader | undefined {
+  const filtered = log?.status === "ready" && !!log.active_filter?.length;
+  const { data } = useQuery({
+    queryKey: [...queryKeys.logCounts(log?.id ?? ""), log?.active_filter, log?.last_edited_at],
+    queryFn: () => api<EventsHeader>(`/api/v1/event-logs/${log?.id}/counts`),
+    enabled: filtered,
+  });
+  return filtered ? data : undefined;
+}
+
 export function useApplyActiveFilter(logId: string) {
   const qc = useQueryClient();
   return useMutation({

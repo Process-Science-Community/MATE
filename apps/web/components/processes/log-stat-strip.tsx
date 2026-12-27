@@ -2,6 +2,7 @@
 
 import { FormatBadge } from "@/components/processes/format-badge";
 import { formatDateRange, formatNumber, formatRelative } from "@/lib/format";
+import { useLogCounts } from "@/lib/queries";
 import type { EventLogDetail } from "@/lib/api-types";
 
 /**
@@ -17,15 +18,21 @@ import type { EventLogDetail } from "@/lib/api-types";
  * `ready`, so they are populated as soon as the file is parsed.
  */
 export function LogStatStrip({ log }: { log: EventLogDetail }) {
+  // Under an applied filter: what is left, of how much.
+  const left = useLogCounts(log);
+  const of = (total: number | null, part?: number) =>
+    part === undefined || part === total
+      ? formatNumber(total)
+      : `${formatNumber(part)} of ${formatNumber(total)}`;
   return (
     <dl
       data-tour="log-stats"
       className="grid grid-cols-2 gap-x-6 gap-y-3 rounded-lg border bg-card p-4 text-sm sm:grid-cols-3 lg:grid-cols-6"
     >
-      <Stat label="Cases" value={formatNumber(log.cases_count)} />
-      <Stat label="Events" value={formatNumber(log.events_count)} />
-      <Stat label="Variants" value={formatNumber(log.variants_count)} />
-      <Stat label="Date range" value={formatDateRange(log.date_min, log.date_max)} />
+      <Stat label="Cases" value={of(log.cases_count, left?.cases_count)} />
+      <Stat label="Events" value={of(log.events_count, left?.events_count)} />
+      <Stat label="Variants" value={formatNumber(left?.variants_count ?? log.variants_count)} />
+      <Stat label="Date range" value={formatDateRange(left?.date_min ?? log.date_min, left?.date_max ?? log.date_max)} />
       <Stat label="Format" value={<FormatBadge format={log.source_format} />} />
       <Stat label="Imported" value={formatRelative(log.imported_at ?? log.created_at)} />
     </dl>
@@ -38,7 +45,7 @@ function Stat({ label, value }: { label: string; value: React.ReactNode }) {
       <dt className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
         {label}
       </dt>
-      <dd className="truncate text-sm font-semibold tabular-nums text-foreground">{value}</dd>
+      <dd className="break-words text-sm font-semibold tabular-nums text-foreground">{value}</dd>
     </div>
   );
 }
