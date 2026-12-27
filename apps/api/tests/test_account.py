@@ -172,21 +172,16 @@ def _paths_naming(uid: str) -> list[str]:
     return [str(p) for p in root.rglob("*") if uid in str(p.relative_to(root))]
 
 
-@pytest.fixture
-async def app(
-    monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[tuple[AsyncClient, dict[str, Any]]]:
-    from mate.api import main
+def _list_of_deletions() -> Path:
+    from mate.api.config import get_settings
+
+    return get_settings().data_dir / "deleted-accounts.txt"
+
+
+async def _remove_seeded() -> None:
     from mate.api.db import models as m
     from mate.api.db.engine import get_sessionmaker
 
-    async def no_clean_up(_sessions: Any) -> None: ...
-
-    # The clean-up at startup would remove seeded usage rows that no browser could have sent.
-    monkeypatch.setattr(main, "retention_loop", no_clean_up)
-    async with multi_user_client((ME, OTHER)) as (c, state):
-        act_as(state, ME)
-        yield c, state
     async with get_sessionmaker()() as s:
         for table, where in (
             (m.HubDataset, m.HubDataset.namespace == "acc"),
@@ -197,6 +192,23 @@ async def app(
         ):
             await s.execute(delete(table).where(where))
         await s.commit()
+
+
+@pytest.fixture
+async def app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[tuple[AsyncClient, dict[str, Any]]]:
+    from mate.api import main
+
+    async def no_clean_up(_sessions: Any) -> None: ...
+
+    # The clean-up at startup would remove seeded usage rows that no browser could have sent.
+    monkeypatch.setattr(main, "retention_loop", no_clean_up)
+    async with multi_user_client((ME, OTHER)) as (c, state):
+        act_as(state, ME)
+        yield c, state
+    _list_of_deletions().unlink(missing_ok=True)
+    await _remove_seeded()
 
 
 async def _export(c: AsyncClient) -> zipfile.ZipFile:
@@ -443,6 +455,63 @@ async def test_an_old_token_does_not_bring_the_account_back(
     assert await sign_in(auth_time=later, iat=later) == 200
 
 
+async def test_a_restored_backup_does_not_bring_a_deleted_account_back(
+    app: tuple[AsyncClient, dict[str, Any]], keycloak: list[str]
+) -> None:
+    from datetime import timedelta
+
+    from mate.api.auth.keycloak_admin import get_keycloak_admin
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import DeletedAccount, User
+    from mate.api.jobs.runtime import get_job_runtime
+    from mate.api.modules.loader import get_module_loader
+    from mate.api.services.user_deletion import finish_deletions, repeat_deletions
+
+    async def restored(created_at: datetime | None) -> None:
+        """The state of a backup: it knows nothing of the deletion, the files are back."""
+        await _remove_seeded()
+        if created_at is not None:
+            async with get_sessionmaker()() as s:
+                s.add_all([User(id=ME, created_at=created_at), User(id=OTHER)])
+                await s.commit()
+            await _populate(ME)
+
+    async def start() -> int:
+        return await repeat_deletions(
+            get_sessionmaker(), get_job_runtime(), get_module_loader(), get_keycloak_admin()
+        )
+
+    await _populate(ME)
+    assert (await _delete(app[0])).status_code == 200
+
+    await restored(_now() - timedelta(days=3))
+    assert await start() == 1
+    assert keycloak == [ME, ME]
+    assert await _rows_naming(ME) == {"deleted_accounts.user_id": 1}
+    assert _paths_naming(ME) == []
+    assert await start() == 0
+
+    # The backup is from after the deletion, but its files are older.
+    await restored(None)
+    (left := _list_of_deletions().parent / "users" / ME / "x").mkdir(parents=True)
+    assert await start() == 0
+    await finish_deletions(get_sessionmaker())
+    assert not left.exists()
+
+    # Someone who signed in again after the deletion keeps the new account.
+    await restored(_now() + timedelta(seconds=1))
+    assert await start() == 0
+    assert _paths_naming(ME)
+
+    # A table with a deletion the list does not have (written by a version before it).
+    _list_of_deletions().write_text("not a line\n")
+    async with get_sessionmaker()() as s:
+        await s.merge(DeletedAccount(user_id=OTHER, deleted_at=_now(), files_removed=True))
+        await s.commit()
+    assert await start() == 0
+    assert OTHER in _list_of_deletions().read_text()
+
+
 async def test_files_that_could_not_be_removed_are_retried(
     app: tuple[AsyncClient, dict[str, Any]],
     keycloak: list[str],
@@ -474,7 +543,12 @@ async def test_files_that_could_not_be_removed_are_retried(
         assert row.files_removed is True
         row.deleted_at -= user_deletion.KEEP_RECORD + timedelta(days=1)
         await s.commit()
+    line = _list_of_deletions().read_text()
+    assert ME in line
+    old = datetime.fromisoformat(line.split()[0]) - user_deletion.KEEP_RECORD - timedelta(days=1)
+    _list_of_deletions().write_text(f"{old.isoformat()} {ME}\n")
     assert await user_deletion.finish_deletions(get_sessionmaker()) == 1
+    assert _list_of_deletions().read_text() == ""
 
 
 @pytest.mark.parametrize("odd", ["", ".", "..", "a/b", "../x"])

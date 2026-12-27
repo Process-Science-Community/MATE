@@ -64,7 +64,8 @@ from mate.api.storage.sync import rel_key
 
 log = structlog.get_logger(__name__)
 
-# Longer than any sign-in lasts (Keycloak's longest default is a 30-day session).
+# Longer than any sign-in lasts (Keycloak's longest default is a 30-day session), and than
+# the backups are kept (8 weeks): a restored one must not bring the account back.
 KEEP_RECORD = timedelta(days=90)
 
 
@@ -151,16 +152,20 @@ async def _delete(
     user = await session.get(User, target_user_id)
     if user is not None:
         await session.delete(user)
+    deleted_at = deleted_accounts.now()
     await session.merge(
-        DeletedAccount(
-            user_id=target_user_id, deleted_at=deleted_accounts.now(), files_removed=False
-        )
+        DeletedAccount(user_id=target_user_id, deleted_at=deleted_at, files_removed=False)
     )
     await session.commit()
     discard_pending(target_user_id)
     report.deleted = True
 
     # --- past the point of no return: never raise below, collect warnings. ---
+
+    try:
+        await asyncio.to_thread(deleted_accounts.remember, {target_user_id: deleted_at})
+    except OSError as exc:  # the next start adds it from the table
+        log.warning("user_deletion.not_listed", user_id=target_user_id, error=str(exc))
 
     # 5 + 6. Files, off-thread so a large tree doesn't stall the event loop.
     try:
@@ -224,6 +229,54 @@ async def _files_are_gone(session: AsyncSession, user_id: str) -> None:
         await session.commit()
 
 
+async def repeat_deletions(
+    sessions: async_sessionmaker[AsyncSession],
+    runtime: JobRuntime,
+    loader: ModuleLoader,
+    keycloak: KeycloakAdmin,
+) -> int:
+    """At start: delete the accounts again that a restored backup brought back.
+
+    An account that is older than its deletion was restored; a younger one belongs to
+    someone who signed in again afterwards and stays. Returns how many it deleted.
+    """
+    listed = await asyncio.to_thread(deleted_accounts.remembered)
+    async with sessions() as session:
+        recorded = {r.user_id: r.deleted_at for r in await session.scalars(select(DeletedAccount))}
+        created = {
+            user_id: at
+            for user_id, at in (await session.execute(select(User.id, User.created_at))).all()
+            if user_id in listed
+        }
+    await asyncio.to_thread(
+        deleted_accounts.remember,
+        {u: at for u, at in recorded.items() if u not in listed or listed[u] < at},
+    )
+    again = 0
+    for user_id, deleted_at in listed.items():
+        if user_id in created:
+            if created[user_id] > deleted_at:
+                continue
+            async with sessions() as session:
+                with deleted_accounts.deletion(user_id):
+                    report = await _delete(session, runtime, loader, keycloak, user_id)
+            again += 1
+            log.warning(
+                "user_deletion.repeated",
+                user_id=user_id,
+                deleted_at=deleted_at.isoformat(),
+                warnings=report.warnings,
+            )
+        elif user_id not in recorded and deleted_accounts.now() - deleted_at < KEEP_RECORD:
+            # Its files may be back; `finish_deletions` removes them.
+            async with sessions() as session:
+                session.add(
+                    DeletedAccount(user_id=user_id, deleted_at=deleted_at, files_removed=False)
+                )
+                await session.commit()
+    return again
+
+
 async def finish_deletions(sessions: async_sessionmaker[AsyncSession]) -> int:
     """Retry files of deleted accounts, also those a job wrote while it was being stopped.
     Drops the record of a deletion once it is complete and old. Returns how many it dropped.
@@ -250,4 +303,5 @@ async def finish_deletions(sessions: async_sessionmaker[AsyncSession]) -> int:
                 await session.delete(old)
                 await session.commit()
                 dropped += 1
+    await asyncio.to_thread(deleted_accounts.forget_before, deleted_accounts.now() - KEEP_RECORD)
     return dropped

@@ -35,6 +35,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from mate.api import __version__
 from mate.api.ai_config import protect_stored_keys
+from mate.api.auth.keycloak_admin import get_keycloak_admin
 from mate.api.config import get_settings
 from mate.api.db.engine import dispose_engine, get_sessionmaker, is_database_away
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
@@ -62,6 +63,7 @@ from mate.api.services.analytics_objects import ObjectRef
 from mate.api.services.retention import retention_loop
 from mate.api.services.sample_content import seed_from_settings as seed_sample_content
 from mate.api.services.usage_recorder import record_server_event, server_event_writer_loop
+from mate.api.services.user_deletion import repeat_deletions
 from mate.api.shutdown import install_signal_observer, mark_shutting_down
 from mate.api.storage import get_storage_settings
 from mate.api.storage.db_backup import backup_sync, db_backup_loop
@@ -351,6 +353,13 @@ async def lifespan(app: FastAPI):
             structlog.get_logger("api.startup").info("secrets.protected", modules=protected)
     except Exception:
         structlog.get_logger("api.startup").exception("secrets.protect_failed")
+
+    # Accounts a restored backup brought back. Before their jobs go on and before the first
+    # request; after the modules, which clean up after an account themselves.
+    try:
+        await repeat_deletions(get_sessionmaker(), runtime, loader, get_keycloak_admin())
+    except Exception:
+        structlog.get_logger("api.startup").exception("user_deletion.repeat_failed")
 
     # Lazy module processing: a log is `ready` as soon as it is parsed, and this
     # coordinator tracks each module's precompute run per log (`log_module_runs`).

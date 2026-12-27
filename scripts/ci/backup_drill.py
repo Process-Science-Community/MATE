@@ -226,7 +226,14 @@ def drill(root: Path) -> None:
         )
         b.sql("app-db", "mate", "delete from process_logs")
         (b.dir / "data/users/new").write_text("written after the backup")
+        deleted = b.dir / "data/deleted-accounts.txt"
+        deleted.write_text("2026-12-27T12:00:00 user-1\n")
         b.run("bash", "scripts/restore.sh", "--replace", "--no-start")
+        check(
+            deleted.read_text() == "2026-12-27T12:00:00 user-1\n",
+            "an account deleted since the backup is still on the list the api starts with",
+        )
+        deleted.unlink()
         check(
             b.rows("app-db", "mate") == a.rows("app-db", "mate") and b.files() == wanted,
             "--replace puts the backup back",
