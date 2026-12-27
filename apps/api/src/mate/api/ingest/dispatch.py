@@ -48,6 +48,7 @@ from mate.api.schemas.event_logs import (
     XmlColumnMapping,
 )
 from mate.api.storage import sync as storage_sync
+from mate.api.storage.admission import ensure_within_limits
 from mate.sdk.ingest import MissingRolesError, normalise_events
 from mate.sdk.ingest.parquet_coerce import coerce_object_columns, normalize_timestamps
 from mate.sdk.ingest.xes import parse_xes
@@ -596,8 +597,25 @@ async def _stash_precompute_plan(
         job_row.payload_json = payload
 
 
+async def _import_or_mark_failed(handle: JobHandle) -> None:
+    """Run the import; if it fails, say so on the log. It would otherwise read as
+    "importing" forever, and a re-import is refused in that state."""
+    try:
+        await ensure_within_limits(handle.user_id)
+        await _import_handler(handle)
+    except Exception as exc:
+        async with handle.sessionmaker() as session:
+            await session.execute(
+                update(EventLog)
+                .where(EventLog.id == handle.payload["log_id"], EventLog.status == "importing")
+                .values(status="failed", error=str(exc)[:500])
+            )
+            await session.commit()
+        raise
+
+
 def register_import_handler(runtime: JobRuntime) -> None:
-    runtime.register(IMPORT_JOB_TYPE, _import_handler)
+    runtime.register(IMPORT_JOB_TYPE, _import_or_mark_failed)
 
 
 __all__ = [

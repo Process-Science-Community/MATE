@@ -92,6 +92,10 @@ def _configure_env(session_data_dir: Path) -> Iterator[None]:
     # test_module_upload_toggle covers the off switch. Uploaded modules run as a plain
     # child process here; `make sandbox-check` covers the real container.
     os.environ["MODULE_UPLOAD_ENABLED"] = "true"
+    # The session's users share one database, and a developer's disk may be nearly full;
+    # test_storage_limits.py sets its own limits.
+    os.environ["USER_MAX_EVENT_LOGS"] = "0"
+    os.environ["STORAGE_MIN_FREE_BYTES"] = "0"
     # Default modules dir: an empty subdir so unrelated tests don't see the fixture mod.
     empty_modules = session_data_dir / "modules-empty"
     empty_modules.mkdir(exist_ok=True)

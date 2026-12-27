@@ -56,6 +56,23 @@ class User(Base):
     )
 
 
+class UserQuota(Base):
+    """Storage limits an admin set for one user. ``NULL`` = the configured default
+    (``USER_STORAGE_QUOTA_BYTES``, ``USER_MAX_EVENT_LOGS``), 0 = unlimited."""
+
+    __tablename__ = "user_quotas"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    max_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    max_logs: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+    updated_by: Mapped[str | None] = mapped_column(String(36))
+
+
 class Folder(Base):
     """Hierarchical folder for organising event logs on /processes.
 

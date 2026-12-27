@@ -56,8 +56,9 @@ from mate.api.schemas.hub_datasets import (
     LicenseOut,
     TeamRef,
 )
+from mate.api.storage import admission
 from mate.api.storage import sync as storage_sync
-from mate.api.storage.quota import over_quota_sync
+from mate.api.storage.free_space import ensure_free_space
 from mate.api.uuid7 import uuid7_str
 
 log = structlog.get_logger(__name__)
@@ -307,6 +308,8 @@ async def publish(
     for mid in chosen:
         await storage_sync.hydrate_dir(result_dir(curator.id, src.id, mid))
 
+    src_dir = log_paths(src.id, curator.id).root
+    ensure_free_space(await asyncio.to_thread(admission.tree_size, src_dir))
     ds_id, rev_id = uuid7_str(), uuid7_str()
     rev_dir, nbytes, sha = await asyncio.to_thread(
         storage.snapshot_into_revision,
@@ -515,59 +518,62 @@ async def use(
             if existing is not None:
                 return existing, False
 
-        if await asyncio.to_thread(over_quota_sync):
-            raise HTTPException(
-                status_code=507,
-                detail="Storage quota reached. Delete data or have the operator raise "
-                "STORAGE_S3_QUOTA_BYTES.",
-            )
-
         new_id = uuid7_str()
         rev_dir = storage.revision_dir(ds.id, rev.number)
         module_ids = sorted((rev.canonical_results or {}).keys())
         try:
             await asyncio.to_thread(storage.hydrate_revision, rev_dir, module_ids)
-            await asyncio.to_thread(storage.copy_into_user, rev_dir, user.id, new_id, module_ids)
         except Exception as exc:
             log.exception("hub.use_copy_failed", dataset_id=ds.id, user_id=user.id)
-            await asyncio.to_thread(storage.remove_user_copy, user.id, new_id)
             raise HTTPException(status_code=500, detail="Copying the dataset failed.") from exc
+        size = await asyncio.to_thread(admission.tree_size, rev_dir)
+        async with admission.admit(
+            user.id, size=size, new_logs=1, path=log_paths(new_id, user.id).root
+        ):
+            try:
+                await asyncio.to_thread(
+                    storage.copy_into_user, rev_dir, user.id, new_id, module_ids
+                )
+            except Exception as exc:
+                log.exception("hub.use_copy_failed", dataset_id=ds.id, user_id=user.id)
+                await asyncio.to_thread(storage.remove_user_copy, user.id, new_id)
+                raise HTTPException(status_code=500, detail="Copying the dataset failed.") from exc
 
-        now = _utcnow()
-        row = EventLog(
-            id=new_id,
-            user_id=user.id,
-            name=_copy_name(ds.title, {r.name for r in copies}),
-            description=ds.summary or None,
-            source_format=rev.source_format,
-            source_filename=f"{ds.namespace}/{ds.name}@r{rev.number}",
-            log_model=rev.log_model or "case_centric",
-            status="ready",
-            data_revision=0,
-            events_count=rev.events_count,
-            cases_count=rev.cases_count,
-            variants_count=rev.variants_count,
-            date_min=rev.date_min,
-            date_max=rev.date_max,
-            detected_schema=copy.deepcopy(rev.detected_schema),
-            column_roles=copy.deepcopy(rev.column_roles),
-            column_overrides=copy.deepcopy(rev.column_overrides),
-            mapping_needs_review=False,
-            active_filter=None,
-            folder_id=None,
-            position=0,
-            created_at=now,
-            imported_at=now,
-            dataset_revision_id=rev.id,
-            license_snapshot=license_snapshot(ds, rev),
-        )
-        session.add(row)
-        try:
-            await session.commit()
-        except Exception as exc:
-            await session.rollback()
-            await asyncio.to_thread(storage.remove_user_copy, user.id, new_id)
-            raise HTTPException(status_code=500, detail="Copying the dataset failed.") from exc
+            now = _utcnow()
+            row = EventLog(
+                id=new_id,
+                user_id=user.id,
+                name=_copy_name(ds.title, {r.name for r in copies}),
+                description=ds.summary or None,
+                source_format=rev.source_format,
+                source_filename=f"{ds.namespace}/{ds.name}@r{rev.number}",
+                log_model=rev.log_model or "case_centric",
+                status="ready",
+                data_revision=0,
+                events_count=rev.events_count,
+                cases_count=rev.cases_count,
+                variants_count=rev.variants_count,
+                date_min=rev.date_min,
+                date_max=rev.date_max,
+                detected_schema=copy.deepcopy(rev.detected_schema),
+                column_roles=copy.deepcopy(rev.column_roles),
+                column_overrides=copy.deepcopy(rev.column_overrides),
+                mapping_needs_review=False,
+                active_filter=None,
+                folder_id=None,
+                position=0,
+                created_at=now,
+                imported_at=now,
+                dataset_revision_id=rev.id,
+                license_snapshot=license_snapshot(ds, rev),
+            )
+            session.add(row)
+            try:
+                await session.commit()
+            except Exception as exc:
+                await session.rollback()
+                await asyncio.to_thread(storage.remove_user_copy, user.id, new_id)
+                raise HTTPException(status_code=500, detail="Copying the dataset failed.") from exc
 
         await storage_sync.persist_log(user.id, new_id)
         for mid in module_ids:

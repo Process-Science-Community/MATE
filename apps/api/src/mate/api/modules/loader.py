@@ -71,6 +71,7 @@ from mate.api.modules.sandbox import (
 )
 from mate.api.modules.subprocess_host import SubprocessBridge
 from mate.api.sharing import user_can_read_log_module
+from mate.api.storage.free_space import ensure_free_space
 from mate.api.tasks import spawn
 from mate.sdk.context import ModuleContext
 from mate.sdk.decorators import (
@@ -1432,6 +1433,7 @@ class ModuleLoader:
             job_type = f"module.{module_id}.{spec.path.lstrip('/').replace('/', '.') or 'root'}"
 
             async def _job_handler(handle: JobHandle) -> None:
+                ensure_free_space()
                 handler = self._live_handler(module_id, attr_name)
                 if handler is None:
                     raise RuntimeError(
@@ -1598,6 +1600,7 @@ class ModuleLoader:
         job_type = _event_job_type(module_id, topic)
 
         async def _job_handler(handle: JobHandle) -> None:
+            ensure_free_space()
             handler = self._live_handler(module_id, attr_name)
             if handler is None:
                 raise RuntimeError(

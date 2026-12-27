@@ -72,6 +72,7 @@ from mate.api.policy import SCOPE_CARD, resolve
 from mate.api.schemas.common import UtcDateTime
 from mate.api.schemas.event_logs import LogModel
 from mate.api.sharing import user_can_access_log_module
+from mate.api.storage import admission
 from mate.sdk.layout import LAYOUT_FILENAME
 from mate.sdk.layout import ModuleLayout as FileModuleLayout
 from mate.sdk.manifest import Artifact, Manifest, Source
@@ -846,6 +847,12 @@ async def install_from_upload(
             status_code=400,
             detail=f"Unsupported archive format. Accepted: {', '.join(_ALLOWED_UPLOAD_SUFFIXES)}.",
         )
+    # Counted again, unpacked, once it is installed.
+    async with admission.admit(user.id, size=file.size):
+        return await _submit_install(user.id, file, filename)
+
+
+async def _submit_install(user_id: str, file: UploadFile, filename: str) -> InstallJobResponse:
     settings = get_settings()
     staging_dir = settings.data_dir / "module-uploads"
     staging_dir.mkdir(parents=True, exist_ok=True)
@@ -869,7 +876,7 @@ async def install_from_upload(
     runtime = get_job_runtime()
     job_id = await runtime.submit(
         type_=JOB_TYPE_UPLOAD,
-        user_id=user.id,
+        user_id=user_id,
         title=f"Install module - {filename}",
         subtitle="Checking and installing",
         payload={"archive_path": str(archive_path), "original_name": filename},

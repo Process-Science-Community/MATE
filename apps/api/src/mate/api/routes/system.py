@@ -36,6 +36,8 @@ from mate.api.jobs.runtime import (
 from mate.api.modules import get_module_loader
 from mate.api.modules.installs import user_module_ids
 from mate.api.modules.sandbox import is_sandboxed
+from mate.api.storage import admission
+from mate.api.storage.free_space import has_free_space
 from mate.api.system.log_buffer import LOG_RING_MAXLEN, recent_log_lines
 from mate.api.system.metrics import SystemResourcesOut, get_resource_sampler
 from mate.sdk import __version__ as sdk_version
@@ -62,11 +64,45 @@ def _dir_size_bytes(path: Path, *, max_entries: int = 100_000) -> int:
     return total
 
 
+class StorageQuotaOut(BaseModel):
+    """What the account keeps on the server and what it may keep. ``None`` = unlimited."""
+
+    used_bytes: int
+    max_bytes: int | None
+    event_logs: int
+    max_event_logs: int | None
+    # Where the bytes are.
+    log_bytes: int
+    result_bytes: int
+    upload_bytes: int
+    module_bytes: int
+    # False while the server is low on disk space: imports and calculations are refused.
+    accepting_data: bool
+    max_upload_bytes: int
+
+
+@router.get("/quota", response_model=StorageQuotaOut)
+async def storage_quota(user: CurrentUserDep) -> StorageQuotaOut:
+    """The signed-in user's storage use and limits (Settings → General, import dialog)."""
+    limits, usage = await admission.usage_of(user.id)
+    return StorageQuotaOut(
+        used_bytes=usage.total_bytes,
+        max_bytes=limits.max_bytes,
+        event_logs=usage.logs,
+        max_event_logs=limits.max_logs,
+        log_bytes=usage.log_bytes,
+        result_bytes=usage.result_bytes,
+        upload_bytes=usage.staged_bytes + usage.other_bytes,
+        module_bytes=usage.module_bytes,
+        accepting_data=has_free_space(),
+        max_upload_bytes=get_settings().max_upload_bytes,
+    )
+
+
 @router.get("/storage")
-async def storage(user: CurrentUserDep) -> dict[str, Any]:
-    """Disk usage breakdown for the platform's bind-mounted data + modules
-    directories, plus filesystem total/free so the frontend can render a
-    gauge. All values in bytes.
+async def storage(user: AdminUserDep) -> dict[str, Any]:
+    """Disk usage of the whole platform (admin only): the data and modules directories,
+    plus filesystem total/free so the frontend can render a gauge. All values in bytes.
     """
     settings = get_settings()
     data_dir = settings.data_dir.resolve()
@@ -316,8 +352,12 @@ async def diagnostics(user: CurrentUserDep, session: SessionDep) -> DiagnosticsO
             "env": settings.env,
             "log_level": settings.log_level,
             "worker_concurrency": settings.worker_concurrency,
-            "data_dir": str(settings.data_dir),
-            "modules_dir": str(settings.modules_dir),
+            # Server paths are the operator's business.
+            **(
+                {"data_dir": str(settings.data_dir), "modules_dir": str(settings.modules_dir)}
+                if is_admin
+                else {}
+            ),
         },
         modules=manifests,
         module_count=len(manifests),
