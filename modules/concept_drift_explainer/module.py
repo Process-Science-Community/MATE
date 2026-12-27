@@ -491,12 +491,20 @@ class ConceptDriftExplainerModule(Module):
 
     async def _adapted_drifts(self, ctx: ModuleContext) -> tuple[list[dict[str, Any]], int]:
         """Read cv4cdd's detections and adapt them into the CDE drift shape."""
-        from mate.api.modules.cache import ResultCache
+        from mate.api.modules.cache import DataVersion, ResultCache
 
         # The results live with the log's owner. For a shared dashboard's viewer
         # ctx.user_id is the viewer, while ctx.event_log already points at the owner.
-        cv4cdd_cache = ResultCache(ctx.log_id, "cv4cdd", ctx.event_log.user_id)
-        detections = await cv4cdd_cache.get("detections")
+        revision = ctx.cache.revision
+        cv4cdd_cache = ResultCache(
+            ctx.log_id,
+            "cv4cdd",
+            ctx.event_log.user_id,
+            data_version=DataVersion(revision, None) if revision is not None else None,
+        )
+        # Drifts found before a filter or an edit are not drifts of the log as it is now.
+        current = await cv4cdd_cache.is_current("detections")
+        detections = await cv4cdd_cache.get("detections") if current else None
         if not isinstance(detections, dict):
             return [], 0
 

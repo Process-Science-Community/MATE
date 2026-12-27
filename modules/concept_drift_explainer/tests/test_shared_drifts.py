@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 
 from mate.api.config import get_settings
-from mate.api.modules.cache import ResultCache
+from mate.api.modules.cache import DataVersion, ResultCache
 from mate.api.modules.event_log_access import EventLogAccess
 
 _PKG = "modules.concept_drift_explainer"
@@ -42,12 +42,23 @@ async def test_viewer_reads_the_owners_detections(
     event_log = EventLogAccess("log", "owner")
     event_log.events_path.parent.mkdir(parents=True)
     pd.DataFrame({"case_id": ["1"], "activity": ["a"]}).to_parquet(event_log.events_path)
-    await ResultCache("log", "cv4cdd", "owner").set(
-        "detections", {"n_windows": 10, "drifts": [{"type": "sudden"}]}
+
+    def cache(module: str, revision: int) -> ResultCache:
+        return ResultCache("log", module, "owner", data_version=DataVersion(revision, None))
+
+    await cache("cv4cdd", 1).set("detections", {"n_windows": 10, "drifts": [{"type": "sudden"}]})
+    ctx = SimpleNamespace(
+        log_id="log",
+        user_id="viewer",
+        event_log=event_log,
+        cache=cache("concept_drift_explainer", 1),
     )
-    ctx = SimpleNamespace(log_id="log", user_id="viewer", event_log=event_log)
 
     out = await cde.ConceptDriftExplainerModule().list_drifts(ctx)
 
     assert out["ran"] is True
     assert [d["type"] for d in out["drifts"]] == ["sudden"]
+
+    # A filter or an edit raises the revision: these are no drifts of the log any more.
+    ctx.cache = cache("concept_drift_explainer", 2)
+    assert (await cde.ConceptDriftExplainerModule().list_drifts(ctx))["drifts"] == []

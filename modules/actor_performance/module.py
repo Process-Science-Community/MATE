@@ -140,7 +140,8 @@ class ActorPerformanceModule(Module):
     @route.get("/results")
     async def results(self, ctx: ModuleContext, **_kw: Any) -> dict[str, Any]:
         """Latest decomposition for this log, or `{status: empty}`."""
-        cached = await ctx.cache.get("result")
+        # A result of other data (a filter, an edit) is not this log's result.
+        cached = await ctx.cache.get("result") if await ctx.cache.is_current("result") else None
         return cached if _result_is_current(cached) else {"status": "empty"}
 
     # ── the analysis run ────────────────────────────────────────────────────

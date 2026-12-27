@@ -149,7 +149,8 @@ class AgentSimulatorModule(Module):
         treated as empty so the panel prompts for a fresh run rather than
         rendering a partial result.
         """
-        cached = await ctx.cache.get("result")
+        # A result of other data (a filter, an edit) is not this log's result.
+        cached = await ctx.cache.get("result") if await ctx.cache.is_current("result") else None
         return cached if _result_is_current(cached) else {"status": "empty"}
 
     @route.get("/simulated-log")

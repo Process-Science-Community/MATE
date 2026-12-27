@@ -26,7 +26,7 @@ Four options sit under the title. Pressing the run button saves them for this ev
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Simulated logs | 5 | How many synthetic logs are generated (1 to 10). They are repetitions of the same model, and the simulation is random, so more runs give a steadier fidelity score and take longer. |
+| Simulated logs | 5 | How many synthetic logs are generated (1 to 10). They are repetitions of the same model, each with other random choices, so more of them give a steadier fidelity score and take longer. The random numbers start from a fixed point: a new run on the same log with the same settings gives the same result. |
 | Determine configuration automatically | Off | The module simulates a validation slice of its learning data, the last fifth of the cases by case ID, with all four combinations of handover type and extraneous delays and keeps the one whose case durations are closest to the real ones. This is the most accurate and much slower. While it is on, the next two switches are greyed out and ignored. |
 | Central orchestration | Off | Off means autonomous: every agent decides on its own to whom it hands the work over, following the handovers seen in the log. On means orchestrated: a central orchestrator assigns each next activity to a suitable agent. |
 | Discover extraneous delays | Off | Also models waiting time that the availability of the resources does not explain. This is slower. |

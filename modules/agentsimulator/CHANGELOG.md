@@ -2,6 +2,8 @@
 
 ## 1.0.3
 
+- The same log and settings now give the same simulated logs and scores every time. Before, each run drew new random numbers: on a test log the distance REDD was 14.6 h in one run and 11.4 h in the next.
+- After a filter was applied to the log or a cell was edited, the result of the earlier data is no longer shown. The page asks for a new run.
 - Reads only the columns it needs, so large logs need less memory. The results are the same as before.
 - Every control has a name a screen reader can read out.
 - The charts no longer write size warnings to the browser console.
