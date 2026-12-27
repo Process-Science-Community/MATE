@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
@@ -15,6 +16,7 @@ import { ModuleGuidePanel } from "@/components/modules/module-guide";
 import { RouteProgress } from "@/components/route-progress";
 import { SessionGuard } from "@/components/session-guard";
 import { AppSplash } from "@/components/app-splash";
+import { NONCE_HEADER } from "@/lib/csp";
 
 // Runs inline BEFORE the boot cover below is parsed, so the decision lands
 // before its first paint: splash already shown this browser session (flag also
@@ -38,6 +40,7 @@ export default async function PlatformLayout({
   if (!session || session.error === "RefreshAccessTokenError") {
     redirect("/login");
   }
+  const nonce = (await headers()).get(NONCE_HEADER) ?? undefined;
   return (
     <div className="flex h-screen w-screen overflow-hidden">
       {/* Pre-hydration twin of the AppSplash overlay: server-rendered so a new
@@ -45,7 +48,11 @@ export default async function PlatformLayout({
           AppSplash retires it via `data-ff-splash-done` once its own overlay
           (same pixels) has committed. Kept in the DOM (only display:none'd) so
           RSC re-renders of this layout never reconcile against a removed node. */}
-      <script dangerouslySetInnerHTML={{ __html: SPLASH_BOOT_SCRIPT }} />
+      <script
+        nonce={nonce}
+        suppressHydrationWarning
+        dangerouslySetInnerHTML={{ __html: SPLASH_BOOT_SCRIPT }}
+      />
       <div
         id="ff-splash-boot"
         aria-hidden

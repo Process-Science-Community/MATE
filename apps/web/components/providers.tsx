@@ -16,7 +16,7 @@ import { getAppQueryClient } from "@/lib/get-query-client";
  * The single client-side provider stack. Keeps the root layout
  * server-rendered and dependency-free.
  */
-export function Providers({ children }: { children: React.ReactNode }) {
+export function Providers({ children, nonce }: { children: React.ReactNode; nonce?: string }) {
   // Rehydrate persisted UI state after mount so SSR and initial client render
   // both use the same defaults (no hydration mismatch).
   useEffect(() => {
@@ -26,7 +26,13 @@ export function Providers({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
+    <ThemeProvider
+      attribute="class"
+      defaultTheme="system"
+      enableSystem
+      disableTransitionOnChange
+      nonce={nonce}
+    >
       {/* Keep-warm: the Keycloak access token lives 15 min and rotates only as
           a side-effect of GET /api/auth/session (auth.ts jwt callback), so an
           idle tab must poll or its token silently expires. 240s → at least 3

@@ -5,6 +5,7 @@ import { useEffect, useState, type ComponentType } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { rawFetch } from "@/lib/api";
 import { CORE_EXTERNALS, installModuleRuntime, scanBundleExternals } from "@/lib/module-runtime";
+import { runBundle } from "@/lib/run-bundle";
 import { isDevMode, useOnDevFocus } from "@/lib/dev-queries";
 
 export interface ModulePanelProps {
@@ -19,8 +20,7 @@ export interface ModulePanelProps {
  * by `apps/web/scripts/bundle-modules.mjs` with every runtime dependency
  * marked external. The bundle is served by FastAPI at
  * `/api/v1/modules/{id}/assets/panel.js`. We fetch the text, execute it via
- * `new Function(module, exports, require, source)`, and intercept each
- * `require()` to read from `window.__FF_RUNTIME__` so React, shadcn, etc.
+ * `lib/run-bundle.ts`, and intercept each `require()` to read from `window.__FF_RUNTIME__` so React, shadcn, etc.
  * resolve to the host's single instances.
  *
  * Panel discovery: prefer `module.exports.Panel`, then `.default`, then the
@@ -83,16 +83,7 @@ async function evaluatePanel(
 ): Promise<AnyComponent> {
   // Runtime must be complete before the bundle's require() shim fires.
   await Promise.all([core, installModuleRuntime(scanBundleExternals(source))]);
-  const moduleObj: { exports: Record<string, unknown> } = { exports: {} };
-  // Module bundles are CJS. We treat the source as the body of an IIFE so
-  // top-level `var ...` doesn't leak into globals.
-  const factory = new Function(
-    "module",
-    "exports",
-    "require",
-    `${source}\n;return module.exports;`,
-  );
-  const exportsOut = factory(moduleObj, moduleObj.exports, ffRequire) as Record<string, unknown>;
+  const exportsOut = runBundle(source, ffRequire);
   const Panel = pickPanel(exportsOut);
   if (!Panel) {
     throw new Error(

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
+import { contentSecurityPolicy, NONCE_HEADER } from "@/lib/csp";
+
 // Cheap, Edge-safe auth gate: only checks that a session cookie is *present*.
 // We can't decode the session here – with the server-side store (Option 3) the
 // token lives on disk, unreachable from the Edge runtime. Real validation
@@ -10,10 +12,22 @@ import type { NextRequest } from "next/server";
 const PUBLIC_PATHS = ["/login", "/logout", "/api/auth"];
 const SESSION_COOKIES = ["authjs.session-token", "__Secure-authjs.session-token"];
 
+/** Lets the page render, with a policy and a nonce of its own (see `lib/csp.ts`). */
+function render(req: NextRequest): NextResponse {
+  const nonce = btoa(crypto.randomUUID());
+  const policy = contentSecurityPolicy(nonce);
+  const headers = new Headers(req.headers);
+  headers.set(NONCE_HEADER, nonce);
+  headers.set("Content-Security-Policy", policy); // where Next.js looks for the nonce
+  const res = NextResponse.next({ request: { headers } });
+  res.headers.set("Content-Security-Policy", policy);
+  return res;
+}
+
 export default function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const isPublic = PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
-  if (isPublic) return NextResponse.next();
+  if (isPublic) return render(req);
 
   // Match the base cookie name OR a chunk (`<name>.0`, `.1`, …). Auth.js splits
   // a session cookie larger than ~4KB into numbered chunks, so an exact
@@ -28,7 +42,7 @@ export default function middleware(req: NextRequest) {
     url.searchParams.set("callbackUrl", pathname);
     return NextResponse.redirect(url);
   }
-  return NextResponse.next();
+  return render(req);
 }
 
 export const config = {

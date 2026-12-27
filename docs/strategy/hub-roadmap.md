@@ -357,8 +357,8 @@ pagination, CORS reflection, MCP scopes and PAT privilege, AI key read-back.
       passes the authorization endpoint explicitly so Auth.js runs no discovery
       against the public hostname.
 - [ ] API, web and proxy containers run as root inside the container.
-- [ ] CSP is `Report-Only` (`infra/caddy/Caddyfile`); enforcing needs a policy
-      that still allows module panels (`new Function`).
+- [x] CSP is enforced with a nonce per page (`apps/web/lib/csp.ts`); module
+      bundles run through `lib/run-bundle.ts` instead of `new Function`.
 - [x] SSRF guard: requests connect to the address that was checked
       (`net_guard.PublicOnlyTransport`), so DNS rebinding reaches nothing.
 - [ ] A self-hosted AI provider on a private address is refused and would need
