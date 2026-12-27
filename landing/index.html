@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MATE | A modular process science platform</title>
-<meta name="description" content="MATE is a modular process science platform. Upload an event log, work with research-backed modules, and share your own methods with the process science community.">
+<meta name="description" content="Open-source platform for process mining at the University of Münster. Methods from papers become modules that you apply to your own event log, in the browser or on your own server.">
 <link rel="icon" href="assets/mate-icon-black.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:title" content="MATE - A modular process science platform">
-<meta property="og:description" content="Upload an event log, work with research-backed modules, and share your own methods with the process science community.">
+<meta property="og:description" content="Open-source platform for process mining at the University of Münster. Methods from papers become modules that you apply to your own event log, in the browser or on your own server.">
 <meta property="og:image" content="https://process-science-community.github.io/MATE/assets/shot-hero.png">
 <meta name="twitter:card" content="summary_large_image">
 <script>
@@ -427,8 +427,8 @@
   <div class="hero">
     <div class="wrap">
       <span class="hero-chip"><span class="dot"></span> A modular process science platform</span>
-      <h1>Share your work with the process science community.</h1>
-      <p class="sub">MATE runs in the browser: analysts upload event logs and work with research-backed modules, researchers publish their methods as modules that anyone can run. Contributing is a manifest and a handler class, so methods leave their repositories and get used.</p>
+      <h1>Methods from papers, applied to your own event log.</h1>
+      <p class="sub">MATE is an open-source platform for process mining. Students and researchers run published methods on event logs in the browser, and method authors turn their code into modules that others can use. Use the instance hosted at the University of Münster, or host MATE yourself.</p>
       <div class="cta-row">
         <a class="btn btn-black" href="https://mate.uni-muenster.de/login">Open MATE</a>
         <a class="btn btn-ghost" href="https://github.com/Process-Science-Community/MATE">View on GitHub</a>
@@ -446,8 +446,8 @@
     <div class="wrap">
       <div class="sec-head reveal">
         <span class="label">The platform</span>
-        <h2>From raw event log to defensible insight</h2>
-        <p>Import an event log, see how the process runs, and watch every long-running job stream its progress live.</p>
+        <h2>From an event log to a result you can cite</h2>
+        <p>Import an event log, run modules on it, and export how each result was produced: versions, settings, filter, and literature.</p>
       </div>
 
       <div class="theater reveal">
@@ -476,10 +476,10 @@
   <!-- ================= STATS ================= -->
   <div class="stats-outer">
     <div class="wrap stats">
-      <div class="stat reveal"><b>17</b><span>analysis modules, most backed by published research</span></div>
+      <div class="stat reveal"><b data-count="modules">21</b><span>modules, <data data-count="sourced">15</data> of them with the publication or tool they are based on</span></div>
       <div class="stat reveal"><b>3</b><span>event log formats: XES, CSV, and OCEL</span></div>
       <div class="stat reveal"><b>2</b><span>module runtimes, Python and JVM, each with a typed SDK</span></div>
-      <div class="stat reveal"><b>0</b><span>restarts needed to install a new module</span></div>
+      <div class="stat reveal"><b>MIT</b><span>licensed platform; every module names its own license</span></div>
     </div>
   </div>
 
@@ -503,7 +503,7 @@
         <div class="prop reveal">
           <span class="label">Bridge</span>
           <h3>Both sides of the field</h3>
-          <p>Analysts who know the process, not the code, get a guided workflow from upload to insight. Method authors get a sandboxed runtime, typed SDKs, and a generated UI for their parameters.</p>
+          <p>Analysts who know the process, not the code, get a guided workflow from upload to insight. Method authors get job scheduling, caching, typed SDKs, and a generated UI for their parameters.</p>
         </div>
         <div class="prop reveal">
           <span class="label">Workspace</span>
@@ -513,7 +513,7 @@
         <div class="prop reveal">
           <span class="label">Modules</span>
           <h3>Methods as plugins</h3>
-          <p>Upload a module archive and the platform unpacks it, resolves its dependencies, and registers it without a restart. Contributing takes a manifest and a handler class.</p>
+          <p>A module is a manifest and a handler class. Develop it on your own machine, then contribute it with a reviewed pull request. Where the operator allows uploads, you can also try it on the instance: privately at first, and for everyone after an administrator approved it.</p>
         </div>
       </div>
     </div>
@@ -525,7 +525,7 @@
       <div class="sec-head reveal">
         <span class="label">Community</span>
         <h2>Built a method? Share it as a module.</h2>
-        <p>A module is a folder: a manifest with metadata and academic sources, a handler class against a typed SDK, and an optional UI panel. The platform provides job scheduling, progress streaming, caching, dashboards, and isolation.</p>
+        <p>A module is a folder: a manifest with metadata and academic sources, a handler class against a typed SDK, and an optional UI panel. The platform provides job scheduling, progress, caching, and dashboards.</p>
       </div>
       <div class="res-grid">
         <div class="prop reveal">
@@ -535,8 +535,8 @@
         </div>
         <div class="prop reveal">
           <span class="label">Runtime</span>
-          <h3>Sandboxed by default</h3>
-          <p>Modules run in-process or as supervised subprocess workers with hard timeouts and cancellation. They communicate through an event bus and typed capabilities.</p>
+          <h3>Reviewed or sandboxed</h3>
+          <p>Modules in the repository are reviewed and run with the platform's rights. Uploaded modules always run in a sandbox without network access and see only the log they are opened with.</p>
         </div>
         <div class="prop reveal">
           <span class="label">Credit</span>
@@ -580,8 +580,8 @@
   <section class="closing">
     <div class="wrap">
       <div class="reveal">
-        <h2>Bring your method into application.</h2>
-        <p>MATE runs online. Open the platform, import an event log, and see your process in minutes. Building a method of your own? Say hello and ship it as a module.</p>
+        <h2>Try a method, or bring your own.</h2>
+        <p>Open the hosted instance with a published or non-confidential event log. Confidential company data needs an agreement first, or your own installation. If you have built a method, get in touch and make it a module.</p>
         <div class="cta-row">
           <a class="btn btn-black" href="https://mate.uni-muenster.de/login">Open MATE</a>
           <a class="btn btn-ghost" href="mailto:zimmermann.tobias@uni-muenster.de?subject=Join%20the%20MATE%20community">Join the community</a>
@@ -720,7 +720,7 @@
         shot: 'assets/shot-modules', pos: 'top',
         capb: 'The module library', cap: 'of one process, grouped into discovery, intelligence, and comparison.',
         title: 'Analyses ship as modules',
-        desc: 'Every capability carries its own version, author, and academic source. Enable what you need, from classic discovery to agent-based simulation, or upload a module of your own.'
+        desc: 'Every module has its own version, license, and, where there is one, its academic source. Enable what you need, from classic discovery to agent-based simulation, or build a module of your own.'
       },
       {
         shot: 'assets/shot-crossmodule', pos: 'top',
@@ -736,9 +736,9 @@
       },
       {
         shot: 'assets/shot-mate-ai', pos: 'top',
-        capb: 'MATE AI', cap: 'beside the process overview. It sees aggregates on screen and none of the raw events.',
+        capb: 'MATE AI', cap: 'beside the process overview. It works with aggregates and never sees raw events.',
         title: 'An assistant behind a data wall',
-        desc: 'A context-aware assistant on every page: summarize a process, walk through a variant, find bottlenecks. It reads the aggregates already on your screen, and a strict data wall keeps raw event data out of every prompt.'
+        desc: 'A context-aware assistant on every page: summarize a process, walk through a variant, find bottlenecks. If you allow it, it reads aggregates and module results, and a data wall keeps raw event data out of every prompt.'
       }
     ];
     function shotSrc(base) {

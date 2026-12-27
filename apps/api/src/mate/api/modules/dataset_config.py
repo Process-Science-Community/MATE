@@ -23,6 +23,7 @@ from mate.api.db.models import EventLog, LogModuleConfig, ModuleConfig
 from mate.sdk.manifest import Manifest
 
 SCOPE_DATASET = "dataset"
+SECRET_WIDGETS = frozenset({"secret", "password"})
 
 
 def _dataset_ui(manifest: Manifest) -> dict[str, dict[str, Any]]:
@@ -52,6 +53,27 @@ def invalidating_keys(manifest: Manifest) -> set[str]:
     thresholds), where wiping the cache would only force needless recomputes.
     """
     return {k for k, ui in _dataset_ui(manifest).items() if ui.get("invalidates") is not False}
+
+
+def recorded_settings(manifest: Manifest, cfg: dict[str, Any]) -> dict[str, Any]:
+    """The analysis settings a result was computed with, for its stamp: every dataset key
+    of *cfg* or its default in the schema.
+
+    Only these keys. The rest of a config belongs to the account and can hold passwords and
+    API keys; one marked as a secret stays out even if it is dataset-scoped.
+    """
+    props: dict[str, Any] = (manifest.config_schema or {}).get("properties") or {}
+    return {
+        key: cfg.get(key, props[key].get("default"))
+        for key, ui in sorted(_dataset_ui(manifest).items())
+        if ui.get("widget") not in SECRET_WIDGETS
+    }
+
+
+def unrecorded_settings(manifest: Manifest) -> list[str]:
+    """The names of the settings :func:`recorded_settings` leaves out."""
+    props: dict[str, Any] = (manifest.config_schema or {}).get("properties") or {}
+    return sorted(props.keys() - recorded_settings(manifest, {}).keys())
 
 
 async def dataset_parts(

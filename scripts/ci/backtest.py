@@ -25,6 +25,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from plan import LANES, REPO, module_ids_with_tests, plan_for
 
+# Commits whose test change does not come from their source change, so they prove nothing
+# about the rules. Name the reason; a real miss is a rule to fix.
+NOT_EVIDENCE = {
+    "4cdd3dc": "AGENT.md, bundled with an unrelated fix inside the test itself",
+}
+
 
 def test_owner(path: str) -> tuple[str, str | None] | None:
     if path.startswith("apps/api/tests/"):
@@ -76,6 +82,9 @@ def main() -> int:
         tests = [(f, test_owner(f)) for f in files]
         source = [f for f, owner in tests if owner is None]
         if not source:
+            continue
+        if reason := next((r for c, r in NOT_EVIDENCE.items() if sha.startswith(c)), None):
+            print(f"left out {sha}: {reason}")
             continue
         src_plan = plan_for(source, mods)
         for f, owner in tests:

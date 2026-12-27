@@ -35,7 +35,7 @@ def _token_info(row: ApiToken) -> dict[str, Any]:
     }
 
 
-@mcp_tool(toolset="account", idempotent=True)
+@mcp_tool(toolset="account", scope=SCOPE_ACCOUNT_READ, idempotent=True)
 async def get_usage_summary(ctx: MCPContext) -> dict[str, Any]:
     """Your usage-analytics summary: event/session totals and by-type counts."""
     p = await authz(ctx, SCOPE_ACCOUNT_READ)
@@ -52,7 +52,7 @@ async def get_usage_summary(ctx: MCPContext) -> dict[str, Any]:
     return await guarded(p, "get_usage_summary", {}, _impl())
 
 
-@mcp_tool(toolset="account", idempotent=True)
+@mcp_tool(toolset="account", scope=SCOPE_ACCOUNT_READ, idempotent=True)
 async def list_api_tokens(ctx: MCPContext) -> list[dict[str, Any]]:
     """List your API tokens (id, name, prefix, scopes, timestamps, revoked).
 
@@ -80,7 +80,7 @@ async def list_api_tokens(ctx: MCPContext) -> list[dict[str, Any]]:
     return await guarded(p, "list_api_tokens", {}, _impl())
 
 
-@mcp_tool(toolset="account", write=True, destructive=True)
+@mcp_tool(toolset="account", scope=SCOPE_ACCOUNT_WRITE, write=True, destructive=True)
 async def revoke_api_token(ctx: MCPContext, token_id: str, confirm: bool = False) -> dict[str, Any]:
     """Revoke one of your API tokens (irreversible). Dry-runs without ``confirm``."""
     p = await authz(ctx, SCOPE_ACCOUNT_WRITE, write=True)

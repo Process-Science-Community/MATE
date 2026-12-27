@@ -83,7 +83,7 @@ test: ## Run the Python test suite; make test ID=my_module runs one module's tes
 ifneq ($(ID),)
 	uv run --extra dev mate-module test "$(ID)"
 else
-	uv run --extra dev pytest apps/api/tests -v
+	uv run --extra dev pytest apps/api/tests -q -n auto
 endif
 
 jvm: ## Build the JVM module SDK + example + conformance jars (needs JDK 17+)
@@ -93,14 +93,17 @@ jvm: ## Build the JVM module SDK + example + conformance jars (needs JDK 17+)
 BASE ?= origin/main
 MODULES_TO_TEST ?= $(notdir $(patsubst %/tests,%,$(wildcard modules/*/tests)))
 
+# VERBOSE=1 prints what the lanes print; JSON=1 prints the plan as JSON with every reason.
+LANE_FLAGS = $(if $(VERBOSE),--verbose)
+
 check-changed: ## Run only the CI lanes this branch's diff selects (vs $(BASE)); run before pushing
-	@python3 scripts/ci/run_lanes.py --base $(BASE)
+	@python3 scripts/ci/run_lanes.py --base $(BASE) $(LANE_FLAGS)
 
 ci: ## Run every CI lane locally (the full suite)
-	@python3 scripts/ci/run_lanes.py --full
+	@python3 scripts/ci/run_lanes.py --full $(LANE_FLAGS)
 
-ci-plan: ## Show which CI lanes the diff vs $(BASE) selects, and why
-	@python3 scripts/ci/run_lanes.py --base $(BASE) --dry-run
+ci-plan: ## Show which CI lanes the diff vs $(BASE) selects, and why (JSON=1 for all of it)
+	@python3 scripts/ci/run_lanes.py --base $(BASE) --dry-run $(if $(JSON),--json)
 
 ci-static: ## Lane: ruff, format, module manifests + guides + versions + scan, pyright ratchet, CI tests, SDK wheel proof
 	uv run ruff check .
@@ -162,8 +165,9 @@ fmt: ## Format Python with ruff
 codegen: ## Regenerate TS types from the running API's /openapi.json
 	cd apps/web && pnpm codegen
 
-catalog: ## Regenerate modules/CATALOG.md from every manifest
+catalog: ## Regenerate modules/CATALOG.md and the landing page's module counts
 	uv run mate-module list --markdown > modules/CATALOG.md.tmp && mv modules/CATALOG.md.tmp modules/CATALOG.md
+	uv run python scripts/ci/module_checks.py --write-counts
 
 sandbox-check: ## Try to break out of the module sandbox (Docker; run after changing it)
 	uv run python scripts/sandbox_check.py

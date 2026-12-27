@@ -959,6 +959,11 @@ export interface ModuleOrigin {
   } | null;
 }
 
+/** The part of `GET …/origin/method` the export dialog shows; the download holds all of it. */
+export interface ResultMethod {
+  text: string;
+}
+
 /** Body of `POST /modules/{id}/feedback`; the server refuses any other field. */
 export interface ModuleFeedbackBody {
   text: string;

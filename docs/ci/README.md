@@ -31,6 +31,16 @@ pull_request ─► plan ──► static ─┐
 
 CI runs exactly the `make ci-*` targets, so a local run is the same check.
 
+**Local output.** `make check-changed` prints one line per lane. A lane that fails also prints the
+failing test ids or `file:line` findings, at most 20; the full log is in `.ci-logs/<lane>.log`.
+`VERBOSE=1` streams everything. `make ci-plan` names at most five reasons, `make ci-plan JSON=1`
+gives all of them. Measured 2026-12-27 on a diff of 458 files: the plan went from 184,795 to 769
+bytes.
+
+**Copied module code.** The complexity modules share files that are byte-identical copies, because
+a module cannot import from another one. `module_checks.py` (`VENDORED`) fails when the copies
+drift apart. Change all of them, or take the pair off the list and say why.
+
 **SDK wheel proof** (`scripts/ci/sdk_wheel_proof.py`, the last step of `ci-static`, so
 `make check-changed` runs it too). It builds the `mate-sdk` wheel, installs `mate-sdk[test]` into a
 clean venv outside the repository and runs `mate-module new`, `validate`, `test` and `run` there.
@@ -76,8 +86,8 @@ names of the rules that selected it (shown in the job summary).
   the web files it reads (`API_DECLARED_INPUTS`).
 - compose files, `.env.example`, `infra/**`, `scripts/**` -> API suite (tests read
   several of them; there is no dedicated ops lane).
-- Prose (`docs/**`, top-level `*.md`, `landing/**`, `papers/**`, agent/editor config)
-  -> nothing but the plan and the gate.
+- Prose (`docs/**`, top-level `*.md`, `landing/**`, agent/editor config) and the sample data
+  (`data/demo/**`, `simulated_data/**`) -> nothing but the plan and the gate.
 
 ### Declared out-of-tree inputs (the guard)
 
@@ -97,14 +107,15 @@ and the `ocel_discovery` test that copies a whole module folder. Each was caught
 
 ### Backtest
 
-`python3 scripts/ci/backtest.py` replays history through the planner. On the 157
-non-merge commits up to 2026-12-26:
+`python3 scripts/ci/backtest.py` replays history through the planner. On the 164
+non-merge commits up to 2026-12-27:
 
-- owner recall: **301/301**. Every test file changed in a commit is still selected
+- owner recall: **350/350**. Every test file changed in a commit is still selected
   when only that commit's non-test files are planned. Tests of modules that no longer
-  exist are not counted.
-- full suite 18%, nothing to run 18%, API suite 81% (32 of those narrowed to named
-  test files), module suites 29%, web 36%, jvm 22%.
+  exist are not counted, nor is `4cdd3dc`, which put an unrelated test fix into a prose commit
+  (`NOT_EVIDENCE` in the script).
+- full suite 20%, nothing to run 18%, API suite 81% (32 of those narrowed to named
+  test files), module suites 30%, web 37%, jvm 24%.
 
 Re-run it after changing rules. A `MISS` is a rule bug: fix the rule or widen it.
 

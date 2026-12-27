@@ -12,25 +12,81 @@ curated module outputs only (the MCP data wall).
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import Tool
 
+from mate.api.auth import ADMIN_ROLE
+from mate.api.mcp.auth import SCOPE_PRINCIPAL_KEY, MCPPrincipal
 from mate.api.mcp.core import MCP_SERVER_VERSION
-from mate.api.mcp.registry import register_enabled
+from mate.api.mcp.governance import mcp_read_only
+from mate.api.mcp.registry import ToolSpec, all_tool_specs, register_enabled
+from mate.api.mcp.scopes import SCOPE_ADMIN
 
 _INSTRUCTIONS = (
-    "Access to the authenticated user's Mate process-mining platform. "
-    "Call list_processes to discover event logs (use their id as log_id), "
-    "list_modules to see which analyses have results for a log, then "
-    "get_module_output / get_process_overview (or the curated get_bottlenecks / "
-    "get_conformance / get_process_model / get_drifts) to read the findings. "
-    "Aggregate log views: get_activities, get_variants, get_data_quality. "
-    "Mutating tools require a write scope; destructive ones take confirm=true "
-    "and return a dry-run preview without it. Long operations return a job_id - "
-    "poll get_job or block on wait_for_job. Read the mate://docs/usage resource "
-    "for the full contract. All outputs are curated summaries - never raw event "
-    "rows."
+    "The authenticated user's Mate process-mining workspace. Start with list_processes; an "
+    "id from it is the log_id of every other tool. list_modules shows the analyses for a "
+    "log, get_process_overview what is already computed, get_module_output one analysis in "
+    "full (it starts one that has not run: wait_for_job, then call again). Shortcuts: "
+    "get_process_model, get_bottlenecks, get_conformance, get_drifts. Counts straight from "
+    "the log: get_activities, get_variants, get_data_quality. get_result_method says how a "
+    "result was produced, with a citation. "
+    "Answers are limited to 40 KB: `truncated: true` comes with `omitted`, whose `path` and "
+    "`next_offset` fetch the rest. Destructive tools only show a preview without "
+    "confirm=true. Raw event rows are never returned."
 )
+
+
+def _may_use(spec: ToolSpec, caller: MCPPrincipal, *, read_only: bool) -> bool:
+    if spec.write and read_only:
+        return False
+    if spec.scope is None:
+        return True
+    if spec.scope not in caller.scopes:
+        return False
+    return spec.scope != SCOPE_ADMIN or (
+        caller.auth_type == "oauth" and ADMIN_ROLE in caller.user.roles
+    )
+
+
+def _compact_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """A tool's arguments without what pydantic adds to them: a title made from the name,
+    and "or null, default null" for what is optional because it is not ``required``. Every
+    client loads the tool list into its context."""
+    out = {key: value for key, value in schema.items() if key != "title"}
+    properties: dict[str, Any] = {}
+    for name, spec in cast("dict[str, dict[str, Any]]", schema.get("properties", {})).items():
+        prop = {key: value for key, value in spec.items() if key != "title"}
+        if "default" in prop and prop["default"] is None:
+            del prop["default"]
+            options = [o for o in prop.pop("anyOf", []) if o != {"type": "null"}]
+            prop |= options[0] if len(options) == 1 else {"anyOf": options} if options else {}
+        properties[name] = prop
+    return {**out, "properties": properties}
+
+
+class MateMCP(FastMCP):
+    async def list_tools(self) -> list[Tool]:
+        """Only what this token can use. Not a permission check: a hidden tool that is
+        called anyway answers ``[scope_missing]`` (``core.authz``)."""
+        tools = [
+            tool.model_copy(update={"inputSchema": _compact_schema(tool.inputSchema)})
+            for tool in await super().list_tools()
+        ]
+        context = self.get_context()
+        try:
+            request = context.request_context.request
+        except ValueError:  # outside a request, e.g. a test
+            return tools
+        caller = request.scope.get(SCOPE_PRINCIPAL_KEY) if request is not None else None
+        if not isinstance(caller, MCPPrincipal):
+            return []
+        read_only = await mcp_read_only()
+        usable = {s.name for s in all_tool_specs() if _may_use(s, caller, read_only=read_only)}
+        return [tool for tool in tools if tool.name in usable]
+
 
 # ``streamable_http_path="/"`` so the app serves at its mount root; FastMCP's
 # default ("/mcp") would double-prefix to /mcp/mcp when mounted at /mcp.
@@ -40,7 +96,7 @@ _INSTRUCTIONS = (
 # and would 421. Host/Origin trust is owned by our own layer instead:
 # MCPAuthMiddleware enforces the Origin allowlist + bearer auth on every
 # request, and OAuth discovery URLs never derive from the Host header.
-mcp = FastMCP(
+mcp = MateMCP(
     "Mate",
     instructions=_INSTRUCTIONS,
     streamable_http_path="/",

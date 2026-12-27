@@ -42,9 +42,13 @@ _WAIT_TIMEOUT_HEADROOM_S = 5.0
 
 
 def _job_detail(row: Job) -> dict[str, Any]:
-    """The exact shape the REST route serves (``payload_json`` incl. the
-    import job's ``precompute_plan`` rides along)."""
-    return JobDetail.model_validate(row).model_dump(mode="json")
+    """The job as the REST route serves it, without empty fields and without the internal
+    payload: an import's plan of module runs alone is several KB, on every poll."""
+    detail = JobDetail.model_validate(row).model_dump(
+        mode="json", exclude={"payload_json", "priority"}, exclude_none=True
+    )
+    log_id = (row.payload_json or {}).get("log_id")
+    return {**detail, "log_id": log_id} if log_id else detail
 
 
 async def _ensure_owned_job(session: AsyncSession, job_id: str, user_id: str) -> Job:
@@ -55,7 +59,7 @@ async def _ensure_owned_job(session: AsyncSession, job_id: str, user_id: str) ->
         raise from_http_exception(exc) from exc
 
 
-@mcp_tool(toolset="jobs", idempotent=True)
+@mcp_tool(toolset="jobs", scope=SCOPE_JOBS_READ, idempotent=True)
 async def list_jobs(
     ctx: MCPContext,
     status: str | None = None,
@@ -65,10 +69,8 @@ async def list_jobs(
 ) -> dict[str, Any]:
     """List your background jobs, newest first.
 
-    ``status`` filters by queued|running|paused|completed|failed|cancelled;
-    ``type`` by job type (e.g. ``event_log.import``). ``cursor``/``limit``
-    paginate (pass back ``next_cursor``). Each item is the full job detail
-    including progress, error and ``payload_json``.
+    ``status``: queued|running|paused|completed|failed|cancelled; ``type`` e.g.
+    ``event_log.import``. ``next_cursor`` goes into ``cursor`` for the next page.
     """
     p = await authz(ctx, SCOPE_JOBS_READ)
     offset = decode_cursor(cursor)
@@ -104,7 +106,7 @@ async def list_jobs(
     return await guarded(p, "list_jobs", {"status": status or "", "type": type or ""}, _impl())
 
 
-@mcp_tool(toolset="jobs", idempotent=True)
+@mcp_tool(toolset="jobs", scope=SCOPE_JOBS_READ, idempotent=True)
 async def get_job(ctx: MCPContext, job_id: str) -> dict[str, Any]:
     """Get one job's status/progress/error detail (poll target for long operations)."""
     p = await authz(ctx, SCOPE_JOBS_READ)
@@ -118,16 +120,13 @@ async def get_job(ctx: MCPContext, job_id: str) -> dict[str, Any]:
     return await guarded(p, "get_job", {"job_id": job_id}, _impl())
 
 
-@mcp_tool(toolset="jobs", idempotent=True)
+@mcp_tool(toolset="jobs", scope=SCOPE_JOBS_READ, idempotent=True)
 async def wait_for_job(
     ctx: MCPContext, job_id: str, timeout_seconds: float = 25.0
 ) -> dict[str, Any]:
-    """Block until a job reaches a terminal state (completed|failed|cancelled).
+    """Wait until a job is completed, failed or cancelled.
 
-    Returns the fresh job detail plus ``timed_out``. Hitting the deadline is
-    NOT an error: you get the current row with ``timed_out: true`` - call
-    again to keep waiting. The wait is bounded under the server's tool timeout
-    regardless of ``timeout_seconds``.
+    ``timed_out: true`` is not an error: the job still runs, call again.
     """
     p = await authz(ctx, SCOPE_JOBS_READ)
 
@@ -208,7 +207,7 @@ async def wait_for_job(
     return await guarded(p, "wait_for_job", {"job_id": job_id}, _impl(), gate=False)
 
 
-@mcp_tool(toolset="jobs", write=True)
+@mcp_tool(toolset="jobs", scope=SCOPE_JOBS_CONTROL, write=True)
 async def cancel_job(ctx: MCPContext, job_id: str) -> dict[str, Any]:
     """Cooperatively cancel one of your queued/running jobs."""
     p = await authz(ctx, SCOPE_JOBS_CONTROL, write=True)
@@ -227,7 +226,7 @@ async def cancel_job(ctx: MCPContext, job_id: str) -> dict[str, Any]:
     return await guarded(p, "cancel_job", {"job_id": job_id}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="jobs", write=True)
+@mcp_tool(toolset="jobs", scope=SCOPE_JOBS_CONTROL, write=True)
 async def retry_job(ctx: MCPContext, job_id: str) -> dict[str, str]:
     """Re-enqueue a failed job with the same payload; returns the new job id."""
     p = await authz(ctx, SCOPE_JOBS_CONTROL, write=True)
@@ -244,7 +243,7 @@ async def retry_job(ctx: MCPContext, job_id: str) -> dict[str, str]:
     return await guarded(p, "retry_job", {"job_id": job_id}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="jobs", write=True, destructive=True)
+@mcp_tool(toolset="jobs", scope=SCOPE_JOBS_CONTROL, write=True, destructive=True)
 async def cancel_all_jobs(ctx: MCPContext, confirm: bool = False) -> dict[str, Any]:
     """Cancel every one of your queued and running jobs.
 
@@ -280,7 +279,7 @@ async def cancel_all_jobs(ctx: MCPContext, confirm: bool = False) -> dict[str, A
     return await guarded(p, "cancel_all_jobs", {"confirm": confirm}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="jobs", write=True, idempotent=True)
+@mcp_tool(toolset="jobs", scope=SCOPE_JOBS_CONTROL, write=True, idempotent=True)
 async def pause_my_queue(ctx: MCPContext) -> dict[str, Any]:
     """Pause your job queue (running jobs finish; queued ones park until resume).
 
@@ -295,7 +294,7 @@ async def pause_my_queue(ctx: MCPContext) -> dict[str, Any]:
     return await guarded(p, "pause_my_queue", {}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="jobs", write=True, idempotent=True)
+@mcp_tool(toolset="jobs", scope=SCOPE_JOBS_CONTROL, write=True, idempotent=True)
 async def resume_my_queue(ctx: MCPContext) -> dict[str, Any]:
     """Resume your paused job queue (parked jobs are re-enqueued)."""
     p = await authz(ctx, SCOPE_JOBS_CONTROL, write=True)

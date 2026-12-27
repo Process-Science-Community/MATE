@@ -12,7 +12,7 @@ from mate.api.mcp.core import MCP_SERVER_VERSION, MCPContext, guarded, principal
 from mate.api.mcp.registry import mcp_resource, mcp_tool
 
 
-@mcp_tool(toolset="meta", idempotent=True)
+@mcp_tool(toolset="meta", scope=None, idempotent=True)
 async def get_server_info(ctx: MCPContext) -> dict[str, Any]:
     """Server version, enabled toolsets, read-only state and your token's scopes."""
     p = principal(ctx)
@@ -33,7 +33,7 @@ async def get_server_info(ctx: MCPContext) -> dict[str, Any]:
     return await guarded(p, "get_server_info", {}, _impl())
 
 
-@mcp_tool(toolset="meta", idempotent=True)
+@mcp_tool(toolset="meta", scope=None, idempotent=True)
 async def whoami(ctx: MCPContext) -> dict[str, Any]:
     """The authenticated account this token acts as."""
     p = principal(ctx)
@@ -58,20 +58,26 @@ async def usage_docs() -> str:
     return (
         "Mate MCP server usage\n"
         "=====================\n"
-        "Discovery: call list_processes to find event logs; use a returned id as\n"
-        "log_id everywhere. list_modules(log_id) shows which analyses have output;\n"
-        "get_module_output / get_process_overview read the findings. Aggregate log\n"
-        "views: get_activities, get_variants, get_data_quality, get_time_bounds.\n"
+        "1. list_processes: an id from it is the log_id of every other tool.\n"
+        "2. list_modules(log_id): the analyses, whether they work on the log, run_status.\n"
+        "3. get_process_overview: what is already computed, shortened.\n"
+        "   get_module_output: one analysis in full. If it has not run yet it is started\n"
+        "   and the answer is [conflict] with a job id: wait_for_job, then call again.\n"
+        "4. get_activities, get_variants, get_data_quality, get_time_bounds: from the log.\n"
+        "5. get_result_method: versions, data revision, settings and a citation for a\n"
+        "   result. Give it with any figure that goes into a report.\n"
         "\n"
-        "Mutations: tools marked as write require a write scope on your token and\n"
-        "are refused in read-only mode. Destructive tools take confirm=true; called\n"
-        "without it they return a dry-run preview and change nothing.\n"
+        "Size: an answer has at most 40 KB and is always valid JSON. truncated=true comes\n"
+        "with omitted=[{path, next_offset, total}]. get_module_output, get_module_results\n"
+        "and get_module_output_data take path and offset and return that part. Lists with\n"
+        "next_cursor go on with cursor.\n"
         "\n"
-        "Long operations return a job_id; poll get_job or block on wait_for_job.\n"
-        "Errors carry a stable [code] prefix: not_found, forbidden, conflict,\n"
-        "invalid, rate_limited, timeout, read_only, consent_required,\n"
-        "scope_missing, confirm_required, internal.\n"
+        "Changes: the tool list shows only what your token may use. Destructive tools\n"
+        "return a preview and change nothing without confirm=true.\n"
         "\n"
-        "Raw event rows are never exposed over MCP - only aggregates and curated\n"
-        "module outputs.\n"
+        "Errors start with a stable [code]: not_found, forbidden, conflict, invalid,\n"
+        "rate_limited, timeout, read_only, consent_required, scope_missing,\n"
+        "confirm_required, internal.\n"
+        "\n"
+        "Raw event rows are never returned, only aggregates and module outputs.\n"
     )

@@ -246,6 +246,82 @@ async def test_wall_output_data_blocks_raw_rows_and_serves_cache(client: AsyncCl
         assert out["output"]["data"]["rows"] == [{"a": 1}]
 
 
+class _OnDemandModule:
+    """Computes when its page asks, like `performance`: no precompute, the result is cached."""
+
+    @sdk_route.get("/kpis")
+    async def kpis(self, ctx: Any) -> Any:
+        async with ctx.event_log as log:
+            df = await log.pandas()
+        await ctx.cache.set("kpis", {"events": len(df)})
+        return {"items": df.astype(str).to_dict("records")}
+
+    @sdk_route.get("/raw")
+    async def raw(self, ctx: Any) -> Any:
+        async with ctx.event_log as log:
+            return {"items": (await log.pandas()).astype(str).to_dict("records")}
+
+    async def guidance_payload(self, ctx: Any) -> Any:
+        return await ctx.cache.get("kpis")
+
+
+async def test_an_on_demand_module_computes_and_only_its_cached_result_is_read(
+    client: AsyncClient,
+) -> None:
+    """Without this an agent cannot get e.g. the bottlenecks unless somebody opened the page
+    before. The route runs with access to the log, so its return value must not get out."""
+    from tests.test_modules_loader import _seed_sample_log
+
+    log_id = await _seed_sample_log(client)
+    await _seed_log(log_id)  # consent
+    manifest = Manifest(
+        id="mcpan_demand_mod",
+        name="On demand",
+        version="0.0.1",
+        category="other",
+        outputs=[
+            OutputEntry(id="kpis", shape="table", route="/kpis"),
+            OutputEntry(id="raw", shape="table", route="/raw"),
+        ],
+    )
+    async with _fake_module("mcpan_demand_mod", _OnDemandModule(), manifest=manifest):
+        ctx = _ctx(_principal())
+        out = await analysis.get_module_output(ctx, log_id=log_id, module_id="mcpan_demand_mod")
+        assert out["output"]["events"] > 0
+        assert set(out["output"]) == {"events"}
+
+        for output_id in ("raw", "kpis"):
+            with pytest.raises(MCPToolError) as ei:
+                await analysis.get_module_output_data(
+                    ctx, module_id="mcpan_demand_mod", output_id=output_id, log_id=log_id
+                )
+            assert ei.value.code == "conflict"
+
+
+async def test_an_account_that_never_opened_the_web_app_has_the_default_modules(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mate.api.db.models import User
+    from mate.api.modules import get_module_loader
+
+    user_id = "mcpan-fresh-user"
+    async with get_sessionmaker()() as session:
+        session.add(User(id=user_id, created_at=_now(), last_seen_at=_now()))
+        await session.commit()
+    await _seed_log("mcpan-fresh-log", user_id)
+    async with _fake_module("mcpan_default_mod", _CuratedModule(), install_for=None):
+        monkeypatch.setattr(get_module_loader(), "default_module_ids", {"mcpan_default_mod"})
+        ctx = _ctx(_principal(user_id))
+        listed = await analysis.list_modules(ctx, log_id="mcpan-fresh-log")
+        assert [m["module_id"] for m in listed] == ["mcpan_default_mod"]
+
+        # Removed on purpose: it does not come back.
+        async with get_sessionmaker()() as session:
+            await session.delete(await session.get(ModuleInstall, (user_id, "mcpan_default_mod")))
+            await session.commit()
+        assert await analysis.list_modules(ctx, log_id="mcpan-fresh-log") == []
+
+
 async def test_make_context_restrict_passthrough(client: AsyncClient) -> None:
     """Unit check: _make_context(..., restrict_event_log=True) yields a ctx
     whose event_log raises PermissionError on every raw accessor."""
@@ -276,7 +352,8 @@ async def test_list_modules_installed_with_availability(client: AsyncClient) -> 
         assert entry["name"] == "mcpan_list_mod"
         assert entry["enabled"] is True
         assert entry["has_guidance"] is True
-        assert entry["availability"] == {"status": "available", "reasons": []}
+        assert entry["availability"] == "available"
+        assert "reasons" not in entry
 
 
 async def test_get_process_overview_concurrent_skips_failures(client: AsyncClient) -> None:

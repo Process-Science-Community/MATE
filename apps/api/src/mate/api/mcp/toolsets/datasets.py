@@ -15,7 +15,7 @@ from mate.api.config import get_settings
 from mate.api.db.engine import get_sessionmaker
 from mate.api.hub import service
 from mate.api.hub.access import NOT_FOUND, get_readable_dataset
-from mate.api.mcp.core import MCPContext, authz, cap, guarded
+from mate.api.mcp.core import MCPContext, authz, guarded
 from mate.api.mcp.errors import CODE_INVALID, CODE_NOT_FOUND, from_http_exception, tool_error
 from mate.api.mcp.pagination import clamp_limit, decode_cursor, page_envelope
 from mate.api.mcp.registry import mcp_tool
@@ -34,7 +34,7 @@ def _split(slug: str) -> tuple[str, str]:
     return namespace, name
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def search_datasets(
     ctx: MCPContext, q: str | None = None, cursor: str | None = None, limit: int | None = None
 ) -> dict[str, Any]:
@@ -59,7 +59,7 @@ async def search_datasets(
     return await guarded(p, "search_datasets", {"q": q or ""}, _impl())
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_dataset(ctx: MCPContext, slug: str) -> dict[str, Any]:
     """One dataset's card: description, license, citation, counts and your copies of it.
 
@@ -79,12 +79,12 @@ async def get_dataset(ctx: MCPContext, slug: str) -> dict[str, Any]:
         del detail["revision"]["preview"]
         if not detail["allow_external_ai"]:
             del detail["revision"]["stats"]
-        return cap(detail)
+        return detail
 
     return await guarded(p, "get_dataset", {"slug": slug}, _impl())
 
 
-@mcp_tool(toolset="processes", write=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_WRITE, write=True)
 async def use_dataset(ctx: MCPContext, slug: str) -> dict[str, Any]:
     """Copy a dataset into your processes, or return the copy you already have.
 

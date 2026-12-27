@@ -18,7 +18,7 @@ surface anywhere; see docs/S3_OFFLOAD.md.)
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import ColumnElement, func, select
@@ -26,10 +26,11 @@ from sqlalchemy import ColumnElement, func, select
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import ApiToken, Dashboard, DashboardShare, Job, Team, TeamMember, User
 from mate.api.jobs.runtime import MAX_WORKERS, MIN_WORKERS
-from mate.api.mcp.core import MCPContext, authz_admin, cap, confirm_preview, guarded
+from mate.api.mcp.core import MCPContext, authz_admin, confirm_preview, guarded
 from mate.api.mcp.errors import CODE_INVALID, CODE_NOT_FOUND, from_http_exception, tool_error
 from mate.api.mcp.pagination import clamp_limit, decode_cursor, page_envelope
 from mate.api.mcp.registry import mcp_tool
+from mate.api.mcp.scopes import SCOPE_ADMIN
 from mate.api.routes.admin_insights import event_logs as event_logs_route
 from mate.api.routes.admin_insights import jobs_insights as jobs_insights_route
 from mate.api.routes.admin_insights import overview as overview_route
@@ -81,7 +82,7 @@ def _validated_team_name(name: str) -> str:
 # ── jobs ─────────────────────────────────────────────────────────────────────
 
 
-@mcp_tool(toolset="admin", idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, idempotent=True)
 async def admin_list_jobs(
     ctx: MCPContext,
     q: str | None = None,
@@ -120,13 +121,13 @@ async def admin_list_jobs(
         items = [r.model_dump(mode="json") for r in res.items]
         out = page_envelope(items, offset=offset, limit=size, total=res.total)
         out["summary"] = res.summary.model_dump(mode="json")
-        return cast(dict[str, Any], cap(out))
+        return out
 
     labels = {"q": q or "", "status": status or "", "type": type or "", "user_id": user_id or ""}
     return await guarded(p, "admin_list_jobs", labels, _impl())
 
 
-@mcp_tool(toolset="admin", idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, idempotent=True)
 async def admin_get_job_logs(ctx: MCPContext, job_id: str, limit: int = 500) -> dict[str, Any]:
     """Recent ``ctx.logger`` lines captured for one job (any user's).
 
@@ -139,12 +140,12 @@ async def admin_get_job_logs(ctx: MCPContext, job_id: str, limit: int = 500) -> 
 
     async def _impl() -> dict[str, Any]:
         res = await job_logs_route(job_id, user=p.user, limit=size)
-        return cast(dict[str, Any], cap(res.model_dump(mode="json")))
+        return res.model_dump(mode="json")
 
     return await guarded(p, "admin_get_job_logs", {"job_id": job_id}, _impl())
 
 
-@mcp_tool(toolset="admin", write=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True)
 async def admin_cancel_job(ctx: MCPContext, job_id: str) -> dict[str, Any]:
     """Cooperatively cancel any user's queued/running job."""
     p = await authz_admin(ctx, write=True)
@@ -159,7 +160,7 @@ async def admin_cancel_job(ctx: MCPContext, job_id: str) -> dict[str, Any]:
     return await guarded(p, "admin_cancel_job", {"job_id": job_id}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="admin", write=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True)
 async def admin_retry_job(ctx: MCPContext, job_id: str) -> dict[str, str]:
     """Re-enqueue any user's failed job with the same payload; returns the new job id."""
     p = await authz_admin(ctx, write=True)
@@ -173,7 +174,7 @@ async def admin_retry_job(ctx: MCPContext, job_id: str) -> dict[str, str]:
     return await guarded(p, "admin_retry_job", {"job_id": job_id}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="admin", write=True, destructive=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True, destructive=True)
 async def admin_kill_job(ctx: MCPContext, job_id: str, confirm: bool = False) -> dict[str, Any]:
     """Hard-kill any user's job NOW - SIGKILLs its whole process tree, skipping
     the cooperative grace window. For a job that ignores a normal cancel.
@@ -217,7 +218,7 @@ async def admin_kill_job(ctx: MCPContext, job_id: str, confirm: bool = False) ->
     )
 
 
-@mcp_tool(toolset="admin", write=True, destructive=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True, destructive=True)
 async def admin_cancel_all(
     ctx: MCPContext, user_id: str | None = None, confirm: bool = False
 ) -> dict[str, Any]:
@@ -276,7 +277,7 @@ async def _ensure_user_exists(user_id: str) -> None:
             raise tool_error(CODE_NOT_FOUND, "User not found")
 
 
-@mcp_tool(toolset="admin", write=True, idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True, idempotent=True)
 async def admin_pause_user_queue(ctx: MCPContext, user_id: str) -> dict[str, Any]:
     """Pause one user's job queue (running jobs finish; queued ones park).
 
@@ -293,7 +294,7 @@ async def admin_pause_user_queue(ctx: MCPContext, user_id: str) -> dict[str, Any
     return await guarded(p, "admin_pause_user_queue", {"user_id": user_id}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="admin", write=True, idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True, idempotent=True)
 async def admin_resume_user_queue(ctx: MCPContext, user_id: str) -> dict[str, Any]:
     """Resume one user's paused job queue (parked jobs are re-enqueued)."""
     p = await authz_admin(ctx, write=True)
@@ -309,7 +310,7 @@ async def admin_resume_user_queue(ctx: MCPContext, user_id: str) -> dict[str, An
 # ── users / insights (read-only) ─────────────────────────────────────────────
 
 
-@mcp_tool(toolset="admin", idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, idempotent=True)
 async def admin_list_users(ctx: MCPContext) -> list[dict[str, Any]]:
     """List every user account: id, email, username, name, created/last-seen."""
     p = await authz_admin(ctx)
@@ -333,12 +334,12 @@ async def admin_list_users(ctx: MCPContext) -> list[dict[str, Any]]:
                 }
                 for u in rows
             ]
-        return cast(list[dict[str, Any]], cap(items))
+        return items
 
     return await guarded(p, "admin_list_users", {}, _impl())
 
 
-@mcp_tool(toolset="admin", idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, idempotent=True)
 async def admin_insights(ctx: MCPContext, section: str, days: int = 30) -> dict[str, Any]:
     """Platform-wide admin metrics. ``section`` picks the dashboard:
 
@@ -366,12 +367,12 @@ async def admin_insights(ctx: MCPContext, section: str, days: int = 30) -> dict[
                 res = await jobs_insights_route(user=p.user, session=session, days=days)
             else:
                 res = await usage_insights_route(user=p.user, session=session, days=days)
-        return cast(dict[str, Any], cap(res.model_dump(mode="json")))
+        return res.model_dump(mode="json")
 
     return await guarded(p, "admin_insights", {"section": section, "days": days}, _impl())
 
 
-@mcp_tool(toolset="admin", idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, idempotent=True)
 async def admin_list_event_logs(
     ctx: MCPContext,
     q: str | None = None,
@@ -405,7 +406,7 @@ async def admin_list_event_logs(
             )
         items = [r.model_dump(mode="json") for r in res.items]
         out = page_envelope(items, offset=offset, limit=size, total=res.total)
-        return cast(dict[str, Any], cap(out))
+        return out
 
     labels = {"q": q or "", "status": status or ""}
     return await guarded(p, "admin_list_event_logs", labels, _impl())
@@ -414,7 +415,7 @@ async def admin_list_event_logs(
 # ── platform config ──────────────────────────────────────────────────────────
 
 
-@mcp_tool(toolset="admin", idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, idempotent=True)
 async def admin_get_worker_pool(ctx: MCPContext) -> dict[str, Any]:
     """Current job-runtime worker concurrency plus the allowed min/max bounds."""
     p = await authz_admin(ctx)
@@ -426,7 +427,7 @@ async def admin_get_worker_pool(ctx: MCPContext) -> dict[str, Any]:
     return await guarded(p, "admin_get_worker_pool", {}, _impl())
 
 
-@mcp_tool(toolset="admin", write=True, idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True, idempotent=True)
 async def admin_set_worker_pool(ctx: MCPContext, concurrency: int) -> dict[str, Any]:
     """Resize the job worker pool live and persist the value across restarts.
 
@@ -450,7 +451,7 @@ async def admin_set_worker_pool(ctx: MCPContext, concurrency: int) -> dict[str, 
     )
 
 
-@mcp_tool(toolset="admin", idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, idempotent=True)
 async def admin_get_mcp_config(ctx: MCPContext) -> dict[str, Any]:
     """MCP server governance state: boot flags, live enabled/read-only toggles,
     PAT mint policy and the toolsets registered at boot."""
@@ -465,7 +466,7 @@ async def admin_get_mcp_config(ctx: MCPContext) -> dict[str, Any]:
     return await guarded(p, "admin_get_mcp_config", {}, _impl())
 
 
-@mcp_tool(toolset="admin", write=True, idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True, idempotent=True)
 async def admin_set_mcp_config(
     ctx: MCPContext,
     enabled: bool | None = None,
@@ -504,7 +505,7 @@ async def admin_set_mcp_config(
 # ── teams / shares / tokens ──────────────────────────────────────────────────
 
 
-@mcp_tool(toolset="admin", idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, idempotent=True)
 async def admin_list_teams(ctx: MCPContext) -> list[dict[str, Any]]:
     """List all teams with member counts (teams are the dashboard-share targets)."""
     p = await authz_admin(ctx)
@@ -513,12 +514,12 @@ async def admin_list_teams(ctx: MCPContext) -> list[dict[str, Any]]:
         sm = get_sessionmaker()
         async with sm() as session:
             rows = await list_teams_route(session=session, _admin=p.user)
-        return cast(list[dict[str, Any]], cap([t.model_dump(mode="json") for t in rows]))
+        return [t.model_dump(mode="json") for t in rows]
 
     return await guarded(p, "admin_list_teams", {}, _impl())
 
 
-@mcp_tool(toolset="admin", write=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True)
 async def admin_create_team(ctx: MCPContext, name: str) -> dict[str, Any]:
     """Create a team (name 1-255 chars). Add people via ``admin_add_team_member``."""
     p = await authz_admin(ctx, write=True)
@@ -533,7 +534,7 @@ async def admin_create_team(ctx: MCPContext, name: str) -> dict[str, Any]:
     return await guarded(p, "admin_create_team", {"name": cleaned}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="admin", write=True, idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True, idempotent=True)
 async def admin_rename_team(ctx: MCPContext, team_id: str, name: str) -> dict[str, Any]:
     """Rename a team (existing shares keep working; only the label changes)."""
     p = await authz_admin(ctx, write=True)
@@ -555,7 +556,7 @@ async def admin_rename_team(ctx: MCPContext, team_id: str, name: str) -> dict[st
     )
 
 
-@mcp_tool(toolset="admin", write=True, destructive=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True, destructive=True)
 async def admin_delete_team(ctx: MCPContext, team_id: str, confirm: bool = False) -> dict[str, Any]:
     """Delete a team - cascades its memberships AND every dashboard share
     targeting it, revoking that access atomically.
@@ -604,7 +605,7 @@ async def admin_delete_team(ctx: MCPContext, team_id: str, confirm: bool = False
     )
 
 
-@mcp_tool(toolset="admin", write=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True)
 async def admin_add_team_member(ctx: MCPContext, team_id: str, user_id: str) -> dict[str, Any]:
     """Add a user to a team (grants access to dashboards shared with that team)."""
     p = await authz_admin(ctx, write=True)
@@ -629,7 +630,7 @@ async def admin_add_team_member(ctx: MCPContext, team_id: str, user_id: str) -> 
     )
 
 
-@mcp_tool(toolset="admin", write=True, destructive=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True, destructive=True)
 async def admin_remove_team_member(
     ctx: MCPContext, team_id: str, user_id: str, confirm: bool = False
 ) -> dict[str, Any]:
@@ -682,7 +683,7 @@ async def admin_remove_team_member(
     )
 
 
-@mcp_tool(toolset="admin", idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, idempotent=True)
 async def admin_list_dashboard_shares(ctx: MCPContext) -> list[dict[str, Any]]:
     """List every dashboard share across all users (owner, dashboard, target)."""
     p = await authz_admin(ctx)
@@ -691,12 +692,12 @@ async def admin_list_dashboard_shares(ctx: MCPContext) -> list[dict[str, Any]]:
         sm = get_sessionmaker()
         async with sm() as session:
             rows = await list_all_shares_route(session=session, _admin=p.user)
-        return cast(list[dict[str, Any]], cap([s.model_dump(mode="json") for s in rows]))
+        return [s.model_dump(mode="json") for s in rows]
 
     return await guarded(p, "admin_list_dashboard_shares", {}, _impl())
 
 
-@mcp_tool(toolset="admin", write=True, destructive=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True, destructive=True)
 async def admin_revoke_dashboard_share(
     ctx: MCPContext, share_id: str, confirm: bool = False
 ) -> dict[str, Any]:
@@ -749,7 +750,7 @@ async def admin_revoke_dashboard_share(
     )
 
 
-@mcp_tool(toolset="admin", idempotent=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, idempotent=True)
 async def admin_list_api_tokens(ctx: MCPContext) -> list[dict[str, Any]]:
     """List every user's API tokens (PATs) - prefix only, never the secret."""
     p = await authz_admin(ctx)
@@ -758,12 +759,12 @@ async def admin_list_api_tokens(ctx: MCPContext) -> list[dict[str, Any]]:
         sm = get_sessionmaker()
         async with sm() as session:
             rows = await list_tokens_route(session=session, user=p.user)
-        return cast(list[dict[str, Any]], cap([t.model_dump(mode="json") for t in rows]))
+        return [t.model_dump(mode="json") for t in rows]
 
     return await guarded(p, "admin_list_api_tokens", {}, _impl())
 
 
-@mcp_tool(toolset="admin", write=True, destructive=True)
+@mcp_tool(toolset="admin", scope=SCOPE_ADMIN, write=True, destructive=True)
 async def admin_revoke_api_token(
     ctx: MCPContext, token_id: str, confirm: bool = False
 ) -> dict[str, Any]:

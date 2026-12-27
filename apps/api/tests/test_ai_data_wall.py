@@ -201,6 +201,14 @@ async def test_no_egress_derived_log_never_reaches_external_ai(
         assert "RESULT-LEAK" in prompt
         assert "No-egress course log" in prompt
 
+        # "Access process data" off covers module results too, not only the statistics,
+        # and the assistant is told to name the switch.
+        cfg.allow_process_data = False
+        prompt = await chat()
+        assert "RESULT-LEAK" not in prompt
+        assert "No-egress course log" not in prompt
+        assert ai_routes.NO_PROCESS_DATA_PROMPT in prompt
+
 
 @pytest.mark.asyncio
 async def test_ai_card_module_refused_on_no_egress_log(

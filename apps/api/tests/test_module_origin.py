@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ import pytest
 from httpx import AsyncClient
 
 from mate.api.auth.dependencies import CurrentUser, get_current_user
+from mate.api.ingest.storage import log_paths
 from mate.api.modules import get_module_loader
 from mate.api.modules.cache import DataVersion, ResultCache, result_dir
 from mate.api.storage import sync
@@ -158,10 +160,113 @@ async def test_a_share_shows_the_origin_without_naming_the_log(
         assert (seen["log_name"], seen["filter"], seen["filter_active"]) == (None, None, True)
         assert "shared-log" not in json.dumps(seen)
         assert "register order" not in json.dumps(seen)
+        asked = {"log_name": True, "filter_values": True}
+        method = await client.get(f"{url}/method", params=asked)
+        assert method.status_code == 200
+        assert "shared-log" not in method.text and "register order" not in method.text
+        body = method.json()
+        assert (body["log"], body["settings"], body["results"]) == (None, None, [])
         _be(STRANGER)
         assert (await client.get(url)).status_code == 404
+        assert (await client.get(f"{url}/method")).status_code == 404
     finally:
         app.dependency_overrides[get_current_user] = original
+
+
+def test_recorded_settings_never_contain_a_secret_or_an_account_setting() -> None:
+    from mate.api.modules.dataset_config import recorded_settings, unrecorded_settings
+    from mate.sdk.manifest import Manifest
+
+    dataset = {"scope": "dataset"}
+    manifest = Manifest(
+        id="m",
+        name="m",
+        version="1.0.0",
+        category="other",
+        config_schema={
+            "type": "object",
+            "properties": {
+                "k": {"type": "integer", "default": 2, "ui": dataset},
+                "threshold": {"type": "number", "ui": dataset},
+                "api_key": {"type": "string", "ui": {**dataset, "widget": "secret"}},
+                "token": {"type": "string", "ui": {**dataset, "widget": "password"}},
+                "server": {"type": "string"},
+            },
+        },
+    )
+    config = {"threshold": 0.7, "api_key": "S1", "token": "S2", "server": "S3", "ai": {"key": "S4"}}
+    assert recorded_settings(manifest, config) == {"k": 2, "threshold": 0.7}
+    assert unrecorded_settings(manifest) == ["api_key", "server", "token"]
+
+
+SETTINGS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "k": {"type": "integer", "default": 2, "ui": {"scope": "dataset", "invalidates": False}},
+        "server": {"type": "string", "ui": {"widget": "password"}},
+    },
+}
+
+
+@pytest.mark.asyncio
+async def test_the_method_names_the_settings_of_the_result_not_the_current_ones(
+    client_with_sample_mod: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = client_with_sample_mod
+    manifest = get_module_loader().loaded["sample_mod"].manifest
+    monkeypatch.setattr(manifest, "config_schema", SETTINGS_SCHEMA)
+    log_id = await _seed_sample_log(client)
+    url = f"/api/v1/event-logs/{log_id}/modules/sample_mod/origin/method"
+
+    async def method(**params: Any) -> dict[str, Any]:
+        resp = await client.get(url, params=params)
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    async def configure(k: int) -> None:
+        resp = await client.put(
+            f"/api/v1/modules/sample_mod/datasets/{log_id}/config", json={"overrides": {"k": k}}
+        )
+        assert resp.status_code == 200, resp.text
+
+    empty = await method()
+    assert (empty["computed"], empty["settings"]) == (None, {"k": 2})
+    assert "Nothing is stored" in empty["text"]
+
+    await configure(5)
+    await client.get("/api/v1/modules/sample_mod/cached-count", params={"log_id": log_id})
+    await configure(7)
+    out = await method()
+    assert out["settings"] == {"k": 5}
+    assert [r["key"] for r in out["results"]] == ["count"]
+    assert "Settings: k = 5." in out["text"]
+    assert out["software"]["mate"] and out["software"]["pm4py"] in out["text"]
+    assert any("server" in line for line in out["not_recorded"])
+
+    # The file is recognisable, its name is not in it unless asked for.
+    original = next(log_paths(log_id, TEST_USER_ID).root.glob("original.*"))
+    assert out["log"]["sha256"] == hashlib.sha256(original.read_bytes()).hexdigest()
+    name = (await _origin(client, log_id))["log_name"]
+    assert out["log_name"] is None and name not in out["text"]
+    named = await method(log_name=True)
+    assert named["log_name"] == name and name in named["text"]
+
+    # An older result without settings is not given the current ones.
+    stamp = result_dir(TEST_USER_ID, log_id, "sample_mod") / "count.rev"
+    old = json.loads(stamp.read_text())
+    stamp.write_text(json.dumps({k: old[k] for k in ("revision", "module_version")}))
+    before = await method()
+    assert (before["settings"], before["software"]) == (None, None)
+    assert "the module's settings" in before["not_recorded"]
+
+    # The values of a filter only on request, the condition always.
+    own = base64.b64encode(json.dumps({"filter": FILTER}).encode()).decode()
+    for asked in (False, True):
+        resp = await client.get(
+            url, params={"filter_values": asked}, headers={"X-FF-Event-Filter": own}
+        )
+        assert "1 condition on activity" in resp.text or asked
+        assert ("register order" in resp.text) is asked
 
 
 @pytest.mark.asyncio

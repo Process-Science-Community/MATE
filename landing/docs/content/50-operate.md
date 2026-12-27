@@ -351,7 +351,7 @@ Symptoms by area, with the cause that most often explains them.
 | `[conflict]` "… is computing for this process" | The read started the module; `wait_for_job` on the job id in the message, then repeat the call. |
 | `[conflict]` "… failed for this process" | The module's run failed; the message carries its error (CV4CDD, for example, needs a model). |
 | `404` on `/mcp` | The flag never reached the container, or the proxy route is missing. |
-| Output truncated | The 200 KB per-result cap — narrow the query or paginate. |
+| Output truncated | The 40 KB per-result limit — continue with `path` and `offset` from `omitted`, narrow the query, or paginate. |
 
 ## Performance
 

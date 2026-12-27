@@ -23,7 +23,7 @@ this file adds the verification and CI rules every change follows. Rationale and
   judge it.
 - No flaky-test workarounds: no `skip`/`xfail`/`sleep`/retry-until-green. Fix the root cause. If that
   is impossible, delete the test and say why in the commit message.
-- Pyright is ratcheted (`scripts/ci/pyright-baseline.json`, 306 errors at introduction). New code
+- Pyright is ratcheted (`scripts/ci/pyright-baseline.json`). New code
   must not add errors. After fixing some, lower the ceiling:
   `uv run python scripts/ci/pyright_ratchet.py --update`.
 - The JVM SDK must work on JDK 17 (the documented minimum) and 21 (what production ships);

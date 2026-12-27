@@ -49,6 +49,11 @@ from mate.api.modules.availability import Availability
 from mate.api.modules.availability import evaluate as evaluate_availability
 from mate.api.modules.cache import DataVersion, ResultCache, filter_variant
 from mate.api.modules.content_hash import module_content_hash
+from mate.api.modules.dataset_config import (
+    apply_dataset_config,
+    dataset_keys,
+    recorded_settings,
+)
 from mate.api.modules.discovery import DiscoveredModule, discover, keep_only, topo_sort
 from mate.api.modules.event_filters import FILTER_OPS
 from mate.api.modules.event_log_access import EventLogAccess
@@ -1864,7 +1869,6 @@ class ModuleLoader:
         """What a submodule takes over from its parent: the user's per-user values there
         for the settings both have. Empty for any other module."""
         from mate.api.modules.cards import resolve_card_overlays
-        from mate.api.modules.dataset_config import dataset_keys
 
         loaded = self.loaded.get(module_id)
         parent = self.loaded.get(getattr(loaded, "parent_id", None) or "")
@@ -1912,8 +1916,6 @@ class ModuleLoader:
         loaded_mod = self.loaded.get(module_id)
         if loaded_mod is not None:
             if log is not None:
-                from mate.api.modules.dataset_config import apply_dataset_config
-
                 cfg_json = await apply_dataset_config(session, loaded_mod.manifest, log, cfg_json)
             cfg_json, controlled_cards = await resolve_card_overlays(
                 session, loaded_mod.manifest, cfg_json, user_id
@@ -2079,6 +2081,9 @@ class ModuleLoader:
         except Exception:
             cfg_json = {}
 
+        running = self.loaded.get(module_id)
+        settings = recorded_settings(running.manifest, cfg_json) if running is not None else None
+
         # Dataset takedown + egress gate. Outside the try above on purpose: that
         # block swallows every exception, and a withdrawn dataset must stop module
         # routes, @job handlers, shared-dashboard reads and AI guidance alike (none
@@ -2199,6 +2204,7 @@ class ModuleLoader:
                     data_version=data_version,
                     current_only=current_results_only or restrict_event_log,
                     module_version=self.run_version(self.cache_owner(module_id)),
+                    settings=settings,
                 )
                 if log_id
                 else _UnboundCache()

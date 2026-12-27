@@ -790,8 +790,9 @@ function ProcessDataCard({
           <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              When enabled, process statistics (e.g. case, event and variant counts)
-              are sent to the configured AI provider to answer data questions. Only turn
+              When enabled, process statistics (e.g. case, event and variant counts),
+              activity names and module results are sent to the configured AI provider to
+              answer data questions. Only turn
               this on if sharing this potentially sensitive data with that provider is
               acceptable.
             </span>

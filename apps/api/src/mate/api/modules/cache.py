@@ -9,15 +9,20 @@ filesystem layout.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
+import platform
 import shutil
 import threading
 import zlib
 from datetime import UTC, datetime
+from functools import lru_cache
+from importlib import metadata
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
+from mate.api import __version__
 from mate.api.config import get_settings
 from mate.api.path_segments import safe_segment
 from mate.api.storage import eviction
@@ -32,6 +37,17 @@ _LOCKS = [threading.Lock() for _ in range(64)]
 
 if TYPE_CHECKING:
     from mate.api.db.models import EventLog
+
+
+@lru_cache(maxsize=1)
+def software_versions() -> dict[str, str]:
+    """What this process computes with, besides the module: MATE, Python and the libraries
+    whose version can change a result."""
+    versions = {"mate": __version__, "python": platform.python_version()}
+    for name in ("pm4py", "duckdb", "pandas", "numpy"):
+        with contextlib.suppress(metadata.PackageNotFoundError):
+            versions[name] = metadata.version(name)
+    return versions
 
 
 class DataVersion(NamedTuple):
@@ -53,6 +69,10 @@ class Stamp(NamedTuple):
     revision: int
     module_version: str | None = None
     computed_at: datetime | None = None
+    # The analysis settings (`dataset_config.recorded_settings`) and `software_versions`. For
+    # the reader only: neither makes a result outdated.
+    settings: dict[str, Any] | None = None
+    software: dict[str, str] | None = None
 
     @classmethod
     def parse(cls, text: str) -> Stamp:
@@ -63,10 +83,13 @@ class Stamp(NamedTuple):
             return cls(raw)
         try:
             at = raw.get("computed_at")
+            settings, software = raw.get("settings"), raw.get("software")
             return cls(
                 int(raw["revision"]),
                 raw.get("module_version"),
                 datetime.fromisoformat(at) if at else None,
+                cast("dict[str, Any]", settings) if isinstance(settings, dict) else None,
+                cast("dict[str, str]", software) if isinstance(software, dict) else None,
             )
         except (AttributeError, KeyError, TypeError) as exc:
             raise ValueError("not a result stamp") from exc
@@ -78,7 +101,10 @@ class Stamp(NamedTuple):
                 "revision": self.revision,
                 "module_version": self.module_version,
                 "computed_at": at.isoformat() if at else None,
-            }
+                "settings": self.settings,
+                "software": self.software,
+            },
+            default=str,
         )
 
 
@@ -105,8 +131,10 @@ class ResultCache:
         data_version: DataVersion | None = None,
         current_only: bool = False,
         module_version: str | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> None:
         self._data_version = data_version
+        self._settings = settings
         self._module_version = module_version
         # For readers that cannot ask (an AI prompt): an outdated entry does not exist.
         self._current_only = current_only
@@ -178,6 +206,8 @@ class ResultCache:
                         self._data_version.revision,
                         self._module_version,
                         datetime.now(UTC).replace(microsecond=0),
+                        self._settings,
+                        software_versions(),
                     )
                     stamp.write_text(made.dump())
             storage_sync.persist_dir_sync(self.dir)

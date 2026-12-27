@@ -92,8 +92,10 @@ FULL_TRIGGERS: tuple[str, ...] = (
 # Paths with no executable meaning for any lane (pure prose / editor / agent config).
 NO_LANE: tuple[str, ...] = (
     "docs/**",
-    "papers/**",
     "LICENSE",
+    "CITATION.cff",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
     "PRODUCT.md",
     "README.md",
     "AGENT.md",
@@ -111,7 +113,12 @@ NO_LANE: tuple[str, ...] = (
     "landing/**",
     ".github/workflows/pages.yml",
     "simulated_data/**",
+    # A sample data folder. No code or test reads it (the guard in test_plan.py would fail).
+    "data/demo/**",
 )
+
+# How many reasons or paths the readable plan lists; the JSON always has all of them.
+MAX_LISTED = 5
 
 
 def _match(path: str, patterns: Iterable[str]) -> bool:
@@ -193,6 +200,11 @@ def classify(path: str, plan: Plan, all_modules: Sequence[str]) -> None:
     # JS dependency lock / workspace: web lane + the API suite (bundle parity tests).
     if p in ("pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"):
         plan.add("web", "js-lock")
+        return
+
+    # Its module counts are compared with the manifests (module_checks.py).
+    if p == "landing/index.html":
+        plan.add("static", "module-counts")
         return
 
     hit = False
@@ -319,22 +331,34 @@ def write_github_output(plan: Plan, dest: str) -> None:
         fh.write(f"plan_json={json.dumps(plan.to_json(), separators=(',', ':'))}\n")
 
 
+def listed(items: Iterable[str], fmt: str = "{}") -> str:
+    """The first few items and how many more there are."""
+    every = sorted(items)
+    text = ", ".join(fmt.format(i) for i in every[:MAX_LISTED])
+    more = len(every) - MAX_LISTED
+    return f"{text} +{more} more" if more > 0 else text or "-"
+
+
 def summary_markdown(plan: Plan) -> str:
+    # What made the plan full counts for every lane, so say it once.
+    why_full = set[str].intersection(*plan.lanes.values()) if plan.full else set[str]()
     rows = ["| lane | runs | reasons |", "|---|---|---|"]
     for lane in LANES:
         reasons = plan.lanes.get(lane)
-        rows.append(
-            f"| `{lane}` | {'yes' if reasons else 'skip'} | "
-            f"{', '.join(sorted(reasons)[:6]) + (' …' if reasons and len(reasons) > 6 else '') if reasons else '-'} |"
-        )
+        own = "-" if not reasons else listed(reasons - why_full) if reasons - why_full else "full"
+        rows.append(f"| `{lane}` | {'yes' if reasons else 'skip'} | {own} |")
     head = (
         f"### CI plan ({'FULL' if plan.full else 'selected'}, {len(plan.files)} changed files)\n\n"
     )
-    mods = ", ".join(f"`{m}`" for m in sorted(plan.modules)) or "-"
+    if why_full:
+        head += f"Full suite because of: {listed(why_full, '`{}`')}\n\n"
+    # Every name matters when only some suites run; "all" when all of them do.
+    mods = "all" if plan.full else ", ".join(f"`{m}`" for m in sorted(plan.modules)) or "-"
     if "api" in plan.lanes and plan.api_targets:
         mods += "\n\nAPI tests (narrowed): " + ", ".join(f"`{t}`" for t in plan.api_targets)
     unknown = (
-        "\n\nUnknown paths (forced full): " + ", ".join(f"`{u}`" for u in plan.unknown)
+        f"\n\nUnknown paths ({len(plan.unknown)}, add a rule in scripts/ci/plan.py): "
+        + listed(plan.unknown, "`{}`")
         if plan.unknown
         else ""
     )

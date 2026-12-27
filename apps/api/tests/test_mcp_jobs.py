@@ -6,6 +6,7 @@ queue pause/resume, scope denial.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -145,14 +146,15 @@ async def test_list_and_get_jobs_are_tenant_isolated(client: AsyncClient) -> Non
 
 async def test_list_jobs_status_filter_and_payload(client: AsyncClient) -> None:
     await _set_consent(TEST_USER_ID, True)
-    plan = {"precompute_plan": [{"module_id": "discovery", "job_id": "x"}]}
+    plan = {"log_id": "l1", "precompute_plan": [{"module_id": "discovery", "job_id": "x"}]}
     failed_id = await _seed_job(TEST_USER_ID, status="failed", type_="test.filter", payload=plan)
     await _seed_job(TEST_USER_ID, status="completed", type_="test.filter")
 
     page = await jobs_tools.list_jobs(_ctx(), status="failed", type="test.filter")
     assert [j["id"] for j in page["items"]] == [failed_id]
-    # JobDetail shape: payload_json (incl. precompute_plan) rides along.
-    assert page["items"][0]["payload_json"]["precompute_plan"] == plan["precompute_plan"]
+    # The log it belongs to, not the internal payload (several KB for an import).
+    assert page["items"][0]["log_id"] == "l1"
+    assert "precompute_plan" not in json.dumps(page)
     assert page["total"] == 1
 
 
