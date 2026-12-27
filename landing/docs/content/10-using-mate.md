@@ -237,7 +237,7 @@ An uploaded module always runs in a sandbox, also after the approval: it has no 
 
 ## Where a result comes from
 
-The last line of a module page names the module version that computed the stored result, the time, and the state of your log's data (its *data revision*, which goes up with every import, edit, and committed filter). Dashboard cards show the same under ⓘ. If the module or the log changed since, the line says so. *Copy origin* gives you the text for a report, with the literature behind the method. The name of the log and the values of the filter are left out unless you tick them. Settings and page controls are not recorded, and the log is not archived; use a published dataset if others must be able to repeat the analysis.
+The last line of a module page names the module version that computed the stored result, the time, and the state of your log's data (its *data revision*, which goes up with every import, edit, and committed filter). Dashboard cards show the same under ⓘ. If the module or the log changed since, the line says so. *Cite this result* shows how the result was produced: module and library versions, the module's analysis settings, the filter, the checksum (SHA-256) of the uploaded file, and the literature behind the method. *Copy text* is for a report, *Download JSON* for whoever repeats the analysis. The name of the log and the values of the filter are left out unless you tick them. Choices made on the page itself, such as a selected algorithm, are not recorded, and the text says so. MATE does not archive the log either; use a published dataset if others must be able to repeat the analysis.
 
 ## Feedback on a module
 
@@ -424,7 +424,7 @@ The form takes a key (masked afterwards; leaving it blank keeps the stored key),
 > [!WARNING]
 > Neither MATE AI nor the MCP server can read raw event rows. The restriction is structural: the context built for an AI request has its event-log accessors replaced by objects that raise on any access. What reaches a model is aggregates, cached module outputs, and metadata the page already shows.
 
-One switch decides how much context is used, off by default: *access process data* enables both the process list (which logs exist and their headline figures) and activity and variant aggregates, capped at 40 activities and the top 15 variants and skipped for OCEL logs.
+One switch decides what the chat may use, off by default: *Access process data* enables the process list (which logs exist and their headline figures), activity and variant aggregates (at most 40 activities and the top 15 variants, not for OCEL logs), and the stored module results of the open process. While it is off, the chat explains concepts and modules but has none of your data. A guidance card is a separate request: it sends the module's result to the provider when you generate or refresh it.
 
 # Settings and admin
 

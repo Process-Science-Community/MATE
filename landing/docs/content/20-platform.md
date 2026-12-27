@@ -198,7 +198,7 @@ The **subprocess bridge** is a Unix socket with newline-delimited JSON: a 30-sec
 
 ## MATE AI internals
 
-Prompt assembly per call: base system prompt → navigation note → optionally the process list → optionally activity and variant aggregates (≤40 activities, top 15 variants; skipped for OCEL) → cached module outputs within a character budget → the user's own prompt. Raw rows are never part of any of it: the module context built for an AI call has its event-log accessors replaced by objects that raise on access — the same mechanism the MCP server uses.
+Prompt assembly per call: base system prompt → navigation note → only if the user allowed *Access process data*: the process list, activity and variant aggregates (≤40 activities, top 15 variants; skipped for OCEL) and cached module outputs within a character budget → the user's own prompt. Raw rows are never part of any of it: the module context built for an AI call has its event-log accessors replaced by objects that raise on access — the same mechanism the MCP server uses.
 
 Guidance is cached per module and log together with a hash of the payload it was generated from, so it invalidates itself when the underlying result changes.
 

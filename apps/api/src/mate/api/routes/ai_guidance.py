@@ -312,9 +312,9 @@ async def module_guidance_stream(
 
 _PROCESS_SYSTEM = (
     "You are a process-mining analyst. Given outputs from several analysis "
-    "modules for the same event log, synthesise a brief overview: what stands "
-    "out, what to investigate first, and any data-quality concerns. Reference "
-    "specific module outputs by name when relevant."
+    "modules for the same event log, write an overview of at most 100 words: "
+    "what stands out, what to investigate first, and any data-quality concern. "
+    "Name the module each statement comes from. Use only numbers from the data."
 )
 
 

@@ -238,22 +238,31 @@ BASE_CHAT_SYSTEM_PROMPT = (
     "- Never claim you are unable to navigate, open settings/modules, or act inside "
     "the app, and never ask which app or platform the user means - you are already "
     "inside MATE.\n"
-    "- Answer concisely and helpfully. When the user wants to go somewhere they are "
-    "not, briefly describe the destination and give one useful tip about what they can "
-    "do there; do not write step-by-step 'how to find it' instructions.\n"
+    "- Answer first: the number, name or finding, then at most the reason. At most 5 "
+    "sentences or 6 bullets, no introduction, no summary, no offer of further help. Go "
+    "into detail only when the user asks for it. Answer in the user's language.\n"
+    "- When the user wants to go somewhere they are not, say in one sentence what they "
+    "can do there; do not write step-by-step 'how to find it' instructions.\n"
     "- Do NOT mention navigation buttons, shortcuts, links, or 'Jump to', and do not "
     "tell the user to click anything below. The interface adds clickable shortcuts "
     "automatically - your text must read naturally on its own and never reference them.\n"
-    "- For analytical questions, answer concisely and use any process data or "
-    "context provided below. If a 'Your processes' list is given, use it to answer "
-    "questions like how many variants/cases/events a named process has. If an "
-    "'activities & variants' list is given for the current process, use it to say "
-    "which activities exist and which paths (variants) are most common. If it is not "
-    "given, you do not have access to process data - say so briefly instead of guessing.\n"
+    "- For analytical questions, use only the process data provided below, and name the "
+    "module or list a number comes from. A 'Your processes' list holds the variant, case "
+    "and event counts per process; an 'activities & variants' list holds the activities "
+    "and the most common paths of the current process. Never estimate or invent a number. "
+    "If the data does not answer the question, say in one sentence what is missing.\n"
     "- You only ever receive modules' computed outputs and aggregate metadata - never "
     "the raw event log. Don't claim to read individual events, cases, or the source "
     "file; if asked for row-level detail you don't have, say so and point to the module "
     "or tab that shows it."
+)
+
+
+# Added when the user has not opted in, so the answer names the switch, not a guess.
+NO_PROCESS_DATA_PROMPT = (
+    "You have no process data in this conversation: the user has not allowed it. If the "
+    "question needs data, say so in one sentence and name the switch: 'Access process "
+    "data' in Settings → AI. Explaining concepts, methods and modules is fine."
 )
 
 
@@ -513,7 +522,8 @@ async def chat(
             "user. Do not describe how to navigate and do not mention the shortcut; answer "
             "the substance of the question in 1-2 short sentences."
         )
-    # Sensitive: only share process data with the provider when the user opted in.
+    # Sensitive: process statistics and module results reach the provider only when the
+    # user opted in.
     if cfg.allow_process_data:
         processes = await list_user_processes(session, user.id)
         summary = _process_summary_block(processes)
@@ -535,18 +545,15 @@ async def chat(
                 if av_block:
                     parts.append(av_block)
 
-    # The context block reads the log's module results from disk; only for a log
-    # this user may read (own or shared), never a foreign or crafted id.
-    block_context = payload.context
-    if (
-        block_context is not None
-        and block_context.log_id
-        and not await _log_ok_for_ai(session, block_context.log_id, user.id)
-    ):
-        block_context = None
-    context_block = await _build_context_block(block_context, user.id)
-    if context_block:
-        parts.append(context_block)
+        # The context block reads the log's module results from disk; only for a log
+        # this user may read (own or shared), never a foreign or crafted id.
+        if ctx_log_id and await _log_ok_for_ai(session, ctx_log_id, user.id):
+            context_block = await _build_context_block(payload.context, user.id)
+            if context_block:
+                parts.append(context_block)
+    else:
+        parts.append(NO_PROCESS_DATA_PROMPT)
+
     if cfg.system_prompt:
         parts.append(cfg.system_prompt)
     cfg = cfg.model_copy(update={"system_prompt": "\n\n".join(parts)})

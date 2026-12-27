@@ -167,7 +167,9 @@ async def stream_interpretation(
     user_text = _format_user_message(user_prefix, payload)
     full_system = (
         _combine_system(cfg.system_prompt, system_prompt)
-        + "\n\nWrite a concise plain-text interpretation (no JSON, no markdown headings)."
+        + "\n\nWrite a plain-text interpretation of at most 120 words: the most important "
+        "finding first, then what to check next. Use only numbers from the data. No JSON, "
+        "no markdown headings."
     )
 
     if provider == "anthropic":
