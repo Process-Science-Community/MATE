@@ -417,7 +417,7 @@ export function MateAiSidebar() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const onNavigate = (target: NavTarget) => {
-    track(EV.AI_NAV_CLICKED, { target_id: target.id, kind: target.kind });
+    track(EV.AI_NAV_CLICKED, { kind: target.kind });
     // Keep the sidebar open across navigation (the platform layout persists, so
     // the conversation stays put) – the user can keep chatting after the jump.
     router.push(target.href);
@@ -453,7 +453,7 @@ export function MateAiSidebar() {
   };
 
   const onAction = (action: ActionTarget) => {
-    track(EV.AI_ACTION_APPLIED, { setting: action.setting, target: action.target });
+    track(EV.AI_ACTION_APPLIED, { setting: action.setting });
     if (action.target === "theme") {
       setTheme(String(action.value));
     } else if (action.target === "onboarding") {
@@ -496,8 +496,6 @@ export function MateAiSidebar() {
 
     track(EV.AI_CHAT_SENT, {
       provider: aiConfig?.selected_provider ?? null,
-      model: aiConfig?.selected_model ?? null,
-      message_chars: trimmed.length,
       turn: messages.length + 1,
       has_context: !!chatContext,
     });
@@ -532,7 +530,6 @@ export function MateAiSidebar() {
         intent: route?.intent,
         confidence: route?.confidence,
         count: targets.length,
-        target_ids: targets.map((t) => t.id),
       });
     }
     if (actions.length) {

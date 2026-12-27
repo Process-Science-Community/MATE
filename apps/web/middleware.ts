@@ -7,7 +7,8 @@ import type { NextRequest } from "next/server";
 // happens server-side: RSCs via `auth()` (Node runtime) and the API via JWKS.
 // /logout must stay public: it's the escape hatch that clears a wedged session
 // cookie, so it has to run even when the gate would otherwise interfere.
-const PUBLIC_PATHS = ["/login", "/logout", "/api/auth"];
+// /legal (Impressum, privacy policy) has to be readable before signing in.
+const PUBLIC_PATHS = ["/login", "/logout", "/legal", "/api/auth"];
 const SESSION_COOKIES = ["authjs.session-token", "__Secure-authjs.session-token"];
 
 export default function middleware(req: NextRequest) {

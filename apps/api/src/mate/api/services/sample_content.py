@@ -67,7 +67,7 @@ from mate.api.routes.dashboards import layout_blob
 from mate.api.routes.modules import reconcile_user_default_modules
 from mate.api.schemas.event_logs import CsvColumnMapping
 from mate.api.services.log_aggregates import delete_log_and_data
-from mate.api.services.tracking_exemption import invalidate_tracking_cache, mark_tracking_exempt
+from mate.api.services.tracking_exemption import mark_tracking_exempt
 from mate.api.uuid7 import uuid7_str
 
 log = structlog.get_logger(__name__)
@@ -189,9 +189,6 @@ async def seed_user(
         # precompute plan only covers modules the account already has.
         await reconcile_user_default_modules(session, loader, user.id)
         await session.commit()
-    # Only after the commit: an earlier invalidation would let a recorder re-cache
-    # the pre-flag state.
-    invalidate_tracking_cache(user.id)
     get_settings().ensure_user_dirs(user.id)
 
     imports = [

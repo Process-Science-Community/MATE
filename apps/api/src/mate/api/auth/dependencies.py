@@ -23,12 +23,13 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mate.api.auth.deleted_accounts import ensure_not_in_progress, signed_in_before_deletion
 from mate.api.auth.jwks import get_signing_key
 from mate.api.auth.sandbox_flag import sync_sandbox_flag
 from mate.api.config import get_settings
 from mate.api.db.models import User
 from mate.api.db.session import SessionDep
-from mate.api.services.tracking_exemption import invalidate_tracking_cache, sync_role_exemption
+from mate.api.services.tracking_exemption import sync_role_exemption
 
 
 @dataclass(frozen=True)
@@ -150,7 +151,7 @@ async def _jit_sync_user(session: AsyncSession, user: CurrentUser) -> None:
 
     # Persist a tracking exemption carried by the token's roles (e.g. `reviewer`)
     # so recorders that only know the user id honour it too.
-    exemption_changed = await sync_role_exemption(session, user.id, user.roles)
+    await sync_role_exemption(session, user.id, user.roles)
     # Persist the sandboxed state too: a share recipient is known by id only, and
     # a sandboxed account must not read a non-open dataset copy through a share.
     await sync_sandbox_flag(session, user.id, is_sandboxed(user.roles))
@@ -163,8 +164,6 @@ async def _jit_sync_user(session: AsyncSession, user: CurrentUser) -> None:
     except IntegrityError:
         # A parallel first request committed the same rows first - theirs stand.
         await session.rollback()
-    if exemption_changed:
-        invalidate_tracking_cache(user.id)
 
     _seen_user_ids.add(user.id)
     # Ensure the on-disk per-user dirs exist before any handler tries to write
@@ -183,11 +182,15 @@ async def get_current_user_and_claims(
     settings = get_settings()
     if settings.demo_mode and token == DEMO_ACCESS_TOKEN:
         user = replace(DEMO_USER, roles=("admin",)) if settings.demo_admin else DEMO_USER
+        ensure_not_in_progress(user.id)
         await _jit_sync_user(session, user)
         return user, {}
     claims = await _decode_token(token)
     sub = _claim_str(claims, "sub")
     if not sub:
+        raise _UNAUTH
+    ensure_not_in_progress(sub)
+    if sub not in _seen_user_ids and await signed_in_before_deletion(session, sub, claims):
         raise _UNAUTH
     user = CurrentUser(
         id=sub,

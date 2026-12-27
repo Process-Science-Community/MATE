@@ -31,21 +31,19 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from mate.api import __version__
+from mate.api.ai_config import protect_stored_keys
 from mate.api.config import get_settings
 from mate.api.db.engine import dispose_engine, get_sessionmaker
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
 from mate.api.duckdb.pool import get_duckdb_pool
 from mate.api.events import EventBus, set_event_bus
-from mate.api.hub.service import disable_expired
 from mate.api.ingest.dispatch import register_import_handler
-from mate.api.ingest.staging import sweep_staging
 from mate.api.ingest.watch import scan_watch
-from mate.api.jobs.maintenance import prune_old_jobs
 from mate.api.jobs.runtime import JobRuntime, load_persisted_concurrency, set_job_runtime
 from mate.api.jobs.supervisor import get_child_supervisor
 from mate.api.middleware import UsageTrackingMiddleware
 from mate.api.modules import CapabilityRegistry, ModuleLoader, set_module_loader
-from mate.api.modules.feedback import prune_feedback
+from mate.api.modules.config_secrets import protect_module_secrets
 from mate.api.modules.hot_reload import HotReload, sweep_stale_workdirs
 from mate.api.modules.install_jobs import (
     register_module_install_handlers,
@@ -55,11 +53,11 @@ from mate.api.modules.processing import ModuleProcessingCoordinator, set_coordin
 from mate.api.modules.sandbox import uploads_active
 from mate.api.modules.subprocess_host import SubprocessHostError
 from mate.api.routes import v1
-from mate.api.routes.analytics import prune_expired, record_server_event
 from mate.api.schemas.common import HealthResponse, ReadyResponse
 from mate.api.services.analytics_objects import ObjectRef
+from mate.api.services.retention import retention_loop
 from mate.api.services.sample_content import seed_from_settings as seed_sample_content
-from mate.api.services.usage_recorder import server_event_writer_loop
+from mate.api.services.usage_recorder import record_server_event, server_event_writer_loop
 from mate.api.shutdown import install_signal_observer, mark_shutting_down
 from mate.api.storage import get_storage_settings
 from mate.api.storage.db_backup import backup_sync, db_backup_loop
@@ -74,53 +72,6 @@ from mate.api.system.readiness import ReadinessProbe
 # (e.g. a non-main-thread test import).
 with suppress(ValueError):
     faulthandler.register(signal.SIGUSR1)
-
-# Daily - re-evaluated every loop iteration against the current
-# `analytics.config.retention_days` setting.
-_RETENTION_INTERVAL_SECONDS = 24 * 60 * 60
-
-
-async def _retention_loop() -> None:
-    """Periodically prune expired analytics rows, terminal jobs and old module feedback,
-    withdraw datasets past their retention date.
-
-    The prunes no-op when their retention window is unset (forever); a deployment that
-    keeps everything pays nothing. Errors are swallowed so a transient DB hiccup
-    never tears down the loop.
-    """
-    log = structlog.get_logger("retention")
-    sm = get_sessionmaker()
-    job_retention_days = get_settings().job_retention_days
-    while True:
-        try:
-            async with sm() as session:
-                pruned = await prune_expired(session)
-                if pruned:
-                    log.info("retention.analytics_pruned", events=pruned)
-            if job_retention_days > 0:
-                async with sm() as session:
-                    removed = await prune_old_jobs(session, job_retention_days)
-                    if removed:
-                        log.info("retention.jobs_pruned", jobs=removed)
-            async with sm() as session:
-                forgotten = await prune_feedback(session)
-                if forgotten:
-                    log.info("retention.feedback_pruned", messages=forgotten)
-            async with sm() as session:
-                withdrawn = await disable_expired(session)
-                if withdrawn:
-                    log.info("retention.datasets_disabled", datasets=withdrawn)
-            # Uploads staged by the import wizard and never confirmed (the user
-            # closed the tab on the mapping step) are pure garbage after the TTL.
-            swept = await asyncio.to_thread(sweep_staging)
-            if swept:
-                log.info("retention.staging_swept", directories=swept)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            log.warning("retention.failed", error=str(exc))
-        # Work first, then sleep: a server restarted daily would never get to it.
-        await asyncio.sleep(_RETENTION_INTERVAL_SECONDS)
 
 
 async def _job_event_recorder_loop(bus: EventBus) -> None:
@@ -164,7 +115,6 @@ async def _job_event_recorder_loop(bus: EventBus) -> None:
                             "job_id": job.id,
                             "status": job.status,
                             "module_id": job.module_id,
-                            "error": (job.error or None) and job.error[:240],
                         },
                         objects=job_objects,
                     )
@@ -340,6 +290,15 @@ async def lifespan(app: FastAPI):
     if persisted_concurrency is not None:
         settings.worker_concurrency = persisted_concurrency
 
+    # AI provider keys saved before encryption existed, or with a key being replaced.
+    try:
+        async with get_sessionmaker()() as session:
+            protected = await protect_stored_keys(session)
+        if protected:
+            structlog.get_logger("api.startup").info("secrets.protected", configs=protected)
+    except Exception:
+        structlog.get_logger("api.startup").exception("secrets.protect_failed")
+
     runtime = JobRuntime(settings, bus=bus)
     register_import_handler(runtime)
     set_job_runtime(runtime)
@@ -379,6 +338,15 @@ async def lifespan(app: FastAPI):
         # unsatisfiable/cyclic requirement, install/import error) are logged +
         # skipped inside discovery and the loader; nothing routine lands here.
         structlog.get_logger("modules.loader").exception("modules.load_all_failed")
+
+    # The same for keys and passwords in module settings; the manifests name them.
+    try:
+        async with get_sessionmaker()() as session:
+            protected = await protect_module_secrets(session, loader.manifests())
+        if protected:
+            structlog.get_logger("api.startup").info("secrets.protected", modules=protected)
+    except Exception:
+        structlog.get_logger("api.startup").exception("secrets.protect_failed")
 
     # Lazy module processing: a log is `ready` as soon as it is parsed, and this
     # coordinator tracks each module's precompute run per log (`log_module_runs`).
@@ -428,7 +396,7 @@ async def lifespan(app: FastAPI):
     # primary store) are live from the first request after a restart.
     get_storage_settings()
 
-    retention_task = asyncio.create_task(_retention_loop())
+    retention_task = asyncio.create_task(retention_loop(get_sessionmaker()))
     job_event_task = asyncio.create_task(_job_event_recorder_loop(bus))
     # Batched writer behind the all-requests UsageTrackingMiddleware - drafts
     # are queued in-memory on the request path and persisted here.

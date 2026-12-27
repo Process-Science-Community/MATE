@@ -28,7 +28,7 @@ pull_request ─► plan ──► static ─┐
 | `api` | `ci-api` | `apps/api/tests` (1129 tests on 2026-12-26), parallel via pytest-xdist | 62 s (176 s serial), measured with 981 tests |
 | `postgres` | `ci-postgres` | the whole API suite on PostgreSQL 16, production's database: real migrations instead of `create_all`, real transactions. Needs Docker, starts its own container. Runs with `api`, unless that was narrowed to named files | 60 s, `api` on the same machine (8 cores) 32 s; both about 80 s with `-n 4` |
 | `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s, measured with 16 suites (19 on 2026-12-26) |
-| `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel + a check that their Tailwind classes compile | 5-17 s |
+| `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel + a check that their Tailwind classes compile + browser and server agree on the names the usage log may contain | 5-17 s |
 | `jvm` | `ci-jvm` | `make jvm` (incl. SDK unit tests) + cross-runtime conformance, on JDK 21 | see §6 |
 | `ops` | `ci-ops`, `ci-ops-docker` | what production promises: the merged compose files (secrets required, limits fit the VM, one public port), shellcheck, the deploy script and rollback against a pretended docker, the alerts; with containers: a real Caddy with the production configuration, and a backup restored on a clean stack with every row and file compared | 34 s; containers' part see §4 |
 | `images` | `ci-images` | the images build and start as in production (not root). For the api image that is `make sandbox-check`, the attacks on the module sandbox | see §4 |

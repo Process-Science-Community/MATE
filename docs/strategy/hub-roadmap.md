@@ -275,22 +275,22 @@ on the user's own machine, not in the Hub's own server process.
 
 ### 7.1 Usage tracking and privacy (Process Thinking course, 30–60 students)
 
-Production runs `USER_TRACKING_ONBOARDING=force`, exempting only the `reviewer`
-role. Everyone else is tracked, including admins, and cannot opt out.
+Forced tracking is gone (2026-12-27): every account, new or old, answers a notice
+before anything is recorded and can change the answer under Settings → Privacy.
 
 - [ ] **Inform students before the case study** (GDPR Art. 13); for research
       use, consent and the university's data-protection/ethics process. Decision
       for the chair, not code.
-- [x] Add a visible tracking notice for `force` mode: Settings → Privacy now
-      stays visible under `force` and says what is recorded, that tracking is
-      required, and the retention period. The onboarding privacy step is still
-      hidden under `force`, so this is a notice in Settings, not one at first login.
+- [x] Tracking notice at first login for everybody, with a real opt-out that the
+      server enforces.
+- [x] No content in usage events: allowlist in browser and server
+      (`services/usage_sanitizer.py`); rows from before are cleaned at startup.
 - [x] Fix the privacy text. Settings → Privacy and the onboarding step say that
       events are stored on this installation's server together with the account and
       that administrators can export them; an exempt account is told it is not tracked.
-- [ ] Add a privacy policy page (none exists).
-- [ ] Retention: data is kept forever by default (`retention_days` is per user
-      and unset).
+- [x] Public privacy policy and Impressum (`/legal/*`), German and English. The
+      operator fields must be filled in, and the texts need a legal review.
+- [x] Retention: 90 days (`USAGE_RETENTION_DAYS`), enforced daily.
 - [ ] Exempt staff from tracking (`USER_TRACKING_EXEMPT_USERS`) or filter at
       export. The setting exists; whether it is set in production was not checked.
 - [ ] Tracking gaps for analysing a case study:

@@ -20,6 +20,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.db.models import EventLog, LogModuleConfig, ModuleConfig
+from mate.api.modules.config_secrets import secret_fields
 from mate.sdk.manifest import Manifest
 
 SCOPE_DATASET = "dataset"
@@ -27,14 +28,20 @@ SECRET_WIDGETS = frozenset({"secret", "password"})
 
 
 def _dataset_ui(manifest: Manifest) -> dict[str, dict[str, Any]]:
-    """``{key: ui}`` for every ``config_schema`` property marked ``ui.scope: dataset``."""
+    """``{key: ui}`` for every ``config_schema`` property marked ``ui.scope: dataset``.
+
+    A secret never counts: it belongs to a person, and a log's settings are shown to
+    everyone the log is shared with.
+    """
     props = (manifest.config_schema or {}).get("properties")
     if not isinstance(props, dict):
         return {}
+    secret = secret_fields(manifest)
     return {
         key: spec["ui"]
         for key, spec in props.items()
-        if isinstance(spec, dict)
+        if key not in secret
+        and isinstance(spec, dict)
         and isinstance(spec.get("ui"), dict)
         and spec["ui"].get("scope") == SCOPE_DATASET
     }

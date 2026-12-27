@@ -42,6 +42,8 @@ export function SchemaForm({
   /** Render only these keys, in this order. Used by the card inspector to show
    * just the knobs the selected view actually exposes. */
   only,
+  /** Names of the secret fields that have a stored value. */
+  secretsSet,
   className,
 }: {
   schema: ConfigSchema | null | undefined;
@@ -50,6 +52,7 @@ export function SchemaForm({
   disabled?: boolean;
   density?: SchemaFormDensity;
   only?: readonly string[];
+  secretsSet?: readonly string[];
   className?: string;
 }) {
   const all = schema?.properties ?? {};
@@ -78,6 +81,7 @@ export function SchemaForm({
               onChange={(v) => onChange(key, v)}
               disabled={disabled}
               density={density}
+              stored={secretsSet?.includes(key)}
             />
           ))}
         </div>
@@ -97,6 +101,7 @@ function controlFor(prop: PropSchema): string {
   if (explicit === "multiselect" && hasEnum) return "multiselect";
   if (explicit === "select" && hasEnum) return "select";
   if (explicit === "textarea") return "textarea";
+  if (explicit === "secret" || explicit === "password") return "secret";
   if (explicit === "switch" || prop.type === "boolean") return "switch";
   if (prop.type === "array" && hasEnum) return "multiselect";
   if (hasEnum) return "select";
@@ -111,6 +116,7 @@ export function SchemaField({
   onChange,
   disabled = false,
   density = "comfortable",
+  stored = false,
 }: {
   fieldKey: string;
   prop: PropSchema;
@@ -118,6 +124,8 @@ export function SchemaField({
   onChange: (value: unknown) => void;
   disabled?: boolean;
   density?: SchemaFormDensity;
+  /** Secrets only: the server has a value for this field. */
+  stored?: boolean;
 }) {
   const control = controlFor(prop);
   const compact = density === "compact";
@@ -267,6 +275,38 @@ export function SchemaField({
           disabled={disabled}
           className={cn(inputCls, !compact && "max-w-lg font-mono text-xs")}
         />
+      )}
+
+      {/* The server never sends a secret back. Blank keeps the stored one, null removes it. */}
+      {control === "secret" && (
+        <div className="flex max-w-lg items-center gap-2">
+          <Input
+            id={id}
+            type="password"
+            autoComplete="off"
+            value={typeof value === "string" ? value : ""}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={
+              value === null
+                ? "Deleted when you save"
+                : stored
+                  ? "•••••••• (stored – leave blank to keep)"
+                  : ""
+            }
+            disabled={disabled}
+            className={cn(inputCls, "font-mono text-xs")}
+          />
+          {stored && value !== null && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onChange(null)}
+              className="shrink-0 cursor-pointer text-xs text-muted-foreground underline-offset-4 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Delete
+            </button>
+          )}
+        </div>
       )}
 
       {control === "textarea" && (

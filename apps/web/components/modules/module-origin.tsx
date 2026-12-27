@@ -29,10 +29,6 @@ import {
 } from "@/lib/module-origin";
 import { toastError } from "@/lib/toast";
 
-// Everything here carries `data-no-track`: click tracking records the text of what was
-// clicked, and these texts can name a log or quote feedback. Dialogs carry it themselves
-// because they render in a portal.
-
 function OriginText({ origin }: { origin: ModuleOrigin }) {
   const version = computedVersion(origin);
   const outdated = version !== null && version !== origin.module_version;
@@ -56,7 +52,6 @@ export function ModuleOriginLine({ logId, mod }: { logId: string; mod: ModuleSum
   if (!origin) return null;
   return (
     <div
-      data-no-track
       className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground"
     >
       <p className="min-w-0">
@@ -83,7 +78,7 @@ export function ModuleOriginSection({
 }) {
   const { data: origin, isError } = useModuleOrigin(logId, moduleId, { filterHeader });
   return (
-    <div data-no-track className="mt-3 space-y-1.5 border-t border-border pt-3 text-xs">
+    <div className="mt-3 space-y-1.5 border-t border-border pt-3 text-xs">
       <div className="font-medium">Origin</div>
       {origin ? (
         <>
@@ -159,7 +154,7 @@ function CiteResultDialog({
           Cite this result
         </Button>
       </DialogTrigger>
-      <DialogContent data-no-track>
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>How this result was produced</DialogTitle>
           <DialogDescription>
@@ -263,7 +258,7 @@ function FeedbackDialog({ origin, hasAuthor }: { origin: ModuleOrigin; hasAuthor
           Send feedback
         </Button>
       </DialogTrigger>
-      <DialogContent data-no-track>
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>Feedback on {origin.module_name}</DialogTitle>
           <DialogDescription>

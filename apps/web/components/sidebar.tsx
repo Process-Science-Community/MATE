@@ -32,6 +32,7 @@ import type { DatasetPage } from "@/lib/api-types";
 import { useUi } from "@/lib/stores/ui";
 import { Button } from "@/components/ui/button";
 import { MateLogo } from "@/components/mate-logo";
+import { LegalLinks } from "@/components/legal/legal-links";
 import { UserMenu } from "@/components/user-menu";
 import { useTrack } from "@/lib/analytics/hooks";
 import { EV } from "@/lib/analytics/events";
@@ -234,8 +235,9 @@ export function Sidebar({ isAdmin = false }: { isAdmin?: boolean }) {
         <UserMenu collapsed={collapsed} />
       </div>
       {!collapsed && (
-        <div className="border-t border-sidebar-border px-4 py-2 text-[10px] uppercase tracking-wide text-sidebar-foreground/40">
-          v0.1.1
+        <div className="flex items-center justify-between border-t border-sidebar-border px-4 py-2 text-[10px] text-sidebar-foreground/60">
+          <span className="uppercase tracking-wide">v0.1.1</span>
+          <LegalLinks className="gap-2 text-[10px] text-sidebar-foreground/60" />
         </div>
       )}
       </aside>

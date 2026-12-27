@@ -147,15 +147,12 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [aiDraft, setAiDraft] = useState<AiConfigDraft>(EMPTY_AI_DRAFT);
   const [moduleAiDraft, setModuleAiDraft] = useState<ModuleAiDraft>(EMPTY_MODULE_AI_DRAFT);
-  const [savedApiKey, setSavedApiKey] = useState<string>("");
   useEffect(() => {
     if (cfg !== undefined) {
       const c = cfg.config ?? {};
       setDraft(c);
       setAiDraft(readAiDraft(c));
-      const mAi = readModuleAiDraft(c);
-      setModuleAiDraft(mAi);
-      setSavedApiKey(mAi.api_key);
+      setModuleAiDraft(readModuleAiDraft(c));
     }
   }, [cfg]);
 
@@ -221,7 +218,6 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
         enabled,
       });
       toast.success("Configuration saved");
-      if (selfHosted) setSavedApiKey(moduleAiDraft.api_key);
     } catch (e) {
       toastError(
         e instanceof ApiError && e.status === 403
@@ -345,7 +341,7 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
             ) : selfHosted ? (
               <ModuleOpenAiCard
                 moduleId={moduleId}
-                savedApiKey={savedApiKey}
+                keySet={!!cfg?.secrets_set?.includes("ai.api_key")}
                 llmSlot={aiManifest.llm}
                 embeddingSlot={aiManifest.embedding}
                 value={moduleAiDraft}
@@ -469,6 +465,7 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
                 {hasUserFields && (
                   <div className={configLocked ? "opacity-60" : undefined}>
                     <ModuleConfigForm
+                      secretsSet={cfg?.secrets_set}
                       properties={userProperties}
                       values={draft}
                       onChange={(key, val) => setDraft((d) => ({ ...d, [key]: val }))}
@@ -488,6 +485,7 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
                       </p>
                     </div>
                     <ModuleConfigForm
+                      secretsSet={cfg?.secrets_set}
                       properties={datasetProperties}
                       values={draft}
                       onChange={(key, val) => setDraft((d) => ({ ...d, [key]: val }))}

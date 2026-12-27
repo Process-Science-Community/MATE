@@ -1,10 +1,14 @@
 """Audit trail for MCP access.
 
 The authoritative record is a structured log line emitted on **every** tool
-call (and auth failure) - always, independent of the user's analytics opt-out -
+call (and auth failure) - always, independent of the user's usage-tracking choice -
 so it ships to log aggregation / SIEM for compliance. A best-effort mirror into
-the analytics stream feeds the admin insights UI (that one respects tracking
-consent and never blocks the call).
+the usage log feeds the admin insights UI (that one respects the user's choice, is
+deleted with the usage log's retention, and never blocks the call).
+
+Both say who called which tool on which resource, and neither says what was asked:
+of a call's arguments only resource ids and on/off flags are kept
+(``usage_sanitizer.safe_ids``), never names, search texts or case ids.
 """
 
 from __future__ import annotations
@@ -13,22 +17,9 @@ from typing import Any
 
 import structlog
 
+from mate.api.services.usage_sanitizer import safe_ids
+
 log = structlog.get_logger("mcp.audit")
-
-
-_MAX_LABEL_CHARS = 500
-
-
-def _bounded_labels(labels: dict[str, Any] | None) -> dict[str, Any]:
-    """Size-cap each label value so one giant argument can't bloat the trail."""
-    out: dict[str, Any] = {}
-    for key, value in (labels or {}).items():
-        if isinstance(value, (int, float, bool)) or value is None:
-            out[key] = value
-            continue
-        text = value if isinstance(value, str) else repr(value)
-        out[key] = text if len(text) <= _MAX_LABEL_CHARS else text[:_MAX_LABEL_CHARS] + "…"
-    return out
 
 
 async def record_tool_call(
@@ -44,7 +35,7 @@ async def record_tool_call(
 ) -> None:
     # Nested under one key so a tool argument can never collide with (or
     # overwrite) the envelope fields ("status", "tool", ...).
-    labels = _bounded_labels(labels)
+    args = safe_ids(labels)
     log.info(
         "mcp.tool_call",
         user_id=user_id,
@@ -54,12 +45,12 @@ async def record_tool_call(
         token_id=token_id,
         auth_type=auth_type,
         mutation=mutation,
-        args=labels,
+        args=args or {},
     )
     try:
         from mate.api.db.engine import get_sessionmaker
-        from mate.api.routes.analytics import record_server_event
         from mate.api.services.analytics_objects import ObjectRef
+        from mate.api.services.usage_recorder import record_server_event
 
         sm = get_sessionmaker()
         async with sm() as session:
@@ -74,7 +65,7 @@ async def record_tool_call(
                     "token_id": token_id,
                     "auth_type": auth_type,
                     "mutation": mutation,
-                    "args": labels,
+                    "args": args,
                 },
                 # The tool is the MCP analogue of the paper's target object.
                 objects=[ObjectRef(f"tool:{tool}", "mcp_tool", "target")],

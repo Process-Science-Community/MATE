@@ -66,6 +66,7 @@ ensure KEYCLOAK_CLIENT_SECRET "$(openssl rand -hex 32)"
 ensure KEYCLOAK_DB_PASSWORD "$(openssl rand -hex 24)"
 ensure KEYCLOAK_ADMIN admin
 ensure KEYCLOAK_ADMIN_PASSWORD "$(openssl rand -hex 24)"
+ensure SECRETS_ENCRYPTION_KEY "$(openssl rand -base64 32)"   # keep a copy: stored AI keys need it
 ensure APP_DB_PASSWORD "$(openssl rand -hex 24)"   # part of a URL, so hex
 # The containers run as the owner of this checkout, so data/ and modules/ stay yours.
 owner_uid="$(stat -c %u . 2>/dev/null || stat -f %u .)"

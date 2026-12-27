@@ -139,10 +139,11 @@ ci-modules: ## Lane: module test suites (MODULES_TO_TEST="a b", default all)
 	  elif [ $$rc -ne 0 ]; then echo "::error title=$$m::module tests failed (rc=$$rc)"; fail=1; fi; \
 	done; exit $$fail
 
-ci-web: ## Lane: web typecheck + module panel bundles + their CSS
+ci-web: ## Lane: web typecheck + module panel bundles + their CSS + usage vocabulary
 	cd apps/web && pnpm typecheck
 	cd apps/web && node scripts/bundle-modules.mjs
 	cd apps/web && node scripts/check-module-css.mjs
+	cd apps/web && node scripts/check-usage-vocabulary.mjs
 
 # JDK17_HOME=/path/to/jdk17 also runs the SDK's own tests on the oldest JDK the README
 # promises (the SDK targets --release 17; CI sets it, locally it is optional).

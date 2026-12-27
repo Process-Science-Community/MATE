@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from mate.api.routes.account import router as account_router
 from mate.api.routes.admin import router as admin_router
 from mate.api.routes.admin_insights import router as admin_insights_router
 from mate.api.routes.admin_jobs import router as admin_jobs_router
@@ -19,6 +20,7 @@ from mate.api.routes.folders import router as folders_router
 from mate.api.routes.hub_datasets import router as hub_datasets_router
 from mate.api.routes.hub_datasets import status_router as hub_status_router
 from mate.api.routes.jobs import router as jobs_router
+from mate.api.routes.legal import router as legal_router
 from mate.api.routes.mcp_admin import router as mcp_admin_router
 from mate.api.routes.module_origin import router as module_origin_router
 from mate.api.routes.module_outputs import router as module_outputs_router
@@ -32,6 +34,8 @@ from mate.api.routes.system import router as system_router
 from mate.api.routes.watched_folders import router as watched_folders_router
 
 v1 = APIRouter(prefix="/api/v1")
+v1.include_router(account_router)
+v1.include_router(legal_router)
 v1.include_router(admin_router)
 v1.include_router(admin_insights_router)
 v1.include_router(admin_jobs_router)

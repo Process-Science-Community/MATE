@@ -45,6 +45,7 @@ from mate.api.db.models import EventLog, ModuleConfig
 from mate.api.events import EventBus
 from mate.api.hub.gate import ensure_external_ai_allowed, ensure_log_usable
 from mate.api.jobs.runtime import JobHandle, JobRuntime
+from mate.api.modules import config_secrets
 from mate.api.modules.availability import Availability
 from mate.api.modules.availability import evaluate as evaluate_availability
 from mate.api.modules.cache import DataVersion, ResultCache, filter_variant
@@ -1924,7 +1925,7 @@ class ModuleLoader:
                 cfg_json[MODEL_LOCK_SENTINEL] = True
             if controlled_cards.get(CARD_AI):
                 cfg_json[AI_LOCK_SENTINEL] = True
-        return cfg_json
+        return config_secrets.opened(loaded_mod.manifest if loaded_mod else None, cfg_json)
 
     async def _normalised_config(
         self,
@@ -1976,7 +1977,7 @@ class ModuleLoader:
         if loaded_mod is None:
             return {}
         cfg, _ = await resolve_card_overlays(session, loaded_mod.manifest, {}, user_id)
-        return cfg
+        return config_secrets.opened(loaded_mod.manifest, cfg)
 
     async def config_fingerprint(
         self, session: AsyncSession, module_id: str, user_id: str, log: EventLog | None

@@ -33,7 +33,7 @@ from mate.api.db.session import SessionDep
 from mate.api.db.upsert import upsert_insert
 from mate.api.hub.gate import ensure_log_usable
 from mate.api.jobs.runtime import get_job_runtime
-from mate.api.modules import ModuleLoader, feedback, get_module_loader
+from mate.api.modules import ModuleLoader, config_secrets, feedback, get_module_loader
 from mate.api.modules.availability import Availability
 from mate.api.modules.cards import (
     MODEL_LOCK_SENTINEL,
@@ -244,6 +244,10 @@ class ModuleConfigPayload(BaseModel):
     # the module exposes (config / ai / model). The detail page disables each
     # card independently from this. Ignored on PUT input.
     controlled_cards: dict[str, bool] = {}
+    # Set by GET/PUT: which secrets are stored (``ai.api_key`` or a property name). The
+    # values themselves never leave the server; see ``modules/config_secrets.py`` for how
+    # a PUT keeps, replaces or removes one.
+    secrets_set: list[str] = []
 
 
 @router.get("", response_model=list[ModuleSummary])
@@ -585,16 +589,21 @@ async def get_config(
     base_cfg = dict(row.config_json) if (row is not None and row.config_json) else {}
     enabled = row.enabled if row is not None else default_enabled
     if loaded is None:
-        return ModuleConfigPayload(config=base_cfg, enabled=enabled)
+        return ModuleConfigPayload(
+            config=config_secrets.masked(None, base_cfg),
+            enabled=enabled,
+            secrets_set=config_secrets.secrets_set(None, base_cfg),
+        )
     base_cfg = await get_module_loader().inherited_config(session, module_id, user.id) | base_cfg
     # Per-user config with each admin-locked card's shared value overlaid, plus
     # the per-card lock map the detail page uses to disable cards independently.
     cfg, controlled = await resolve_card_overlays(session, loaded.manifest, base_cfg, user.id)
     return ModuleConfigPayload(
-        config=cfg,
+        config=config_secrets.masked(loaded.manifest, cfg),
         enabled=enabled,
         controlled_by_admin=bool(controlled) and all(controlled.values()),
         controlled_cards=controlled,
+        secrets_set=config_secrets.secrets_set(loaded.manifest, cfg),
     )
 
 
@@ -643,6 +652,7 @@ async def put_config(
     if loaded is not None:
         # Only what this request changes: a stale stored value must not block a save.
         _reject_invalid(loaded.manifest, {k: v for k, v in result.items() if existing.get(k) != v})
+    result = config_secrets.for_storage(loaded.manifest if loaded else None, result, existing)
 
     if row is None:
         row = ModuleConfig(
@@ -658,7 +668,11 @@ async def put_config(
     await session.commit()
 
     if loaded is None:
-        return ModuleConfigPayload(config=result, enabled=payload.enabled)
+        return ModuleConfigPayload(
+            config=config_secrets.masked(None, result),
+            enabled=payload.enabled,
+            secrets_set=config_secrets.secrets_set(None, result),
+        )
     # Dataset keys here are the defaults of every log of this user that sets none:
     # those logs' cached results were computed with the old value.
     changed = {k for k in existing.keys() | result.keys() if existing.get(k) != result.get(k)}
@@ -667,10 +681,11 @@ async def put_config(
         session, loaded.manifest, inherited | result, user.id
     )
     return ModuleConfigPayload(
-        config=cfg,
+        config=config_secrets.masked(loaded.manifest, cfg),
         enabled=payload.enabled,
         controlled_by_admin=bool(controlled) and all(controlled.values()),
         controlled_cards=controlled,
+        secrets_set=config_secrets.secrets_set(loaded.manifest, cfg),
     )
 
 

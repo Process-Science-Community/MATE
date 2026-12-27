@@ -18,7 +18,8 @@ import {
 } from "@/components/ui/select";
 
 export interface ModuleAiDraft {
-  api_key: string;
+  /** Never the stored key: blank keeps that one, null deletes it. */
+  api_key: string | null;
   llm_model: string | null;
   embedding_model: string | null;
   embedding_dimensions: number | null;
@@ -39,7 +40,7 @@ export function readModuleAiDraft(cfg: Record<string, unknown>): ModuleAiDraft {
       ? Math.floor(rawDim)
       : null;
   return {
-    api_key: typeof ai.api_key === "string" ? ai.api_key : "",
+    api_key: "",
     llm_model: typeof ai.llm_model === "string" ? ai.llm_model : null,
     embedding_model: typeof ai.embedding_model === "string" ? ai.embedding_model : null,
     embedding_dimensions: dimensions,
@@ -55,8 +56,8 @@ interface SlotInfo {
 
 interface ModuleOpenAiCardProps {
   moduleId: string;
-  /** The saved key (used to decide whether to auto-check on mount). */
-  savedApiKey: string;
+  /** A key is stored on the server; it is never sent back. */
+  keySet: boolean;
   llmSlot?: SlotInfo | null;
   embeddingSlot?: SlotInfo | null;
   value: ModuleAiDraft;
@@ -67,7 +68,7 @@ interface ModuleOpenAiCardProps {
 
 export function ModuleOpenAiCard({
   moduleId,
-  savedApiKey,
+  keySet,
   llmSlot,
   embeddingSlot,
   value,
@@ -92,12 +93,12 @@ export function ModuleOpenAiCard({
   // Auto-populate the dropdowns once on mount when a key is already saved.
   useEffect(() => {
     if (autoCheckedRef.current) return;
-    if (savedApiKey.trim()) {
+    if (keySet) {
       autoCheckedRef.current = true;
       void runCheck(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedApiKey]);
+  }, [keySet]);
 
   const chatModels = useMemo(() => {
     if (!models) return [];
@@ -138,9 +139,15 @@ export function ModuleOpenAiCard({
             id="cde-openai-key"
             type="password"
             autoComplete="off"
-            value={value.api_key}
+            value={value.api_key ?? ""}
             onChange={(e) => onChange({ ...value, api_key: e.target.value })}
-            placeholder="sk-..."
+            placeholder={
+              value.api_key === null
+                ? "Deleted when you save"
+                : keySet
+                  ? "•••••••• (stored – leave blank to keep)"
+                  : "sk-..."
+            }
             className="font-mono text-xs"
             disabled={disabled}
           />
@@ -149,8 +156,12 @@ export function ModuleOpenAiCard({
             size="sm"
             variant="outline"
             className="cursor-pointer shrink-0 gap-1"
-            disabled={disabled || check.isPending || !value.api_key.trim()}
-            onClick={() => runCheck(value.api_key.trim() || null)}
+            disabled={
+              disabled ||
+              check.isPending ||
+              (!value.api_key?.trim() && (!keySet || value.api_key === null))
+            }
+            onClick={() => runCheck(value.api_key?.trim() || null)}
           >
             {check.isPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -159,6 +170,18 @@ export function ModuleOpenAiCard({
             ) : null}
             Check
           </Button>
+          {keySet && value.api_key !== null && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="shrink-0 cursor-pointer"
+              disabled={disabled}
+              onClick={() => onChange({ ...value, api_key: null })}
+            >
+              Delete
+            </Button>
+          )}
         </div>
         {checked && (
           <p className="text-[11px] text-emerald-600 dark:text-emerald-500">

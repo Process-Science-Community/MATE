@@ -32,6 +32,12 @@ config_schema:
       ui:
         scope: dataset
         invalidates: false
+    service_token:
+      type: string
+      title: Token for an outside service
+      ui:
+        widget: password
+        scope: dataset
 
 ai_models:
   self_hosted: false

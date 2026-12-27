@@ -184,7 +184,7 @@ function AuthorFeedbackList({ moduleId }: { moduleId: string }) {
   const { data } = useAuthorFeedback(moduleId);
   if (!data || data.length === 0) return null;
   return (
-    <div data-no-track className="space-y-2">
+    <div className="space-y-2">
       <h4 className="text-xs font-medium">Feedback ({data.length})</h4>
       <ul className="max-h-80 divide-y divide-border overflow-auto rounded-md border border-border">
         {data.map((f, i) => (
@@ -206,7 +206,7 @@ export function AdminFeedbackList({ moduleId }: { moduleId: string }) {
   const remove = useDeleteFeedback(moduleId);
   if (!data || data.length === 0) return null;
   return (
-    <div data-no-track className="space-y-2">
+    <div className="space-y-2">
       <h3 className="text-xs font-semibold text-muted-foreground">Feedback ({data.length})</h3>
       <ul className="max-h-80 divide-y divide-border overflow-auto rounded-md border border-border bg-background">
         {data.map((f) => (

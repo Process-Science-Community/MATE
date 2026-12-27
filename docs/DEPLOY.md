@@ -325,6 +325,8 @@ the default 1000), and not when a password is shorter than 12 characters or a de
 | `KEYCLOAK_CLIENT_SECRET` | Shared by the web app and Keycloak. Change it here and `$DC up -d`: `keycloak-config` tells Keycloak. |
 | `APP_DB_PASSWORD`, `KEYCLOAK_DB_PASSWORD` | Read when the database is created, see [Rotating a database password](#rotating-a-database-password). The first is part of a URL: letters and digits only. |
 | `KEYCLOAK_ADMIN_PASSWORD` | Login of the admin console (`KEYCLOAK_ADMIN`, `admin`). Read when the database is created; change it in the console first, then here. |
+| `SECRETS_ENCRYPTION_KEY` | Encrypts stored AI keys and module passwords, see [Privacy settings](#privacy-settings). Written by the bootstrap; not required to start. Keep a copy. |
+| `OPERATOR_ADDRESS`, `OPERATOR_REPRESENTATIVE`, `OPERATOR_EMAIL`, `PRIVACY_CONTACT` | Shown in the Impressum and the privacy policy. Not written by the bootstrap; administrators see a warning while they are empty. |
 | `MATE_UID`, `MATE_GID` | The user the api and web containers run as: the owner of this checkout (`id -u`, `id -g`). |
 
 The public addresses are set in `docker-compose.prod.yml`, so they don't belong in `.env`.
@@ -352,6 +354,27 @@ The api and web containers are not root: they run as `MATE_UID`. Before every st
 `modules/` that belong to root, to that user. An installation whose containers ran as root is
 converted by its first start; nothing has to be done by hand. It stops with a message when
 `modules/` belongs to a third user, because then `MATE_UID` is wrong.
+
+### Privacy settings
+
+- **An existing `.env` wins over the new defaults.** `USER_TRACKING_ONBOARDING=force` is
+  read as `on` (the API logs a warning), but `JOB_RETENTION_DAYS=0` still means "keep all
+  jobs": remove the line or set 90. After the update every account sees the tracking notice
+  once, and nothing is recorded for it before the answer.
+- **First start.** Usage events older than `USAGE_RETENTION_DAYS` are deleted, and content in
+  the remaining old events (texts, labels, typed values) is removed. This runs in the
+  background, in batches, and cannot be undone: export the old events before updating if you need them.
+- **`SECRETS_ENCRYPTION_KEY`.** Keys stored in plain text by older versions are encrypted at
+  the first start that has it. Keep a copy outside the server: without it they are lost and
+  users have to enter them again. To replace it, set `NEW,OLD`, restart, then remove `OLD`.
+  Backups made before still hold the plain keys until they expire. An older MATE version
+  cannot read encrypted keys, so after a rollback AI keys have to be entered again.
+- **Operator.** `/legal/imprint` and `/legal/privacy` mark empty fields, and administrators
+  see a warning. Both texts describe what the software does; have them reviewed legally.
+- **Deleted accounts** disappear from database backups when those expire
+  (`BACKUP_RETENTION_DAYS`, 60, must cover the `BACKUP_KEEP_*` values in `/etc/mate/ops.env`:
+  8 weekly backups by default). After
+  restoring a backup, delete the accounts again that were deleted since.
 
 ## 4a. Resource limits & multi-tenant fairness (optional)
 
@@ -677,20 +700,23 @@ In every case it dumps the databases first. Files in `data/` are never rolled ba
 ### Once: an installation from before 2026-12-27
 
 Its containers ran as root, its passwords were not checked, and it has no off-site backup. In
-this order; steps 1 to 3 on the VM:
+this order; steps 1 to 4 on the VM:
 
 1. `cd ~/mate && cut -d= -f1 .env` lists the names in `.env`. Add what §4 requires and is
    missing: `MATE_UID` (`id -u`) and `MATE_GID` (`id -g`) in any case.
 2. Is `APP_DB_PASSWORD` or `KEYCLOAK_DB_PASSWORD` missing, a default or shorter than 12
    characters? [Rotate it](#rotating-a-database-password). The same for
    `KEYCLOAK_ADMIN_PASSWORD`: in the admin console first, then in `.env`.
-3. With the profile `graph` or `prom`: set `NEO4J_PASSWORD` or `MATE_PROM_TOKEN`, and lower the
+3. Add `SECRETS_ENCRYPTION_KEY` and the `OPERATOR_*` and `PRIVACY_CONTACT` values, and remove
+   `JOB_RETENTION_DAYS=0`. Old usage events are deleted at the first start: read
+   [Privacy settings](#privacy-settings) and export them before if you need them.
+4. With the profile `graph` or `prom`: set `NEO4J_PASSWORD` or `MATE_PROM_TOKEN`, and lower the
    api's memory limit (§4a).
-4. Copy `data/` somewhere else, or let IT take a snapshot of the machine: the first start
+5. Copy `data/` somewhere else, or let IT take a snapshot of the machine: the first start
    changes the owner of its files, and there is no backup yet.
-5. On the laptop: `./scripts/deploy.sh --dry-run`, then `./scripts/deploy.sh`. It names every
+6. On the laptop: `./scripts/deploy.sh --dry-run`, then `./scripts/deploy.sh`. It names every
    setting that is still wrong before it stops anything.
-6. On the VM: `sudo apt install -y restic && sudo ./infra/install-ops.sh`, then the
+7. On the VM: `sudo apt install -y restic && sudo ./infra/install-ops.sh`, then the
    [backup](#backup) from its step 1, and `sudo scripts/monitor.sh test`.
 
 ### By hand
@@ -1032,7 +1058,11 @@ copies stay governed (410/egress gates keep working). A schema rollback (`alembi
 included: purge the datasets, delete the copies, then set `process_logs.dataset_revision_id` to
 `NULL`. It also undoes `0019` and `0020`, so per-log module settings and module reviews are lost.
 
-## Admin user deletion (removing the Keycloak account)
+## User deletion (removing the Keycloak account)
+
+Users delete their own account under Settings → Privacy, administrators any account under
+Admin → Users. Both do the same. Published datasets and approved modules stay, without the
+link to the account.
 
 Admin → **Users** lists every account; opening one shows everything it owns and
 a **Delete user** action. Delete purges the user's DB rows (FK cascade), on-disk
@@ -1061,8 +1091,8 @@ KEYCLOAK_ADMIN_CLIENT_SECRET=<printed secret>   # in .env
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d api
 ```
 
-Notes: an admin cannot delete their own account (self-delete is refused, which
-also guarantees the realm never loses its last admin here). For a **WWU-brokered**
+Notes: Admin → Users refuses to delete your own account. An administrator can do it
+under Settings → Privacy, which reminds them to leave another administrator behind. For a **WWU-brokered**
 user, deleting the Keycloak account is clean but not a permanent ban — a later
 university login mints a **new** `sub` = a fresh empty account.
 

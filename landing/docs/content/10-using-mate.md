@@ -435,14 +435,14 @@ Settings are per user and stored server-side, so they follow the account across 
 | Tab | Contents |
 | --- | --- |
 | General | Theme (light/dark/system), back-button behaviour, notification muting, process proficiency, confidential-modules-only filter, time zone, date format, CSV delimiter and timestamp format, storage gauge. |
-| Privacy | Tracking explainer, master switch and its granular toggles (form values, keyboard, pointer), your data by type, exports (NDJSON, OCEL 2.0 JSON/SQLite), delete-all. Hidden when the operator forces tracking. |
+| Privacy | Usage tracking on or off, with separate switches for changed fields, shortcuts, and mouse movement, and how long records are kept; your records by type, their exports (NDJSON, OCEL 2.0 JSON/SQLite) and deletion; export of all your data and deletion of your account. |
 | AI | Provider, key, base URL, model, and prompt fields for [MATE AI](mate-ai.html). |
 | API & MCP | MCP endpoint and client snippet, the external-data-access consent, and personal access tokens (name + scopes at creation, secret shown once, revoke). |
 | About | Version, restart the product tour, and **Copy diagnostics** — one blob with system facts, versions, module summaries, and recent log lines. |
 
 ## Onboarding
 
-The first login walks through a welcome step (experience level), the privacy choice (omitted when tracking is forced), an embedded import form, a step that shows the prepared analysis, and then a seven-step product tour. Completion is per-user server state, resettable from *About*.
+The first login starts with the tracking notice: allow usage tracking or not. Everyone answers it once, also accounts that existed before. Then follow a welcome step (experience level), an embedded import form, a step that shows the prepared analysis, and then a seven-step product tour. Completion is per-user server state, resettable from *About*.
 
 ## Admin
 

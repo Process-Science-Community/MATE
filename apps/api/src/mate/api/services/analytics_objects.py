@@ -15,9 +15,14 @@ event is related to the objects it touches:
   - platform resources (``job``/``module``/``log``/``dashboard``) for
     server-side events - the genuinely object-centric part of the backend log.
 
+Callers pass properties that went through ``usage_sanitizer``, so neither an attribute
+nor the digest of one can hold a label, a text or a typed value.
+
 Object ids are stable digests so the same on-screen element upserts into the
 same registry row across sessions; dynamic path segments (uuids, numbers) are
-normalised out of the identity so ``/processes/<id>`` pages share elements.
+normalised out of the identity so ``/processes/<id>`` pages share elements. The prefixes
+``elem:`` and ``group:`` belong to older versions, whose digests and attributes held labels
+and dom ids; ``usage_retention`` deletes them, so do not use them again.
 """
 
 from __future__ import annotations
@@ -137,29 +142,27 @@ def derive_client_objects(
     group_ids: list[str] = []
     for i, g in enumerate(groups):
         kind = str(g.get("kind") or "group")
-        ident = str(g.get("id") or g.get("label") or i)
-        gid = f"group:{_digest(norm, kind, ident)}"
+        ident = str(g.get("name") or i)
+        gid = f"ui_group:{_digest(norm, kind, ident)}"
         group_ids.append(gid)
         attrs = {"kind": kind, "page": norm}
-        if g.get("id"):
-            attrs["dom_id"] = str(g["id"])[:128]
-        if g.get("label"):
-            attrs["label"] = str(g["label"])[:128]
+        if g.get("name"):
+            attrs["name"] = str(g["name"])
         # Innermost group carries the event's `context` edge; outer groups are
         # reachable via the part_of chain.
         refs.append(ObjectRef(gid, "ui_group", Q_CONTEXT if i == 0 else "", attrs))
 
     if isinstance(target, dict) and isinstance(selector, str) and selector:
-        elem_id = f"elem:{_digest(norm, selector)}"
+        elem_id = f"ui_element:{_digest(norm, selector)}"
         attrs = {
             "page": norm,
             "selector": selector[:400],
             "tag": str(target.get("tag") or "")[:32],
         }
-        for key in ("id", "testid", "role", "label", "text", "type"):
+        for key in ("role", "type", "name"):
             value = target.get(key)
             if value:
-                attrs[key] = str(value)[:160]
+                attrs[key] = str(value)
         refs.append(ObjectRef(elem_id, "ui_element", Q_TARGET, attrs))
         relations.add((elem_id, group_ids[0] if group_ids else APP_WEB_ID, REL_PART_OF))
 

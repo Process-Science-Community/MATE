@@ -147,7 +147,7 @@ Every knob a running platform reads. The deployment variables — URLs, identity
 | `LOCAL_CACHE_MAX_BYTES` | `0` | Cache budget for the eviction reaper; `0` never evicts. |
 | `CACHE_EVICT_DRY_RUN` | `true` | Log candidates without deleting — run in dry-run mode first. |
 | `CACHE_EVICT_MIN_AGE_SECONDS` | `600` | Never evict a directory used within this window. |
-| `JOB_RETENTION_DAYS` | `0` | Prune terminal jobs after N days. |
+| `JOB_RETENTION_DAYS` | `90` | Delete finished jobs after N days (their titles name uploaded files); `0` keeps them. |
 | `READINESS_MIN_FREE_MB` | `1024` | `/health/ready` answers `503` below this much free disk space. |
 
 ## Uploads
@@ -187,8 +187,13 @@ Compressed uploads and archives unpack behind zip-bomb guards. The caps count by
 | `MCP_WRITE_RATE_LIMIT_PER_MINUTE` / `_BURST` | `30` / `10` | Tighter bucket for mutating tools. |
 | `MCP_MAX_CONCURRENCY_PER_USER` / `_GLOBAL` | `4` / `32` | Tool calls running at once. |
 | `MCP_TOOL_TIMEOUT_SECONDS` | `30` | Per-call timeout. |
-| `USER_TRACKING_ONBOARDING` | `force` | `force`, `on`, or `off` — see [Security and privacy](security-and-privacy.html#usage-analytics). |
-| `USER_TRACKING_EXEMPT_ROLES` / `_USERS` | `reviewer` / empty | Accounts never tracked, even under `force`: holders of these realm roles, plus listed usernames or Keycloak ids. |
+| `USER_TRACKING_ONBOARDING` | `on` | Which answer the tracking notice preselects, `on` or `off` — see [Security and privacy](security-and-privacy.html#usage-analytics). The former `force` is read as `on`. |
+| `USAGE_RETENTION_DAYS` | `90` | Usage events are deleted after N days. Users can choose fewer. |
+| `SECRETS_ENCRYPTION_KEY` | empty | Encrypts stored AI keys and module passwords (`openssl rand -base64 32`). Empty: none can be saved. |
+| `OPERATOR_NAME`, `_ADDRESS`, `_REPRESENTATIVE`, `_EMAIL`, `_PHONE` | ERCIS / empty | Operator in the public Impressum and privacy policy. Administrators see a warning while required ones are empty. |
+| `PRIVACY_CONTACT`, `PRIVACY_AUTHORITY` | empty / NRW authority | Data protection officer and supervisory authority in the privacy policy. |
+| `BACKUP_RETENTION_DAYS` | `60` | How long your backups are kept, as stated in the privacy policy. It must cover `BACKUP_KEEP_DAILY`, `_WEEKLY` and `_MONTHLY` (8 weekly backups by default). |
+| `USER_TRACKING_EXEMPT_ROLES` / `_USERS` | `reviewer` / empty | Accounts never asked and never tracked: holders of these realm roles, plus listed usernames or Keycloak ids. |
 | `SAMPLE_CONTENT_MANIFEST` | empty | Manifest of accounts to seed with sample logs and a starter dashboard at start, once each. |
 | `HUB_DATASETS_ENABLED` | `true` | The dataset hub at `/datasets`. |
 | `MODULE_UPLOAD_ENABLED` | `false` | Archive upload of modules in the UI and API. Takes effect only with a sandbox to run them in; lite mode turns it on for itself. |
