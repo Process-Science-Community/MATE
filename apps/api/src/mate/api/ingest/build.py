@@ -146,6 +146,12 @@ def _build_case_centric(source: Source, staging: Path, on_progress: ProgressFn) 
             f"{exc} Open the log's settings → Column roles to map them manually."
         ) from exc
 
+    if df.empty:
+        raise ValueError(
+            "No event has both a case and a readable timestamp. "
+            "Open the log's settings → Column roles to check the columns."
+        )
+
     on_progress(total, "writing")
     df.to_parquet(staging / "events.parquet", index=False, engine="pyarrow", compression="zstd")
     cases_df = compute_cases(df)
@@ -173,6 +179,8 @@ def _build_case_centric(source: Source, staging: Path, on_progress: ProgressFn) 
             "row_count": len(df),
             # Rows whose timestamp failed to parse are dropped, never silently.
             "rows_dropped_invalid_timestamp": norm.rows_dropped_invalid_timestamp,
+            "rows_dropped_missing_case": norm.rows_dropped_missing_case,
+            "events_without_activity": norm.events_without_activity,
             "column_roles": norm.column_roles,
             # How each role was matched (user / exact / fuzzy / fallback) - the same
             # signal the import wizard shows as its confidence chip, kept so the

@@ -20,6 +20,10 @@ from mate.sdk.ingest.mapping import (
 )
 from mate.sdk.ingest.parquet_coerce import coerce_object_columns, to_datetime_robust
 
+# What an event without an activity is called. It stays in the log under a name every module
+# can count: as an empty value each of them would treat it differently.
+MISSING_ACTIVITY = "(no activity)"
+
 
 class MissingRolesError(ValueError):
     """A mandatory column (case_id, activity, timestamp) could not be identified."""
@@ -40,6 +44,9 @@ class Normalised:
     column_role_quality: dict[str, str]
     needs_review: bool
     rows_dropped_invalid_timestamp: int
+    # Events that name no case cannot be placed in one; events without an activity can.
+    rows_dropped_missing_case: int = 0
+    events_without_activity: int = 0
     # Columns that held nulls before parquet-safe coercion.
     fixed_columns: list[str] = field(default_factory=list)
 
@@ -58,6 +65,10 @@ def _sorted(df: Any) -> Any:
     return pd.DataFrame({name: df.pop(name).array.take(order) for name in names}, copy=False)
 
 
+def _blank(column: Any) -> Any:
+    return column.isna() | (column.astype(str).str.strip() == "")
+
+
 def normalise_events(df: Any, overrides: dict[str, str] | None = None) -> tuple[Any, Normalised]:
     """Canonical column names, string ids, tz-naive UTC timestamps, sorted per case, no
     case-insensitive name clashes, parquet-safe dtypes. ``overrides`` maps role -> source
@@ -71,8 +82,13 @@ def normalise_events(df: Any, overrides: dict[str, str] | None = None) -> tuple[
     if missing:
         raise MissingRolesError(missing)
 
+    without_case = _blank(df["case_id"])
+    dropped_case = int(without_case.sum())
+    if dropped_case:
+        df = df[~without_case].copy()
+    without_activity = _blank(df["activity"])
     df["case_id"] = df["case_id"].astype(str)
-    df["activity"] = df["activity"].astype(str)
+    df["activity"] = df["activity"].astype(str).mask(without_activity, MISSING_ACTIVITY)
     # `utc=True` so logs that mix UTC offsets (e.g. XES with summer- and winter-time
     # events) collapse to a single tz-aware dtype instead of pandas picking one offset
     # and silently NaT-ing the rest. The tz is dropped afterwards to keep the parquet
@@ -81,10 +97,11 @@ def normalise_events(df: Any, overrides: dict[str, str] | None = None) -> tuple[
     if df["timestamp"].isna().any():  # filtering copies every column
         df = df.dropna(subset=["timestamp"])
     df["timestamp"] = df["timestamp"].dt.tz_localize(None)
-    dropped = total - len(df)
-    if "end_timestamp" in df.columns:
-        end_ts = to_datetime_robust(df["end_timestamp"], utc=True)
-        df["end_timestamp"] = end_ts.dt.tz_localize(None)
+    dropped = total - dropped_case - len(df)
+    # `start_timestamp` is no role, but pm4py orders and measures by it where it exists.
+    for other in ("end_timestamp", "start_timestamp"):
+        if other in df.columns:
+            df[other] = to_datetime_robust(df[other], utc=True).dt.tz_localize(None)
     df = _sorted(df)
 
     # Everything downstream reads events.parquet through DuckDB, which folds case-variant
@@ -103,5 +120,7 @@ def normalise_events(df: Any, overrides: dict[str, str] | None = None) -> tuple[
         column_role_quality=dict(resolution.quality),
         needs_review=resolution.needs_review,
         rows_dropped_invalid_timestamp=dropped,
+        rows_dropped_missing_case=dropped_case,
+        events_without_activity=int((df["activity"] == MISSING_ACTIVITY).sum()),
         fixed_columns=fixed_columns,
     )

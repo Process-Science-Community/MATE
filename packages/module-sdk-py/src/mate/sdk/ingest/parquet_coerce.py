@@ -47,6 +47,27 @@ def coerce_object_columns(df: Any, string_only: set[str]) -> list[str]:
     return fixed_columns
 
 
+# 03.04.2026 or 3/4/26 with anything behind it.
+_NUMERIC_DATE = r"^\s*(\d{1,2})([./-])(\d{1,2})\2(?:\d{4}|\d{2})(?!\d)"
+
+
+def _day_first(src: Any) -> bool:
+    """Whether a column of numeric dates names the day first. pandas decides row by row and
+    reads 03.04.2026 as 4 March next to 25.04.2026 as 25 April. Dots are day first
+    everywhere; with slashes or dashes the column tells, as no month is above 12."""
+    import pandas as pd
+
+    if pd.api.types.is_datetime64_any_dtype(src.dtype):
+        return False
+    texts = src.dropna().astype(str)
+    if texts.empty or texts.head(1000).str.match(_NUMERIC_DATE).mean() < 0.5:
+        return False
+    parts = texts.str.extract(_NUMERIC_DATE).dropna()
+    if (parts[1] == ".").all():
+        return True
+    return bool(parts[0].astype(int).max() > 12 and parts[2].astype(int).max() <= 12)
+
+
 def to_datetime_robust(values: Any, *, format: str | None = None, utc: bool = False) -> Any:
     """``to_datetime`` that survives mixed-precision/mixed-format columns.
 
@@ -60,12 +81,15 @@ def to_datetime_robust(values: Any, *, format: str | None = None, utc: bool = Fa
 
     if format:
         return pd.to_datetime(values, format=format, errors="coerce", utc=utc)
-    parsed = pd.to_datetime(values, errors="coerce", utc=utc)
     src = values if isinstance(values, pd.Series) else pd.Series(values)
+    dayfirst = _day_first(src)
+    parsed = pd.to_datetime(values, errors="coerce", utc=utc, dayfirst=dayfirst)
     failed = parsed.isna() & src.notna().to_numpy()
     if failed.any():
         try:
-            retry = pd.to_datetime(values, format="mixed", errors="coerce", utc=utc)
+            retry = pd.to_datetime(
+                values, format="mixed", errors="coerce", utc=utc, dayfirst=dayfirst
+            )
         except (ValueError, TypeError):
             # e.g. mixed offsets with utc=False — keep the fast-path result.
             return parsed

@@ -267,6 +267,8 @@ def load_log(path: Path | None, roles: dict[str, str]) -> tuple[Any, str]:
     note = f"read {len(frame)} events; columns used: {used}"
     if info.rows_dropped_invalid_timestamp:
         note += f"; dropped {info.rows_dropped_invalid_timestamp} rows with an unreadable timestamp"
+    if info.rows_dropped_missing_case:
+        note += f"; dropped {info.rows_dropped_missing_case} rows without a case"
     return frame, note
 
 

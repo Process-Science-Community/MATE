@@ -143,12 +143,14 @@ def parse_csv(
 
     df = df.rename(columns=rename)
 
+    # In UTC: pandas refuses a column with two offsets, which every local time has that
+    # spans the start or end of summer time.
     df["timestamp"] = to_datetime_robust(
-        df["timestamp"], format=effective.timestamp_format or None, utc=False
+        df["timestamp"], format=effective.timestamp_format or None, utc=True
     )
 
     if "end_timestamp" in df.columns:
-        df["end_timestamp"] = to_datetime_robust(df["end_timestamp"], utc=False)
+        df["end_timestamp"] = to_datetime_robust(df["end_timestamp"], utc=True)
 
     if "cost" in df.columns:
         df["cost"] = pd.to_numeric(df["cost"], errors="coerce")

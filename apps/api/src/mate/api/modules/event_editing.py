@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.db.models import EventEdit, EventLog
@@ -69,8 +69,9 @@ def coerce_value(field: str, value: Any, specs: list[ColumnSpec]) -> Any:
     """Validate + cast an incoming JSON value to the column's expected type.
     Raises `ValueError` with a user-facing message on bad input.
     """
-    if value is None:
-        if field in {"case_id", "activity", "timestamp"}:
+    required = field in {"case_id", "activity", "timestamp"}
+    if value is None or (required and not str(value).strip()):
+        if required:
             raise ValueError(f"{field} cannot be empty.")
         return None
 
@@ -232,6 +233,22 @@ def _rewrite_with_edits(
     )
 
 
+# In `detected_schema` of a duplicate, whose edit history stays with its source. An import
+# writes the schema anew, together with the unedited rows.
+EDITED_BEFORE_COPY = "edited_before_copy"
+
+
+async def cells_edited(session: AsyncSession, row: EventLog) -> bool:
+    """Whether the rows differ from the imported file. `last_edited_at` does not say it:
+    a committed filter moves it too."""
+    if (row.detected_schema or {}).get(EDITED_BEFORE_COPY):
+        return True
+    query = select(EventEdit.id).where(EventEdit.log_id == row.id).limit(1)
+    if row.imported_at is not None:
+        query = query.where(EventEdit.edited_at >= row.imported_at)
+    return await session.scalar(query) is not None
+
+
 async def _persist_after_write(
     log_id: str,
     outcome: CellEditOutcome,
@@ -290,7 +307,7 @@ def _align_to_column(series: pd.Series, value: Any) -> Any:
         if col_tz is not None:
             ts = ts.tz_localize(col_tz) if ts.tzinfo is None else ts.tz_convert(col_tz)
         elif ts.tzinfo is not None:
-            ts = ts.tz_localize(None)
+            ts = ts.tz_convert("UTC").tz_localize(None)  # naive columns are in UTC
         return ts
     return value
 
