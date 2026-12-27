@@ -123,6 +123,21 @@ async def test_ocel_export_empty_is_404(client: AsyncClient) -> None:
     assert resp.status_code == 404
 
 
+@pytest.mark.asyncio
+async def test_ocel_export_of_too_many_events_is_refused(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pm4py holds the whole log in the API's memory: a full table would end the process."""
+    from mate.api.services import analytics_ocel
+
+    await _seed_log(client)
+    monkeypatch.setattr(analytics_ocel, "MAX_OCEL_EVENTS", 1)
+    resp = await client.get("/api/v1/usage/export?format=ocel-json")
+    assert resp.status_code == 413
+    assert "NDJSON" in resp.json()["detail"]
+    assert (await client.get("/api/v1/usage/export")).status_code == 200
+
+
 @pytest.fixture(autouse=True)
 async def _reset_state() -> AsyncIterator[None]:
     # Purge before AND after: other suites emit server events for the same
