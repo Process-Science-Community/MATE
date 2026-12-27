@@ -1401,11 +1401,6 @@ export function NewFolderDialog({
   );
 }
 
-// Helper used by the parent page when there's no logId in the URL.
-export function processesHref(id: string) {
-  return `/processes/${id}` as const;
-}
-
 /** Marks a log copied from a dataset, with its license – or that it was withdrawn. */
 function DatasetRowBadge({ src }: { src: SourceDataset }) {
   const withdrawn = src.status !== "active";

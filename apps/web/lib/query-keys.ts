@@ -1,15 +1,7 @@
 /**
- * Pure, server-safe query keys + prefetch path builders.
- *
- * This module has NO `"use client"` directive and imports NO `api` / `auth` /
- * `next/headers` — so it can be shared by both the client query hooks
- * (`lib/queries.ts`, `lib/dashboard-queries.ts`) and the server-side prefetch
- * layer (`lib/prefetch.ts`). Importing the keys directly from a `"use client"`
- * module into a Server Component would turn them into client references that
- * throw when called on the server, hence this split.
- *
- * Keys live here so the SSR prefetch and the client hook share ONE source of
- * truth — a mismatch would silently break hydration (the client would refetch).
+ * Query keys + the URLs they stand for. The hooks (`lib/queries.ts`,
+ * `lib/dashboard-queries.ts`) and the prefetch layer (`lib/client-prefetch.ts`)
+ * share them: a mismatch would make the page refetch what was just prefetched.
  */
 
 import type { DatasetListParams, FilterEntry } from "@/lib/api-types";
@@ -102,8 +94,7 @@ export const dashboardKeys = {
 };
 
 // ── Prefetch path builders ───────────────────────────────────────────────────
-// One source of truth for the URLs the client hooks fetch, so `lib/prefetch.ts`
-// (server, `apiServer`) and the hooks (browser, `api`) build the identical path.
+// One source of truth for the URLs, so a prefetch and its hook build the same path.
 
 export function eventLogsListPath(params: { q?: string; status?: string } = {}): string {
   const qs = new URLSearchParams();
@@ -144,16 +135,8 @@ export function modulesListPath(logId?: string | null): string {
   return `/api/v1/modules${qs}`;
 }
 
-export function moduleManifestPath(id: string): string {
-  return `/api/v1/modules/${id}/manifest`;
-}
-
 export function moduleGuidePath(id: string): string {
   return `/api/v1/modules/${encodeURIComponent(id)}/guide`;
-}
-
-export function moduleConfigPath(id: string): string {
-  return `/api/v1/modules/${id}/config`;
 }
 
 // ── Process-detail tab defaults + list paths ─────────────────────────────────

@@ -34,7 +34,7 @@ export default async function PlatformLayout({
   // has no usable token – treat it as logged-out and redirect server-side, before
   // any dashboard HTML renders. Otherwise the shell paints, then the client api
   // wrapper (lib/api.ts) catches the same error and signs out → a dashboard flash.
-  // Mirrors lib/api-server.ts and (auth)/login/page.tsx.
+  // Mirrors (auth)/login/page.tsx.
   if (!session || session.error === "RefreshAccessTokenError") {
     redirect("/login");
   }

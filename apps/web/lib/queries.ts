@@ -20,8 +20,6 @@ import type {
   ActivitiesPage,
   ActivityCasesPage,
   ActivityDetail,
-  BulkFillBody,
-  BulkFillResult,
   CellPatch,
   CellPatchResult,
   ColumnValuesPage,
@@ -51,10 +49,7 @@ import type {
   VariantsPage,
 } from "@/lib/api-types";
 
-// `queryKeys`, the list-param types, and prefetch path builders live in the
-// pure, server-safe `lib/query-keys.ts` so `lib/prefetch.ts` (RSC) can share
-// them without importing this `"use client"` module. Re-exported here for the
-// existing `@/lib/queries` importers (jobs-provider, watched-queries, tabs).
+// Re-exported for the `@/lib/queries` importers; defined in `lib/query-keys.ts`.
 export { queryKeys };
 export type { OcelListParams, EventsListParams, VariantsListParams };
 
@@ -234,75 +229,6 @@ export function useImportEventLog() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.eventLogs() });
-    },
-  });
-}
-
-export interface XmlProbeField {
-  name: string;
-  coverage: number;
-  samples: string[];
-}
-
-export interface XmlProbeResponse {
-  // "ocel": object-centric – auto-routed server-side, skip the wizard.
-  format_hint: "generic" | "xes" | "ocel";
-  event_element: string | null;
-  events_sampled: number;
-  fields: XmlProbeField[];
-  auto_mapping: {
-    event_element: string;
-    case_id: string;
-    activity: string;
-    timestamp: string;
-    end_timestamp?: string | null;
-    resource?: string | null;
-    cost?: string | null;
-    timestamp_format?: string | null;
-    extra?: Record<string, string>;
-  } | null;
-}
-
-export function useProbeXml() {
-  return useMutation({
-    mutationFn: async (file: File) => {
-      const fd = new FormData();
-      fd.append("file", file);
-      return api<XmlProbeResponse>("/api/v1/event-logs/probe-xml", {
-        method: "POST",
-        body: fd,
-      });
-    },
-  });
-}
-
-export interface JsonProbeResponse {
-  format_hint: "generic" | "ocel";
-  event_path: string | null;
-  events_sampled: number;
-  fields: XmlProbeField[];
-  auto_mapping: {
-    event_path?: string | null;
-    case_id: string;
-    activity: string;
-    timestamp: string;
-    end_timestamp?: string | null;
-    resource?: string | null;
-    cost?: string | null;
-    timestamp_format?: string | null;
-    extra?: Record<string, string>;
-  } | null;
-}
-
-export function useProbeJson() {
-  return useMutation({
-    mutationFn: async (file: File) => {
-      const fd = new FormData();
-      fd.append("file", file);
-      return api<JsonProbeResponse>("/api/v1/event-logs/probe-json", {
-        method: "POST",
-        body: fd,
-      });
     },
   });
 }
@@ -557,17 +483,6 @@ export function useRemapEventLog(logId: string) {
       qc.invalidateQueries({ queryKey: queryKeys.eventLogs() });
       qc.invalidateQueries({ queryKey: queryKeys.eventLog(logId) });
     },
-  });
-}
-
-export function useJobsList(params: { status?: string; type?: string; limit?: number } = {}) {
-  const qs = new URLSearchParams();
-  if (params.status) qs.set("status", params.status);
-  if (params.type) qs.set("type", params.type);
-  if (params.limit) qs.set("limit", String(params.limit));
-  return useQuery({
-    queryKey: queryKeys.jobs(Object.fromEntries(qs)),
-    queryFn: () => api<JobDetail[]>(`/api/v1/jobs${qs.toString() ? `?${qs}` : ""}`),
   });
 }
 
@@ -928,24 +843,6 @@ export function usePatchEventRow(logId: string) {
       qc.invalidateQueries({ queryKey: queryKeys.eventLog(logId) });
       qc.invalidateQueries({ queryKey: queryKeys.eventLogs() });
       // Variants and data-quality both depend on the parquet too.
-      qc.invalidateQueries({ queryKey: ["event-logs", logId, "variants"] });
-      qc.invalidateQueries({ queryKey: queryKeys.dataQuality(logId) });
-      qc.invalidateQueries({ queryKey: ["event-logs", logId, "edits"] });
-    },
-  });
-}
-
-export function useBulkFillEventRows(logId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: BulkFillBody) =>
-      api<BulkFillResult>(`/api/v1/event-logs/${logId}/events/bulk-fill`, {
-        method: "POST",
-        json: body,
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["event-logs", logId, "events"] });
-      qc.invalidateQueries({ queryKey: queryKeys.eventLog(logId) });
       qc.invalidateQueries({ queryKey: ["event-logs", logId, "variants"] });
       qc.invalidateQueries({ queryKey: queryKeys.dataQuality(logId) });
       qc.invalidateQueries({ queryKey: ["event-logs", logId, "edits"] });

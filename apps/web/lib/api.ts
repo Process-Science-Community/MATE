@@ -4,8 +4,8 @@
  * - The browser hits the FastAPI backend directly via `NEXT_PUBLIC_API_URL`
  *   (CORS is configured on the API side). It reads the token through Auth.js's
  *   `getSession()` (works in client components and event handlers).
- * - Server-side callers (RSCs, route handlers) should use `apiServer()` from
- *   `./api-server` so the token comes from the cookie-backed `auth()` helper.
+ * - Browser only: a server component reads the session with `auth()` itself
+ *   (see `app/(platform)/layout.tsx`).
  *
  * If the session is missing or `session.error === "RefreshAccessTokenError"`,
  * there is no usable bearer token, so we don't fire an unauthenticated request

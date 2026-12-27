@@ -424,17 +424,6 @@ export interface CellPatchResult {
   header: EventsHeader;
 }
 
-export interface BulkFillBody {
-  row_indices: number[];
-  field: string;
-  value: unknown;
-}
-
-export interface BulkFillResult {
-  updated: number;
-  header: EventsHeader;
-}
-
 export interface VariantRow {
   rank: number;
   variant_id: string;
