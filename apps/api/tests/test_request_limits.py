@@ -6,7 +6,7 @@ These tests sign in with real tokens, because the limits sit in the login depend
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -284,9 +284,11 @@ async def test_one_users_waiting_mcp_calls_do_not_block_the_others(
     await asyncio.gather(*greedy)
 
 
-async def test_an_open_stream_holds_no_database_connection(app: Any) -> None:
+async def test_an_open_stream_holds_no_database_connection(
+    app: Any, borrowed_connections: Callable[[], int]
+) -> None:
     """The pool has ten; an account may keep sixty streams open."""
-    from mate.api.db.engine import get_engine, get_sessionmaker
+    from mate.api.db.engine import get_sessionmaker
     from mate.api.db.models import Job, User
 
     uid, job_id = str(uuid4()), str(uuid4())
@@ -315,6 +317,7 @@ async def test_an_open_stream_holds_no_database_connection(app: Any) -> None:
         await asyncio.Event().wait()  # the client stays
         return {}
 
+    borrowed_connections()
     request = asyncio.create_task(app(scope, receive, sent.put))
     try:
         async with asyncio.timeout(10):
@@ -323,7 +326,7 @@ async def test_an_open_stream_holds_no_database_connection(app: Any) -> None:
                 pass
 
         async def _given_back() -> bool:  # the start-up tasks borrow one now and then
-            return get_engine().pool.checkedout() == 0  # type: ignore[attr-defined]
+            return borrowed_connections() == 0
 
         await wait_until(_given_back, timeout=5, what="the stream's connection")
     finally:
@@ -332,11 +335,12 @@ async def test_an_open_stream_holds_no_database_connection(app: Any) -> None:
 
 
 async def test_a_request_that_waits_holds_no_database_connection(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    borrowed_connections: Callable[[], int],
 ) -> None:
     """For a place to query a log, for another edit of it, or for an AI server whose address the user chose. Ten such
     requests of one account would otherwise stop the platform for all."""
-    from mate.api.db.engine import get_engine
     from mate.api.jobs.slots import QUERY_SLOTS, query_slots
     from mate.api.modules.event_editing import log_write_lock
     from mate.api.routes import ai, ai_guidance
@@ -370,6 +374,7 @@ async def test_a_request_that_waits_holds_no_database_connection(
     monkeypatch.setattr(ai_guidance, "generate_guidance", _slow)
     write_lock = await log_write_lock(created.json()["log_id"])
     await write_lock.acquire()
+    borrowed_connections()
     places = [await query_slots().acquire(f"other-{n}") for n in range(QUERY_SLOTS)]
     guidance = "/api/v1/ai/guidance"
     log_id = created.json()["log_id"]
@@ -393,7 +398,7 @@ async def test_a_request_that_waits_holds_no_database_connection(
         await wait_until(_all_wait, timeout=5, what="the requests")
 
         async def _given_back() -> bool:
-            return get_engine().pool.checkedout() == 0  # type: ignore[attr-defined]
+            return borrowed_connections() == 0
 
         await wait_until(_given_back, timeout=5, what="the connections")
     finally:
