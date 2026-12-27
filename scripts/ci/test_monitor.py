@@ -96,7 +96,13 @@ def test_a_healthy_instance_is_silent_but_pings(world: Path, monitor: Monitor) -
         ("certificate-ends", "", "certificate"),
         ("no-database", "", "database does not answer"),
         ("containers", "web running unhealthy\n", "web (running, unhealthy)"),
-        ("state/last-backup", str(int(time.time()) - 27 * 3600), "last good backup: 27 h ago"),
+        # A fixed id: the time in it would differ between the xdist workers.
+        pytest.param(
+            "state/last-backup",
+            str(int(time.time()) - 27 * 3600),
+            "last good backup: 27 h ago",
+            id="last-backup",
+        ),
     ],
 )
 def test_a_problem_is_told_once_and_so_is_its_end(
