@@ -279,6 +279,78 @@ class Settings(BaseSettings):
         description="INGEST_MAX_ARCHIVE_ENTRIES - entries an uploaded archive may hold.",
     )
 
+    # --- Storage limits (mate/api/storage/admission.py, free_space.py) ---------
+    # What one account may keep: event logs, module results, staged uploads and
+    # uploaded modules, measured on disk. An admin can set other limits for a user
+    # (Admin → Users). 0 = unlimited.
+    user_storage_quota_bytes: int = Field(
+        default=5 * 1024**3,
+        ge=0,
+        description="USER_STORAGE_QUOTA_BYTES - disk space per user (0 = unlimited).",
+    )
+    user_max_event_logs: int = Field(
+        default=100,
+        ge=0,
+        description="USER_MAX_EVENT_LOGS - event logs per user (0 = unlimited).",
+    )
+    # Below this much free space on the data volume, imports and calculations are
+    # refused; reading and deleting keep working. Never more than a tenth of the
+    # volume. 0 switches the check off.
+    storage_min_free_bytes: int = Field(
+        default=5 * 1024**3,
+        ge=0,
+        description="STORAGE_MIN_FREE_BYTES - free-space floor on the data volume (0 = off).",
+    )
+    # Largest single event log upload the API accepts. Keep the reverse proxy's
+    # limit slightly above it, so that the user sees the API's message.
+    max_upload_bytes: int = Field(
+        default=2 * 1024**3,
+        ge=1024**2,
+        description="MAX_UPLOAD_BYTES - largest event log upload.",
+    )
+
+    # --- Request limits (mate/api/rate_limit.py, middleware/request_guard.py) ---
+    # Per account, in requests per minute; twice as many may come at once. Sized
+    # for people working in the UI, a class behind one address included. 0 = off.
+    rate_limit_per_minute: int = Field(
+        default=1200,
+        ge=0,
+        description="RATE_LIMIT_PER_MINUTE - all requests of one user (0 = no limits by hour either).",
+    )
+    rate_limit_imports_per_minute: int = Field(
+        default=60, ge=0, description="RATE_LIMIT_IMPORTS_PER_MINUTE - uploads, copies, re-imports."
+    )
+    rate_limit_ai_per_minute: int = Field(
+        default=30, ge=0, description="RATE_LIMIT_AI_PER_MINUTE - AI chat and guidance requests."
+    )
+    rate_limit_exports_per_minute: int = Field(
+        default=20, ge=0, description="RATE_LIMIT_EXPORTS_PER_MINUTE - file exports."
+    )
+    # Per client address, only for requests without a valid login.
+    rate_limit_anonymous_per_minute: int = Field(
+        default=600,
+        ge=0,
+        description="RATE_LIMIT_ANONYMOUS_PER_MINUTE - requests without a login, per address.",
+    )
+    # How many reverse proxies in front of the API append to X-Forwarded-For. 0 =
+    # ignore the header and use the connection's address. Too high a number lets a
+    # client choose its own address.
+    trusted_proxy_hops: int = Field(
+        default=0, ge=0, le=10, description="TRUSTED_PROXY_HOPS - proxies in front of the API."
+    )
+    max_streams_per_user: int = Field(
+        default=60, ge=1, description="MAX_STREAMS_PER_USER - open live connections (SSE)."
+    )
+    max_uploads_per_user: int = Field(
+        default=6, ge=1, description="MAX_UPLOADS_PER_USER - large uploads at the same time."
+    )
+    # Largest request body outside of the upload routes.
+    max_request_bytes: int = Field(
+        default=10 * 1024**2,
+        ge=1024**2,
+        description="MAX_REQUEST_BYTES - request body limit, except event log and module uploads.",
+    )
+
     # --- Storage backend (see docs/S3_OFFLOAD.md) --------------------------
     # Where event logs + module outputs are durably stored. ``local`` (default)
     # keeps everything under ``data_dir``; ``s3`` makes an S3-compatible bucket

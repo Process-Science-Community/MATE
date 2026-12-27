@@ -24,6 +24,8 @@ from typing import Any, BinaryIO, cast
 
 from lxml import etree
 
+from mate.sdk.ingest.xml_guard import refuse_entities
+
 XES_NS = "{http://www.xes-standard.org/}"
 # Fluxicon Disco (and others) declare xmlns without the trailing slash, so the
 # resulting element tag is `{http://www.xes-standard.org}trace`. Accept both.
@@ -106,6 +108,7 @@ def sample_xes(
     traces = 0
 
     with _open(path) as fh:
+        refuse_entities(fh)
         ctx = etree.iterparse(
             fh,
             events=("end",),
@@ -155,6 +158,7 @@ def parse_xes(
     seen_trace_keys: set[str] = set()
 
     with _open(path) as fh:
+        refuse_entities(fh)
         ctx = etree.iterparse(
             fh,
             events=("end",),

@@ -6,6 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { rawFetch } from "@/lib/api";
 import type { DrillHandler } from "@/lib/dashboards/drill";
 import { CORE_EXTERNALS, installModuleRuntime, scanBundleExternals } from "@/lib/module-runtime";
+import { runBundle } from "@/lib/run-bundle";
 import { isDevMode, useOnDevFocus } from "@/lib/dev-queries";
 
 /**
@@ -91,14 +92,7 @@ async function evaluateWidget(
   core: Promise<unknown>,
 ): Promise<WidgetComponent> {
   await Promise.all([core, installModuleRuntime(scanBundleExternals(source))]);
-  const moduleObj: { exports: Record<string, unknown> } = { exports: {} };
-  const factory = new Function(
-    "module",
-    "exports",
-    "require",
-    `${source}\n;return module.exports;`,
-  );
-  const exportsOut = factory(moduleObj, moduleObj.exports, ffRequire) as Record<string, unknown>;
+  const exportsOut = runBundle(source, ffRequire);
   const Widget = pickWidget(exportsOut);
   if (!Widget) {
     throw new Error(`Widget ${moduleId}/${widgetId} did not export a component.`);

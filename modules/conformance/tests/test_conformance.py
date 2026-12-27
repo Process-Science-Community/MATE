@@ -19,6 +19,7 @@ BPMN of ``_sample_log`` so its task labels match the log exactly.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import shutil
@@ -26,6 +27,8 @@ import tempfile
 from pathlib import Path
 
 import pandas as pd
+import pytest
+from fastapi import HTTPException, UploadFile
 from modules.conformance.conformance import _conformance_worker, _precision_token_worker
 from modules.conformance.module import ConformanceModule
 
@@ -367,6 +370,22 @@ def test_result_of_other_data_is_not_served(tmp_path: Path) -> None:
 
     asyncio.run(module.run(ctx))  # type: ignore[arg-type]
     assert asyncio.run(module.results(ctx))["ran"] is True  # type: ignore[arg-type]
+
+
+def test_a_model_that_reads_server_files_is_refused_and_not_kept(tmp_path: Path) -> None:
+    """Without the check, the file's content comes back as the name of a task."""
+    (tmp_path / "secret.dtd").write_text('<!ENTITY leak "TOPSECRET">')
+    dtd = f'<!ENTITY % x SYSTEM "{(tmp_path / "secret.dtd").as_uri()}"> %x;'
+    model = _FIXTURE.read_text()
+    model = model[model.index("?>") + 2 :].replace('name="', 'name="&leak;', 1)
+    ctx = _FakeCtx(_sample_log(_CLEAN_VARIANTS), tmp_path, {})
+    for declared in ("utf-8", "none"):  # pm4py ignores a false encoding and reads on
+        head = f'<?xml version="1.0" encoding="{declared}"?><!DOCTYPE definitions [{dtd}]>'
+        upload = UploadFile(io.BytesIO((head + model).encode()), filename="m.bpmn")
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(ConformanceModule().upload_model(ctx, upload))  # type: ignore[arg-type]
+        assert refused.value.status_code == 422
+    assert not list((tmp_path / "conformance_models").glob("*.bpmn"))
 
 
 def test_results_without_model_reports_no_model(tmp_path: Path) -> None:

@@ -32,6 +32,7 @@ from mate.api.modules.processing import get_coordinator
 from mate.api.schemas.common import utc_isoformat
 from mate.api.schemas.event_log_data import ColumnSpec, EventsHeader
 from mate.api.storage import sync as storage_sync
+from mate.api.storage.free_space import ensure_free_space
 
 _locks: dict[str, asyncio.Lock] = {}
 _locks_guard = asyncio.Lock()
@@ -166,6 +167,7 @@ def _rewrite_with_edits(
     if not paths.events.exists():
         raise FileNotFoundError(f"events.parquet missing for log {log_id!r}.")
 
+    ensure_free_space(paths.events.stat().st_size)
     df = pd.read_parquet(paths.events)
     if df.empty:
         raise ValueError("Cannot edit an empty events table.")

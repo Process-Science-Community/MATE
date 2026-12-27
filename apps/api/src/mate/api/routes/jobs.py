@@ -32,6 +32,7 @@ from mate.api.db.models import Job
 from mate.api.db.session import SessionDep
 from mate.api.events import get_event_bus
 from mate.api.jobs.runtime import get_job_runtime
+from mate.api.rate_limit import open_stream
 from mate.api.schemas.common import utc_isoformat
 from mate.api.schemas.jobs import JobDetail
 from mate.api.shutdown import is_shutting_down
@@ -216,4 +217,6 @@ async def stream_job(job_id: str, session: SessionDep, user: CurrentUserDep) -> 
                 with contextlib.suppress(BaseException):
                     await nxt
 
-    return StreamingResponse(_gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
+    return StreamingResponse(
+        open_stream(user.id, _gen()), media_type="text/event-stream", headers=_SSE_HEADERS
+    )

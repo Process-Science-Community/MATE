@@ -168,7 +168,7 @@ def looks_like_ocel_xml(path: Path) -> bool:
     ``ocel:*`` element names. XES (which also uses ``<log>``) has none of these.
     """
     try:
-        context = etree.iterparse(str(path), events=("start",))
+        context = etree.iterparse(str(path), events=("start",), resolve_entities=False)
         seen = 0
         saw_object_types = False
         saw_event_types = False

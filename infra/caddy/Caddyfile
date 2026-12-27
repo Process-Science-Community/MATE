@@ -65,7 +65,8 @@
 	# about 0.5 GB). Raise it here for larger logs.
 	@uploads path /api/v1/event-logs /api/v1/event-logs/* /api/v1/modules/*
 	request_body @uploads {
-		max_size 2GB
+		# A little above the API's own limit of 2 GiB (MAX_UPLOAD_BYTES), so that its message shows.
+		max_size 2049MiB
 	}
 	@apiBody {
 		path /api/v1/* /mcp /mcp/*
@@ -156,19 +157,14 @@
 	@landingAssets path /assets/*
 	header @landingAssets Cache-Control "public, max-age=3600"
 
-	# Frame protection + CSP for the web app only (NOT /api, /health, or the
-	# Keycloak pages under /auth, which set their own headers). CSP ships in
-	# Report-Only first: it never blocks, it only surfaces violations in the
-	# browser console so the policy can be tightened before it is enforced.
-	# To enforce, rename the header to Content-Security-Policy and drop any
-	# 'unsafe-*' the app no longer needs. The part that cannot break a page is enforced
-	# already: no framing by others, no <base> or plugin content from injected markup.
+	# Frame protection for the web app and the landing page (NOT /api, /health, or the
+	# Keycloak pages under /auth, which set their own headers). The web app sends its own
+	# enforced Content-Security-Policy, with a nonce per request (apps/web/lib/csp.ts); a
+	# second one here could only break it. The static landing page has none of its own, so
+	# it keeps this Report-Only one.
 	@webApp not path /api/v1/* /health /health/ready /auth/* /mcp /mcp/* /.well-known/oauth-protected-resource
-	header @webApp {
-		X-Frame-Options "SAMEORIGIN"
-		Content-Security-Policy "frame-ancestors 'self'; base-uri 'self'; object-src 'none'"
-		Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
-	}
+	header @webApp X-Frame-Options "SAMEORIGIN"
+	header @landing Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
 
 	# Everything else – the Next.js app, its static assets, and Auth.js
 	# routes at /api/auth/*.

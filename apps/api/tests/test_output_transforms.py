@@ -111,6 +111,28 @@ def test_pivot() -> None:
     assert by["A"]["x"] == 1 and by["A"]["y"] == 2 and by["B"]["x"] == 3
 
 
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [{"op": "unpivot", "var_name": f"a{i + 1}", "value_name": f"b{i + 1}"} for i in range(30)],
+        [{"op": "unpivot", "value_vars": ["a"] * 5_000}],
+        [{"op": "select", "columns": ["a"] * 5_000}],
+        [{"op": "pivot", "index": ["a"], "columns": "b", "values": "n"}],
+    ],
+    ids=["doubling", "repeated value column", "repeated column", "wide pivot"],
+)
+def test_a_step_that_multiplies_the_table_is_refused_before_it_runs(
+    steps: list[dict[str, object]],
+) -> None:
+    """Each of these would fill the memory of the API, for every user, from a small table."""
+    env = table_envelope(
+        [ColumnSpec(id=c, label=c, type="string", role="dimension") for c in ("a", "b", "n")],
+        [{"a": f"a{i}", "b": f"b{i}", "n": i} for i in range(2_000)],
+    )
+    with pytest.raises(TransformError, match="Filter or aggregate first"):
+        apply_transforms(env, steps)
+
+
 def test_join() -> None:
     left = table_envelope(
         [

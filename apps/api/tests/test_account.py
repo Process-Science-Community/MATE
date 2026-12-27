@@ -84,6 +84,7 @@ async def _populate(uid: str) -> dict[str, str]:
                 value_json={"openai": {"api_key": sealed}, "selected_model": "gpt"},
             ),
             _build(m.EventEdit, user_id=uid, log_id=ids["log"]),
+            _build(m.UserQuota, user_id=uid, max_logs=5),
             _build(m.AnalyticsSession, id=ids["sess"], user_id=uid),
             _build(m.AnalyticsObject, user_id=uid),
             _build(m.AnalyticsObjectRelation, user_id=uid),

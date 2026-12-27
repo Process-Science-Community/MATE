@@ -38,6 +38,7 @@ from mate.api.db.models import (
     AnalyticsObject,
     AnalyticsObjectRelation,
 )
+from mate.api.storage.free_space import ensure_free_space
 
 OcelFormat = Literal["json", "sqlite", "xml"]
 
@@ -231,6 +232,7 @@ def write_ocel_tmp(ocel: Any, fmt: OcelFormat) -> Path:
     """Write ``ocel`` to a private temp file in ``fmt``; caller deletes it."""
     import pm4py
 
+    ensure_free_space(path=Path(tempfile.gettempdir()))
     fd, tmp_name = tempfile.mkstemp(prefix="ui-log-ocel-", suffix=f".{fmt}")
     os.close(fd)
     path = Path(tmp_name)

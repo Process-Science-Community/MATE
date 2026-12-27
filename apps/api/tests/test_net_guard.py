@@ -22,6 +22,10 @@ from mate.api.net_guard import PublicOnlyTransport, assert_public_url
         "http://192.168.1.1/a.csv",  # private
         "http://[::1]/a.csv",  # IPv6 loopback
         "http://0.0.0.0/a.csv",  # unspecified
+        "http://100.64.0.1/a.csv",  # shared provider space, used for internal networks
+        "http://[fec0::1]/a.csv",  # site-local
+        "http://[::ffff:127.0.0.1]/a.csv",  # loopback, written as IPv6
+        "http://[64:ff9b::7f00:1]/a.csv",  # loopback, behind NAT64
         "file:///etc/passwd",  # non-http scheme
         "gopher://x/a",  # non-http scheme
         "http:///a.csv",  # no host

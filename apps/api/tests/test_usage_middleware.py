@@ -116,7 +116,8 @@ async def test_privacy_signal_keeps_a_request_out(client: AsyncClient) -> None:
     from mate.api.middleware.usage import UsageTrackingMiddleware
     from mate.api.services.usage_recorder import flush_pending_for_tests
 
-    await accept_notice(client)
+    config = await accept_notice(client)
+    assert config["enabled"], config
 
     async def app(scope, receive, send) -> None:
         scope.setdefault("state", {})["user_id"] = TEST_USER_ID

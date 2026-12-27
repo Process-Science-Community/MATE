@@ -27,9 +27,12 @@ from mate.api.config import get_settings
 from mate.api.path_segments import safe_segment
 from mate.api.storage import eviction
 from mate.api.storage import sync as storage_sync
+from mate.api.storage.free_space import ensure_free_space
 
 # Next to an entry: what it was computed with (`Stamp`).
 STAMP_SUFFIX = ".rev"
+# Filter variants kept per log and module (`ResultCache._drop_old_variants`).
+MAX_FILTER_VARIANTS = 20
 # An entry and its stamp change together. shortcut: per API process, like the jobs that
 # write; several API processes would need the revision inside the entry.
 _LOCKS = [threading.Lock() for _ in range(64)]
@@ -146,6 +149,7 @@ class ResultCache:
         # cache, since the freshness check only watches the (unchanged)
         # parquet mtime. ``None`` keeps the canonical, committed-filter cache
         # at the module root, and ``clear()``'s rmtree still wipes variants.
+        self._is_variant = bool(variant)
         if variant:
             self.dir = self.dir / f"_v_{variant}"
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -187,6 +191,7 @@ class ResultCache:
         await asyncio.to_thread(self._set_and_persist, key, value)
 
     def _set_and_persist(self, key: str, value: Any) -> None:
+        ensure_free_space()
         # One lease spans write + upload so the reaper can't reclaim the dir
         # between the local write and its S3 persist.
         with eviction.LeaseDir(self.dir):
@@ -211,6 +216,24 @@ class ResultCache:
                     )
                     stamp.write_text(made.dump())
             storage_sync.persist_dir_sync(self.dir)
+        if self._is_variant:
+            self._drop_old_variants()
+
+    def _drop_old_variants(self) -> None:
+        """Keep the newest filter variants. Every filter anyone tries (the people a
+        dashboard is shared with included) stores its results in the owner's folder."""
+
+        def written(path: Path) -> float:
+            try:
+                return path.stat().st_mtime
+            except OSError:  # another request removed it
+                return 0.0
+
+        variants = sorted(self.dir.parent.glob("_v_*"), key=written, reverse=True)
+        for old in variants[MAX_FILTER_VARIANTS:]:
+            if old != self.dir:
+                shutil.rmtree(old, ignore_errors=True)
+                storage_sync.delete_dir_remote_sync(old)
 
     def _lock(self, key: str) -> threading.Lock:
         return _LOCKS[zlib.crc32(str(self.dir / key).encode()) % len(_LOCKS)]

@@ -20,8 +20,8 @@ access logs.
 The frontend opens one of these per session for toasts + drawer updates; the
 high-frequency per-job feed is the separate ``GET /jobs/{id}/stream`` next door.
 
-Envelopes whose payload carries a ``user_id`` distinct from the connected
-user's are filtered out - that's how per-user isolation is enforced.
+Only envelopes whose payload carries the connected user's ``user_id`` pass - that's
+how per-user isolation is enforced.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from fastapi.responses import StreamingResponse
 
 from mate.api.auth import CurrentUserDep
 from mate.api.events import get_event_bus
+from mate.api.rate_limit import open_stream
 from mate.api.schemas.common import utc_isoformat
 from mate.api.shutdown import is_shutting_down
 
@@ -108,11 +109,10 @@ async def stream_events(
                     # Re-arm the pull before yielding so no event is missed.
                     nxt = asyncio.ensure_future(anext(stream))
                     idle = 0.0
-                    # Filter cross-user events. System-emitted envelopes (no
-                    # `user_id` in payload) are always forwarded - they're
-                    # operator-level, never user data.
-                    env_user = env.payload.get("user_id")
-                    if env_user is not None and env_user != user.id:
+                    # Only the caller's own events. One without a `user_id` reaches
+                    # nobody: it is a publisher's mistake, and passing it on would
+                    # show one account's data to all of them.
+                    if env.payload.get("user_id") != user.id:
                         continue
                     yield _sse(env.to_json())
             finally:
@@ -122,4 +122,6 @@ async def stream_events(
                 with contextlib.suppress(BaseException):
                     await nxt
 
-    return StreamingResponse(_gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
+    return StreamingResponse(
+        open_stream(user.id, _gen()), media_type="text/event-stream", headers=_SSE_HEADERS
+    )

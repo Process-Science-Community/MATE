@@ -966,7 +966,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
   </div>
   <figcaption class="dg-cap"><b>Production topology.</b> One public port. Caddy terminates TLS and routes by path; only the API owns state.</figcaption>
 </figure>
-<p>Compression excludes <code>text/event-stream</code> on purpose, so streaming responses are never buffered. Security headers (HSTS, <code>nosniff</code>, referrer policy) and a report-only CSP are set on the web app.</p>
+<p>Compression excludes <code>text/event-stream</code> on purpose, so streaming responses are never buffered. Security headers (HSTS, <code>nosniff</code>, referrer policy) are set by the proxy; the web app sends its own enforced Content Security Policy with a nonce per page.</p>
 <h2 id="production-runbook">Production runbook<a class="h-anchor" href="#production-runbook" aria-label="Link to this section">#</a></h2>
 <p>Each step rules out one layer, so a failure surfaces where it occurs.</p>
 <ol class="steps">

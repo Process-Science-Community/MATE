@@ -24,7 +24,7 @@ pull_request ─► plan ──► static ─┐
 
 | Lane | `make` target | What it proves | Local time (4 cores) |
 |---|---|---|---|
-| `static` | `ci-static` | ruff lint + format, module manifests, `HOW_TO_USE.md` guides, module versions + security scan (`module_checks.py`, rules in [`MODULE_REVIEW.md`](../MODULE_REVIEW.md)), planner tests, pyright ratchet, SDK wheel proof | 23 s, of which the proof 9 s |
+| `static` | `ci-static` | ruff lint + format, module manifests, `HOW_TO_USE.md` guides, module versions + security scan (`module_checks.py`, rules in [`MODULE_REVIEW.md`](../MODULE_REVIEW.md)), planner tests, dependency audit, pyright ratchet, SDK wheel proof | 23 s, of which the proof 9 s |
 | `api` | `ci-api` | `apps/api/tests` (1129 tests on 2026-12-26), parallel via pytest-xdist | 62 s (176 s serial), measured with 981 tests |
 | `postgres` | `ci-postgres` | the whole API suite on PostgreSQL 16, production's database: real migrations instead of `create_all`, real transactions. Needs Docker, starts its own container. Runs with `api`, unless that was narrowed to named files | 60 s, `api` on the same machine (8 cores) 32 s; both about 80 s with `-n 4` |
 | `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s, measured with 16 suites (19 on 2026-12-26) |
@@ -56,6 +56,19 @@ wheel. Feedback time: static stays far below the `api` lane, so the critical pat
 Compute: +9 to 19 runner-seconds per `static` run, no new job. Shortcut: it runs whenever
 `static` runs (any Python change), not only for SDK changes; a path rule for it would save about
 9 s per run and is one more thing to keep right.
+
+**Dependency audit** (`scripts/ci/audit_deps.py`, a step of `ci-static`). It asks osv.dev about
+every package in `uv.lock` and fails for a finding that is rated high or critical *and* fixed in
+a newer version. Findings without a fix or with a lower rating are printed only. It judges a
+change only if that change touches `uv.lock`: an advisory published overnight must not turn an
+unrelated pull request red. The weekly run audits the lock in any case, so it is the one that
+reports new advisories. If osv.dev does not answer after three tries, the step fails and says
+that the audit did not run. Not covered: `pnpm-lock.yaml`, and packages a module installs into
+its own venv from its manifest.
+Measured 2026-12-27, local: 1.3 s when `uv.lock` changed (one batch query plus one request per
+advisory), 0.3 s when not. Correctness: the lock before this change had 57 blocking findings, the
+one after it none. Feedback time: `static` stays far below `api`, the critical path does not move.
+Compute: about 1 runner-second, no new job.
 
 | Event | What runs |
 |---|---|

@@ -14,6 +14,12 @@ requirements:
     min_events: 1
     min_cases: 1
 
+outputs:
+  - id: count
+    title: Number of events
+    shape: kpi
+    route: /count
+
 provides:
   - sample.ping
 

@@ -65,6 +65,7 @@ from mate.api.schemas.event_logs import (
     XmlColumnMapping,
 )
 from mate.api.schemas.ocel_data import OcelObjectTypeEntry, OcelOverview
+from mate.api.storage import admission
 from mate.api.storage import sync as storage_sync
 from mate.api.uuid7 import uuid7_str
 
@@ -803,8 +804,8 @@ _STORABLE_ENCODINGS = frozenset({"", "identity", "gzip", "x-gzip"})
 _MAX_DOWNLOAD_REDIRECTS = 5
 
 
-async def _download(url: str, dest: Path) -> None:
-    """Stream ``url`` to ``dest``, capped at the upload unpack limit.
+async def _download(url: str, dest: Path, grant: admission.Grant) -> None:
+    """Stream ``url`` to ``dest``, capped at the upload limit and the user's storage.
 
     Raw bytes only: httpx would otherwise undo a ``Content-Encoding`` in memory
     with no bound, so a few KB of gzip or brotli from a hostile server could
@@ -813,7 +814,7 @@ async def _download(url: str, dest: Path) -> None:
     SSRF guard: ``PublicOnlyTransport`` checks every URL, the original and each
     redirect hop. See mate.api.net_guard.
     """
-    limit = get_settings().ingest_max_decompressed_bytes
+    limit = get_settings().max_upload_bytes
     current = url
     try:
         async with httpx.AsyncClient(
@@ -852,8 +853,9 @@ async def _download(url: str, dest: Path) -> None:
                                 raise HTTPException(
                                     status_code=413,
                                     detail=f"The download is larger than {human_bytes(limit)}, "
-                                    "the import limit (INGEST_MAX_DECOMPRESSED_BYTES).",
+                                    "the import limit (MAX_UPLOAD_BYTES).",
                                 )
+                            await grant.grow(written)
                             await out.write(chunk)
                     return
             raise HTTPException(
@@ -916,53 +918,52 @@ async def import_log_from_url(
 
     log_id = uuid7_str()
     paths = log_paths(log_id, user_id)
-    paths.ensure()
+    async with admission.admit(user_id, size=None, new_logs=1, path=paths.root) as grant:
+        try:
+            paths.ensure()
+            ext = original_extension(filename, coarse_format)
+            original_path = paths.original_for(ext)
 
-    ext = original_extension(filename, coarse_format)
-    original_path = paths.original_for(ext)
+            await _download(url, original_path, grant)
 
-    try:
-        await _download(url, original_path)
-    except Exception:
-        await asyncio.to_thread(paths.remove)
-        raise
+            # Refine the coarse guess from the downloaded content (OCEL vs case-centric;
+            # a bare .zip / tar resolves to its single member's format - ValueError
+            # means an empty or multi-log archive, or one that trips a zip-bomb guard).
+            try:
+                source_format, ocel_flavor = await asyncio.to_thread(
+                    sniff_format, original_path, coarse_format, filename=filename
+                )
+            except ValueError as exc:
+                code = 413 if isinstance(exc, DecompressionLimitError) else 415
+                raise HTTPException(status_code=code, detail=str(exc)) from exc
 
-    # Refine the coarse guess from the downloaded content (OCEL vs case-centric;
-    # a bare .zip / tar resolves to its single member's format - ValueError
-    # means an empty or multi-log archive, or one that trips a zip-bomb guard).
-    try:
-        source_format, ocel_flavor = await asyncio.to_thread(
-            sniff_format, original_path, coarse_format, filename=filename
-        )
-    except ValueError as exc:
-        await asyncio.to_thread(paths.remove)
-        code = 413 if isinstance(exc, DecompressionLimitError) else 415
-        raise HTTPException(status_code=code, detail=str(exc)) from exc
+            display_name = (name or filename).strip() or filename
+            # Strip the extension (and a compression suffix) from auto-derived names.
+            if not name:
+                for comp in (".gz", ".gzip", ".bz2", ".xz", ".lzma", ".zip"):
+                    if display_name.lower().endswith(comp):
+                        display_name = display_name[: -len(comp)]
+                        break
+                for suffix in (".xes.gz", ".xes", ".csv", ".xml", ".json", ".jsonocel", ".xmlocel"):
+                    if display_name.lower().endswith(suffix):
+                        display_name = display_name[: -len(suffix)]
+                        break
 
-    display_name = (name or filename).strip() or filename
-    # Strip the extension (and a compression suffix) from auto-derived names.
-    if not name:
-        for comp in (".gz", ".gzip", ".bz2", ".xz", ".lzma", ".zip"):
-            if display_name.lower().endswith(comp):
-                display_name = display_name[: -len(comp)]
-                break
-        for suffix in (".xes.gz", ".xes", ".csv", ".xml", ".json", ".jsonocel", ".xmlocel"):
-            if display_name.lower().endswith(suffix):
-                display_name = display_name[: -len(suffix)]
-                break
-
-    session.add(
-        EventLog(
-            id=log_id,
-            user_id=user_id,
-            name=display_name,
-            source_format=source_format,
-            source_filename=filename,
-            status="importing",
-            created_at=datetime.now(UTC).replace(tzinfo=None),
-        )
-    )
-    await session.commit()
+            session.add(
+                EventLog(
+                    id=log_id,
+                    user_id=user_id,
+                    name=display_name,
+                    source_format=source_format,
+                    source_filename=filename,
+                    status="importing",
+                    created_at=datetime.now(UTC).replace(tzinfo=None),
+                )
+            )
+            await session.commit()
+        except Exception:
+            await asyncio.to_thread(paths.remove)
+            raise
 
     job_id = await runtime.submit(
         type_=IMPORT_JOB_TYPE,
@@ -1029,6 +1030,7 @@ async def reimport_log(
     new import job id.
     """
     source_format = reimport_preflight(row)
+    await admission.ensure_within_limits(user_id)
     log_id = row.id
 
     paths = log_paths(log_id, user_id)
@@ -1148,6 +1150,7 @@ async def remap_log(
     column roles forced. Returns the new import job id.
     """
     source_format = remap_preflight(row)
+    await admission.ensure_within_limits(user_id)
     log_id = row.id
 
     paths = log_paths(log_id, user_id)
@@ -1218,59 +1221,70 @@ async def duplicate_log(session: AsyncSession, src: EventLog, user_id: str) -> E
 
     new_id = uuid7_str()
     new_paths = log_paths(new_id, user_id)
-    try:
-        shutil.copytree(src_paths.root, new_paths.root)
-    except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"Copy failed: {exc}") from exc
+    size = await asyncio.to_thread(admission.tree_size, src_paths.root)
+    async with admission.admit(user_id, size=size, new_logs=1, path=new_paths.root):
+        try:
+            try:
+                await asyncio.to_thread(shutil.copytree, src_paths.root, new_paths.root)
+            except OSError as exc:
+                log.exception("event_log.duplicate_failed", source_log_id=src.id)
+                raise HTTPException(
+                    status_code=500, detail="Copying the event log failed."
+                ) from exc
 
-    # Sit the duplicate right after the source within the same folder.
-    now = datetime.now(UTC).replace(tzinfo=None)
-    duplicate = EventLog(
-        id=new_id,
-        user_id=user_id,
-        name=f"{src.name} (copy)",
-        source_format=src.source_format,
-        source_filename=src.source_filename,
-        log_model=src.log_model,
-        status="ready",
-        events_count=src.events_count,
-        cases_count=src.cases_count,
-        variants_count=src.variants_count,
-        objects_count=src.objects_count,
-        object_types_count=src.object_types_count,
-        relations_count=src.relations_count,
-        date_min=src.date_min,
-        date_max=src.date_max,
-        detected_schema=src.detected_schema,
-        column_roles=src.column_roles,
-        mapping_needs_review=src.mapping_needs_review,
-        description=src.description,
-        column_overrides=src.column_overrides,
-        active_filter=src.active_filter,
-        # Lineage + license travel with a duplicate of a dataset copy. Module
-        # results do not (only the log root is cloned), so the seed gate's file
-        # check makes the duplicate recompute. ``duplicate_of`` keeps the hub's
-        # idempotent "use" from handing back an edited duplicate as the copy.
-        dataset_revision_id=src.dataset_revision_id,
-        license_snapshot=(
-            {**src.license_snapshot, "duplicate_of": src.id}
-            if isinstance(src.license_snapshot, dict)
-            else src.license_snapshot
-        ),
-        folder_id=src.folder_id,
-        position=src.position + 1,
-        created_at=now,
-        imported_at=now,
-    )
-    session.add(duplicate)
-    settings = await session.scalars(
-        select(LogModuleConfig).where(LogModuleConfig.log_id == src.id)
-    )
-    for row in settings.all():
-        session.add(
-            LogModuleConfig(log_id=new_id, module_id=row.module_id, config_json=row.config_json)
-        )
-    await session.commit()
+            # Sit the duplicate right after the source within the same folder.
+            now = datetime.now(UTC).replace(tzinfo=None)
+            duplicate = EventLog(
+                id=new_id,
+                user_id=user_id,
+                name=f"{src.name} (copy)",
+                source_format=src.source_format,
+                source_filename=src.source_filename,
+                log_model=src.log_model,
+                status="ready",
+                events_count=src.events_count,
+                cases_count=src.cases_count,
+                variants_count=src.variants_count,
+                objects_count=src.objects_count,
+                object_types_count=src.object_types_count,
+                relations_count=src.relations_count,
+                date_min=src.date_min,
+                date_max=src.date_max,
+                detected_schema=src.detected_schema,
+                column_roles=src.column_roles,
+                mapping_needs_review=src.mapping_needs_review,
+                description=src.description,
+                column_overrides=src.column_overrides,
+                active_filter=src.active_filter,
+                # Lineage + license travel with a duplicate of a dataset copy. Module
+                # results do not (only the log root is cloned), so the seed gate's file
+                # check makes the duplicate recompute. ``duplicate_of`` keeps the hub's
+                # idempotent "use" from handing back an edited duplicate as the copy.
+                dataset_revision_id=src.dataset_revision_id,
+                license_snapshot=(
+                    {**src.license_snapshot, "duplicate_of": src.id}
+                    if isinstance(src.license_snapshot, dict)
+                    else src.license_snapshot
+                ),
+                folder_id=src.folder_id,
+                position=src.position + 1,
+                created_at=now,
+                imported_at=now,
+            )
+            session.add(duplicate)
+            settings = await session.scalars(
+                select(LogModuleConfig).where(LogModuleConfig.log_id == src.id)
+            )
+            for row in settings.all():
+                session.add(
+                    LogModuleConfig(
+                        log_id=new_id, module_id=row.module_id, config_json=row.config_json
+                    )
+                )
+            await session.commit()
+        except Exception:
+            await asyncio.to_thread(new_paths.remove)
+            raise
     # Mirror the cloned dir to the S3 primary store (no-op in local mode).
     await storage_sync.persist_log(user_id, new_id)
     log.info("event_log.duplicated", source_log_id=src.id, new_log_id=new_id)

@@ -77,6 +77,7 @@ from mate.api.modules.sandbox import (
 )
 from mate.api.modules.subprocess_host import SubprocessBridge
 from mate.api.sharing import user_can_read_log_module
+from mate.api.storage.free_space import ensure_free_space
 from mate.api.tasks import spawn
 from mate.sdk.context import ModuleContext
 from mate.sdk.decorators import (
@@ -1438,6 +1439,7 @@ class ModuleLoader:
             job_type = f"module.{module_id}.{spec.path.lstrip('/').replace('/', '.') or 'root'}"
 
             async def _job_handler(handle: JobHandle) -> None:
+                ensure_free_space()
                 handler = self._live_handler(module_id, attr_name)
                 if handler is None:
                     raise RuntimeError(
@@ -1604,6 +1606,7 @@ class ModuleLoader:
         job_type = _event_job_type(module_id, topic)
 
         async def _job_handler(handle: JobHandle) -> None:
+            ensure_free_space()
             handler = self._live_handler(module_id, attr_name)
             if handler is None:
                 raise RuntimeError(
@@ -2025,11 +2028,6 @@ class ModuleLoader:
         current_results_only: bool = False,
         is_admin: bool = False,
     ) -> ModuleContext:
-        # workdir is per-invocation; for v1 we use a temp dir scoped to the
-        # process. A future enhancement: clean up after the call returns
-        # (would need a context manager around the handler).
-        workdir = Path(tempfile.mkdtemp(prefix=f"ff-mod-{module_id}-"))
-
         cfg_json: dict[str, Any] = {}
         owned_ids: set[str] = set()
         active_filter: list[dict[str, Any]] | None = None
@@ -2092,15 +2090,13 @@ class ModuleLoader:
         if log_id:
             async with get_sessionmaker()() as gate_session:
                 gate_row = await gate_session.get(EventLog, log_id)
-                # Only for a log the caller may read (own, or granted by a share -
-                # storage_user_id moved to the owner). A foreign log falls through
-                # to the ordinary not-found path, so a 410 never discloses that
-                # someone else's withdrawn copy exists.
-                if (
-                    gate_row is not None
-                    and gate_row.dataset_revision_id is not None
-                    and (gate_row.user_id == user_id or storage_user_id == gate_row.user_id)
-                ):
+                # Own, or granted by a share (storage_user_id moved to the owner). A
+                # foreign log answers like one that does not exist, whatever the
+                # handler does with it: its filter and settings are in the context
+                # too, and a 410 would disclose that a withdrawn copy exists.
+                if gate_row is None or gate_row.user_id not in (user_id, storage_user_id):
+                    raise HTTPException(status_code=404, detail="Event log not found.")
+                if gate_row.dataset_revision_id is not None:
                     await ensure_log_usable(gate_session, gate_row)
                     gate_mod = self.loaded.get(module_id)
                     ai = gate_mod.manifest.ai_models if gate_mod is not None else None
@@ -2108,6 +2104,11 @@ class ModuleLoader:
                         # A module with an AI card sends the log's data to an
                         # external provider - refuse it on a no-egress dataset.
                         await ensure_external_ai_allowed(gate_session, gate_row)
+
+        # workdir is per-invocation; for v1 we use a temp dir scoped to the
+        # process. A future enhancement: clean up after the call returns
+        # (would need a context manager around the handler).
+        workdir = Path(tempfile.mkdtemp(prefix=f"ff-mod-{module_id}-"))
 
         # A dashboard's ephemeral filter *replaces* the committed Events-tab
         # filter for this one request - the dashboard scopes its own dataset

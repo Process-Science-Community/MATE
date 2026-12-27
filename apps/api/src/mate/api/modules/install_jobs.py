@@ -62,6 +62,7 @@ from mate.api.modules.sandbox import (
     sandbox_manifest,
     trial_start,
 )
+from mate.api.storage.admission import ensure_within_limits
 from mate.api.storage.module_archive import BUILD_ARTIFACT_NAMES, archive_module_sync
 from mate.sdk.cli import check_module
 from mate.sdk.errors import ModuleManifestError
@@ -152,6 +153,7 @@ def _install_from_upload(loader: ModuleLoader):
         staging = Path(tempfile.mkdtemp(prefix=_STAGING, dir=loader.uploaded_modules_dir))
         try:
             await _drop_cancelled_archives()
+            await ensure_within_limits(handle.user_id)
             await step(5, "extracting", f"Extracting {original_name}")
             await asyncio.to_thread(_extract_archive, archive_path, staging)
             await step(20, "validating", "Validating manifest")

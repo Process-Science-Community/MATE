@@ -186,7 +186,9 @@ def test_request_bodies_are_limited(port: int, path: str, size: int, status: int
 
 def test_security_headers(port: int) -> None:
     _, _, web = ask(port, "/processes")
-    assert "frame-ancestors 'self'" in web["content-security-policy"]
+    assert web["x-frame-options"] == "SAMEORIGIN"
+    # The web app sends its own policy with a nonce per page; a second one would block it.
+    assert "content-security-policy" not in web
     assert web["x-content-type-options"] == "nosniff"
     assert web["strict-transport-security"].startswith("max-age=")
     assert "camera=()" in web["permissions-policy"]

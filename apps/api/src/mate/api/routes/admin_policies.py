@@ -479,7 +479,7 @@ async def _validate_admin_value(
     if scope == SCOPE_SETTING and key == AI_CONFIG_KEY:
         if not isinstance(value, dict):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="ai.config admin value must be an object.",
             )
         existing = await get_policy(session, scope, key)
@@ -488,7 +488,7 @@ async def _validate_admin_value(
             return update_for_storage(AiConfigUpdate.model_validate(value), prev)
         except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Invalid AI config: {exc}",
             ) from exc
 
@@ -497,7 +497,7 @@ async def _validate_admin_value(
             n = int(value)  # type: ignore[arg-type]
         except (TypeError, ValueError) as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="worker_concurrency admin value must be an integer.",
             ) from exc
         return max(MIN_WORKERS, min(MAX_WORKERS, n))
@@ -509,7 +509,7 @@ async def _validate_admin_value(
         parsed = parse_card_key(key)
         if parsed is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Invalid card key {key!r}.",
             )
         _module_id, card_id = parsed
@@ -517,7 +517,7 @@ async def _validate_admin_value(
             return {}
         if not isinstance(value, dict):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Card admin config must be an object.",
             )
         if card_id == CARD_MODEL and not any(
@@ -526,7 +526,7 @@ async def _validate_admin_value(
             # Pinning a model card requires a concrete model name; an empty pin
             # would just make every user's autodetect fail with "no model".
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Select a model to lock; the shared value must name a model.",
             )
         try:
@@ -537,7 +537,7 @@ async def _validate_admin_value(
             errors = validate_config(loaded.manifest, value) if loaded is not None else []
             if errors:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="Invalid settings: " + "; ".join(errors),
                 )
         existing = await get_policy(session, scope, key)

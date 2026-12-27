@@ -32,7 +32,7 @@ The production overlay adds a Caddy container as the only published port, resets
   - S3 bucket · only with `STORAGE_MODE=s3`
 :::
 
-Compression excludes `text/event-stream` on purpose, so streaming responses are never buffered. Security headers (HSTS, `nosniff`, referrer policy) and a report-only CSP are set on the web app. Request bodies are limited: 2 GB for event logs and module uploads, 32 MB for the rest of the API, 5 MB for the web app and the login.
+Compression excludes `text/event-stream` on purpose, so streaming responses are never buffered. Security headers (HSTS, `nosniff`, referrer policy) are set by the proxy; the web app sends its own enforced Content Security Policy with a nonce per page. Request bodies are limited: 2 GiB for event logs and module uploads, 32 MB for the rest of the API, 5 MB for the web app and the login.
 
 ## Production runbook
 
@@ -149,6 +149,9 @@ Every knob a running platform reads. The deployment variables — URLs, identity
 | `CACHE_EVICT_MIN_AGE_SECONDS` | `600` | Never evict a directory used within this window. |
 | `JOB_RETENTION_DAYS` | `90` | Delete finished jobs after N days (their titles name uploaded files); `0` keeps them. |
 | `READINESS_MIN_FREE_MB` | `1024` | `/health/ready` answers `503` below this much free disk space. |
+| `USER_STORAGE_QUOTA_BYTES` / `USER_MAX_EVENT_LOGS` | 5 GiB / `100` | What one user may keep; `0` is unlimited. An admin can set other limits for a user under *Admin → Users*. |
+| `STORAGE_MIN_FREE_BYTES` | 5 GiB | With less free space (at most a tenth of the volume), imports and calculations are refused; reading and deleting still work. |
+| `MAX_UPLOAD_BYTES` | 2 GiB | Largest event log upload. |
 
 ## Uploads
 
@@ -267,6 +270,10 @@ docker compose exec api python -m mate.api.storage.migration to_s3     # copy-on
 
 Both migration directions are copy-only: they never delete the source. They cover `data/users/`; copy datasets published before the switch (`data/datasets/`) to the bucket's `datasets/` prefix yourself.
 
+## Request limits
+
+Every account may send 1200 requests a minute, of which 60 imports, 30 AI requests and 20 exports, plus 60 module uploads and 20 new API tokens an hour. Twice the minute's number may come at once. Requests without a login count per address (600 a minute). Whoever is over the limit gets `429` with `Retry-After`. The variables start with `RATE_LIMIT_` in `.env.example`. Behind a proxy, set `TRUSTED_PROXY_HOPS` to the number of proxies that write `X-Forwarded-For`; the production overlay does this for the bundled one.
+
 ## Resource limits on a shared host
 
 By default the platform behaves as if it owned the machine. On a shared VM, bound it:
@@ -310,7 +317,9 @@ Symptoms by area, with the cause that most often explains them.
 | Time bounds empty, trends flat | The timestamp column was misidentified or misparsed. |
 | One giant case in a CSV | The case id column was mapped to a near-constant column. |
 | Staged upload vanished | Staging is cleared after two hours — re-upload. |
-| Upload refused with `413` | It trips a zip-bomb guard: overlapping archive entries, an implausible compression ratio, or more than `INGEST_MAX_DECOMPRESSED_BYTES` unpacked. |
+| Import or calculation refused with `507` | The user's storage limit or number of logs is reached (delete logs, or an admin raises the limit under *Admin → Users*), or the data volume is almost full. |
+| XML upload refused: "defines its own entities" | The file's `DOCTYPE` declares entities, which could read files on the server. Export it again without them. |
+| Upload refused with `413` | It is larger than `MAX_UPLOAD_BYTES`, or it trips a zip-bomb guard: overlapping archive entries, an implausible compression ratio, or more than `INGEST_MAX_DECOMPRESSED_BYTES` unpacked. |
 | First import on a fresh host takes very long | Module environments are being materialised; later imports are fast. |
 
 ## Jobs and modules

@@ -181,6 +181,9 @@ services:
       FORWARDED_ALLOW_IPS: "*"
       DATABASE_URL: postgresql+asyncpg://mate:${APP_DB_PASSWORD:?set it in .env - see docs/DEPLOY.md}@app-db:5432/mate
       MATE_NEO4J_PASSWORD: ${NEO4J_PASSWORD:-}
+      # Caddy is the one proxy that writes X-Forwarded-For. 2 only once Caddy trusts
+      # the university's proxy (`trusted_proxies`) and so passes its entry on.
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
       # Force production mode on the VM. The deployed `.env` (secrets) may still
       # carry `env=dev`, and pydantic-settings would read it from the in-image
       # `/app/.env` – an OS env var outranks the dotenv file, so this pins prod

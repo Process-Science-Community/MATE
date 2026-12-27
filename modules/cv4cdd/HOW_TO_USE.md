@@ -12,7 +12,7 @@ CV4CDD finds out when your process changed. It turns the log into an image of ho
 ## Before you start
 
 - The module needs a case-centric event log with `case_id`, `activity` and `timestamp` columns, at least 200 events and at least 20 cases. Only those three columns are used. Otherwise the module's card in the process's module list shows an **Unavailable** badge and cannot be opened; hover the card to read the reason.
-- A detection model has to be installed. MATE ships none: an administrator can pin one for everyone under Admin → Controls, or anyone can upload one on the module's settings page (see Settings). Without a model the first run fails with "No CV4CDD detection model is available." and the page offers **Retry**.
+- A detection model has to be installed. MATE ships none: an administrator uploads one on the module's settings page (see Settings) and can pin it for everyone under Admin → Controls. Without a model the first run fails with "No CV4CDD detection model is available." and the page offers **Retry**.
 - There is no run button. The first time you open the module for a process, and again when the log's data has changed since the last run, MATE starts the detection. It shows "Computing CV4CDD - Concept Drift Detection…" with a progress bar and a **Cancel** button before the panel appears. Models are large, about 0.5 GB each, so a run can take a while.
 - This page has no filter bar. A filter applied on the log's **Events** tab narrows the events the detection reads, and applying or clearing it makes a module you have already opened compute again.
 - Everything runs on your MATE server, so the module is safe for confidential logs.
@@ -23,9 +23,9 @@ The panel has no controls. The settings sit on the module's page: open **Module 
 
 ### Detection model card
 
-- **Upload model** adds a pretrained model to the platform. It accepts a `.tar.zst` archive that contains a TensorFlow SavedModel, and the model is shared with every account. The name comes from the file name, and a name that already exists is refused until you delete the old model. If your account has no model selected yet, the one you upload is selected automatically.
+- **Upload model** (administrators only) adds a pretrained model to the platform. It accepts a `.tar.zst` archive that contains a TensorFlow SavedModel, and the model is shared with every account. The name comes from the file name, and a name that already exists is refused until you delete the old model. If your account has no model selected yet, the one you upload is selected automatically.
 - The list below shows every installed model with its size. Choose one to use it with your account. The choice is saved at once, together with any values in the Configuration card that you changed but did not save yet. Choosing a model alone does not run the detection again. The model in use is marked **in use**. Without a choice, MATE picks an installed model itself.
-- The trash icon deletes a model from disk for every account after you confirm.
+- The trash icon (administrators only) deletes a model from disk for every account after you confirm.
 - When an administrator pins a model, the card shows **Admin-controlled**: the choice and deletion are read-only, and uploads stay possible.
 - The authors publish models and the training dataset on [Hugging Face](https://huggingface.co/datasets/pm-science/cv4cdd_4d).
 

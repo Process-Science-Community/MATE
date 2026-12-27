@@ -40,7 +40,9 @@ async def accept_notice(client: AsyncClient, *, enabled: bool = True) -> dict[st
         "/api/v1/usage/config", json={"enabled": enabled, "notice_acknowledged": True}
     )
     assert resp.status_code == 200, resp.text
-    return resp.json()
+    config = resp.json()
+    assert config["enabled"] is enabled or config["tracking_exempt"], config
+    return config
 
 
 async def stored_events(user_id: str) -> list[Any]:

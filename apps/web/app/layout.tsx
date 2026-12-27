@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import "@/app/globals.css";
 // bpmn-js + diagram-js-minimap CSS – loaded here (host app) rather than
 // inside the discovery module because the module bundler (esbuild) has no
@@ -7,6 +8,7 @@ import "bpmn-js/dist/assets/diagram-js.css";
 import "bpmn-js/dist/assets/bpmn-font/css/bpmn.css";
 import "diagram-js-minimap/assets/diagram-js-minimap.css";
 import { Providers } from "@/components/providers";
+import { NONCE_HEADER } from "@/lib/csp";
 
 export const metadata: Metadata = {
   title: "MATE",
@@ -47,18 +49,24 @@ const KILL_ROGUE_SW = `
 })();
 `;
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const nonce = (await headers()).get(NONCE_HEADER) ?? undefined;
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: KILL_ROGUE_SW }} />
+        {/* The browser hides a nonce from scripts, so hydration always sees "". */}
+        <script
+          nonce={nonce}
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{ __html: KILL_ROGUE_SW }}
+        />
       </head>
       <body className="min-h-screen bg-background text-foreground antialiased">
-        <Providers>{children}</Providers>
+        <Providers nonce={nonce}>{children}</Providers>
       </body>
     </html>
   );

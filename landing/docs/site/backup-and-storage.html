@@ -832,6 +832,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <a data-toc href="#backup-scope">Backup scope</a>
         <a data-toc href="#restoring-a-backup">Restoring a backup</a>
         <a data-toc href="#s3-mode">S3 mode</a>
+        <a data-toc href="#request-limits">Request limits</a>
         <a data-toc href="#resource-limits-on-a-shared-host">Resource limits on a shared host</a>
     </div>
   </div>
@@ -921,7 +922,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <li><a class="side-link" href="deployment.html">Deployment</a></li>
         <li><a class="side-link" href="configuration.html">Configuration</a></li>
         <li><a class="side-link" href="backup-and-storage.html" aria-current="page">Backup, storage and limits</a></li>
-        <li><ul class="side-sub"><li><a data-toc href="#backup-scope">Backup scope</a></li><li><a data-toc href="#restoring-a-backup">Restoring a backup</a></li><li><a data-toc href="#s3-mode">S3 mode</a></li><li><a data-toc href="#resource-limits-on-a-shared-host">Resource limits on a shared host</a></li></ul></li>
+        <li><ul class="side-sub"><li><a data-toc href="#backup-scope">Backup scope</a></li><li><a data-toc href="#restoring-a-backup">Restoring a backup</a></li><li><a data-toc href="#s3-mode">S3 mode</a></li><li><a data-toc href="#request-limits">Request limits</a></li><li><a data-toc href="#resource-limits-on-a-shared-host">Resource limits on a shared host</a></li></ul></li>
         <li><a class="side-link" href="troubleshooting.html">Troubleshooting</a></li>
       </ul>
     </details>
@@ -984,6 +985,8 @@ docker compose exec api python -m mate.api.storage.migration to_s3     # copy-on
 <span class="t-note"># to go back: run `to_local` while the mode still says s3, then flip the mode</span></code></pre>
 </figure>
 <p>Both migration directions are copy-only: they never delete the source. They cover <code>data/users/</code>; copy datasets published before the switch (<code>data/datasets/</code>) to the bucket's <code>datasets/</code> prefix yourself.</p>
+<h2 id="request-limits">Request limits<a class="h-anchor" href="#request-limits" aria-label="Link to this section">#</a></h2>
+<p>Every account may send 1200 requests a minute, of which 60 imports, 30 AI requests and 20 exports, plus 60 module uploads and 20 new API tokens an hour. Twice the minute's number may come at once. Requests without a login count per address (600 a minute). Whoever is over the limit gets <code>429</code> with <code>Retry-After</code>. The variables start with <code>RATE_LIMIT_</code> in <code>.env.example</code>. Behind a proxy, set <code>TRUSTED_PROXY_HOPS</code> to the number of proxies that write <code>X-Forwarded-For</code>; the production overlay does this for the bundled one.</p>
 <h2 id="resource-limits-on-a-shared-host">Resource limits on a shared host<a class="h-anchor" href="#resource-limits-on-a-shared-host" aria-label="Link to this section">#</a></h2>
 <p>By default the platform behaves as if it owned the machine. On a shared VM, bound it:</p>
 <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Setting</th><th>Suggested</th></tr></thead><tbody><tr><td><code>WORKER_CONCURRENCY</code></td><td>2–3</td></tr><tr><td><code>MODULE_PROCESS_POOL_SIZE</code></td><td>2–4</td></tr><tr><td><code>MAX_OFFLOADS_PER_USER</code></td><td>At least one below the pool size, so no account can hold every slot</td></tr><tr><td><code>DUCKDB_THREADS</code> / <code>DUCKDB_MEMORY_LIMIT</code></td><td>Half the cores, half the RAM</td></tr><tr><td>Container memory limits</td><td>The shipped overlay: <code>api</code> 8 GB, <code>web</code> 768 MB, Keycloak 1 GB, databases 512 MB, proxy 128 MB</td></tr></tbody></table></div></div>

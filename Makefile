@@ -105,13 +105,16 @@ ci: ## Run every CI lane locally (the full suite)
 ci-plan: ## Show which CI lanes the diff vs $(BASE) selects, and why (JSON=1 for all of it)
 	@python3 scripts/ci/run_lanes.py --base $(BASE) --dry-run $(if $(JSON),--json)
 
-ci-static: ## Lane: ruff, format, module manifests + guides + versions + scan, pyright ratchet, CI tests, SDK wheel proof
+# AUDIT=--always audits the dependencies even if uv.lock is unchanged (the weekly run).
+AUDIT ?=
+ci-static: ## Lane: ruff, format, module manifests + guides + versions + scan, dependency audit, pyright ratchet, CI tests, SDK wheel proof
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run --extra dev mate-module validate
 	uv run python -m mate.sdk.guide modules
 	uv run --extra dev python scripts/ci/module_checks.py --base $(BASE)
-	uv run --extra dev pytest scripts/ci/test_plan.py scripts/ci/test_module_checks.py -q -p no:cacheprovider
+	uv run --extra dev pytest scripts/ci/test_plan.py scripts/ci/test_module_checks.py scripts/ci/test_audit_deps.py -q -p no:cacheprovider
+	uv run --extra dev python scripts/ci/audit_deps.py --base $(BASE) $(AUDIT)
 	uv run --extra dev python scripts/ci/pyright_ratchet.py
 	python3 scripts/ci/sdk_wheel_proof.py
 

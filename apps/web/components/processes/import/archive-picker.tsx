@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { ArchiveMember, ArchiveProbeResponse } from "@/lib/api-types";
 import { cn } from "@/lib/cn";
-import { formatBytes } from "@/components/processes/import/file-step";
+import { formatBytes } from "@/lib/quota-queries";
 
 /** "xes.gz" → "XES", "ocel" → "OCEL" – the format badge on a member row. */
 export function formatLabel(format: string | null): string {

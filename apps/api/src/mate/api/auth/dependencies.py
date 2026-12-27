@@ -23,6 +23,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mate.api import rate_limit
 from mate.api.auth.deleted_accounts import ensure_not_in_progress, signed_in_before_deletion
 from mate.api.auth.jwks import get_signing_key
 from mate.api.auth.sandbox_flag import sync_sandbox_flag
@@ -208,9 +209,28 @@ async def get_current_user_from_token(token: str, session: AsyncSession) -> Curr
     return user
 
 
+async def verified_user(authorization: str | None) -> tuple[str, tuple[str, ...]]:
+    """User id and roles of a valid ``Authorization`` header, 401 otherwise. Touches no database:
+    for a check before a large request body is read (``middleware/request_guard.py``)."""
+    token = _extract_bearer(authorization)
+    if get_settings().demo_mode and token == DEMO_ACCESS_TOKEN:
+        return DEMO_USER.id, (ADMIN_ROLE,) if get_settings().demo_admin else ()
+    claims = await _decode_token(token)
+    sub = _claim_str(claims, "sub")
+    if not sub:
+        raise _UNAUTH
+    return sub, _extract_roles(claims)
+
+
 async def get_current_user(request: Request, session: SessionDep) -> CurrentUser:
-    token = _extract_bearer(request.headers.get("authorization"))
-    user = await get_current_user_from_token(token, session)
+    try:
+        token = _extract_bearer(request.headers.get("authorization"))
+        user = await get_current_user_from_token(token, session)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            rate_limit.check_anonymous(request)
+        raise
+    rate_limit.check_user(user.id, request.method, request.url.path)
     # Expose the resolved id on the ASGI scope state so the usage-tracking
     # middleware can attribute a business operation without re-decoding the JWT.
     request.state.user_id = user.id

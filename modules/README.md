@@ -940,6 +940,7 @@ Before submitting a module:
 - [ ] Precompute that must run after another module subscribes to its `<module_id>.completed` event (not a phantom topic nobody emits) and/or lists it in `requirements.modules`; the handler is job-backed (`@on_event` + `@job`) – a plain `@on_event` is never tracked.
 - [ ] A precompute handler is idempotent and rebuilds from `ctx.event_log` alone (it also runs on demand, after data changes, and again after an interrupted run is restarted); `precompute: eager` is set only if the module is the first thing people open.
 - [ ] Sync `def` handlers are fine – don't reach for `asyncio.run` or `loop.run_until_complete`. The loader runs them in a thread.
+- [ ] A route that takes a file checks who may send it and what is in it. Files that every account shares, or that can contain code (models, plugins), need `ctx.is_admin`. Before any library parses an uploaded XML file, call `mate.sdk.ingest.xml_guard.refuse_entities`, with the encoding that library forces (pm4py: `utf-8`). Bodies above 50 MB are accepted from administrators only.
 - [ ] Tests run green against the platform's `inherit` versions.
 - [ ] Every graph/diagram view goes through `CanvasShell` (or `CanvasControlCluster` for a non-React-Flow viewer), with all its controls in the `settings` popover and no filter bar above the canvas.
 - [ ] Every widget declares `min_px_w`/`min_px_h` measured in the browser, and still reads correctly on a board at exactly that size.
