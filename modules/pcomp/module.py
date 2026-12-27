@@ -32,6 +32,18 @@ def _cached_test_keys(cache: Any, prefix: str) -> list[str]:
     return [p.stem for p in candidates]
 
 
+# What the comparators look for: beyond the three columns of every log, the ones they take
+# an event's duration from.
+_LOG_COLUMNS = (
+    "case_id",
+    "activity",
+    "timestamp",
+    "start_timestamp",
+    "lifecycle:transition",
+    "concept:instance",
+)
+
+
 def _to_pcomp_df(df: Any) -> Any:
     import pm4py
 
@@ -100,7 +112,7 @@ class PcompModule(Module):
 
     async def _load_pair(self, ctx: ModuleContext, other_log_id: str) -> tuple[Any, Any]:
         async with ctx.event_log as log:
-            df_baseline = await log.pandas()
+            df_baseline = await log.pandas(columns=_LOG_COLUMNS)
         try:
             other_access = await ctx.open_event_log(other_log_id)
         except PermissionError as exc:
@@ -108,7 +120,7 @@ class PcompModule(Module):
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         async with other_access as other_log:
-            df_other = await other_log.pandas()
+            df_other = await other_log.pandas(columns=_LOG_COLUMNS)
         return df_baseline, df_other
 
     @route.post("/permutation-test")

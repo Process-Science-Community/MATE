@@ -88,13 +88,33 @@ def autodetect_mapping(columns: list[str]) -> CsvColumnMapping | None:
     return None
 
 
+_CHUNK_ROWS = 100_000
+
+
+def _as_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """``df`` as a table of one dict per row would come out: of two columns with the same
+    name the last one counts, and a column without any value is a column of NaN."""
+    if not df.columns.is_unique:
+        last = {name: i for i, name in enumerate(df.columns)}
+        df = df.iloc[:, list(last.values())]
+    for name in df.columns:
+        column = pd.Series(df[name])
+        if column.dtype == "str" and column.count() == 0:
+            df[name] = column.astype(float)
+    return df
+
+
 def parse_csv(
     path: Path,
     mapping: CsvColumnMapping | None,
-) -> tuple[list[dict[str, Any]], dict[str, Any], CsvColumnMapping]:
-    """Return (rows, detected_schema, effective_mapping)."""
+) -> tuple[pd.DataFrame, dict[str, Any], CsvColumnMapping]:
+    """Return (frame, detected_schema, effective_mapping)."""
     delimiter = mapping.delimiter if mapping and mapping.delimiter else ","
-    df = pd.read_csv(path, sep=delimiter, dtype=str, keep_default_na=False)
+    # In pieces: pandas holds a piece as Python strings before it packs it.
+    with pd.read_csv(
+        path, sep=delimiter, dtype=str, keep_default_na=False, chunksize=_CHUNK_ROWS
+    ) as pieces:
+        df = pd.concat(pieces, ignore_index=True)
     columns = list(df.columns)
 
     effective = mapping or autodetect_mapping(columns)
@@ -105,7 +125,7 @@ def parse_csv(
         # callers relying on the tuple shape keep working.
         detected = {"csv_columns": columns, "canonical_columns": [], "mapping": None}
         shell = CsvColumnMapping(case_id="", activity="", timestamp="", delimiter=delimiter)
-        return df.to_dict(orient="records"), detected, shell
+        return _as_rows(df), detected, shell
 
     rename: dict[str, str] = {
         effective.case_id: "case_id",
@@ -133,10 +153,9 @@ def parse_csv(
     if "cost" in df.columns:
         df["cost"] = pd.to_numeric(df["cost"], errors="coerce")
 
-    rows = df.to_dict(orient="records")
     detected = {
         "csv_columns": columns,
         "canonical_columns": sorted(set(rename.values())),
         "mapping": effective.model_dump(),
     }
-    return rows, detected, effective
+    return _as_rows(df), detected, effective

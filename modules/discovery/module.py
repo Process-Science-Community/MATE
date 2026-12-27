@@ -357,11 +357,21 @@ async def _guard_ilp_size(ctx: ModuleContext) -> None:
         )
 
 
-def _dfg_worker(path: str, variant_pct: float | None) -> dict[str, Any]:
+def _read_log(path: str) -> Any:
+    """The columns pm4py works with, under its names. A log may have dozens of others;
+    `start_timestamp` changes how pm4py orders the events of a case."""
     import pandas as pd
+    import pyarrow.parquet as pq
+
+    present = pq.read_schema(path).names
+    wanted = ("case_id", "activity", "timestamp", "start_timestamp")
+    return _rename_pm4py(pd.read_parquet(path, columns=[c for c in wanted if c in present]))
+
+
+def _dfg_worker(path: str, variant_pct: float | None) -> dict[str, Any]:
     import pm4py
 
-    renamed = _rename_pm4py(pd.read_parquet(path))
+    renamed = _read_log(path)
     filtered = renamed
     if variant_pct is not None and variant_pct < 1.0:
         filtered = _filter_variants_coverage(renamed, variant_pct)
@@ -379,11 +389,9 @@ def _dfg_layout_worker(
     The heavy imports (pandas here; networkx / ortools inside the pipeline)
     stay worker-side: the API event loop never pays for them.
     """
-    import pandas as pd
-
     from .layout.pipeline import compute_layout
 
-    renamed = _rename_pm4py(pd.read_parquet(path))
+    renamed = _read_log(path)
     ordered = renamed.sort_values(["case:concept:name", "time:timestamp"], kind="mergesort")
     # Same variant recipe as _filter_variants_coverage: one activity tuple per
     # case, counted — rank 1 is the most frequent variant (the backbone).
@@ -404,70 +412,60 @@ def _dfg_layout_worker(
 
 
 def _petri_alpha_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    net, im, fm = pm4py.discover_petri_net_alpha(_rename_pm4py(pd.read_parquet(path)))
+    net, im, fm = pm4py.discover_petri_net_alpha(_read_log(path))
     return serialize_petri_net(net, im, fm)
 
 
 def _petri_alpha_plus_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    net, im, fm = pm4py.discover_petri_net_alpha_plus(_rename_pm4py(pd.read_parquet(path)))
+    net, im, fm = pm4py.discover_petri_net_alpha_plus(_read_log(path))
     return serialize_petri_net(net, im, fm)
 
 
 def _petri_inductive_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    net, im, fm = pm4py.discover_petri_net_inductive(_rename_pm4py(pd.read_parquet(path)))
+    net, im, fm = pm4py.discover_petri_net_inductive(_read_log(path))
     return serialize_petri_net(net, im, fm)
 
 
 def _petri_imf_worker(path: str, noise_threshold: float) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
     net, im, fm = pm4py.discover_petri_net_inductive(
-        _rename_pm4py(pd.read_parquet(path)), noise_threshold=noise_threshold
+        _read_log(path), noise_threshold=noise_threshold
     )
     return serialize_petri_net(net, im, fm)
 
 
 def _petri_ilp_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    net, im, fm = pm4py.discover_petri_net_ilp(_rename_pm4py(pd.read_parquet(path)))
+    net, im, fm = pm4py.discover_petri_net_ilp(_read_log(path))
     return serialize_petri_net(net, im, fm)
 
 
 def _process_tree_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    tree = pm4py.discover_process_tree_inductive(_rename_pm4py(pd.read_parquet(path)))
+    tree = pm4py.discover_process_tree_inductive(_read_log(path))
     return serialize_process_tree(tree)
 
 
 def _process_tree_imf_worker(path: str, noise_threshold: float) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    tree = pm4py.discover_process_tree_inductive(
-        _rename_pm4py(pd.read_parquet(path)), noise_threshold=noise_threshold
-    )
+    tree = pm4py.discover_process_tree_inductive(_read_log(path), noise_threshold=noise_threshold)
     return serialize_process_tree(tree)
 
 
 def _process_tree_via_petri_worker(path: str, algo: str) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    renamed = _rename_pm4py(pd.read_parquet(path))
+    renamed = _read_log(path)
     if algo == "alpha":
         net, im, fm = pm4py.discover_petri_net_alpha(renamed)
     elif algo == "alpha-plus":
@@ -486,11 +484,10 @@ def _heuristics_net_worker(
     and_threshold: float,
     loop_two_threshold: float,
 ) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
     hnet = pm4py.discover_heuristics_net(
-        _rename_pm4py(pd.read_parquet(path)),
+        _read_log(path),
         dependency_threshold=dependency_threshold,
         and_threshold=and_threshold,
         loop_two_threshold=loop_two_threshold,
@@ -499,26 +496,21 @@ def _heuristics_net_worker(
 
 
 def _bpmn_inductive_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    return serialize_bpmn(pm4py.discover_bpmn_inductive(_rename_pm4py(pd.read_parquet(path))))
+    return serialize_bpmn(pm4py.discover_bpmn_inductive(_read_log(path)))
 
 
 def _bpmn_imf_worker(path: str, noise_threshold: float) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    bpmn_graph = pm4py.discover_bpmn_inductive(
-        _rename_pm4py(pd.read_parquet(path)), noise_threshold=noise_threshold
-    )
+    bpmn_graph = pm4py.discover_bpmn_inductive(_read_log(path), noise_threshold=noise_threshold)
     return serialize_bpmn(bpmn_graph)
 
 
 def _prefix_tree_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
 
-    renamed = _rename_pm4py(pd.read_parquet(path))
+    renamed = _read_log(path)
     sorted_df = renamed.sort_values(["case:concept:name", "time:timestamp"], kind="mergesort")
     cases: list[list[str]] = (
         sorted_df.groupby("case:concept:name", sort=False)["concept:name"].apply(list).tolist()

@@ -44,6 +44,20 @@ class Normalised:
     fixed_columns: list[str] = field(default_factory=list)
 
 
+def _sorted(df: Any) -> Any:
+    """By case, then time, rows of equal time in file order. One column after the other, so
+    that a large log is never in memory twice."""
+    import pandas as pd
+
+    keys = ["case_id", "timestamp"]
+    if not df.columns.is_unique:
+        return df.sort_values(keys, kind="mergesort").reset_index(drop=True)
+    df = df.reset_index(drop=True)
+    order = df[keys].sort_values(keys, kind="mergesort").index.to_numpy()
+    names = list(df.columns)
+    return pd.DataFrame({name: df.pop(name).array.take(order) for name in names}, copy=False)
+
+
 def normalise_events(df: Any, overrides: dict[str, str] | None = None) -> tuple[Any, Normalised]:
     """Canonical column names, string ids, tz-naive UTC timestamps, sorted per case, no
     case-insensitive name clashes, parquet-safe dtypes. ``overrides`` maps role -> source
@@ -64,13 +78,14 @@ def normalise_events(df: Any, overrides: dict[str, str] | None = None) -> tuple[
     # and silently NaT-ing the rest. The tz is dropped afterwards to keep the parquet
     # column shape.
     df["timestamp"] = to_datetime_robust(df["timestamp"], utc=True)
-    df = df.dropna(subset=["timestamp"])
+    if df["timestamp"].isna().any():  # filtering copies every column
+        df = df.dropna(subset=["timestamp"])
     df["timestamp"] = df["timestamp"].dt.tz_localize(None)
     dropped = total - len(df)
     if "end_timestamp" in df.columns:
         end_ts = to_datetime_robust(df["end_timestamp"], utc=True)
         df["end_timestamp"] = end_ts.dt.tz_localize(None)
-    df = df.sort_values(["case_id", "timestamp"], kind="mergesort").reset_index(drop=True)
+    df = _sorted(df)
 
     # Everything downstream reads events.parquet through DuckDB, which folds case-variant
     # columns together (a domain `Activity` next to the canonical `activity`) and would

@@ -159,6 +159,10 @@ export function JobsProvider() {
           return;
         }
 
+        if (env.topic === "job.failed" || env.topic === "job.cancelled") {
+          // An import that did not finish: its log is no longer "importing".
+          qc.invalidateQueries({ queryKey: queryKeys.eventLogs() });
+        }
         if (env.topic === "job.failed") {
           // Only for failures nobody is looking at (an eager run at import, another
           // page) - an open module page already shows it inline, with a Retry.

@@ -48,7 +48,7 @@ Format extras appear where they apply: CSV delimiter, XML event element, a JSON 
 
 ## Progress and repair
 
-The checklist mirrors the real job: *Uploading file*, *Reading columns*, *Reading data*, *Processing events*, *Saving*. When *Saving* is done the process is open; there is no module step to wait for, because modules compute the first time you open them. The few *eager* ones (Discovery) warm up in the background and appear in the jobs drawer.
+The checklist mirrors the real job: *Uploading file*, *Reading columns*, *Reading data*, *Processing events*, *Saving*. When *Saving* is done the process is open; there is no module step to wait for, because modules compute the first time you open them. Modules an admin marked *eager* warm up in the background and appear in the jobs drawer.
 
 Fixable problems are repaired rather than rejected — case-insensitive duplicate columns are merged, values are coerced to their column type, timestamps normalised — and the count of fixes is reported. A module that fails is marked and never affects the log.
 
@@ -337,7 +337,7 @@ Every long operation is a job, and the interface reports them consistently.
 | Stall hint | After three minutes without a tick. A hint about the job, not an error. |
 | Actions | *Cancel*; *Retry* when the job failed. The job id copies from the details dialog. |
 
-The queue runs `WORKER_CONCURRENCY` jobs in parallel (default `2`, changeable live by an admin). A job's declared priority is shown in its details but there is no manual reordering, the queue can be paused without interrupting running work, and a job past `JOB_EXECUTION_TIMEOUT_SECONDS` (default 1800) is force-stopped, offload children included.
+The queue runs `WORKER_CONCURRENCY` jobs in parallel (default `2`, changeable live by an admin) and takes turns between accounts, so one person's long list does not hold up everyone else. Imports have places of their own, with one large file at a time. A job's declared priority orders your own jobs only and is shown in its details; there is no manual reordering. The queue can be paused without interrupting running work, and a job past `JOB_EXECUTION_TIMEOUT_SECONDS` (default 1800) is force-stopped, offload children included.
 
 ## Keyboard shortcuts
 

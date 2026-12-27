@@ -549,8 +549,9 @@ def level_of_detail(df: pd.DataFrame, *, prep: _Prep | None = None) -> float:
     p = _get_prep(df, prep)
     if not p.seqs:
         return 0.0
-    distinct = [np.unique(p.grp_act[s:e]).size for s, e in pairwise(p.bounds)]
-    return float(np.mean(distinct))
+    width = np.int64(max(len(p.act_labels), 1))
+    pairs = np.unique(p.grp_case.astype(np.int64) * width + p.grp_act)
+    return float(np.mean(np.unique(pairs // width, return_counts=True)[1]))
 
 
 def trace_length_stats(df: pd.DataFrame, *, prep: _Prep | None = None) -> dict[str, float]:

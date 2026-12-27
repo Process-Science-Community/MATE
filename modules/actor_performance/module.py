@@ -188,7 +188,7 @@ class ActorPerformanceModule(Module):
             await ctx.check_cancelled()
             await ctx.progress.update(0.04, "Loading event log")
             async with ctx.event_log as log:
-                df = await log.pandas()
+                df = await log.pandas(columns=prep.LOG_COLUMNS)
 
             csv_dir = Path(ctx.workdir) / "input"
             csv_name = f"actor_perf_{(ctx.log_id or 'log')[:8]}_{uuid.uuid4().hex[:6]}.csv"

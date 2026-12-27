@@ -1070,20 +1070,10 @@ async def reimport_log(
     xml_mapping_data = saved_mapping if source_format == "xml" else None
     json_mapping_data = saved_mapping if source_format == "json" else None
 
-    # Reset derived state so the listing reflects "importing" while the worker
-    # rebuilds events.parquet / cases.parquet / meta.json.
+    # The counts stay: they describe the data that is there until the import has
+    # succeeded, and still do if it fails (`ingest/dispatch.py:_settle_unfinished`).
     row.status = "importing"
     row.error = None
-    row.events_count = None
-    row.cases_count = None
-    row.variants_count = None
-    row.objects_count = None
-    row.object_types_count = None
-    row.relations_count = None
-    row.date_min = None
-    row.date_max = None
-    row.detected_schema = None
-    row.imported_at = None
     await session.commit()
 
     job_id = await runtime.submit(
@@ -1167,11 +1157,6 @@ async def remap_log(
 
     row.status = "importing"
     row.error = None
-    row.events_count = None
-    row.cases_count = None
-    row.variants_count = None
-    row.date_min = None
-    row.date_max = None
     await session.commit()
 
     # The explicit `column_roles` override is authoritative - applied centrally

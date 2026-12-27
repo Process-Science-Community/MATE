@@ -108,5 +108,5 @@ def test_a_document_type_without_entities_still_imports(tmp_path: Path) -> None:
     upload.write_text(
         f'<!DOCTYPE log SYSTEM "xes.dtd"><log>{EVENT.format(text="", attr="a")}</log>'
     )
-    rows, _schema = parse_xes(upload)
-    assert [r["activity"] for r in rows] == ["a"]
+    events, _schema = parse_xes(upload)
+    assert events["activity"].tolist() == ["a"]

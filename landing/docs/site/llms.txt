@@ -1,12 +1,12 @@
 # MATE Documentation
 
-> MATE is a self-hosted platform for process mining: it turns event logs into process models, performance figures, conformance results, and drift reports, and it treats every analysis as an installable module.
+> MATE is an open-source platform for process mining. It turns methods from papers into tools that you apply to your own event log: process models, performance figures, conformance results, drift reports. Every analysis…
 
 MATE is a self-hosted, modular process-mining platform. This file indexes the published manual: every chapter in reading order, grouped as in the site navigation. Links are relative to this file, which is served next to the chapter pages.
 
 ## Getting started
 
-- [Introduction](introduction.html): MATE is a self-hosted platform for process mining: it turns event logs into process models, performance figures, conformance results, and drift reports, and it treats every analysis as an installable module.
+- [Introduction](introduction.html): MATE is an open-source platform for process mining. It turns methods from papers into tools that you apply to your own event log: process models, performance figures, conformance results, drift reports. Every analysis…
 - [Install and start](install-and-start.html): From a clean host to a logged-in workspace. The whole stack is one compose file.
 - [Your first analysis](your-first-analysis.html): One log from import to dashboard: import it, monitor the jobs, open a module, and build a board.
 

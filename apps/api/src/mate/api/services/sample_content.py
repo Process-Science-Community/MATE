@@ -259,9 +259,8 @@ async def _import_log(
     """Submit an import for ``entry``; returns ``(log_id, job_id)``.
 
     A ready same-named log from an earlier, interrupted run is reused (job
-    ``None``). A same-named log that never became ready is a dead import: imports
-    are not resumed after a restart, and a failed one keeps ``importing``, so it is
-    deleted and imported afresh rather than waited on forever.
+    ``None``). A same-named log that never became ready is deleted and imported
+    afresh rather than waited on.
     """
     async with sessionmaker() as session:
         same_name = (
@@ -336,9 +335,7 @@ async def _wait_ready(
 ) -> None:
     """Wait until every log is ``ready``; raise when its import job died.
 
-    The import handler never sets the log to ``failed`` - a failed import leaves
-    the log ``importing`` and only the job row says so - so the job is what is
-    watched for failure.
+    The job is what is watched for failure: it also ends for a log deleted meanwhile.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + IMPORT_TIMEOUT_SECONDS

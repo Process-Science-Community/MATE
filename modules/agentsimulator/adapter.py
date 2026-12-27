@@ -30,6 +30,7 @@ INPUT_COLUMNS = ("case_id", "activity", "resource", "start_time", "end_time")
 # Canonical Mate event columns we require (see apps/api/.../event_log_access.py).
 # `end_timestamp` is optional - handled separately in build_input_csv.
 _CANON_REQUIRED = ("case_id", "activity", "timestamp", "resource")
+LOG_COLUMNS = (*_CANON_REQUIRED, "end_timestamp")
 
 ProgressCb = Callable[[int, int, str], Awaitable[None]]
 

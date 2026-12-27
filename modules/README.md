@@ -318,7 +318,7 @@ Stack `@job` on top of a `@route` or `@on_event` handler to make it asynchronous
 | `progress` | `False` | Enables `ctx.progress.update(...)` streaming. |
 | `title` | derived | Toast + drawer headline. May be a `(ctx, payload) -> str` callable. |
 | `subtitle` | derived | Drawer subtitle. |
-| `priority` | `0` | Higher = scheduled sooner. |
+| `priority` | `0` | Higher = sooner among the *same user's* queued jobs. It never overtakes another user's. |
 | `cancellable` | `True` | Whether the *Cancel* button is enabled. |
 | `result_url` | `None` | URL template for the toast's *Open* action on success. |
 
@@ -389,7 +389,7 @@ async with ctx.event_log as log:
     rows = await log.duckdb_fetch(
         "SELECT activity, count(*) FROM events GROUP BY 1 ORDER BY 2 DESC"
     )
-    df = await log.pandas()         # or .polars(), .pm4py()
+    df = await log.pandas(columns=["case_id", "activity", "timestamp"])  # only these; or .polars(), .pm4py()
 ```
 
 Prefer DuckDB for aggregations (millions of rows in milliseconds). Use pandas/polars when you need DataFrame semantics. Use `pm4py` only when an algorithm needs the pm4py event log object – it's the heaviest.
@@ -490,7 +490,7 @@ precompute: lazy    # default – computes the first time a log opens it
 precompute: eager   # also warm it right after every import
 ```
 
-`eager` costs CPU on every import of every user, so reserve it for the one module whose output people open first (Discovery is the only bundled one). It is a recommendation: an admin can override it per module in **Admin → Modules**. Neither setting changes what your handler does.
+`eager` costs CPU on every import of every user, so reserve it for a module whose output nearly everyone opens first (no bundled module uses it). It is a recommendation: an admin can override it per module in **Admin → Modules**. Neither setting changes what your handler does.
 
 After the log's data changes (committed filter, reimport/remap, cell edits) the platform re-runs only the modules *already computed* on that log, with their cache emptied first; modules nobody opened stay lazy. So a precompute handler must:
 

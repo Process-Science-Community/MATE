@@ -422,6 +422,13 @@ single user can hold every offload slot, and cap `DUCKDB_THREADS` / `DUCKDB_MEMO
 so one query can't monopolise cores or RAM. Leaving them unset keeps single-tenant
 behaviour (no per-user throttling).
 
+These limits also cover pages that compute while the browser waits. The same question is
+computed once, accounts take turns, and one place stays free for pages when background
+jobs fill the rest. A request that gets no place within 25 seconds is answered with
+`503` and `Retry-After: 5`; its computation keeps its place, so the next try joins it.
+Imports have their own workers, and one file above 50 MB runs at a time. Parsing runs in a
+child process, which Linux ends before the API when memory runs out.
+
 ### Storage and request limits
 
 On by default, also in production. Every variable is in `.env.example`; a change needs

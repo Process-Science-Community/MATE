@@ -14,7 +14,7 @@ class _Log:
 
     async def __aexit__(self, *exc: object) -> None: ...
 
-    async def pandas(self) -> str:
+    async def pandas(self, columns: list[str] | None = None) -> str:
         return "events"
 
 

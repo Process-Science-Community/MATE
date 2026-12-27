@@ -10,16 +10,21 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import duckdb
 
 from mate.api.duckdb.pool import apply_resource_limits
 from mate.api.ingest.storage import log_paths
+from mate.api.jobs.slots import ComputeTicket, query_slots
 from mate.api.modules.event_filters import quote_ident as _quote_ident
+from mate.api.modules.event_log_access import LogDataMissingError, is_small_log
 from mate.api.storage import eviction
 from mate.api.storage import sync as storage_sync
+
+T = TypeVar("T")
 
 # DuckDB view name → the LogPaths attribute holding its parquet.
 _VIEWS = {
@@ -38,9 +43,10 @@ class ObjectCentricLogAccess:
     views (one per OCEL table) rather than the case-centric ``events``/``cases``.
     """
 
-    def __init__(self, log_id: str, user_id: str) -> None:
+    def __init__(self, log_id: str, user_id: str, *, ticket: ComputeTicket | None = None) -> None:
         self.log_id = log_id
         self.user_id = user_id
+        self._ticket = ticket  # as in `EventLogAccess`
         self._paths = log_paths(log_id, user_id)
         self._conn: duckdb.DuckDBPyConnection | None = None
         # Pins the log dir against the S3 cache reaper for the read's lifetime.
@@ -53,7 +59,7 @@ class ObjectCentricLogAccess:
             # In S3 mode, pull the log dir from the bucket if the cache is cold.
             await storage_sync.hydrate_log(self.user_id, self.log_id)
             if not self._paths.ocel_events.exists():
-                raise FileNotFoundError(
+                raise LogDataMissingError(
                     f"OCEL log {self.log_id} has no ocel/events.parquet - import not finished?"
                 )
         except BaseException:
@@ -89,9 +95,22 @@ class ObjectCentricLogAccess:
     async def o2o_pandas(self) -> Any:
         return await self._read(self._paths.ocel_o2o)
 
+    async def _admit(self) -> None:
+        if self._ticket is not None:
+            small = await asyncio.to_thread(
+                is_small_log, self._paths.ocel_events, self._paths.ocel_relations
+            )
+            await self._ticket.admit(heavy=not small)
+
+    async def _query(self, fn: Callable[[], T]) -> T:
+        reader = self._ticket.user_id if self._ticket is not None else self.user_id
+        async with query_slots().slot(reader):
+            return await asyncio.to_thread(fn)
+
     async def _read(self, path: Path) -> Any:
         import pandas as pd
 
+        await self._admit()
         return await asyncio.to_thread(pd.read_parquet, path)
 
     async def ocel(self) -> Any:
@@ -104,6 +123,8 @@ class ObjectCentricLogAccess:
                 "pm4py is not available - declare it in your manifest's "
                 "dependencies.python.inherit or .packages."
             ) from exc
+
+        await self._admit()
 
         def _build() -> Any:
             import pandas as pd
@@ -124,7 +145,7 @@ class ObjectCentricLogAccess:
             assert self._conn is not None
             return self._conn.execute(sql, params or []).fetchall()
 
-        return await asyncio.to_thread(_run)
+        return await self._query(_run)
 
     async def duckdb_fetch_with_columns(
         self, sql: str, params: list | tuple | None = None
@@ -136,7 +157,7 @@ class ObjectCentricLogAccess:
             cols = [d[0] for d in cur.description] if cur.description else []
             return cols, cur.fetchall()
 
-        return await asyncio.to_thread(_run)
+        return await self._query(_run)
 
     def _ensure_conn(self) -> None:
         if self._conn is not None:

@@ -29,7 +29,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, select
+from fastapi import HTTPException
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.db.models import (
@@ -59,13 +60,27 @@ class UiLogFrame:
     o2o: list[tuple[str, str, str]]  # (src, tgt, qualifier)
 
 
+# pm4py builds the whole log in memory, about 11 KB per event in this process.
+MAX_OCEL_EVENTS = 100_000
+
+
 async def load_ui_log(session: AsyncSession, filters: list[ColumnElement[bool]]) -> UiLogFrame:
     """Load the filtered event set plus exactly the objects/relations it touches.
 
     ``filters`` are ``AnalyticsEvent`` predicates (per-user exports pass a
     ``user_id`` filter; the admin export passes its shared filter set). E2O
-    rows come from a join so no oversized ``IN`` lists hit SQLite.
+    rows come from a join so no oversized ``IN`` lists hit SQLite. More than
+    :data:`MAX_OCEL_EVENTS` events are refused with a 413.
     """
+    count = await session.scalar(select(func.count(AnalyticsEvent.id)).where(*filters)) or 0
+    if count > MAX_OCEL_EVENTS:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"The filter matches {count:,} events; an OCEL export holds at most "
+                f"{MAX_OCEL_EVENTS:,}. Narrow the filter or take the NDJSON export."
+            ),
+        )
     events = list(
         (
             await session.execute(

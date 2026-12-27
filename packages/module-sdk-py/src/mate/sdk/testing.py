@@ -35,7 +35,7 @@ import io
 import sys
 import tempfile
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -136,8 +136,9 @@ class FakeEventLog:
     async def __aexit__(self, *exc: object) -> None:
         return None
 
-    async def pandas(self) -> Any:
-        return _need("pandas").read_parquet(self.events_path)
+    async def pandas(self, columns: Sequence[str] | None = None) -> Any:
+        frame = _need("pandas").read_parquet(self.events_path)
+        return frame if columns is None else frame[[c for c in columns if c in frame.columns]]
 
     async def polars(self) -> Any:
         return _need("polars").read_parquet(self.events_path)

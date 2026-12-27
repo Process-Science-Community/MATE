@@ -280,7 +280,7 @@ config_schema:                      # renders the settings form
 | `requirements.modules` / `optional_modules` | Hard and soft module dependencies. A cycle or a missing hard dependency drops the affected modules and logs an error; the rest boot. |
 | `provides` / `consumes` | The contract you publish and rely on; a boot-time check logs an unmatched job-backed subscription (`modules.precompute_subscription_unprovided`). Availability does not depend on it; that comes from `requirements`. |
 | `default_enabled` | Whether new accounts get the module enabled. |
-| `precompute` | `lazy` (default) computes the first time a log opens the module; `eager` also runs it in the background right after every import. Reserve `eager` for the one module whose output is opened first — it costs CPU on every import, and an admin can override it per module. |
+| `precompute` | `lazy` (default) computes the first time a log opens the module; `eager` also runs it in the background right after every import. Reserve `eager` for a module whose output nearly everyone opens first — it costs CPU on every import, and an admin can override it per module. |
 | `isConfidentialSafe` | Set `true` only when the log never leaves the host. |
 | `source` / `artifacts` | Citations and links, at most 20 each. |
 | `outputs` | Typed data outputs (`table`, `graph`, `kpi`, `tree`, `blob`), each an existing GET route the platform renders on module pages and dashboards; see [Outputs](frontend-panels-widgets-and-outputs.html#outputs). |
@@ -317,7 +317,7 @@ uv run mate-module validate modules/my_module       # one module
 | --- | --- | --- |
 | `progress` | `False` | Enables `ctx.progress.update(...)` streaming. |
 | `title` / `subtitle` | derived | Toast and drawer text; a `(ctx, payload) -> str` callable works in-process. |
-| `priority` | `0` | Higher is scheduled sooner. |
+| `priority` | `0` | Higher runs sooner among the same user's queued jobs; it never overtakes another user's. |
 | `cancellable` | `True` | Shows the cancel affordance. |
 | `result_url` | `None` | URL template for the toast's *Open* action. |
 
@@ -399,7 +399,7 @@ Reading the log, declaring long-running work, and storing results.
 | View | Returns | Cost | Use it for |
 | --- | --- | --- | --- |
 | `await log.duckdb_fetch(sql, params)` | `list[tuple]` | lowest | Aggregations, joins, window functions — the default. |
-| `await log.pandas()` · `.polars()` | DataFrame | medium | Library algorithms that expect one. |
+| `await log.pandas(columns=[...])` · `.polars()` | DataFrame | medium | Library algorithms that expect one. Name the columns you use: a million events with every column take gigabytes. |
 | `await log.pm4py()` | pm4py event log | highest | Only when an algorithm insists on it. |
 
 ```python title="Read through the context manager"

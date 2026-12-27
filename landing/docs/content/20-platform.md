@@ -144,7 +144,7 @@ The job queue, the event bus, and the module system, for module authors and oper
 | Timeouts | `JOB_EXECUTION_TIMEOUT_SECONDS` (default 1800) force-stops a job and its offload children. |
 | Retry | The stored payload replays the same work. |
 
-The queue is an in-process asyncio queue sized by `WORKER_CONCURRENCY` (default `2`, admin-changeable live). Heavy CPU work moves to a process pool through `ctx.run_in_process(...)`, bounded by `MODULE_PROCESS_POOL_SIZE` and, per user, by `MAX_OFFLOADS_PER_USER`.
+The queue is an in-process asyncio queue sized by `WORKER_CONCURRENCY` (default `2`, admin-changeable live). It takes turns between accounts and gives imports their own places. Heavy CPU work moves to a process pool through `ctx.run_in_process(...)`, bounded by `MODULE_PROCESS_POOL_SIZE` and, per user, by `MAX_OFFLOADS_PER_USER`.
 
 ## The event bus
 

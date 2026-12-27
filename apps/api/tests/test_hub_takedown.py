@@ -194,7 +194,10 @@ async def test_takedown_reaches_jobs_shared_dashboards_mcp_and_ai_chat(
         be(state, REVIEWER)
         for lid in (new_id, uniq("nolog")):
             r = await c.get(f"/api/v1/modules/{MOD}/count", params={"log_id": lid})
-            assert r.status_code == 404, r.text
+            assert (r.status_code, r.json()["detail"]) == (
+                404,
+                "Event log not found.",
+            )
 
         # A job that reaches the worker anyway fails in the module context.
         job_id = await get_module_loader().submit_precompute(

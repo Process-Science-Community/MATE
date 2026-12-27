@@ -134,7 +134,7 @@ class _Access:
     async def __aexit__(self, *exc: object) -> None:
         return None
 
-    async def pandas(self) -> pd.DataFrame:
+    async def pandas(self, columns: list[str] | None = None) -> pd.DataFrame:
         return self._df
 
 

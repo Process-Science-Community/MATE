@@ -1,7 +1,7 @@
 """Performance - KPIs, bottlenecks, performance DFG, cycle time distribution.
 
-Heavy DuckDB SQL for the bulk of the per-case stats; pm4py for per-activity
-sojourn / service time. Each result is cached under
+DuckDB aggregates the events; only a log with start timestamps goes through pm4py, which
+measures its performance graph from end to start. Each result is cached under
 ``data/module_results/{log_id}/performance/{key}.json`` and invalidated
 when the events.parquet mtime advances.
 """
@@ -15,13 +15,20 @@ from mate.sdk import Module, ModuleContext, route
 
 from .compute import (
     CYCLE_HISTOGRAM_SQL,
+    DFG_EDGES_SQL,
+    DFG_ENDS_SQL,
+    HAS_START_TIMESTAMP_SQL,
     KPI_SQL,
     PER_ACTIVITY_FREQ_SQL,
+    SOJOURN_HISTOGRAM_SQL,
+    SOJOURN_SQL,
+    START_TIMESTAMP,
     VARIANTS_SQL,
     compute_throughput_per_day,
     detect_bottlenecks,
+    dfg_payload,
     log_spaced_histogram,
-    quantile_from_sorted,
+    sojourn_stats,
 )
 
 
@@ -35,58 +42,39 @@ async def _cached_or_compute(ctx: ModuleContext, key: str, compute: Any) -> dict
     return result
 
 
-def _renamed(df: Any) -> Any:
-    return df.rename(
+def _interval_dfg(df: Any) -> dict[str, Any]:
+    """The graph of a log whose events have a start and an end: pm4py orders them by start
+    and measures from the end of one to the start of the next."""
+    import pm4py
+
+    renamed = df.rename(
         columns={
             "case_id": "case:concept:name",
             "activity": "concept:name",
             "timestamp": "time:timestamp",
         }
     )
-
-
-async def _per_activity_sojourn(df: Any, freq_rows: list[tuple]) -> list[dict[str, Any]]:
-    """Compute per-activity avg sojourn + samples per activity for histograms.
-
-    pm4py's `get_sojourn_time` works on event logs; for raw frequencies we
-    rely on the DuckDB query. Sojourn samples are derived from inter-event
-    deltas grouped by activity.
-    """
-
-    def _run() -> dict[str, list[float]]:
-
-        sorted_df = df.sort_values(["case_id", "timestamp"])
-        sorted_df["next_ts"] = sorted_df.groupby("case_id")["timestamp"].shift(-1)
-        sorted_df["sojourn_s"] = (sorted_df["next_ts"] - sorted_df["timestamp"]).dt.total_seconds()
-        valid = sorted_df.dropna(subset=["sojourn_s"])
-        out: dict[str, list[float]] = {}
-        for activity, group in valid.groupby("activity"):
-            out[str(activity)] = [float(v) for v in group["sojourn_s"].tolist() if v >= 0]
-        return out
-
-    samples_by_activity = await asyncio.to_thread(_run)
-
-    stats: list[dict[str, Any]] = []
-    freq_lookup = {row[0]: int(row[1]) for row in freq_rows}
-    activities = sorted(set(list(freq_lookup.keys()) + list(samples_by_activity.keys())))
-    for activity in activities:
-        samples = sorted(samples_by_activity.get(activity, []))
-        if samples:
-            avg = float(sum(samples) / len(samples))
-            p90 = quantile_from_sorted(samples, 0.9)
-        else:
-            avg = 0.0
-            p90 = 0.0
-        stats.append(
-            {
-                "activity": activity,
-                "frequency": freq_lookup.get(activity, len(samples)),
-                "avg_sojourn_s": avg,
-                "p90_sojourn_s": p90,
-                "samples": samples,
-            }
-        )
-    return stats
+    perf_dfg, start, end = pm4py.discover_performance_dfg(renamed)
+    freq_dfg, _, _ = pm4py.discover_dfg(renamed)
+    payload = dfg_payload(
+        [(src, tgt, freq, 0) for (src, tgt), freq in freq_dfg.items()],
+        [
+            (kind, activity, count, None)
+            for kind, counts in (("start", start), ("end", end))
+            for activity, count in counts.items()
+        ],
+    )
+    payload["edges"] = [
+        {
+            "id": f"{src}__{tgt}",
+            "source": src,
+            "target": tgt,
+            "frequency": int(freq_dfg.get((src, tgt), 0)),
+            "performance_seconds": float(perf["mean"] if isinstance(perf, dict) else perf),
+        }
+        for (src, tgt), perf in perf_dfg.items()
+    ]
+    return payload
 
 
 class PerformanceModule(Module):
@@ -141,7 +129,7 @@ class PerformanceModule(Module):
                 kpi_rows = await log.duckdb_fetch(KPI_SQL)
                 variants_rows = await log.duckdb_fetch(VARIANTS_SQL)
                 freq_rows = await log.duckdb_fetch(PER_ACTIVITY_FREQ_SQL)
-                df = await log.pandas()
+                sojourn_rows = await log.duckdb_fetch(SOJOURN_SQL)
 
             (
                 cases,
@@ -159,8 +147,6 @@ class PerformanceModule(Module):
             variants = int(variants_rows[0][0]) if variants_rows else 0
             throughput_per_day = compute_throughput_per_day(int(cases or 0), earliest, latest)
 
-            per_activity = await _per_activity_sojourn(df, freq_rows)
-            # Trim sample arrays out of the response - they're internal.
             per_activity_payload = [
                 {
                     "activity": a["activity"],
@@ -168,7 +154,7 @@ class PerformanceModule(Module):
                     "avg_sojourn_s": a["avg_sojourn_s"],
                     "p90_sojourn_s": a["p90_sojourn_s"],
                 }
-                for a in per_activity
+                for a in sojourn_stats(sojourn_rows, freq_rows)
             ]
 
             return {
@@ -196,15 +182,15 @@ class PerformanceModule(Module):
         async def _compute() -> dict[str, Any]:
             async with ctx.event_log as log:
                 freq_rows = await log.duckdb_fetch(PER_ACTIVITY_FREQ_SQL)
-                df = await log.pandas()
+                sojourn_rows = await log.duckdb_fetch(SOJOURN_SQL)
+                histogram_rows = await log.duckdb_fetch(SOJOURN_HISTOGRAM_SQL)
 
-            stats = await _per_activity_sojourn(df, freq_rows)
+            stats = sojourn_stats(sojourn_rows, freq_rows)
             total_time = sum(a["avg_sojourn_s"] * a["frequency"] for a in stats) or 1.0
             flagged = detect_bottlenecks(stats)
 
             items = []
             for rank, item in enumerate(flagged, start=1):
-                histogram = log_spaced_histogram(item["samples"], buckets=24)
                 items.append(
                     {
                         "rank": rank,
@@ -214,7 +200,7 @@ class PerformanceModule(Module):
                         "p90_sojourn_s": item["p90_sojourn_s"],
                         "share_of_total_time": (item["avg_sojourn_s"] * item["frequency"])
                         / total_time,
-                        "histogram": histogram,
+                        "histogram": log_spaced_histogram(item, histogram_rows),
                     }
                 )
 
@@ -226,60 +212,13 @@ class PerformanceModule(Module):
     async def dfg_performance(self, ctx: ModuleContext) -> dict[str, Any]:
         async def _compute() -> dict[str, Any]:
             async with ctx.event_log as log:
-                df = await log.pandas()
-
-            def _run() -> dict[str, Any]:
-                import pm4py
-
-                renamed = _renamed(df)
-                perf_dfg, start, end = pm4py.discover_performance_dfg(renamed)
-                freq_dfg, _, _ = pm4py.discover_dfg(renamed)
-                activities: dict[str, int] = {}
-                for (src, tgt), freq in freq_dfg.items():
-                    activities[src] = activities.get(src, 0) + int(freq)
-                    activities[tgt] = activities.get(tgt, 0)
-                for a, freq in start.items():
-                    activities[a] = max(activities.get(a, 0), int(freq))
-                for a, freq in end.items():
-                    activities[a] = max(activities.get(a, 0), int(freq))
-
-                def _perf_to_seconds(p: Any) -> float:
-                    # pm4py returns either a scalar mean, or a dict of stats
-                    # (mean / median / stdev / min / max / sum) depending on
-                    # the chosen aggregation. Prefer mean when present.
-                    if isinstance(p, dict):
-                        for key in ("mean", "median", "average"):
-                            if key in p:
-                                return float(p[key])
-                        # fall back to first numeric value
-                        for v in p.values():
-                            try:
-                                return float(v)
-                            except (TypeError, ValueError):
-                                continue
-                        return 0.0
-                    return float(p)
-
-                return {
-                    "kind": "dfg_performance",
-                    "activities": [
-                        {"id": a, "label": a, "frequency": f} for a, f in activities.items()
-                    ],
-                    "edges": [
-                        {
-                            "id": f"{src}__{tgt}",
-                            "source": src,
-                            "target": tgt,
-                            "frequency": int(freq_dfg.get((src, tgt), 0)),
-                            "performance_seconds": _perf_to_seconds(perf),
-                        }
-                        for (src, tgt), perf in perf_dfg.items()
-                    ],
-                    "start_activities": {a: int(f) for a, f in start.items()},
-                    "end_activities": {a: int(f) for a, f in end.items()},
-                }
-
-            return await asyncio.to_thread(_run)
+                if not await log.duckdb_fetch(HAS_START_TIMESTAMP_SQL):
+                    return dfg_payload(
+                        await log.duckdb_fetch(DFG_EDGES_SQL),
+                        await log.duckdb_fetch(DFG_ENDS_SQL),
+                    )
+                df = await log.pandas(columns=["case_id", "activity", "timestamp", START_TIMESTAMP])
+            return await asyncio.to_thread(_interval_dfg, df)
 
         return await _cached_or_compute(ctx, "dfg_performance", _compute)
 

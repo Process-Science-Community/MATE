@@ -25,6 +25,8 @@ CSV_COLUMNS = ["case", "activity", "timestamp", "lifecycle", "resource"]
 
 # Log columns that may carry a lifecycle transition, in preference order.
 _LIFECYCLE_CANDIDATES = ("lifecycle", "lifecycle:transition", "lifecycle_transition")
+_REQUIRED = ("case_id", "activity", "timestamp", "resource")
+LOG_COLUMNS = (*_REQUIRED, *_LIFECYCLE_CANDIDATES)
 
 # The timestamp string format written to the CSV; must stay in sync with
 # header_gen.TIMESTAMP_FORMAT (the promg-side parse pattern).
@@ -59,7 +61,7 @@ def _format_timestamps(ts: pd.Series) -> pd.Series:
 
 def build_input_csv(df: pd.DataFrame, out_path: Path) -> PrepStats:
     """Write the prepared CSV; returns the stats surfaced in the run result."""
-    missing = [c for c in ("case_id", "activity", "timestamp", "resource") if c not in df.columns]
+    missing = [c for c in _REQUIRED if c not in df.columns]
     if missing:
         raise ValueError(f"event log is missing required column(s): {', '.join(missing)}")
 

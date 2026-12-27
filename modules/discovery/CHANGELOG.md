@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.3
+
+- Computes the first time you open it for a log, no longer right after every import. An administrator can switch that back on.
+- Reads only the columns it needs, so large logs need less memory. The models are the same as before.
+
 ## 1.1.2
 
 - The noise and heuristics sliders are read-only when an administrator locked the settings or the log is not yours. They used to jump back without a message.

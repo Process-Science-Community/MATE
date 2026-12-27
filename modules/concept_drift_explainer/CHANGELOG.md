@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4
+
+- Reads only the columns it needs, so large logs need less memory. The results are the same as before.
+
 ## 1.0.3
 
 - Viewers of a shared dashboard see the drifts of the log's owner. The **Concept drifts** card always asked them to run the detection first.

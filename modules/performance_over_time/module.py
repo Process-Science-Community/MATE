@@ -18,6 +18,7 @@ first panel open is instant.
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any
 
 from mate.sdk import Module, ModuleContext, job, on_event, route
@@ -70,6 +71,44 @@ def _default_key(ctx: ModuleContext) -> str:
         min_cases=_int_config(ctx, "min_cases_per_slice", 1),
         granularity="auto",
     )
+
+
+# Up to this many events a thread of the API is quicker than a process of its own. Above it
+# the computation, pure Python for seconds, would slow every other request down.
+_THREAD_MAX_EVENTS = 50_000
+_LOG_COLUMNS = ["case_id", "activity", "timestamp"]
+
+
+async def _run(ctx: ModuleContext, worker: Any, columns: list[str], *args: Any) -> dict[str, Any]:
+    """``worker(log, columns, *args)``, where ``log`` is a frame or the path of a Parquet file."""
+    async with ctx.event_log as log:
+        rows = await log.duckdb_fetch("SELECT COUNT(*) FROM events")
+        if rows[0][0] <= _THREAD_MAX_EVENTS:
+            return await asyncio.to_thread(
+                worker, await log.pandas(columns=columns), columns, *args
+            )
+        path, is_temp = await log.materialize_parquet()
+    try:
+        return await ctx.run_in_process(worker, path, columns, *args)
+    finally:
+        if is_temp:
+            await asyncio.to_thread(os.remove, path)
+
+
+def _frame(log: Any, columns: list[str]) -> Any:
+    if not isinstance(log, str):
+        return log
+    import pandas as pd
+    import pyarrow.parquet as pq
+
+    present = pq.read_schema(log).names
+    return pd.read_parquet(log, columns=[c for c in columns if c in present])
+
+
+def _timeseries_worker(
+    log: Any, columns: list[str], mode: str, params: dict[str, Any], min_cases: int
+) -> dict[str, Any]:
+    return compute_timeseries(_frame(log, columns), mode, params, min_cases=min_cases)
 
 
 # ── Module ───────────────────────────────────────────────────────────────────
@@ -151,15 +190,7 @@ class PerformanceOverTimeModule(Module):
             key = _cache_key("calendar", min_cases=min_cases, granularity=granularity)
 
         async def _compute() -> dict[str, Any]:
-            async with ctx.event_log as log:
-                df = await log.pandas()
-            return await asyncio.to_thread(
-                compute_timeseries,
-                df,
-                mode,
-                params,
-                min_cases=min_cases,
-            )
+            return await _run(ctx, _timeseries_worker, _LOG_COLUMNS, mode, params, min_cases)
 
         return await _cached_or_compute(ctx, key, _compute)
 
@@ -169,7 +200,7 @@ class PerformanceOverTimeModule(Module):
         await ctx.progress.update(0.0, "Loading log")
         min_cases = _int_config(ctx, "min_cases_per_slice", 1)
         async with ctx.event_log as log:
-            df = await log.pandas()
+            df = await log.pandas(columns=_LOG_COLUMNS)
         await ctx.progress.update(0.4, "Slicing & computing")
         result = await asyncio.to_thread(
             compute_timeseries,

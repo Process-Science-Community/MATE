@@ -12,9 +12,10 @@ import asyncio
 import collections
 import contextlib
 import os
+import shutil
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -23,6 +24,7 @@ import duckdb
 from mate.api.config import get_settings
 from mate.api.duckdb.pool import apply_resource_limits
 from mate.api.ingest.storage import log_paths
+from mate.api.jobs.slots import ComputeTicket, query_slots
 from mate.api.modules.event_filters import quote_ident as _quote_ident
 from mate.api.modules.event_filters import render_filter_sql
 from mate.api.schemas.event_log_data import (
@@ -56,39 +58,68 @@ ENUM_DETECT_THRESHOLD = 25  # cardinality below which a string column is treated
 
 # Shared, mtime-guarded read cache (§5.5/§8.3). Many dashboard widgets on one log
 # each call `pandas()`/`polars()`, re-reading the same Parquet. We cache the
-# *immutable* Arrow table per `(path, mtime)` and serve fresh frames from it, so
-# N widgets collapse to one disk read + decode without any mutation-sharing risk.
-# Bounded by `event_log_cache_entries` (0 disables) and a per-table byte cap.
-_READ_CACHE: collections.OrderedDict[tuple[str, float], Any] = collections.OrderedDict()
+# *immutable* Arrow table per `(path, mtime, columns)` and serve fresh frames from it,
+# so N widgets collapse to one disk read + decode without any mutation-sharing risk.
+# Bounded by `event_log_cache_entries` (0 disables) and by the bytes of all entries:
+# what sits here is missing in the API process for everything else.
+_READ_CACHE: collections.OrderedDict[tuple[str, float, tuple[str, ...] | None], Any] = (
+    collections.OrderedDict()
+)
 _READ_CACHE_LOCK = threading.Lock()
 _READ_CACHE_MAX_BYTES = 512 * 1024 * 1024
 
+# Up to here a log counts as small and its reads use the light lane (`jobs/slots.py`):
+# about 100,000 events with ten columns.
+_SMALL_LOG_CELLS = 1_000_000
+_SMALL_LOG_BYTES = 32 * 1024 * 1024
 
-def _read_arrow_cached(path: Path) -> Any:
-    """Read `path` to an Arrow table, caching it by `(path, mtime)`. Only the
-    unfiltered full-log read goes through here; filtered views vary per request."""
+
+def _read_arrow_cached(path: Path, columns: tuple[str, ...] | None = None) -> Any:
+    """Read `path` to an Arrow table, caching it by `(path, mtime, columns)`. Only
+    unfiltered reads go through here; filtered views vary per request."""
     import pyarrow.parquet as pq
 
+    if columns is not None:
+        present = set(pq.read_schema(path).names)
+        columns = tuple(name for name in columns if name in present)
+    wanted = None if columns is None else list(columns)
     max_entries = get_settings().event_log_cache_entries
     if max_entries <= 0:
-        return pq.read_table(path)
+        return pq.read_table(path, columns=wanted)
     try:
-        key = (str(path), os.path.getmtime(path))
+        key = (str(path), os.path.getmtime(path), columns)
     except OSError:
-        return pq.read_table(path)
+        return pq.read_table(path, columns=wanted)
     with _READ_CACHE_LOCK:
         hit = _READ_CACHE.get(key)
         if hit is not None:
             _READ_CACHE.move_to_end(key)
             return hit
-    table = pq.read_table(path)
+    table = pq.read_table(path, columns=wanted)
     if table.nbytes <= _READ_CACHE_MAX_BYTES:
         with _READ_CACHE_LOCK:
+            # An older state of the same file is never asked for again.
+            for old in [k for k in _READ_CACHE if k[0] == key[0] and k[1] != key[1]]:
+                del _READ_CACHE[old]
             _READ_CACHE[key] = table
             _READ_CACHE.move_to_end(key)
-            while len(_READ_CACHE) > max_entries:
+            while len(_READ_CACHE) > max_entries or (
+                sum(t.nbytes for t in _READ_CACHE.values()) > _READ_CACHE_MAX_BYTES
+            ):
                 _READ_CACHE.popitem(last=False)
     return table
+
+
+def is_small_log(*paths: Path) -> bool:
+    """Whether reading these Parquet files whole costs little (their footers tell)."""
+    import pyarrow.parquet as pq
+
+    cells = size = 0
+    for path in paths:
+        meta = pq.read_metadata(path)
+        cells += meta.num_rows * meta.num_columns
+        size += path.stat().st_size
+    return cells <= _SMALL_LOG_CELLS and size <= _SMALL_LOG_BYTES
 
 
 # Column-spec inference cache. `column_specs()` is on the hot path of every
@@ -182,6 +213,10 @@ def _infer_base_specs(path: Path) -> list[ColumnSpec]:
     return specs
 
 
+class LogDataMissingError(FileNotFoundError):
+    """The log has no data to read: it is not the caller's, or was never imported."""
+
+
 class EventLogAccess:
     """Async-context-manager view of a single log.
 
@@ -196,9 +231,14 @@ class EventLogAccess:
         log_id: str,
         user_id: str,
         active_filter: list[dict[str, Any]] | None = None,
+        *,
+        ticket: ComputeTicket | None = None,
     ) -> None:
         self.log_id = log_id
         self.user_id = user_id
+        # An HTTP handler's claim on the compute slots, taken on the first read of the
+        # whole log. A job has none: the worker pool bounds it.
+        self._ticket = ticket
         # The applied Events-tab filter (``EventLog.active_filter``). When set,
         # every read - the DuckDB ``events`` view and the pandas/polars/pm4py
         # frames - is transparently restricted to the matching rows, so modules
@@ -245,7 +285,7 @@ class EventLogAccess:
             # cold (fresh VM / evicted). No-op in local mode and on a warm cache.
             await storage_sync.hydrate_log(self.user_id, self.log_id)
             if not self._paths.events.exists():
-                raise FileNotFoundError(
+                raise LogDataMissingError(
                     f"Event log {self.log_id} has no events.parquet - import not finished?"
                 )
         except BaseException:
@@ -310,16 +350,36 @@ class EventLogAccess:
         `materialize_parquet` so offloaded compute can reason about the view (§8.3)."""
         return self._active_filter
 
-    async def pandas(self) -> Any:
+    async def _admit(self) -> None:
+        """Before a read of the whole log: wait for a place, if this is an HTTP read."""
+        if self._ticket is not None:
+            small = await asyncio.to_thread(is_small_log, self._paths.events)
+            await self._ticket.admit(heavy=not small)
+
+    async def _query(self, fn: Callable[[duckdb.DuckDBPyConnection], T]) -> T:
+        """Run ``fn`` on this read's connection, one of a bounded number of statements."""
+        reader = self._ticket.user_id if self._ticket is not None else self.user_id
+        async with query_slots().slot(reader):
+            return await asyncio.to_thread(self._with_conn, fn)
+
+    @staticmethod
+    def _select(conn: duckdb.DuckDBPyConnection, columns: tuple[str, ...] | None) -> Any:
+        if columns is None:
+            return conn.execute("SELECT * FROM events")
+        present = {d[0] for d in conn.execute("SELECT * FROM events LIMIT 0").description}
+        names = ", ".join(_quote_ident(name) for name in columns if name in present)
+        return conn.execute(f"SELECT {names} FROM events")
+
+    async def pandas(self, columns: Sequence[str] | None = None) -> Any:
+        """The log as a DataFrame. ``columns`` reads only those (names the log does not
+        have are left out), which is what a computation over a big log should do."""
+        await self._admit()
+        wanted = None if columns is None else tuple(columns)
         if not self._active_filter:
             return await asyncio.to_thread(
-                lambda: _read_arrow_cached(self._paths.events).to_pandas()
+                lambda: _read_arrow_cached(self._paths.events, wanted).to_pandas()
             )
-
-        def _run() -> Any:
-            return self._with_conn(lambda c: c.execute("SELECT * FROM events").df())
-
-        return await asyncio.to_thread(_run)
+        return await self._query(lambda c: self._select(c, wanted).df())
 
     async def materialize_parquet(self) -> tuple[str, bool]:
         """Hand the *current view* to a `ctx.run_in_process` worker as a Parquet
@@ -331,11 +391,23 @@ class EventLogAccess:
         """
         if not self._active_filter:
             return str(self._paths.events), False
-        df = await self.pandas()
         fd, tmp = tempfile.mkstemp(prefix="ff_offload_", suffix=".parquet")
         os.close(fd)
-        await asyncio.to_thread(df.to_parquet, tmp, index=False)
+        try:
+            await self.write_parquet(Path(tmp))
+        except BaseException:
+            os.unlink(tmp)
+            raise
         return tmp, True
+
+    async def write_parquet(self, target: Path) -> None:
+        """Write the current view to *target* (for a module that runs in a worker)."""
+        if not self._active_filter:
+            await self._admit()
+            await asyncio.to_thread(shutil.copyfile, self._paths.events, target)
+            return
+        frame = await self.pandas()
+        await asyncio.to_thread(frame.to_parquet, target, index=False)
 
     async def polars(self) -> Any:
         try:
@@ -345,15 +417,12 @@ class EventLogAccess:
                 "polars is not available - declare it in your manifest's "
                 "dependencies.python.inherit or .packages."
             ) from exc
+        await self._admit()
         if not self._active_filter:
             return await asyncio.to_thread(
                 lambda: pl.from_arrow(_read_arrow_cached(self._paths.events))
             )
-
-        def _run() -> Any:
-            return self._with_conn(lambda c: c.execute("SELECT * FROM events").pl())
-
-        return await asyncio.to_thread(_run)
+        return await self._query(lambda c: c.execute("SELECT * FROM events").pl())
 
     async def pm4py(self) -> Any:
         try:
@@ -381,10 +450,7 @@ class EventLogAccess:
         return await asyncio.to_thread(_to_event_log)
 
     async def duckdb_fetch(self, sql: str, params: list | tuple | None = None) -> list[tuple]:
-        def _run() -> list[tuple]:
-            return self._with_conn(lambda c: c.execute(sql, params or []).fetchall())
-
-        return await asyncio.to_thread(_run)
+        return await self._query(lambda c: c.execute(sql, params or []).fetchall())
 
     async def duckdb_fetch_with_columns(
         self, sql: str, params: list | tuple | None = None
@@ -393,15 +459,12 @@ class EventLogAccess:
         events route to map rows to dicts without a second metadata call.
         """
 
-        def _run() -> tuple[list[str], list[tuple]]:
-            def _q(c: duckdb.DuckDBPyConnection) -> tuple[list[str], list[tuple[Any, ...]]]:
-                cur = c.execute(sql, params or [])
-                cols = [d[0] for d in cur.description] if cur.description else []
-                return cols, cur.fetchall()
+        def _run(c: duckdb.DuckDBPyConnection) -> tuple[list[str], list[tuple[Any, ...]]]:
+            cur = c.execute(sql, params or [])
+            cols = [d[0] for d in cur.description] if cur.description else []
+            return cols, cur.fetchall()
 
-            return self._with_conn(_q)
-
-        return await asyncio.to_thread(_run)
+        return await self._query(_run)
 
     def _ensure_conn(self) -> None:
         if self._conn is not None:
@@ -478,7 +541,7 @@ class EventLogAccess:
                 )
             return DataQuality(total_events=int(total or 0), columns=cols)
 
-        return await asyncio.to_thread(self._with_conn, _quality)
+        return await self._query(_quality)
 
 
 def _infer_column_type(series: Any) -> ColumnType:

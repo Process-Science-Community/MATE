@@ -37,7 +37,7 @@ from mate.api.db.engine import dispose_engine, get_sessionmaker
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
 from mate.api.duckdb.pool import get_duckdb_pool
 from mate.api.events import EventBus, set_event_bus
-from mate.api.ingest.dispatch import register_import_handler
+from mate.api.ingest.dispatch import register_import_handler, settle_interrupted_imports
 from mate.api.ingest.watch import scan_watch
 from mate.api.jobs.runtime import JobRuntime, load_persisted_concurrency, set_job_runtime
 from mate.api.jobs.supervisor import get_child_supervisor
@@ -375,6 +375,8 @@ async def lifespan(app: FastAPI):
     # reruns and writes its output instead of leaving an empty result cache the
     # panel reads as "nothing happened".
     await runtime.resume_interrupted_precompute()
+    async with get_sessionmaker()() as session:
+        await settle_interrupted_imports(session)
     # Then settle the runs that process left in flight - after the resume, so the
     # import children it just requeued are left to finish on their own.
     await coordinator.reconcile_boot()

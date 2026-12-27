@@ -1124,6 +1124,11 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
   <span class="j-key">&quot;module_name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
   <span class="j-key">&quot;module_version&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
   <span class="j-key">&quot;data_revision&quot;</span><span class="j-pun">:</span> <span class="j-num">5</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Log data</td><td><span class="mchip m-get">GET</span><code>/event-logs/{log_id}/modules/{module_id}/origin/method</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;module_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;settings&quot;</span><span class="j-pun">:</span> <span class="j-pun">{</span><span class="j-ell">…</span><span class="j-pun">}</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;software&quot;</span><span class="j-pun">:</span> <span class="j-pun">{</span><span class="j-ell">…</span><span class="j-pun">}</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;text&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
 <span class="j-pun">}</span></pre></td></tr><tr><td>Log data</td><td><span class="mchip m-get">GET</span><code>/event-logs/{log_id}/module-runs</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
   <span class="j-pun">{</span>
     <span class="j-key">&quot;module_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
@@ -1694,16 +1699,23 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
   <span class="j-key">&quot;retention_days&quot;</span><span class="j-pun">:</span> <span class="j-num">25</span><span class="j-pun">,</span>
   <span class="j-key">&quot;capture_clicks&quot;</span><span class="j-pun">:</span> <span class="j-lit">true</span><span class="j-pun">,</span>
   <span class="j-key">&quot;capture_perf&quot;</span><span class="j-pun">:</span> <span class="j-lit">true</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-<span class="j-pun">}</span></pre></td></tr><tr><td>Account</td><td><span class="mchip m-put">PUT</span><code>/usage/config</code></td><td><pre class="jblock"><span class="j-pun">{</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Account</td><td><span class="mchip m-put">PUT</span><code>/usage/config</code></td><td><code>{&quot;enabled&quot;:false}</code> (any subset of the fields)</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
   <span class="j-key">&quot;enabled&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span><span class="j-pun">,</span>
   <span class="j-key">&quot;retention_days&quot;</span><span class="j-pun">:</span> <span class="j-num">25</span><span class="j-pun">,</span>
   <span class="j-key">&quot;capture_clicks&quot;</span><span class="j-pun">:</span> <span class="j-lit">true</span><span class="j-pun">,</span>
   <span class="j-key">&quot;capture_perf&quot;</span><span class="j-pun">:</span> <span class="j-lit">true</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-<span class="j-pun">}</span></pre></td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
-  <span class="j-key">&quot;enabled&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;retention_days&quot;</span><span class="j-pun">:</span> <span class="j-num">25</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;capture_clicks&quot;</span><span class="j-pun">:</span> <span class="j-lit">true</span><span class="j-pun">,</span>
-  <span class="j-key">&quot;capture_perf&quot;</span><span class="j-pun">:</span> <span class="j-lit">true</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Account</td><td><span class="mchip m-get">GET</span><code>/account/summary</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;event_logs&quot;</span><span class="j-pun">:</span> <span class="j-num">25</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;dashboards&quot;</span><span class="j-pun">:</span> <span class="j-num">25</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;running_jobs&quot;</span><span class="j-pun">:</span> <span class="j-num">25</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;can_delete&quot;</span><span class="j-pun">:</span> <span class="j-lit">true</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Account</td><td><span class="mchip m-post">POST</span><code>/account/export</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;path&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;/api/v1/account/export/…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;expires_in_seconds&quot;</span><span class="j-pun">:</span> <span class="j-num">60</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Account</td><td><span class="mchip m-get">GET</span><code>/account/export/{ticket}</code></td><td>—</td><td><code>200</code> zip file</td></tr><tr><td>Account</td><td><span class="mchip m-delete">DELETE</span><code>/account</code></td><td><code>{&quot;confirm&quot;:&quot;DELETE&quot;}</code></td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;deleted&quot;</span><span class="j-pun">:</span> <span class="j-lit">true</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;sign_in_account_removed&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;files_pending&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span>
 <span class="j-pun">}</span></pre></td></tr><tr><td>Account</td><td><span class="mchip m-get">GET</span><code>/usage/export</code></td><td><code>?format=ndjson</code></td><td><code>200</code> <code>null</code></td></tr><tr><td>Account</td><td><span class="mchip m-get">GET</span><code>/usage/summary</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
   <span class="j-key">&quot;enabled&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span><span class="j-pun">,</span>
   <span class="j-key">&quot;total_events&quot;</span><span class="j-pun">:</span> <span class="j-num">25</span><span class="j-pun">,</span>

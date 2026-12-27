@@ -72,7 +72,7 @@ Process mining has its own vocabulary; MATE adds a few terms.
 | **OCEL** | Object-centric event log: events relate to many objects of different types, so there is no single case notion. |
 | **Module** | The unit of extension: a folder with a manifest, a handler class, and optionally a frontend. |
 | **Manifest** | `manifest.yaml` — identity, log requirements, dependencies, capabilities, frontend, citations. |
-| **Precompute** | The job a module runs for a log to fill its cache. It starts the first time the module is opened (or right after import, for the few *eager* modules), so every later open is instant. |
+| **Precompute** | The job a module runs for a log to fill its cache. It starts the first time the module is opened (or right after import, if an admin made the module *eager*), so every later open is instant. |
 | **Capability** | A named request/response function one module publishes for another. |
 | **Event bus** | In-process pub/sub; modules emit and subscribe to declared topics. |
 | **Dataset** | An event log an administrator published in the dataset hub. Using it copies it into your workspace. |
@@ -188,7 +188,7 @@ Each row shows how the proposal was made — `user` → *Your choice*, `exact` �
 
 ## 2. Watch the jobs
 
-The checklist ends when the file is saved, and the process is **ready** from that moment — nothing waits on modules. They compute lazily: each runs the first time you open it. The few marked *eager* (Discovery) also warm up in the background right after the import, and show in the jobs drawer; a module that fails never affects the log.
+The checklist ends when the file is saved, and the process is **ready** from that moment — nothing waits on modules. They compute lazily: each runs the first time you open it. An admin can mark a module *eager*: it then also warms up in the background right after the import, and shows in the jobs drawer. A module that fails never affects the log.
 
 | Status | Meaning |
 | --- | --- |
@@ -235,6 +235,6 @@ The MATE AI panel attaches context from the current view — process, open modul
 | --- | --- |
 | Dropped a file | Staged, probed, parsed, normalised, written as Parquet under `data/users/{uid}/event_logs/{log_id}/`. |
 | Confirmed a mapping | Column roles stored on the log; a `log.imported` event dispatched. |
-| Watched a checklist | The file was saved and the process became ready; only eager modules (Discovery) started in the background. |
+| Watched a checklist | The file was saved and the process became ready; modules compute when you open them. |
 | Opened a module | The first time, the platform ran its job (and any module it depends on) with live progress, then mounted its panel on the cached result. |
 | Filtered the log | The filter was committed and the modules you had already opened re-ran, so results match what you see; the rest compute when opened. |

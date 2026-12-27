@@ -13,7 +13,7 @@ Discovery mines your event log into process models. It shows how cases actually 
 
 - The log must be case-centric, with `case_id`, `activity` and `timestamp` columns, at least 50 events and at least 2 cases. Otherwise the module's card in the process's module list shows an **Unavailable** badge and cannot be opened; hover the card to read the reason.
 - Nothing else is needed: no model to upload, no API key and no external service. Every model is mined from your events inside MATE.
-- MATE computes Discovery in the background right after you import a log (an administrator can change this), so it is usually ready when you open it. If it is not, you see "Computing Discovery…" with a progress bar and a **Cancel** button. The run happens once; next time it is instant. A failed or cancelled run is reported on the page with a **Retry** or **Run** button.
+- MATE computes Discovery the first time you open it for a log (an administrator can have it run right after every import instead). While it runs you see "Computing Discovery…" with a progress bar and a **Cancel** button. The run happens once; next time it is instant. A failed or cancelled run is reported on the page with a **Retry** or **Run** button.
 - Everything else is mined when you first choose it: the ILP Miner, IM Infrequent at a noise threshold other than 0.2, the Heuristics Net at thresholds other than its defaults, the BPMN **Frequency filter** above 0, and the Backbone and Layered DFG layouts. The ILP Miner is refused on logs with more than 30 distinct activities or more than 5,000 cases.
 
 ## Settings

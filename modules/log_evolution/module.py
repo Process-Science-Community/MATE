@@ -94,7 +94,7 @@ class LogEvolutionModule(Module):
 
         async def _compute() -> dict[str, Any]:
             async with ctx.event_log as log:
-                df = await log.pandas()
+                df = await log.pandas(columns=["case_id", "activity", "timestamp"])
             return await asyncio.to_thread(compute_evolution, df, granularity)
 
         return await _cached_or_compute(ctx, _cache_key(granularity), _compute)
@@ -109,7 +109,7 @@ class LogEvolutionModule(Module):
 
         async def _compute() -> dict[str, Any]:
             async with ctx.event_log as log:
-                df = await log.pandas()
+                df = await log.pandas(columns=["case_id", "activity", "timestamp"])
             return await asyncio.to_thread(compute_dotted, df, max_points)
 
         return await _cached_or_compute(ctx, f"dotted_{max_points}", _compute)
@@ -119,7 +119,7 @@ class LogEvolutionModule(Module):
     async def precompute(self, ctx: ModuleContext, payload: dict[str, Any]) -> None:
         await ctx.progress.update(0.0, "Loading log")
         async with ctx.event_log as log:
-            df = await log.pandas()
+            df = await log.pandas(columns=["case_id", "activity", "timestamp"])
         await ctx.progress.update(0.4, "Aggregating over time")
         result = await asyncio.to_thread(compute_evolution, df, _DEFAULT_GRANULARITY)
         await ctx.progress.update(0.95, "Caching")

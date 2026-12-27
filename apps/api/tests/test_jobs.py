@@ -444,7 +444,7 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
     """
     from mate.api.config import get_settings
     from mate.api.db.engine import get_sessionmaker
-    from mate.api.db.models import EventLog, Job
+    from mate.api.db.models import Job
     from mate.api.events.bus import EventBus
     from mate.api.jobs.runtime import JobRuntime
 
@@ -491,7 +491,7 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
     async def run_import(handle: object) -> None:
         imported.append(handle.id)  # type: ignore[attr-defined]
 
-    rt.register("event_log.import", run_import)
+    rt.register("event_log.import", run_import, lane="import")
     async with sm() as session:
         session.add(
             Job(
@@ -517,10 +517,7 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
                 status="queued",
             )
         )
-        # An import killed halfway: its log must not say "importing" for good.
-        session.add(
-            EventLog(id="log-killed", user_id=TEST_USER_ID, name="killed", status="importing")
-        )
+        # An import killed halfway fails; settle_interrupted_imports takes care of its log.
         session.add(
             Job(
                 id="imp-killed",
@@ -542,13 +539,6 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
         assert await _status("other-running") == "failed"
         assert await _status("other-queued") == "failed"
         assert await _status("imp-killed") == "failed"
-        async with sm() as session:
-            killed = await session.get(EventLog, "log-killed")
-            assert killed is not None
-            assert killed.status == "failed"
-            assert "restarted" in (killed.error or "")
-            await session.delete(killed)
-            await session.commit()
 
         await rt.resume_interrupted_precompute()
 

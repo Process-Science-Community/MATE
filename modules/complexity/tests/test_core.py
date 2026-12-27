@@ -22,7 +22,11 @@ from modules.complexity.complexity_core import (
     sequence_entropy_forgetting,
     time_granularity,
 )
-from modules.complexity.enriched_core import compute_enriched_metrics, compute_metrics_bundle
+from modules.complexity.enriched_core import (
+    compute_enriched_metrics,
+    compute_metrics_bundle,
+    log_columns,
+)
 
 
 def _log(variants: dict[str, int], *, base: str = "2023-01-01") -> pd.DataFrame:
@@ -344,3 +348,37 @@ def test_values_reasonable_on_small_log():
     # inter-event gap is exactly 1h in the fixture
     assert math.isclose(out["time_granularity_s"], 3600.0)
     assert isinstance(out["lempel_ziv"], (int, np.integer))
+
+
+def test_the_enriched_metrics_read_only_the_columns_the_module_loads():
+    """A module asks the log for `log_columns` alone; an attribute missing from that list
+    would silently change the enriched figures."""
+    schema = {
+        "trace_attributes": ["variant", "concept:name", "creator", "variant-index"],
+        "event_attributes": [
+            "time:timestamp",
+            "Resource",
+            "lifecycle:transition",
+            "concept:name",
+            "Activity",
+            "org:resource",
+        ],
+    }
+    n = 60
+    df = pd.DataFrame(
+        {
+            "case_id": [f"c{i // 5}" for i in range(n)],
+            "activity": ["a", "b", "c", "b", "d"] * (n // 5),
+            "timestamp": pd.date_range("2024-01-01", periods=n, freq="h"),
+            "resource": [f"r{i % 4}" for i in range(n)],
+            "lifecycle": ["start", "complete"] * (n // 2),
+            "variant-index": [i // 20 for i in range(n)],
+            "creator": [f"k{i % 7}" for i in range(n)],
+            "unused": range(n),
+        }
+    )
+    loaded = df[[c for c in log_columns(schema) if c in df.columns]]
+    assert "unused" not in loaded
+    with_all, with_loaded = (compute_metrics_bundle(f, schema) for f in (df, loaded))
+    assert with_loaded == with_all
+    assert with_all["enriched"]["variant_entropy"] != with_all["basic"]["variant_entropy"]

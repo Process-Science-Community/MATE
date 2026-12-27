@@ -3,6 +3,7 @@
 ## 1.0.4
 
 - A BPMN file that defines its own XML entities is refused. Such a file could read other files on the server.
+- Reads only the columns it needs, so large logs need less memory. The results are the same as before.
 
 ## 1.0.3
 
