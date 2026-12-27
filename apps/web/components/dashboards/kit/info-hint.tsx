@@ -39,7 +39,7 @@ export function InfoHint({
           onPointerDown={(e) => e.stopPropagation()}
           className={cn(
             "inline-flex shrink-0 cursor-help items-center justify-center rounded-full",
-            "text-muted-foreground/70 transition-colors hover:text-foreground",
+            "text-muted-foreground transition-colors hover:text-foreground",
             "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             className,
           )}

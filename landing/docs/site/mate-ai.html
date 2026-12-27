@@ -863,6 +863,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
     <details class="side-group" data-group="Module guides" open>
       <summary><span>Module guides</span><svg class="caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></summary>
       <ul>
+        <li><a class="side-link" href="guide-activity-summary.html">Activity summary</a></li>
         <li><a class="side-link" href="guide-actor-performance.html">Actor Performance</a></li>
         <li><a class="side-link" href="guide-agentsimulator.html">AgentSimulator</a></li>
         <li><a class="side-link" href="guide-complexity.html">Complexity</a></li>
@@ -875,11 +876,13 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <li><a class="side-link" href="guide-discovery.html">Discovery</a></li>
         <li><a class="side-link" href="guide-log-evolution.html">Log Evolution</a></li>
         <li><a class="side-link" href="guide-ocel-discovery.html">Object-Centric Discovery</a></li>
+        <li><a class="side-link" href="guide-ocelescope-bridge.html">Ocelescope Bridge</a></li>
         <li><a class="side-link" href="guide-pcomp.html">Pcomp</a></li>
         <li><a class="side-link" href="guide-performance.html">Performance</a></li>
         <li><a class="side-link" href="guide-performance-java.html">Performance Metrics (Java)</a></li>
         <li><a class="side-link" href="guide-performance-over-time.html">Performance Over Time</a></li>
         <li><a class="side-link" href="guide-process-comparison.html">Process Comparison</a></li>
+        <li><a class="side-link" href="guide-prom-bridge.html">ProM Bridge</a></li>
         <li><a class="side-link" href="guide-temporal-mapper.html">Temporal Mapper</a></li>
       </ul>
     </details>
@@ -950,7 +953,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 <p>The form takes a key (masked afterwards; leaving it blank keeps the stored key), a base URL where needed, then <em>Fetch models</em> to populate the pickers. When an administrator controls the AI configuration, the panel is read-only and says so. Modules can go further: <code>ai_models</code> in their manifest renders their own provider and model selectors, and <code>self_hosted: true</code> gives a module an isolated key field.</p>
 <h2 id="the-data-wall">The data wall<a class="h-anchor" href="#the-data-wall" aria-label="Link to this section">#</a></h2>
 <aside class="callout callout-warning"><span class="callout-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg></span><div class="callout-body"><span class="label">Warning</span><p>Neither MATE AI nor the MCP server can read raw event rows. The restriction is structural: the context built for an AI request has its event-log accessors replaced by objects that raise on any access. What reaches a model is aggregates, cached module outputs, and metadata the page already shows.</p></div></aside>
-<p>One switch decides how much context is used, off by default: <em>access process data</em> enables both the process list (which logs exist and their headline figures) and activity and variant aggregates, capped at 40 activities and the top 15 variants and skipped for OCEL logs.</p>
+<p>One switch decides what the chat may use, off by default: <em>Access process data</em> enables the process list (which logs exist and their headline figures), activity and variant aggregates (at most 40 activities and the top 15 variants, not for OCEL logs), and the stored module results of the open process. While it is off, the chat explains concepts and modules but has none of your data. A guidance card is a separate request: it sends the module's result to the provider when you generate or refresh it.</p>
     </div>
   <nav class="pager" aria-label="Pagination">
     <a class="prev" href="dashboards.html" rel="prev"><span class="dir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg> Previous</span><b>Dashboards</b></a>

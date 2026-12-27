@@ -67,7 +67,7 @@ export default function ComplexityV2Trend({
     <div className="flex h-full flex-col">
       <div className="mb-1 text-[11px] font-medium text-muted-foreground">{metricLabel}</div>
       <div className="min-h-0 flex-1">
-        <ResponsiveContainer width="100%" height="100%">
+        <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
           <LineChart data={points} margin={{ left: 0, right: 8, top: 4, bottom: 4 }}>
             <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" />
             <XAxis

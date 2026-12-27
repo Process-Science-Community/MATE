@@ -26,9 +26,9 @@ Kept out of ``routes/`` for the same import-cycle reason as ``ai_config`` and
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any, Literal
-from zoneinfo import ZoneInfo
 
 import structlog
 from pydantic import BaseModel
@@ -44,6 +44,8 @@ log = structlog.get_logger(__name__)
 # A suggestion below this confidence is dropped - navigation is additive, so we
 # err towards *not* nagging the user with a low-confidence guess.
 NAV_CONFIDENCE_THRESHOLD = 0.7
+
+CLASSIFY_TIMEOUT_SECONDS = 30.0
 # Confidence we assign to a deterministic (non-LLM) pre-filter hit.
 PREFILTER_CONFIDENCE = 0.95
 
@@ -518,18 +520,6 @@ _BOOL_FALSE = {
     "hide",
     "hidden",
 }
-_DELIMITER_SYNONYMS = {
-    "comma": ",",
-    ",": ",",
-    "semicolon": ";",
-    ";": ";",
-    "tab": "\t",
-    "\\t": "\t",
-    "\t": "\t",
-    "pipe": "|",
-    "|": "|",
-}
-
 SETTING_WHITELIST: dict[str, dict[str, Any]] = {
     "theme": {"target": "theme", "kind": "enum", "values": ("light", "dark", "system")},
     "notifications_muted": {"target": "ui", "kind": "bool"},
@@ -537,10 +527,6 @@ SETTING_WHITELIST: dict[str, dict[str, Any]] = {
     "sidebar_collapsed": {"target": "ui", "kind": "bool"},
     "show_unavailable_modules": {"target": "ui", "kind": "bool"},
     "show_disabled_modules": {"target": "ui", "kind": "bool"},
-    "date_format": {"target": "ui", "kind": "enum", "values": ("iso", "us", "eu")},
-    "timezone": {"target": "ui", "kind": "tz"},
-    "csv_delimiter": {"target": "ui", "kind": "delimiter"},
-    "csv_timestamp_format": {"target": "ui", "kind": "str", "maxlen": 64},
     "experience_level": {
         "target": "onboarding",
         "kind": "enum",
@@ -554,16 +540,7 @@ def build_settings_catalog() -> str:
     lines: list[str] = []
     for sid, spec in SETTING_WHITELIST.items():
         kind = spec["kind"]
-        if kind == "enum":
-            dom = "|".join(spec["values"])
-        elif kind == "bool":
-            dom = "true|false"
-        elif kind == "tz":
-            dom = "an IANA timezone e.g. Europe/Berlin"
-        elif kind == "delimiter":
-            dom = "comma|semicolon|tab|pipe"
-        else:
-            dom = "free text"
+        dom = "true|false" if kind == "bool" else "|".join(spec["values"])
         lines.append(f"- {sid}: {dom}")
     return "\n".join(lines)
 
@@ -593,15 +570,6 @@ def _action_label(setting: str, value: str | bool) -> str:
             return "Show unavailable modules" if value else "Hide unavailable modules"
         case "show_disabled_modules":
             return "Show disabled modules" if value else "Hide disabled modules"
-        case "date_format":
-            return f"Use {str(value).upper()} date format"
-        case "timezone":
-            return f"Set timezone to {value}"
-        case "csv_delimiter":
-            names = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
-            return f"Set CSV delimiter to {names.get(str(value), str(value))}"
-        case "csv_timestamp_format":
-            return f"Set CSV timestamp format to {value}"
         case "experience_level":
             return f"Set experience level to {str(value).capitalize()}"
         case _:
@@ -635,26 +603,9 @@ def resolve_action(raw: Any) -> ActionTarget | None:
         if b is None:
             return None
         value = b
-    elif kind == "enum":
+    else:  # enum
         v = str(raw_value).strip().lower()
         if v not in spec["values"]:
-            return None
-        value = v
-    elif kind == "tz":
-        v = str(raw_value).strip()
-        try:
-            ZoneInfo(v)
-        except Exception:
-            return None
-        value = v
-    elif kind == "delimiter":
-        mapped = _DELIMITER_SYNONYMS.get(str(raw_value).strip().lower())
-        if mapped is None:
-            return None
-        value = mapped
-    else:  # free-text str
-        v = str(raw_value).strip()
-        if not v or len(v) > int(spec.get("maxlen", 200)):
             return None
         value = v
 
@@ -1034,8 +985,10 @@ async def route_intent(
     # paraphrases would be missed - so we accept one (cheap) classifier call
     # rather than risk a false negative. Provider failure degrades to chat.
     try:
-        raw = await classify_intent(
-            cfg, message=message, destinations=destinations, processes=processes
+        # The user's answer waits for this call, so it gets a short deadline.
+        raw = await asyncio.wait_for(
+            classify_intent(cfg, message=message, destinations=destinations, processes=processes),
+            CLASSIFY_TIMEOUT_SECONDS,
         )
     except Exception as exc:
         # Navigation is additive - a failed classifier must never break chat.
@@ -1057,19 +1010,18 @@ async def route_intent(
     # whitelist (None → no action chip). Independent of navigation intent.
     action = resolve_action(raw.get("action"))
     actions = [action] if action is not None else []
-    # Diagnostic: shows exactly what the classifier returned vs what resolved,
-    # so a "no chip appeared" report can be traced to intent/target/process.
+    # Diagnostic for "no chip appeared" reports. Counts only: what the classifier returned
+    # repeats the user's message (process names, a new system prompt).
     log.info(
         "ai.route.classified",
         intent=raw["intent"],
-        targets=raw["targets"],
-        process_hint=raw.get("process"),
-        action=raw.get("action"),
         confidence=raw["confidence"],
-        resolved=[t.href for t in targets],
+        n_targets=len(raw["targets"]),
+        named_process=bool(raw.get("process")),
+        resolved=len(targets),
         resolved_actions=[a.setting for a in actions],
         n_processes=len(processes or []),
-        dest_ids=[d.id for d in destinations],
+        n_destinations=len(destinations),
     )
     return RoutingResult(
         intent=raw["intent"], confidence=raw["confidence"], targets=targets, actions=actions

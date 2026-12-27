@@ -1,18 +1,28 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { DashboardCanvas, type AddStarter } from "@/components/dashboards/dashboard-canvas";
+import type { AddStarterRef } from "@/lib/dashboards/add-starter";
+import { CardGridSkeleton } from "@/components/skeletons";
 import { LogFilterProvider } from "@/components/processes/log-filter";
+import { ResourceNotice } from "@/components/modules/module-about";
+import { ModuleOriginLine } from "@/components/modules/module-origin";
 import { ModuleRunGate } from "@/components/processes/module-run-gate";
 import { PageParamsProvider } from "@/lib/module-layout/page-params";
 import { getModulePanel } from "@/lib/module-panels";
 import { DEFAULT_CANVAS_SETTINGS, type DashboardItem } from "@/lib/dashboard-queries";
 import { useIsDev, type LayoutTab, type ModuleLayout } from "@/lib/dev-queries";
 import type { ModuleSummary as ModuleInfo } from "@/lib/api-types";
+
+// Most modules show their own panel: only one with a layout.json needs the card canvas.
+const DashboardCanvas = dynamic(
+  () => import("@/components/dashboards/dashboard-canvas").then((m) => m.DashboardCanvas),
+  { ssr: false, loading: () => <CardGridSkeleton /> },
+);
 
 /** Implicit single tab of a layout without `tabs`, named only when a Panel tab
  * sits next to it. */
@@ -28,7 +38,7 @@ export interface ModuleLayoutEdit {
   onItemsChange: (all: DashboardItem[]) => void;
   selectedIds: string[];
   onSelectionChange: (ids: string[]) => void;
-  startAddRef: React.MutableRefObject<AddStarter | null>;
+  startAddRef: AddStarterRef;
   zoom: number;
   activeTab: string;
   onActiveTabChange: (id: string) => void;
@@ -87,7 +97,9 @@ export function ModuleLayoutPage({
     // `X-FF-Event-Filter` header. Modules opt out via `frontend.log_filter`.
     <LogFilterProvider logId={logId} enabled={mod.supports_log_filter}>
       <PageParamsProvider>
+        {!edit && mod.evaluates_resources && <ResourceNotice />}
         <PageBody logId={logId} mod={mod} layout={layout} edit={edit} />
+        {!edit && <ModuleOriginLine logId={logId} mod={mod} />}
       </PageParamsProvider>
     </LogFilterProvider>
   );

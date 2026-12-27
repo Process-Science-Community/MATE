@@ -878,6 +878,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
     <details class="side-group" data-group="Module guides" open>
       <summary><span>Module guides</span><svg class="caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></summary>
       <ul>
+        <li><a class="side-link" href="guide-activity-summary.html">Activity summary</a></li>
         <li><a class="side-link" href="guide-actor-performance.html">Actor Performance</a></li>
         <li><a class="side-link" href="guide-agentsimulator.html">AgentSimulator</a></li>
         <li><a class="side-link" href="guide-complexity.html">Complexity</a></li>
@@ -891,11 +892,13 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <li><a class="side-link" href="guide-log-evolution.html">Log Evolution</a></li>
         <li><a class="side-link" href="guide-ocel-discovery.html" aria-current="page">Object-Centric Discovery</a></li>
         <li><ul class="side-sub"><li><a data-toc href="#when-to-use-it">When to use it</a></li><li><a data-toc href="#before-you-start">Before you start</a></li><li><a data-toc href="#settings">Settings</a><ul class="side-sub-2"><li><a data-toc href="#overview">Overview</a></li><li><a data-toc href="#oc-dfg">OC-DFG</a></li><li><a data-toc href="#oc-petri-net">OC Petri net</a></li><li><a data-toc href="#object-graph">Object graph</a></li><li><a data-toc href="#activity-type">Activity / type</a></li></ul></li><li><a data-toc href="#reading-the-results">Reading the results</a><ul class="side-sub-2"><li><a data-toc href="#overview-2">Overview</a></li><li><a data-toc href="#oc-dfg-2">OC-DFG</a></li><li><a data-toc href="#oc-petri-net-2">OC Petri net</a></li><li><a data-toc href="#object-graph-2">Object graph</a></li><li><a data-toc href="#activity-type-2">Activity / type</a></li><li><a data-toc href="#objects">Objects</a></li><li><a data-toc href="#dashboard-cards">Dashboard cards</a></li></ul></li><li><a data-toc href="#tips-and-limits">Tips and limits</a></li><li><a data-toc href="#method">Method</a></li></ul></li>
+        <li><a class="side-link" href="guide-ocelescope-bridge.html">Ocelescope Bridge</a></li>
         <li><a class="side-link" href="guide-pcomp.html">Pcomp</a></li>
         <li><a class="side-link" href="guide-performance.html">Performance</a></li>
         <li><a class="side-link" href="guide-performance-java.html">Performance Metrics (Java)</a></li>
         <li><a class="side-link" href="guide-performance-over-time.html">Performance Over Time</a></li>
         <li><a class="side-link" href="guide-process-comparison.html">Process Comparison</a></li>
+        <li><a class="side-link" href="guide-prom-bridge.html">ProM Bridge</a></li>
         <li><a class="side-link" href="guide-temporal-mapper.html">Temporal Mapper</a></li>
       </ul>
     </details>
@@ -966,7 +969,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 <ul><li>The module needs an object-centric (OCEL) log. MATE reads OCEL files in JSON (<code>.jsonocel</code>), XML (<code>.xmlocel</code>) and SQLite (<code>.sqlite</code>, OCEL 2.0), and recognises plain <code>.json</code> and <code>.xml</code> files by their content. There are no required columns, and a log needs at least 1 event. On a case-centric log the module's card in the process's module list shows an <strong>Unavailable</strong> badge and cannot be opened; hover the card to read the reason.</li><li>Nothing is precomputed and nothing is stored. Each tab computes when you open it, and the OC-DFG and the Petri net take longest on large logs.</li><li>Nothing else is needed: no model, no key and no external service. It runs entirely on your MATE server.</li></ul>
 <h2 id="settings">Settings<a class="h-anchor" href="#settings" aria-label="Link to this section">#</a></h2>
 <p>The six tabs are <strong>Overview</strong>, <strong>OC-DFG</strong>, <strong>OC Petri net</strong>, <strong>Object graph</strong>, <strong>Activity / type</strong> and <strong>Objects</strong>. <strong>Overview</strong> is open first. The module has no configuration on its module page.</p>
-<p>The three graph tabs are canvases with a toolbar in the top right corner: <strong>Zoom out</strong>, <strong>Zoom in</strong>, <strong>Fit to view</strong>, <strong>Graph settings</strong> (the sliders icon), <strong>Reset layout</strong> and <strong>Fullscreen</strong>. Their controls sit in <strong>Graph settings</strong>. <strong>Reset layout</strong> lays the graph out again and discards nodes you moved, which are not kept. A mini-map appears at the bottom right while you pan or zoom.</p>
+<p>The three graph tabs are canvases with a toolbar in the top right corner: <strong>Zoom out</strong>, <strong>Zoom in</strong>, <strong>Fit to view</strong>, <strong>Graph settings</strong> (the sliders icon), <strong>Reset layout</strong>, <strong>Download as image</strong> (a PNG of the whole graph) and <strong>Fullscreen</strong>. Their controls sit in <strong>Graph settings</strong>. <strong>Reset layout</strong> lays the graph out again and discards nodes you moved, which are not kept. A mini-map appears at the bottom right while you pan or zoom.</p>
 <h3 id="overview">Overview<a class="h-anchor" href="#overview" aria-label="Link to this section">#</a></h3>
 <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Setting</th><th>Default</th><th>What it changes</th></tr></thead><tbody><tr><td>Object type picker (placeholder &quot;Object type&quot;)</td><td>The first object type, alphabetically</td><td>Which object type the directly-follows list and the start and end lists show.</td></tr></tbody></table></div></div>
 <h3 id="oc-dfg">OC-DFG<a class="h-anchor" href="#oc-dfg" aria-label="Link to this section">#</a></h3>
@@ -998,6 +1001,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 <h3 id="dashboard-cards">Dashboard cards<a class="h-anchor" href="#dashboard-cards" aria-label="Link to this section">#</a></h3>
 <p>Cards follow the filters of their dashboard. Each has an info icon with a short explanation and an arrow (<strong>Open in module</strong>) that opens this page.</p>
 <ul><li><strong>Object types</strong>: the tiles Object types, Objects and Activities, and a badge per object type with its object count.</li><li><strong>Object-centric DFG</strong>: a picker for the object type and a ranked list of its edges with the number of unique objects. It is a list, not a graph.</li><li><strong>Activity / object-type matrix</strong>: the compact matrix, counting events.</li><li><strong>Object lifecycles</strong>: per object type the number of objects, the median lifecycle, the average number of events and, when available, the average number interacting.</li></ul>
+<p>The module also offers the outputs <strong>OCEL overview</strong>, <strong>Objects per type</strong>, <strong>Activity x object type</strong>, <strong>Object type lifecycles</strong> and <strong>OC-DFG edges</strong> in the <strong>Cards &amp; data</strong> palette of a dashboard.</p>
 <h2 id="tips-and-limits">Tips and limits<a class="h-anchor" href="#tips-and-limits" aria-label="Link to this section">#</a></h2>
 <ul><li>The measures differ: a step that many objects of one type take together has a high <strong>Unique objects</strong> or <strong>Total objects</strong> value but a low <strong>Events</strong> value. Try the other measure before you conclude that a step is rare.</li><li>Object types that share events are where the process synchronises. Look for activities that touch several types in the matrix and for the edges between types in the Object graph.</li><li>Counts of objects, events and relations come straight from the log's tables. The OC-DFG, the Petri net and the Object graph relations other than Interaction come from PM4Py and can take a while on logs with many objects.</li><li>Durations, such as lifecycles and edge times, are wall-clock times and include waiting.</li><li>The module describes the process; it does not check it against a model. For a case-centric log, use Discovery for the models and Conformance Checking for a reference model.</li></ul>
 <h2 id="method">Method<a class="h-anchor" href="#method" aria-label="Link to this section">#</a></h2>
@@ -1005,7 +1009,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
     </div>
   <nav class="pager" aria-label="Pagination">
     <a class="prev" href="guide-log-evolution.html" rel="prev"><span class="dir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg> Previous</span><b>Log Evolution</b></a>
-    <a class="next" href="guide-pcomp.html" rel="next"><span class="dir">Next <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></span><b>Pcomp</b></a>
+    <a class="next" href="guide-ocelescope-bridge.html" rel="next"><span class="dir">Next <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></span><b>Ocelescope Bridge</b></a>
   </nav>
   </main>
 </div>

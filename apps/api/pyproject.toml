@@ -10,7 +10,10 @@ requires-python = ">=3.12"
 readme = "README.md"
 license = { text = "MIT" }
 dependencies = [
-    "fastapi>=0.115",
+    # The lower bounds marked "patched" keep a re-lock from resolving to a version with a
+    # published advisory that applies to MATE (scripts/ci/audit_deps.py checks the lock file).
+    "fastapi>=0.169",               # route walking and starlette 1.x
+    "starlette>=1.3.1",             # patched: form limits before login
     "uvicorn[standard]>=0.32",
     "pydantic>=2.7",
     "pydantic-settings>=2.4",
@@ -24,17 +27,18 @@ dependencies = [
     "pandas>=2.2",
     "pm4py>=2.7",
     "lxml>=5.2",
-    "python-multipart>=0.0.12",
+    "python-multipart>=0.0.31",    # patched: parser denial of service
     "structlog>=24.1",
     "aiofiles>=24.1",
     "httpx>=0.27",
     "watchdog>=5.0",
-    "pyjwt[crypto]>=2.9",
+    "pyjwt[crypto]>=2.15",          # patched: nested token header
+    "cryptography>=50",             # patched: bundled OpenSSL
     "boto3>=1.34",
     "packaging>=24.0",
     "psutil>=6.0",
     # <2: the 2.0 SDK renamed mcp.server.fastmcp -> mcp.server.mcpserver.
-    "mcp>=1.2,<2",
+    "mcp>=1.30,<2",                 # patched: sessions never reclaimed
     "prometheus-client>=0.20",
     "mate-sdk",
 ]

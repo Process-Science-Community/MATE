@@ -1,6 +1,6 @@
 id: discovery
 name: Discovery
-version: 1.0.0
+version: 1.2.0
 category: foundation
 description: >-
   Turns your event log into a process model and shows it as a directly-follows
@@ -28,9 +28,9 @@ source:
     url: https://doi.org/10.1016/j.datak.2026.102601
 license: MIT
 default_enabled: true
-# The first thing people open after an import, so it is the one module warmed in
-# the background; every other module computes the first time it is opened.
-precompute: eager
+# Computes the first time someone opens it, like every bundled module. The run only counts
+# the directly-follows graph; every other model is mined when its view is opened.
+precompute: lazy
 # Runs entirely locally – safe to use against confidential event logs.
 isConfidentialSafe: true
 
@@ -187,8 +187,10 @@ config_schema:
       step: 0.05
       default: 0.5
       ui:
+        scope: dataset
+        invalidates: false
         widget: slider
-        group: viz
+        group: heuristics miner
         affects: compute
     heuristics_and_threshold:
       type: number
@@ -199,8 +201,10 @@ config_schema:
       step: 0.05
       default: 0.65
       ui:
+        scope: dataset
+        invalidates: false
         widget: slider
-        group: viz
+        group: heuristics miner
         affects: compute
     heuristics_loop_two_threshold:
       type: number
@@ -211,8 +215,26 @@ config_schema:
       step: 0.05
       default: 0.5
       ui:
+        scope: dataset
+        invalidates: false
         widget: slider
-        group: viz
+        group: heuristics miner
+        affects: compute
+    imf_noise_threshold:
+      type: number
+      title: Noise threshold
+      description: >-
+        Share of infrequent behaviour the Infrequent Inductive Miner drops, for
+        the Petri net and the process tree. 0 keeps everything.
+      minimum: 0
+      maximum: 1
+      step: 0.05
+      default: 0.2
+      ui:
+        scope: dataset
+        invalidates: false
+        widget: slider
+        group: inductive miner
         affects: compute
     layout_solver_time_limit_s:
       type: number

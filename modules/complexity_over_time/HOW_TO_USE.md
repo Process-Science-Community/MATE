@@ -33,9 +33,9 @@ These controls sit in the bar above the chart. Number fields apply when you leav
 
 The checklist offers the measures of Complexity, computed on each slice: Magnitude (events), Support (cases), Variety (distinct activities), Level of detail, Time granularity (s), Structure, Affinity, Trace length (min), Trace length (avg), Trace length (max), Distinct traces %, Deviation from random, Lempel-Ziv complexity, Pentland task complexity, Pentland process complexity, Variant entropy, Sequence entropy, and the sequence entropy with linear and with exponential forgetting. Each entropy is offered as the raw value and, as "(normalised)", as a value from 0 to 1.
 
-### On the module page
+### Settings of the event log
 
-Open **Module Settings** in the sidebar and choose this module. The **Configuration** card has three fields; save them with **Save configuration**. An administrator can lock the card, which makes it read-only. The values are part of what a result is stored under, so a changed value is computed the next time the chart is loaded.
+The three settings below belong to the event log. Change them for one log on its **Settings** tab under **Module settings** and press **Save**. Values for all your logs without a value of their own are under **Dataset defaults**: open **Module Settings** in the sidebar, choose this module and press **Save configuration**. An administrator can lock the values, which makes them read-only in both places. Saving a changed value deletes the results stored for the logs it applies to and computes the default view again, if the module was already opened for them. Other views are computed when you choose them.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |

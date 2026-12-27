@@ -15,6 +15,7 @@ from __future__ import annotations
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.db.models import UserSetting
+from mate.api.db.upsert import save_user_setting
 
 SANDBOXED_KEY = "auth.sandboxed"
 
@@ -23,8 +24,7 @@ async def sync_sandbox_flag(session: AsyncSession, user_id: str, sandboxed: bool
     """Align the persisted flag with the token's roles. Flushes, does not commit."""
     row = await session.get(UserSetting, (user_id, SANDBOXED_KEY))
     if sandboxed and row is None:
-        session.add(UserSetting(user_id=user_id, key=SANDBOXED_KEY, value_json={"source": "role"}))
-        await session.flush()
+        await save_user_setting(session, user_id, SANDBOXED_KEY, {"source": "role"}, replace=False)
     elif not sandboxed and row is not None:
         await session.delete(row)
         await session.flush()

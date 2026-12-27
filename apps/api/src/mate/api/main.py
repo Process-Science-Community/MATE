@@ -8,6 +8,7 @@ registered.
 from __future__ import annotations
 
 import asyncio
+import errno
 import faulthandler
 import logging
 import shutil
@@ -23,41 +24,56 @@ from datetime import UTC, datetime, timedelta
 # /process-tree routes.
 sys.setrecursionlimit(10_000)
 
+import asyncpg
 import structlog
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from mate.api import __version__
+from mate.api.ai_config import protect_stored_keys
+from mate.api.auth.keycloak_admin import get_keycloak_admin
 from mate.api.config import get_settings
-from mate.api.db.engine import dispose_engine, get_sessionmaker
+from mate.api.db.engine import dispose_engine, get_sessionmaker, is_database_away
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
-from mate.api.duckdb.pool import get_duckdb_pool
 from mate.api.events import EventBus, set_event_bus
-from mate.api.ingest.dispatch import register_import_handler
-from mate.api.ingest.staging import sweep_staging
+from mate.api.ingest.dispatch import (
+    register_import_handler,
+    settle_interrupted_imports,
+    sweep_import_staging,
+)
 from mate.api.ingest.watch import scan_watch
-from mate.api.jobs.maintenance import prune_old_jobs
 from mate.api.jobs.runtime import JobRuntime, load_persisted_concurrency, set_job_runtime
 from mate.api.jobs.supervisor import get_child_supervisor
 from mate.api.middleware import UsageTrackingMiddleware
+from mate.api.middleware.request_guard import RequestGuardMiddleware
 from mate.api.modules import CapabilityRegistry, ModuleLoader, set_module_loader
+from mate.api.modules.config_secrets import protect_module_secrets
 from mate.api.modules.hot_reload import HotReload, sweep_stale_workdirs
-from mate.api.modules.install_jobs import register_module_install_handlers
+from mate.api.modules.install_jobs import (
+    register_module_install_handlers,
+    restore_interrupted_installs,
+)
 from mate.api.modules.processing import ModuleProcessingCoordinator, set_coordinator
+from mate.api.modules.sandbox import uploads_active
+from mate.api.modules.subprocess_host import SubprocessHostError
 from mate.api.routes import v1
-from mate.api.routes.analytics import prune_expired, record_server_event
-from mate.api.schemas.common import HealthResponse
+from mate.api.schemas.common import HealthResponse, ReadyResponse
 from mate.api.services.analytics_objects import ObjectRef
+from mate.api.services.retention import retention_loop
 from mate.api.services.sample_content import seed_from_settings as seed_sample_content
-from mate.api.services.usage_recorder import server_event_writer_loop
+from mate.api.services.usage_recorder import record_server_event, server_event_writer_loop
+from mate.api.services.user_deletion import repeat_deletions
 from mate.api.shutdown import install_signal_observer, mark_shutting_down
 from mate.api.storage import get_storage_settings
 from mate.api.storage.db_backup import backup_sync, db_backup_loop
 from mate.api.storage.eviction import eviction_loop
 from mate.api.storage.module_archive import restore_missing_modules_sync
 from mate.api.system.metrics import ResourceSampler, set_resource_sampler
+from mate.api.system.readiness import ReadinessProbe
 
 # On-demand thread-stack dump for diagnosing an event-loop wedge without killing the
 # process first: `docker exec mate-api kill -USR1 1` writes every thread's real stack
@@ -65,43 +81,6 @@ from mate.api.system.metrics import ResourceSampler, set_resource_sampler
 # (e.g. a non-main-thread test import).
 with suppress(ValueError):
     faulthandler.register(signal.SIGUSR1)
-
-# Daily - re-evaluated every loop iteration against the current
-# `analytics.config.retention_days` setting.
-_RETENTION_INTERVAL_SECONDS = 24 * 60 * 60
-
-
-async def _retention_loop() -> None:
-    """Periodically prune expired analytics rows + terminal jobs.
-
-    Both no-op when their retention window is unset (forever); a deployment that
-    keeps everything pays nothing. Errors are swallowed so a transient DB hiccup
-    never tears down the loop.
-    """
-    log = structlog.get_logger("retention")
-    sm = get_sessionmaker()
-    job_retention_days = get_settings().job_retention_days
-    while True:
-        try:
-            await asyncio.sleep(_RETENTION_INTERVAL_SECONDS)
-            async with sm() as session:
-                pruned = await prune_expired(session)
-                if pruned:
-                    log.info("retention.analytics_pruned", events=pruned)
-            if job_retention_days > 0:
-                async with sm() as session:
-                    removed = await prune_old_jobs(session, job_retention_days)
-                    if removed:
-                        log.info("retention.jobs_pruned", jobs=removed)
-            # Uploads staged by the import wizard and never confirmed (the user
-            # closed the tab on the mapping step) are pure garbage after the TTL.
-            swept = await asyncio.to_thread(sweep_staging)
-            if swept:
-                log.info("retention.staging_swept", directories=swept)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            log.warning("retention.failed", error=str(exc))
 
 
 async def _job_event_recorder_loop(bus: EventBus) -> None:
@@ -145,7 +124,6 @@ async def _job_event_recorder_loop(bus: EventBus) -> None:
                             "job_id": job.id,
                             "status": job.status,
                             "module_id": job.module_id,
-                            "error": (job.error or None) and job.error[:240],
                         },
                         objects=job_objects,
                     )
@@ -246,6 +224,7 @@ def _configure_logging(level: str) -> None:
     # after ``sys.setrecursionlimit`` above), and the renderer is only needed here.
     from mate.api.system.log_buffer import ring_buffer_renderer
 
+    # A no-op in production: the `mate-api` runner has set up JSON lines already.
     logging.basicConfig(level=level.upper())
     structlog.configure(
         processors=[
@@ -320,9 +299,19 @@ async def lifespan(app: FastAPI):
     if persisted_concurrency is not None:
         settings.worker_concurrency = persisted_concurrency
 
+    # AI provider keys saved before encryption existed, or with a key being replaced.
+    try:
+        async with get_sessionmaker()() as session:
+            protected = await protect_stored_keys(session)
+        if protected:
+            structlog.get_logger("api.startup").info("secrets.protected", configs=protected)
+    except Exception:
+        structlog.get_logger("api.startup").exception("secrets.protect_failed")
+
     runtime = JobRuntime(settings, bus=bus)
     register_import_handler(runtime)
     set_job_runtime(runtime)
+    await asyncio.to_thread(sweep_import_staging)
     await runtime.start()
 
     registry = CapabilityRegistry()
@@ -336,12 +325,13 @@ async def lifespan(app: FastAPI):
     )
     set_module_loader(loader)
     register_module_install_handlers(runtime, loader)
+    await restore_interrupted_installs(loader.uploaded_modules_dir)
 
     # S3 mode with upload on: re-materialise any *owned* upload whose source is
     # missing locally (fresh VM), before the loader discovers modules. Nothing at
     # boot deletes an uploaded-module folder: the earlier sweep keyed on install
     # rows, so any change to those rows could have wiped module sources.
-    if get_storage_settings().is_s3 and settings.module_upload_enabled:
+    if get_storage_settings().is_s3 and uploads_active():
         async with get_sessionmaker()() as session:
             rows = await session.execute(select(ModuleInstall.module_id).distinct())
             install_ids = {mid for (mid,) in rows.all()}
@@ -358,6 +348,22 @@ async def lifespan(app: FastAPI):
         # unsatisfiable/cyclic requirement, install/import error) are logged +
         # skipped inside discovery and the loader; nothing routine lands here.
         structlog.get_logger("modules.loader").exception("modules.load_all_failed")
+
+    # The same for keys and passwords in module settings; the manifests name them.
+    try:
+        async with get_sessionmaker()() as session:
+            protected = await protect_module_secrets(session, loader.manifests())
+        if protected:
+            structlog.get_logger("api.startup").info("secrets.protected", modules=protected)
+    except Exception:
+        structlog.get_logger("api.startup").exception("secrets.protect_failed")
+
+    # Accounts a restored backup brought back. Before their jobs go on and before the first
+    # request; after the modules, which clean up after an account themselves.
+    try:
+        await repeat_deletions(get_sessionmaker(), runtime, loader, get_keycloak_admin())
+    except Exception:
+        structlog.get_logger("api.startup").exception("user_deletion.repeat_failed")
 
     # Lazy module processing: a log is `ready` as soon as it is parsed, and this
     # coordinator tracks each module's precompute run per log (`log_module_runs`).
@@ -385,6 +391,8 @@ async def lifespan(app: FastAPI):
     # reruns and writes its output instead of leaving an empty result cache the
     # panel reads as "nothing happened".
     await runtime.resume_interrupted_precompute()
+    async with get_sessionmaker()() as session:
+        await settle_interrupted_imports(session)
     # Then settle the runs that process left in flight - after the resume, so the
     # import children it just requeued are left to finish on their own.
     await coordinator.reconcile_boot()
@@ -400,14 +408,11 @@ async def lifespan(app: FastAPI):
         hot_reload = HotReload(loader)
         hot_reload.start()
 
-    # Touch the DuckDB pool so the first request doesn't pay the init cost.
-    get_duckdb_pool()
-
     # Warm the storage-backend config so the sync hooks (and a possible S3
     # primary store) are live from the first request after a restart.
     get_storage_settings()
 
-    retention_task = asyncio.create_task(_retention_loop())
+    retention_task = asyncio.create_task(retention_loop(get_sessionmaker()))
     job_event_task = asyncio.create_task(_job_event_recorder_loop(bus))
     # Batched writer behind the all-requests UsageTrackingMiddleware - drafts
     # are queued in-memory on the request path and persisted here.
@@ -513,8 +518,43 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(backup_sync)
         except Exception:
             structlog.get_logger("api.shutdown").warning("shutdown.db_backup_failed", exc_info=True)
-        get_duckdb_pool().close_all()
         await dispose_engine()
+
+
+async def _module_worker_unavailable(_: Request, exc: Exception) -> JSONResponse:
+    """A module's worker ended or is not there: say so, instead of a bare 500."""
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
+async def _server_trouble(_: Request, exc: Exception) -> JSONResponse:
+    """The database is restarting or the disk is full: say so, instead of a bare 500. Any
+    other error of these types is a bug and stays a 500."""
+    if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        structlog.get_logger("api").error("disk.full", error=str(exc))
+        return JSONResponse(
+            {
+                "detail": "The server has no storage left, so nothing was saved. Please tell its operator."
+            },
+            status_code=507,
+        )
+    if not is_database_away(exc):
+        raise exc
+    structlog.get_logger("api").warning("database.away", error=str(exc))
+    return JSONResponse(
+        {"detail": "The database does not answer right now. Please try again in a moment."},
+        status_code=503,
+        headers={"Retry-After": "5"},
+    )
+
+
+async def _ready(request: Request, response: Response) -> ReadyResponse:
+    """Can the API do its work? Which check failed is in the log and, for admins, in
+    GET /api/v1/system/readiness; an anonymous caller only gets yes or no."""
+    report = await request.app.state.readiness.report()
+    response.headers["Cache-Control"] = "no-store"
+    if not report.ready:
+        response.status_code = 503
+    return ReadyResponse(status="ready" if report.ready else "not_ready")
 
 
 def create_app() -> FastAPI:
@@ -532,12 +572,18 @@ def create_app() -> FastAPI:
         description="Backend for the Mate process analysis platform.",
         lifespan=lifespan,
     )
+    app.add_exception_handler(SubprocessHostError, _module_worker_unavailable)
+    for error in (OSError, SQLAlchemyError, asyncpg.PostgresError):
+        app.add_exception_handler(error, _server_trouble)
+    # Added first, so it runs inside CORS: the browser can read its refusals.
+    app.add_middleware(RequestGuardMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_methods=["*"],
         allow_headers=["*"],
         allow_credentials=True,
+        expose_headers=["Retry-After"],
     )
     # Times a curated allowlist of business operations and records them as
     # server-side analytics events (transparent to streaming responses).
@@ -564,9 +610,21 @@ def create_app() -> FastAPI:
         # OAuth protected-resource metadata at the root (RFC 9728 well-known path).
         app.include_router(mcp_oauth_router)
 
+    # Liveness: the process answers. Touches nothing, so a slow database never makes
+    # an orchestrator kill a healthy API.
     @app.get("/health", response_model=HealthResponse, tags=["meta"])
     async def health() -> HealthResponse:
         return HealthResponse(status="ok", version=__version__)
+
+    app.state.readiness = ReadinessProbe()
+
+    app.add_api_route(
+        "/health/ready",
+        _ready,
+        response_model=ReadyResponse,
+        responses={503: {"model": ReadyResponse}},
+        tags=["meta"],
+    )
 
     return app
 

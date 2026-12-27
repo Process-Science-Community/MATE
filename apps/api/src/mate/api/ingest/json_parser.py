@@ -22,12 +22,16 @@ role-resolve path in ``dispatch``. OCEL-shaped JSON is detected upstream in
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
+
 from mate.api.ingest.detect import looks_like_ocel_json
+from mate.api.ingest.text_format import detect_encoding
 from mate.api.schemas.event_logs import JsonColumnMapping
+from mate.sdk.ingest.frame import RowFrame
+from mate.sdk.ingest.mapping import resolve_roles
 
 # Object keys that, when present, are the most likely home of the event array.
 _ARRAY_KEY_PREFERENCE = ("events", "event_log", "cases", "log", "records", "data", "items")
@@ -36,9 +40,30 @@ _ARRAY_KEY_PREFERENCE = ("events", "event_log", "cases", "log", "records", "data
 _SCALAR = (str, int, float, bool)
 
 
+_NO_RECORDS = (
+    "The JSON file holds no list of events. Expected is a list of records such as "
+    '[{"case": "1", "activity": "Order", "time": "2026-01-01T08:00:00"}, …], at the top or '
+    'under a key such as "events".'
+)
+
+
 def _load(path: Path) -> Any:
-    with path.open("rb") as fh:
-        return json.load(fh)
+    raw = path.read_bytes()
+    try:
+        return json.loads(raw)  # UTF-8, UTF-16 and UTF-32, with or without a mark
+    except UnicodeDecodeError:
+        encoding = detect_encoding(path)
+        return json.loads(raw.decode(encoding.codec, "replace"))
+    except json.JSONDecodeError as exc:
+        if exc.msg == "Extra data":
+            raise ValueError(
+                f"The file holds several JSON documents, the second one starts in line {exc.lineno}. "
+                "Export the events as one JSON list, or as CSV."
+            ) from exc
+        raise ValueError(
+            f"The file is not valid JSON: {exc.msg} in line {exc.lineno}, column {exc.colno}. "
+            "It may be cut off; export or download it again."
+        ) from exc
 
 
 def _locate_events(doc: Any, event_path: str | None) -> tuple[list[dict[str, Any]], str | None]:
@@ -144,118 +169,54 @@ def probe_json(path: Path, *, max_events: int = 200) -> dict[str, Any]:
 
 
 def autodetect_mapping(probe: dict[str, Any]) -> JsonColumnMapping | None:
-    """Best-effort: reuse CSV's canonical-name heuristics on the probed fields."""
-    from mate.api.ingest.csv_parser import AUTODETECT_CANDIDATES, normalise_ident
-
-    fields = [f.get("name") for f in probe.get("fields") or [] if isinstance(f, dict)]
-    fields = [f for f in fields if isinstance(f, str)]
-    if not fields:
-        return None
-
-    norm_pairs = [(name, normalise_ident(name)) for name in fields]
-    claimed: set[str] = set()
-    found: dict[str, str] = {}
-
-    def _find(candidates: list[str], predicate: Callable[[str, str], bool]) -> str | None:
-        for cand in candidates:
-            cand_norm = normalise_ident(cand)
-            if not cand_norm:
-                continue
-            for raw, norm in norm_pairs:
-                if raw in claimed:
-                    continue
-                if predicate(norm, cand_norm):
-                    return raw
-        return None
-
-    for canonical, candidates in AUTODETECT_CANDIDATES.items():
-        match = _find(candidates, lambda h, c: h == c)
-        if match is not None:
-            found[canonical] = match
-            claimed.add(match)
-    for canonical, candidates in AUTODETECT_CANDIDATES.items():
-        if canonical in found:
-            continue
-        match = _find(candidates, lambda h, c: c in h or h in c)
-        if match is not None:
-            found[canonical] = match
-            claimed.add(match)
-
-    if not {"case_id", "activity", "timestamp"}.issubset(found):
+    """The mapping the field names suggest, if they name all three required roles."""
+    fields = [f["name"] for f in probe.get("fields") or []]
+    roles = resolve_roles(fields).roles
+    if not {"case_id", "activity", "timestamp"} <= roles.keys():
         return None
     return JsonColumnMapping(
         event_path=probe.get("event_path"),
-        case_id=found["case_id"],
-        activity=found["activity"],
-        timestamp=found["timestamp"],
-        end_timestamp=found.get("end_timestamp"),
-        resource=found.get("resource"),
-        cost=found.get("cost"),
+        case_id=roles["case_id"],
+        activity=roles["activity"],
+        timestamp=roles["timestamp"],
+        end_timestamp=roles.get("end_timestamp"),
+        resource=roles.get("resource"),
+        cost=roles.get("cost"),
     )
 
 
 def parse_json(
     path: Path,
     mapping: JsonColumnMapping | None,
-) -> tuple[list[dict[str, Any]], dict[str, Any], JsonColumnMapping]:
-    """Parse ``path`` into event rows.
+) -> tuple[pd.DataFrame, dict[str, Any], JsonColumnMapping]:
+    """Parse ``path`` into a frame with one row per event.
 
-    Returns ``(rows, detected_schema, effective_mapping)``. When ``mapping`` is
-    omitted we autodetect; if that can't resolve the three mandatory roles we
-    still return the raw fields so the central resolver in ``dispatch`` can map
-    them (and flag the log for review).
+    Returns ``(frame, detected_schema, parser settings)``. Fields keep their names: what
+    they mean is decided in ``normalise_events``.
     """
-    doc = _load(path)
-    event_path = mapping.event_path if mapping else None
-    records, resolved = _locate_events(doc, event_path)
+    records, resolved = _locate_events(_load(path), mapping.event_path if mapping else None)
     if not records:
-        raise ValueError(
-            "Could not find an array of event records in the JSON file. Submit a "
-            "`json_mapping` naming the array key and canonical columns."
-        )
+        raise ValueError(_NO_RECORDS)
+    effective = mapping or JsonColumnMapping(
+        event_path=resolved, case_id="", activity="", timestamp=""
+    )
 
-    effective = mapping
-    if effective is None:
-        probe = probe_json(path)
-        effective = autodetect_mapping(probe)
-        if effective is None:
-            # Leave the role columns raw - empty role names never match a real
-            # field, so nothing is renamed and the resolver maps them centrally.
-            effective = JsonColumnMapping(
-                event_path=resolved, case_id="", activity="", timestamp=""
-            )
-
-    rename: dict[str, str] = {
-        effective.case_id: "case_id",
-        effective.activity: "activity",
-        effective.timestamp: "timestamp",
-    }
-    if effective.end_timestamp:
-        rename[effective.end_timestamp] = "end_timestamp"
-    if effective.resource:
-        rename[effective.resource] = "resource"
-    if effective.cost:
-        rename[effective.cost] = "cost"
-    for src, canonical in effective.extra.items():
-        rename[src] = canonical
-
-    rows: list[dict[str, Any]] = []
+    rows = RowFrame()
     seen_fields: set[str] = set()
-    for record in records:
-        fields = _record_fields(record)
+    records.reverse()
+    while records:  # each record is freed once its row is stored
+        fields = _record_fields(records.pop())
         seen_fields.update(fields)
         row: dict[str, Any] = {}
         for src, value in fields.items():
-            row[rename.get(src, src)] = value
-        rows.append(row)
+            row[effective.extra.get(src, src)] = value
+        rows.add(row)
 
     detected = {
         "json_event_path": resolved,
         "json_fields": sorted(seen_fields),
-        "canonical_columns": sorted(set(rename.values())),
-        "mapping": effective.model_dump(),
     }
-    return rows, detected, effective
+    return rows.to_frame(), detected, effective
 
 
 __all__ = ["autodetect_mapping", "parse_json", "probe_json", "sample_json_events"]

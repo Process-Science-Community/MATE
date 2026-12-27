@@ -59,7 +59,7 @@ export function buildTourSteps(logId: string | null, opts?: { auto?: boolean }):
       selector: '[data-tour="nav-processes"]',
       placement: "right",
       title: "The left rail is the whole app",
-      body: "Processes (your event logs), Modules (the analyses), Dashboards, and MATE AI. Processes is home base — every analysis starts from a log.",
+      body: "Processes (your event logs), Dashboards, and Module Settings (which analyses you have). MATE AI is at the top right. Processes is home base — every analysis starts from a log.",
     },
     {
       id: "import-log",

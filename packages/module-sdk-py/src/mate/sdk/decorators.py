@@ -26,6 +26,7 @@ class RouteSpec:
     path: str
     name: str | None = None
     response_model: Any | None = None
+    read_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -49,8 +50,18 @@ def _route_factory(method: HttpMethod) -> Callable[..., Callable[[Callable], Cal
         *,
         name: str | None = None,
         response_model: Any | None = None,
+        read_only: bool = False,
     ) -> Callable[[Callable], Callable]:
-        spec = RouteSpec(method=method, path=path, name=name, response_model=response_model)
+        """``read_only``: a POST that only asks (its question does not fit into a URL).
+        People who view a shared dashboard may call it; any other non-GET route is for
+        the owner of the log alone."""
+        spec = RouteSpec(
+            method=method,
+            path=path,
+            name=name,
+            response_model=response_model,
+            read_only=read_only,
+        )
 
         def deco(fn: Callable) -> Callable:
             existing = getattr(fn, _ATTR_ROUTE, None)

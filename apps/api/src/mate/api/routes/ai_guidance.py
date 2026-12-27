@@ -131,7 +131,11 @@ async def build_payload(
     )
 
     ctx = await loader._make_context(
-        module_id, log_id, user_id, restrict_event_log=restrict_event_log
+        module_id,
+        log_id,
+        user_id,
+        restrict_event_log=restrict_event_log,
+        current_results_only=True,
     )
     try:
         payload = (
@@ -157,7 +161,7 @@ async def enabled_modules_with_guidance(session: SessionDep, user_id: str) -> li
     loader = get_module_loader()
     out: list[str] = []
     for mid, loaded in loader.loaded.items():
-        if not enabled_map.get(mid, True):
+        if not enabled_map.get(mid, loaded.manifest.default_enabled):
             continue
         if callable(getattr(loaded.instance, "guidance_payload", None)):
             out.append(mid)
@@ -194,6 +198,7 @@ async def module_guidance(
             )
 
     cfg = await load_ai_config(session, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     try:
         guidance = await generate_guidance(
             cfg,
@@ -251,6 +256,7 @@ async def module_guidance_stream(
     payload, system_prompt, user_prefix = await build_payload(module_id, log_id, user.id)
     output_hash = _hash_payload(payload)
     cfg = await load_ai_config(session, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     cache = ResultCache(log_id, module_id, user.id)
 
     async def _gen() -> AsyncGenerator[str, None]:
@@ -308,9 +314,9 @@ async def module_guidance_stream(
 
 _PROCESS_SYSTEM = (
     "You are a process-mining analyst. Given outputs from several analysis "
-    "modules for the same event log, synthesise a brief overview: what stands "
-    "out, what to investigate first, and any data-quality concerns. Reference "
-    "specific module outputs by name when relevant."
+    "modules for the same event log, write an overview of at most 100 words: "
+    "what stands out, what to investigate first, and any data-quality concern. "
+    "Name the module each statement comes from. Use only numbers from the data."
 )
 
 
@@ -361,6 +367,7 @@ async def process_guidance(
             )
 
     cfg = await load_ai_config(session, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     try:
         guidance = await generate_guidance(
             cfg,
@@ -529,6 +536,7 @@ async def import_column_mapping(
     if not body.headers:
         return ImportColumnMappingResponse(suggestions={})
     cfg = await load_ai_config(session, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     if not cfg.selected_provider or not cfg.selected_model:
         raise HTTPException(400, detail="No AI model selected. Configure one in Settings → AI.")
     p = getattr(cfg, cfg.selected_provider)
@@ -608,6 +616,7 @@ async def import_quality(
             )
 
     cfg = await load_ai_config(session, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     try:
         guidance = await generate_guidance(
             cfg,

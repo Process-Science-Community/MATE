@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import IO, cast
 
 from mate.api.config import get_settings
+from mate.api.storage.free_space import ensure_free_space
 
 # Filename suffix → algorithm. Values are informational; decompression itself
 # is magic-byte-driven.
@@ -63,6 +64,8 @@ _MAGIC: list[tuple[bytes, str]] = [
 _MAX_NESTING = 3
 
 _CHUNK = 1024 * 1024
+# How often unpacking looks at the free disk space.
+_SPACE_CHECK_BYTES = 64 * 1024 * 1024
 
 # Outputs up to this size are never ratio-checked: a small but very repetitive
 # log can legitimately compress beyond any sane ratio, and a bomb that has to
@@ -265,6 +268,11 @@ def reading(what: str) -> Generator[None]:
         raise ValueError(f"{what} is damaged or truncated: {exc}") from exc
 
 
+def _target(dst: IO[bytes]) -> Path | None:
+    name = getattr(dst, "name", None)
+    return Path(name) if isinstance(name, (str, Path)) else None
+
+
 def bounded_copy(
     src: IO[bytes],
     dst: IO[bytes],
@@ -279,6 +287,8 @@ def bounded_copy(
         written += len(chunk)
         if written > budget:
             raise limits.overflow(what, budget)
+        if written % _SPACE_CHECK_BYTES < len(chunk):
+            ensure_free_space(path=_target(dst))
         dst.write(chunk)
     return written
 

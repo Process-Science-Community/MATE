@@ -147,6 +147,11 @@ def _find_model_root(root: Path) -> Path | None:
     return None
 
 
+def _require_admin(ctx: ModuleContext) -> None:
+    if not ctx.is_admin:
+        raise HTTPException(403, "Only an administrator can add or delete detection models.")
+
+
 class Cv4cddModule(Module):
     id = "cv4cdd"
 
@@ -279,16 +284,11 @@ class Cv4cddModule(Module):
         upload was still cached (S3 deploys never hydrate ``original.*``).
         """
         async with ctx.event_log as log:
-            df = await log.pandas()
+            # Only what the pipeline uses: a stray column (e.g. `start_timestamp`) would
+            # reach pm4py's DFG discovery and change its internal sort.
+            df = await log.pandas(columns=["case_id", "activity", "timestamp"])
 
-        # Project to the three columns the pipeline uses: a stray column (e.g.
-        # `start_timestamp`) would otherwise reach pm4py's DFG discovery and
-        # change its internal sort.
-        return (
-            df[["case_id", "activity", "timestamp"]]
-            .sort_values(["timestamp", "case_id"], kind="mergesort")
-            .reset_index(drop=True)
-        )
+        return df.sort_values(["timestamp", "case_id"], kind="mergesort").reset_index(drop=True)
 
     def _run_sync(
         self,
@@ -318,9 +318,15 @@ class Cv4cddModule(Module):
 
     # ── Read-only routes ─────────────────────────────────────────────────────
 
+    @staticmethod
+    async def _current(ctx: ModuleContext, key: str) -> Any:
+        """A result of this data. Drifts of other data are no answer: a filter or an edit
+        moves them."""
+        return await ctx.cache.get(key) if await ctx.cache.is_current(key) else None
+
     @route.get("/results")
     async def results(self, ctx: ModuleContext) -> dict[str, Any]:
-        cached = await ctx.cache.get("detections")
+        cached = await self._current(ctx, "detections")
         if cached is None:
             return {
                 "kind": "cv4cdd_detections",
@@ -332,7 +338,7 @@ class Cv4cddModule(Module):
 
     @route.get("/image")
     async def image(self, ctx: ModuleContext) -> Response:
-        png = await ctx.cache.get("overlay")
+        png = await self._current(ctx, "overlay")
         if png is None:
             raise HTTPException(
                 status_code=404,
@@ -342,7 +348,7 @@ class Cv4cddModule(Module):
 
     @route.get("/similarity")
     async def similarity(self, ctx: ModuleContext) -> Response:
-        png = await ctx.cache.get("similarity")
+        png = await self._current(ctx, "similarity")
         if png is None:
             raise HTTPException(
                 status_code=404,
@@ -353,7 +359,8 @@ class Cv4cddModule(Module):
     # ── Model store (platform-wide) ──────────────────────────────────────────
     #
     # Models live on shared on-disk storage (MODEL_ROOT), so list/upload/delete
-    # operate platform-wide. Only the *selection* - which model this account
+    # operate platform-wide. A SavedModel is a program: its graph can read and write
+    # files. So only administrators upload and delete. Only the *selection* - which model this account
     # uses - is per-user, stored in module config under "model" and saved via
     # the platform's standard PUT /modules/{id}/config from the settings page.
 
@@ -380,10 +387,17 @@ class Cv4cddModule(Module):
             }
             for name in _list_models()
         ]
-        return {"models": models, "selected": selected, "active": active, "locked": locked}
+        return {
+            "models": models,
+            "selected": selected,
+            "active": active,
+            "locked": locked,
+            "can_manage": ctx.is_admin,
+        }
 
     @route.post("/models")
     async def upload_model(self, ctx: ModuleContext, file: UploadFile) -> dict[str, Any]:
+        _require_admin(ctx)
         name = _model_name_from_filename(file.filename or "")
         if not name:
             raise HTTPException(
@@ -438,6 +452,7 @@ class Cv4cddModule(Module):
 
     @route.delete("/models/{name}")
     async def delete_model(self, ctx: ModuleContext, name: str) -> dict[str, Any]:
+        _require_admin(ctx)
         if "/" in name or "\\" in name or name.startswith("."):
             raise HTTPException(status_code=400, detail="Invalid model name.")
         target = MODEL_ROOT / name

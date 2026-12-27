@@ -14,13 +14,6 @@ interface UiState {
   confidentialOnly: boolean;
   notificationsMuted: boolean;
   mateOpen: boolean;
-  // Locale + import defaults – used by Settings → General and pre-filled
-  // into the CSV import form so users don't re-pick them every upload
-  // (§7.6.1).
-  timezone: string;
-  dateFormat: "iso" | "us" | "eu";
-  csvDelimiter: "," | ";" | "\t" | "|";
-  csvTimestampFormat: string;
   // Topbar back-arrow behavior (Settings → General). "history" (default) =
   // router.back(); "parent" = up one level in the breadcrumb hierarchy.
   backButtonMode: "history" | "parent";
@@ -32,23 +25,11 @@ interface UiState {
   setNotificationsMuted: (v: boolean) => void;
   toggleMate: () => void;
   setMateOpen: (v: boolean) => void;
-  setTimezone: (v: string) => void;
-  setDateFormat: (v: "iso" | "us" | "eu") => void;
-  setCsvDelimiter: (v: "," | ";" | "\t" | "|") => void;
-  setCsvTimestampFormat: (v: string) => void;
   setBackButtonMode: (v: "history" | "parent") => void;
   // Replace the data slice with a server blob merged over defaults. Used by
   // the per-user server-state sync (see `lib/server-persist.ts`).
   hydrate: (data: Record<string, unknown>) => void;
 }
-
-const DEFAULT_TIMEZONE = (() => {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-})();
 
 /** Data defaults (no actions). Spread into the store and used to reset on
  *  account switch so one user's prefs never leak into another's session. */
@@ -59,10 +40,6 @@ export const UI_DEFAULTS = {
   confidentialOnly: false,
   notificationsMuted: false,
   mateOpen: false,
-  timezone: DEFAULT_TIMEZONE,
-  dateFormat: "iso" as const,
-  csvDelimiter: "," as const,
-  csvTimestampFormat: "",
   backButtonMode: "history" as const,
 };
 
@@ -76,10 +53,6 @@ export const useUi = create<UiState>((set) => ({
   setNotificationsMuted: (v) => set({ notificationsMuted: v }),
   toggleMate: () => set((s) => ({ mateOpen: !s.mateOpen })),
   setMateOpen: (v) => set({ mateOpen: v }),
-  setTimezone: (v) => set({ timezone: v }),
-  setDateFormat: (v) => set({ dateFormat: v }),
-  setCsvDelimiter: (v) => set({ csvDelimiter: v }),
-  setCsvTimestampFormat: (v) => set({ csvTimestampFormat: v }),
   setBackButtonMode: (v) => set({ backButtonMode: v }),
   hydrate: (data) => set({ ...UI_DEFAULTS, ...(data as Partial<UiState>) }),
 }));

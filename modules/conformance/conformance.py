@@ -32,6 +32,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from mate.sdk.ingest.xml_guard import refuse_entities
+
 from .serializers import serialize_conformance
 
 
@@ -43,6 +45,17 @@ def _rename_pm4py(df: Any) -> Any:
             "timestamp": "time:timestamp",
         }
     )
+
+
+def _read_log(path: str) -> Any:
+    """The columns pm4py works with, under its names. A log may have dozens of others;
+    `start_timestamp` changes how pm4py orders the events of a case."""
+    import pandas as pd
+    import pyarrow.parquet as pq
+
+    present = pq.read_schema(path).names
+    wanted = ("case_id", "activity", "timestamp", "start_timestamp")
+    return _rename_pm4py(pd.read_parquet(path, columns=[c for c in wanted if c in present]))
 
 
 def _canon_label(value: Any) -> str:
@@ -89,6 +102,15 @@ def _label_report(net: Any, log_labels: set[str]) -> dict[str, Any]:
     }
 
 
+def _read_bpmn(path: str) -> Any:
+    """``pm4py.read_bpmn``, but a file that declares XML entities is refused: pm4py resolves
+    them, and an entity can name any file on the server."""
+    import pm4py
+
+    refuse_entities(Path(path), encoding="utf-8")  # the encoding pm4py forces
+    return pm4py.read_bpmn(path)
+
+
 def validate_bpmn_file(path: str) -> int:
     """Parse a BPMN file with pm4py and return its labelled-task count.
 
@@ -98,7 +120,7 @@ def validate_bpmn_file(path: str) -> int:
     """
     import pm4py
 
-    bpmn_graph = pm4py.read_bpmn(path)
+    bpmn_graph = _read_bpmn(path)
     net, _im, _fm = pm4py.convert_to_petri_net(bpmn_graph)
     return sum(1 for t in net.transitions if t.label is not None)
 
@@ -159,13 +181,12 @@ def _conformance_worker(
     ``precision=None`` if that child dies. Alignments precision stays inline: it
     is bounded upstream by ``_guard_alignments_size`` and cannot blow up.
     """
-    import pandas as pd
     import pm4py
 
-    df = _rename_pm4py(pd.read_parquet(events_path))
+    df = _read_log(events_path)
     n_events = len(df)
 
-    bpmn_graph = pm4py.read_bpmn(bpmn_path)
+    bpmn_graph = _read_bpmn(bpmn_path)
     net, im, fm = pm4py.convert_to_petri_net(bpmn_graph)
 
     # Unify whitespace/case variants with the model spelling (exact-only, no
@@ -224,11 +245,10 @@ def _precision_token_worker(events_path: str, bpmn_path: str) -> float:
     degrades to ``None`` while still shipping the fitness + deviations the core
     worker already returned.
     """
-    import pandas as pd
     import pm4py
 
-    df = _rename_pm4py(pd.read_parquet(events_path))
-    bpmn_graph = pm4py.read_bpmn(bpmn_path)
+    df = _read_log(events_path)
+    bpmn_graph = _read_bpmn(bpmn_path)
     net, im, fm = pm4py.convert_to_petri_net(bpmn_graph)
     # Same exact-after-canonicalisation label unification as the core worker,
     # so precision is measured on the identical label space.

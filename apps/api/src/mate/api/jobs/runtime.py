@@ -8,9 +8,11 @@ What's wired (phase 4):
   - Lifecycle events emitted on the platform `EventBus`: `job.queued`,
     `job.started`, `job.progress`, `job.completed`, `job.failed`,
     `job.cancelled`, `job.queue.paused`, `job.queue.resumed`.
-  - Per-user pause/resume: a paused user's dequeued jobs are parked until
-    they resume; other tenants keep flowing and already-running jobs of the
-    paused user finish (the spec calls pause/resume out in §7.9.5).
+  - Order of the queue (`queue.py`): fair between users, by priority within one
+    user's jobs, imports on workers of their own.
+  - Per-user pause/resume: a paused user's jobs stay queued until they resume;
+    other tenants keep flowing and already-running jobs of the paused user
+    finish (the spec calls pause/resume out in §7.9.5).
   - Progress is throttled to SQLite (every `progress_persist_every` ticks),
     but every call broadcasts on the bus - this keeps the drawer's per-job
     `WS /jobs/{id}/stream` smooth without writing to disk thousands of times
@@ -29,20 +31,23 @@ import sys
 import time
 from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy import and_, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
 from mate.api.config import Settings, get_settings
-from mate.api.db.engine import get_sessionmaker
+from mate.api.db.engine import get_sessionmaker, is_database_away
 from mate.api.db.models import Job, SystemSetting
 from mate.api.events import EventBus, get_event_bus
+from mate.api.jobs.queue import JobQueue, Lane
+from mate.api.jobs.slots import LIGHT_SLOTS, LIGHT_SLOTS_PER_USER, ComputeTicket, FairSlots
 from mate.api.jobs.supervisor import ChildHandle, get_child_supervisor
 from mate.api.uuid7 import uuid7_str
 from mate.sdk import Cancelled as SdkCancelled
@@ -63,21 +68,26 @@ _CURRENT_JOB: ContextVar[str | None] = ContextVar("ff_current_job", default=None
 _CURRENT_USER: ContextVar[str | None] = ContextVar("ff_current_user", default=None)
 
 
-class _OffloadKilledError(RuntimeError):
+class OffloadKilledError(RuntimeError):
     """Raised host-side when an offload child exits without returning a result -
     a SIGKILL from the reaper/cancel path, or a native crash."""
 
 
-def _recv_offload(conn: Any) -> tuple[bool, Any]:
+def _recv_offload(conn: Any, on_progress: Callable[..., None] | None) -> tuple[bool, Any]:
     """Block (in a worker thread) until the offload child returns or its pipe
     closes. A clean run yields the child's ``(ok, value)``; a SIGKILL (from the
     reaper/cancel path) or a native crash closes the child's write end →
-    ``EOFError`` here → `_OffloadKilledError`. No ``waitpid``/``is_alive`` polling, so
-    this never races the host-side ``proc.join()`` on the same process object."""
+    ``EOFError`` here → `OffloadKilledError`. No ``waitpid``/``is_alive`` polling, so
+    this never races the host-side ``proc.join()`` on the same process object.
+
+    Before its result the child may send ``("progress", args)`` any number of times."""
     try:
-        return conn.recv()
+        while (message := conn.recv())[0] == "progress":
+            if on_progress is not None:
+                on_progress(*message[1])
+        return message
     except EOFError as exc:
-        raise _OffloadKilledError("offload process exited without returning a result") from exc
+        raise OffloadKilledError("offload process exited without returning a result") from exc
 
 
 def _sigkill_proc(proc: Any) -> None:
@@ -109,9 +119,14 @@ MAX_WORKERS = 8
 # persisted so it survives a restart (re-applied in ``main.py`` at boot).
 WORKER_CONCURRENCY_KEY = "worker_concurrency"
 
-# Queue sentinel that asks one worker to retire (graceful scale-down). It can
-# never collide with a real job id (those are UUIDv7 strings).
-_RETIRE = object()
+# Workers that run imports and nothing else, on top of ``worker_concurrency``. Two, so
+# that small files keep flowing past a big one (`queue.py` lets one big import run).
+IMPORT_WORKERS = 2
+
+# Threads behind ``asyncio.to_thread``. The default (cores + 4) is 8 on the production VM,
+# and every waiting offload, DuckDB statement and in-process computation occupies one:
+# with those taken, a list route could not even read a file.
+_THREADS = 40
 
 # Import-job type whose children are the per-module precompute jobs. Mirrors
 # ``mate.api.ingest.dispatch.IMPORT_JOB_TYPE`` - inlined so the jobs layer never
@@ -187,6 +202,13 @@ _COOPERATIVE_CANCEL_EXC: tuple[type[BaseException], ...] = (
 
 
 JobHandler = Callable[["JobHandle"], Awaitable[None]]
+# (session, payload, reason), see `JobRuntime.register`.
+UnfinishedHook = Callable[[AsyncSession, dict[str, Any], str], Awaitable[None]]
+
+_CANCELLED = "The job was cancelled."
+# What the owner of a job reads when the server went down, or the database, while it ran.
+INTERRUPTED = "The server was restarted before this was finished. Please start it again."
+_DATABASE_LOST = "The database was not reachable while this was running. Please start it again."
 
 
 @dataclass
@@ -223,7 +245,17 @@ class JobHandle:
     bus: EventBus
     cancel_token: CancelToken
     started_at: float
+    # `JobRuntime.run_import_child`; None in tests that run a handler by hand.
+    run_import_child: Callable[..., Awaitable[Any]] | None = None
     _last_persist_count: int = 0
+
+    async def run_in_child(
+        self, fn: Callable[..., Any], /, *args: Any, on_progress: Callable[..., None]
+    ) -> Any:
+        """``fn(*args, on_progress)`` in a process that cancelling this job kills."""
+        if self.run_import_child is None:
+            return await asyncio.to_thread(fn, *args, on_progress)
+        return await self.run_import_child(self.id, fn, *args, on_progress=on_progress)
 
     @property
     def cancelled(self) -> bool:
@@ -319,19 +351,16 @@ class JobRuntime:
     def __init__(self, settings: Settings | None = None, bus: EventBus | None = None) -> None:
         self.settings = settings or get_settings()
         self._bus = bus
-        # Carries job-id strings plus the ``_RETIRE`` sentinel (graceful scale-down).
-        self._queue: asyncio.Queue[object] = asyncio.Queue()
+        # Held in memory only, pause included: neither survives a process restart.
+        self._queue = JobQueue()
         self._handlers: dict[str, JobHandler] = {}
+        self._lanes: dict[str, Lane] = {}
+        self._is_big: dict[str, Callable[[dict[str, Any]], bool]] = {}
+        self._on_unfinished: dict[str, UnfinishedHook] = {}
         self._workers: list[asyncio.Task[None]] = []
+        self._import_workers: list[asyncio.Task[None]] = []
         self._target_concurrency = _clamp_workers(self.settings.worker_concurrency)
         self._running = False
-        # Pause is per-user (the queue itself is shared across all tenants). A
-        # user in `_paused_users` has their dequeued jobs parked in `_deferred`
-        # instead of run; everyone else keeps flowing. Resuming re-enqueues the
-        # parked ids. Held in memory only - like queued jobs, deferred ids don't
-        # survive a process restart (the queue isn't rebuilt from SQLite).
-        self._paused_users: set[str] = set()
-        self._deferred: dict[str, list[str]] = {}
         self._cancel_tokens: dict[str, CancelToken] = {}
         self._running_tasks: dict[str, asyncio.Task[None]] = {}
         # Live JobHandles for currently-executing jobs, keyed by job-id. Mirrors
@@ -343,11 +372,13 @@ class JobRuntime:
         # can SIGKILL a runaway offload without collateral-killing other tenants'
         # offloads. Live children are owned by the process-global
         # `ChildProcessSupervisor` (keyed by job_id) so cancel/shutdown hard-kill
-        # them through one controller; the two semaphores bound total and per-user
-        # concurrency (built lazily on the running loop). `_running_by_user`
-        # mirrors live jobs/tenant.
-        self._global_offload_sem: asyncio.Semaphore | None = None
-        self._user_offload_sems: dict[str, asyncio.Semaphore] = {}
+        # them through one controller. `_heavy` bounds them in total and per user,
+        # together with the HTTP reads that compute (`slots.py`); reads of small
+        # logs use `_light`. `_running_by_user` mirrors live jobs/tenant.
+        self._heavy = FairSlots(*self._offload_limits(), reserved=1, bounded=True)
+        self._light = FairSlots(LIGHT_SLOTS, LIGHT_SLOTS_PER_USER, bounded=True)
+        # Looking into an upload: whoever chose the file waits, so not behind the modules.
+        self._probes = FairSlots(2, 1, bounded=True)
         self._running_by_user: Counter[str] = Counter()
         # Two-phase cancel hooks for subprocess-isolated module jobs (wired by
         # the module loader). The cooperative token + asyncio task-cancel only
@@ -405,38 +436,9 @@ class JobRuntime:
         per_user = int(self.settings.max_offloads_per_user) or glob
         return glob, max(1, min(per_user, glob))
 
-    def _ensure_global_offload_sem(self) -> asyncio.Semaphore:
-        if self._global_offload_sem is None:
-            self._global_offload_sem = asyncio.Semaphore(self._offload_limits()[0])
-        return self._global_offload_sem
-
-    def _ensure_user_offload_sem(self, user_id: str) -> asyncio.Semaphore:
-        sem = self._user_offload_sems.get(user_id)
-        if sem is None:
-            sem = asyncio.Semaphore(self._offload_limits()[1])
-            self._user_offload_sems[user_id] = sem
-        return sem
-
-    @contextlib.asynccontextmanager
-    async def _offload_slot(self, user_id: str | None) -> AsyncGenerator[None, None]:
-        """Admit one offload: take the per-user permit first (fairness gate), then
-        a global permit (hard pool cap). Released in reverse on exit."""
-        user_sem = self._ensure_user_offload_sem(user_id) if user_id else None
-        if user_sem is not None:
-            await user_sem.acquire()
-        glob = self._ensure_global_offload_sem()
-        try:
-            await glob.acquire()
-        except BaseException:
-            if user_sem is not None:
-                user_sem.release()
-            raise
-        try:
-            yield
-        finally:
-            glob.release()
-            if user_sem is not None:
-                user_sem.release()
+    def compute_ticket(self, user_id: str, *, patience: float | None = None) -> ComputeTicket:
+        """The claim of one HTTP handler on the compute slots."""
+        return ComputeTicket(self._heavy, self._light, user_id, patience=patience)
 
     @contextlib.asynccontextmanager
     async def offload_slot(self) -> AsyncGenerator[None, None]:
@@ -445,7 +447,7 @@ class JobRuntime:
         cv4cdd's TensorFlow at ~2.4 GB each) take it too: without it they were
         bounded only by the job slots, and a multi-account warm-up ran enough of
         them at once to OOM-kill them in the 8 GB api container (Nov 2026)."""
-        async with self._offload_slot(_CURRENT_USER.get()):
+        async with self._heavy.slot(_CURRENT_USER.get(), background=True):
             yield
 
     async def run_offloaded(
@@ -470,14 +472,40 @@ class JobRuntime:
         reaper (and any cancel) must be able to SIGKILL a runaway offload, which a
         `ProcessPoolExecutor` future can't do once it's running; per-call processes
         also keep killing one tenant's offload from collateral-killing another's.
-        Concurrency is bounded by a global + per-user semaphore. The cost is a cold
+        Concurrency is bounded in total and per user (`slots.py`). The cost is a cold
         module import per call - acceptable for the once-per-job mining offloads
         this is built for.
         """
         job_id = _CURRENT_JOB.get()
         user_id = _CURRENT_USER.get()
-        async with self._offload_slot(user_id):
+        async with self._heavy.slot(user_id, background=True):
             return await self._spawn_offload(job_id, offload, fn, args, kwargs)
+
+    async def run_offloaded_for(
+        self,
+        ticket: ComputeTicket,
+        offload: tuple[str, str, str] | None,
+        fn: Callable[..., Any],
+        /,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        """`run_offloaded` for an HTTP handler, on the slot its *ticket* stands for."""
+        async with ticket.child_process():
+            return await self._spawn_offload(None, offload, fn, args, kwargs)
+
+    async def run_import_child(
+        self, job_id: str, fn: Callable[..., Any], /, *args: Any, on_progress: Callable[..., None]
+    ) -> Any:
+        """``fn(*args, on_progress)`` in a killable child of the import job *job_id*. It takes
+        no compute slot: the import lane bounds these (`queue.py`), and a file must not
+        wait for the modules of others. *on_progress* is called in a thread."""
+        return await self._spawn_offload(job_id, None, fn, args, {}, on_progress)
+
+    async def run_probe_child(self, user_id: str, fn: Callable[..., Any], /, *args: Any) -> Any:
+        """``fn(*args)`` in a killable child for a request that describes an upload."""
+        async with self._probes.slot(user_id):
+            return await self._spawn_offload(None, None, fn, args, {})
 
     async def _spawn_offload(
         self,
@@ -486,6 +514,7 @@ class JobRuntime:
         fn: Callable[..., Any],
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
+        on_progress: Callable[..., None] | None = None,
     ) -> Any:
         from mate.api.modules.process_offload import offload_child_main
 
@@ -502,6 +531,8 @@ class JobRuntime:
                 "args": args,
                 "kwargs": kwargs,
             }
+
+        spec["reports_progress"] = on_progress is not None
 
         mp_ctx = _mp_context()
         recv_conn, send_conn = mp_ctx.Pipe(duplex=False)
@@ -530,7 +561,7 @@ class JobRuntime:
         # The blocking recv runs in a thread we keep a handle to; cancelling the
         # job cancels the `shield` (we react by killing the child) but never the
         # recv task, so the pipe is always drained before we close it.
-        recv_task = asyncio.create_task(asyncio.to_thread(_recv_offload, recv_conn))
+        recv_task = asyncio.create_task(asyncio.to_thread(_recv_offload, recv_conn, on_progress))
         try:
             ok, value = await asyncio.shield(recv_task)
         except asyncio.CancelledError:
@@ -571,8 +602,23 @@ class JobRuntime:
         that also ships the module's import metadata (see `run_offloaded`)."""
         return await self.run_offloaded(None, fn, *args, **kwargs)
 
-    def register(self, type_: str, handler: JobHandler, *, replace: bool = False) -> None:
+    def register(
+        self,
+        type_: str,
+        handler: JobHandler,
+        *,
+        replace: bool = False,
+        lane: Lane = "general",
+        is_big: Callable[[dict[str, Any]], bool] | None = None,
+        on_unfinished: UnfinishedHook | None = None,
+    ) -> None:
         """Bind *handler* to *type_*.
+
+        *lane* picks the workers that run it and *is_big* tells from the payload
+        whether a job needs so much memory that only one may run (`queue.py`).
+        *on_unfinished* is called with the payload and the reason when a job failed,
+        timed out or was cancelled, queued ones included. It runs in the transaction
+        that records this, so what the job was for never says otherwise.
 
         Duplicate registration is an error by default - two callers claiming one
         job type is a bug, and the second would silently shadow the first.
@@ -584,15 +630,44 @@ class JobRuntime:
         if type_ in self._handlers and not replace:
             raise RuntimeError(f"Job type already registered: {type_}")
         self._handlers[type_] = handler
+        self._lanes[type_] = lane
+        if is_big is not None:
+            self._is_big[type_] = is_big
+        if on_unfinished is not None:
+            self._on_unfinished[type_] = on_unfinished
+
+    async def _unfinished(
+        self, session: AsyncSession, type_: str, payload: dict[str, Any], reason: str
+    ) -> None:
+        hook = self._on_unfinished.get(type_)
+        if hook is not None:
+            await hook(session, payload, reason)
+
+    def _enqueue(
+        self, job_id: str, user_id: str, type_: str, priority: int, payload: dict[str, Any]
+    ) -> None:
+        is_big = self._is_big.get(type_)
+        self._queue.put(
+            job_id,
+            user_id,
+            lane=self._lanes.get(type_, "general"),
+            priority=priority,
+            big=is_big is not None and is_big(payload),
+        )
 
     async def start(self) -> None:
         if self._running:
             return
         await self._reconcile_orphan_running()
+        asyncio.get_running_loop().set_default_executor(
+            ThreadPoolExecutor(_THREADS, thread_name_prefix="mate")
+        )
         self._running = True
         self._target_concurrency = _clamp_workers(self.settings.worker_concurrency)
         for _ in range(self._target_concurrency):
             self._workers.append(asyncio.create_task(self._worker_loop()))
+        for _ in range(IMPORT_WORKERS):
+            self._import_workers.append(asyncio.create_task(self._import_loop()))
         log.info("job_runtime.started", workers=self._target_concurrency)
 
     async def _reconcile_orphan_running(self) -> None:
@@ -612,7 +687,8 @@ class JobRuntime:
           caches - the panels then read "nothing", so the jobs looked like they
           "did nothing".
         * **Everything else** (the import job itself, route-triggered jobs) is
-          failed as before: re-running isn't safe / wasn't asked for.
+          failed as before: re-running isn't safe / wasn't asked for. The log of a killed
+          import is settled by ``ingest.dispatch.settle_interrupted_imports()``.
         """
         sm = get_sessionmaker()
         parent = aliased(Job)
@@ -633,15 +709,31 @@ class JobRuntime:
                     .where(Job.id.in_(resumable))
                     .values(status="queued", started_at=None, error=None, progress_current=0)
                 )
-            # Anything still `running` after the requeue is non-resumable → fail.
+            # Whatever is left cannot be resumed → fail, so its owner sees it and can
+            # retry. That includes jobs that never started: the queue lives in memory,
+            # nobody would ever pick them up. Queued imports and import children are
+            # the exception, `resume_interrupted_precompute()` enqueues them again.
+            import_children = select(Job.id).join(
+                parent, and_(Job.parent_job_id == parent.id, parent.type == _IMPORT_JOB_TYPE)
+            )
             failed = await session.execute(
                 update(Job)
-                .where(Job.status == "running")
+                .where(
+                    or_(
+                        Job.status == "running",
+                        and_(
+                            Job.status == "queued",
+                            Job.type != _IMPORT_JOB_TYPE,
+                            Job.id.not_in(import_children),
+                        ),
+                    )
+                )
                 .values(
                     status="failed",
-                    error="Worker terminated before job completed.",
+                    error=INTERRUPTED,
                     finished_at=_utcnow_naive(),
                 )
+                .execution_options(synchronize_session=False)
             )
             await session.commit()
             if resumable or failed.rowcount:
@@ -652,9 +744,10 @@ class JobRuntime:
                 )
 
     async def resume_interrupted_precompute(self) -> None:
-        """Re-enqueue precompute children a previous process left ``queued``.
+        """Re-enqueue imports and precompute children a previous process left ``queued``.
 
-        Covers both jobs genuinely queued at the crash and the ``running`` ones
+        An import that never started has written nothing, so its row is enough to run
+        it. For the children this covers both jobs queued at the crash and the ``running`` ones
         ``_reconcile_orphan_running()`` reset to ``queued``. Called from the
         lifespan *after* the loader re-registers the ``module.<id>.event.<topic>``
         handlers (a queued job with no handler would just fail in ``_run_one``)
@@ -662,24 +755,30 @@ class JobRuntime:
         live job. Each precompute handler rebuilds its context purely from the
         persisted payload (``log_id`` + ``_event_payload``), so the DB row alone
         is enough to re-run it to completion - which writes the module output and
-        lets the processing gate finally reach ``ready``.
+        lets the processing gate finally reach ``ready``. An import that never
+        started has its upload staged on disk and nothing written yet, so it runs
+        too; it used to stay ``queued`` forever, its log stuck on "importing".
         """
         sm = get_sessionmaker()
         parent = aliased(Job)
         async with sm() as session:
             rows = (
                 await session.execute(
-                    select(Job.id, Job.type)
-                    .join(parent, Job.parent_job_id == parent.id)
-                    .where(Job.status == "queued", parent.type == _IMPORT_JOB_TYPE)
+                    select(Job.id, Job.user_id, Job.type, Job.priority, Job.payload_json)
+                    .outerjoin(parent, Job.parent_job_id == parent.id)
+                    .where(
+                        Job.status == "queued",
+                        or_(parent.type == _IMPORT_JOB_TYPE, Job.type == _IMPORT_JOB_TYPE),
+                    )
+                    .order_by(Job.created_at, Job.id)
                 )
             ).all()
         # Skip a job whose module was uninstalled since the crash (handler gone);
         # enqueuing it would only fail it. Rare, and the gate cascade-skips it.
-        resumable = [jid for (jid, jtype) in rows if jtype in self._handlers]
-        unhandled = {jtype for (_jid, jtype) in rows if jtype not in self._handlers}
-        for job_id in resumable:
-            await self._queue.put(job_id)
+        resumable = [row for row in rows if row.type in self._handlers]
+        unhandled = {row.type for row in rows if row.type not in self._handlers}
+        for row in resumable:
+            self._enqueue(row.id, row.user_id, row.type, row.priority, dict(row.payload_json))
         if resumable or unhandled:
             log.info(
                 "job_runtime.precompute_resumed",
@@ -687,14 +786,20 @@ class JobRuntime:
                 unhandled=len(unhandled),
             )
 
+    def is_alive(self) -> bool:
+        """Whether a submitted job would be picked up (the readiness check)."""
+        return self._running and self._live_worker_count() > 0
+
     async def stop(self) -> None:
         if not self._running:
             return
         self._running = False
-        for w in self._workers:
+        workers = [*self._workers, *self._import_workers]
+        for w in workers:
             w.cancel()
-        await self._drain_tasks("workers", self._workers)
+        await self._drain_tasks("workers", workers)
         self._workers.clear()
+        self._import_workers.clear()
         # Cancel every in-flight handler, then *immediately* SIGKILL its offload
         # children. A handler blocked in `_recv_offload` (a worker thread parked on
         # `conn.recv()`) only unblocks once its child dies and the pipe EOFs - so the
@@ -721,8 +826,6 @@ class JobRuntime:
         for tok in self._cancel_tokens.values():
             tok.cancel()
         self._cancel_tokens.clear()
-        self._global_offload_sem = None
-        self._user_offload_sems.clear()
         self._running_by_user.clear()
         log.info("job_runtime.stopped")
 
@@ -767,9 +870,9 @@ class JobRuntime:
         return {
             "concurrency": self._target_concurrency,
             "live_workers": self._live_worker_count(),
-            "queue_depth": self._queue.qsize(),
+            "queue_depth": len(self._queue),
             "running": len(self._running_tasks),
-            "paused_users": len(self._paused_users),
+            "paused_users": len(self._queue.paused),
         }
 
     def running_jobs(self) -> list[RunningJobInfo]:
@@ -795,17 +898,14 @@ class JobRuntime:
     async def set_concurrency(self, n: int) -> int:
         """Resize the worker pool live (Settings → General → Jobs, admin-only).
 
-        Scale-up spawns workers immediately. Scale-down is graceful: one retire
-        sentinel is queued per surplus worker; an idle worker retires at once, a
-        busy one only after it finishes its current job - so a resize never
-        orphans a running job, and a backlog is drained before any worker is
-        shed. The ProcessPool (CPU offload, §8.3) keeps its current size until
-        next (re)created; the asyncio worker pool - the meaningful knob - is
-        resized here. Returns the clamped value actually applied.
+        Scale-up spawns workers immediately. Scale-down is graceful: an idle
+        surplus worker retires at once, a busy one after it finishes its current
+        job, so a resize never orphans a running job. The compute slots (§8.3) and
+        the import workers keep their number. Returns the clamped value applied.
         """
         n = _clamp_workers(n)
-        # Mutate the shared Settings singleton so a future ProcessPool and the
-        # diagnostics blob reflect the live value.
+        # Mutate the shared Settings singleton so the diagnostics blob reflects the
+        # live value.
         self.settings.worker_concurrency = n
         self._target_concurrency = n
         if not self._running:
@@ -815,37 +915,33 @@ class JobRuntime:
         if n > live:
             for _ in range(n - live):
                 self._workers.append(asyncio.create_task(self._worker_loop()))
-        elif n < live:
-            for _ in range(live - n):
-                self._queue.put_nowait(_RETIRE)
+        else:
+            self._queue.wake()
         log.info("job_runtime.concurrency_changed", workers=n, live_before=live)
         return n
 
     def is_paused(self, user_id: str) -> bool:
-        return user_id in self._paused_users
+        return user_id in self._queue.paused
 
     def paused_user_ids(self) -> list[str]:
         """Snapshot of users whose queue is currently paused (admin monitoring)."""
-        return sorted(self._paused_users)
+        return sorted(self._queue.paused)
 
     async def pause_queue(self, user_id: str) -> None:
-        if user_id in self._paused_users:
+        if user_id in self._queue.paused:
             return
-        self._paused_users.add(user_id)
+        self._queue.pause(user_id)
         # user_id scopes the event so only the pausing user's sessions flip to
         # "Paused" - other tenants' jobs (and dock badges) are unaffected.
         await self._ensure_bus().publish("job.queue.paused", {"user_id": user_id})
         log.info("job_runtime.queue_paused", user_id=user_id)
 
     async def resume_queue(self, user_id: str) -> None:
-        if user_id not in self._paused_users:
+        if user_id not in self._queue.paused:
             return
-        self._paused_users.discard(user_id)
-        deferred = self._deferred.pop(user_id, [])
-        for job_id in deferred:
-            await self._queue.put(job_id)
+        self._queue.resume(user_id)
         await self._ensure_bus().publish("job.queue.resumed", {"user_id": user_id})
-        log.info("job_runtime.queue_resumed", user_id=user_id, requeued=len(deferred))
+        log.info("job_runtime.queue_resumed", user_id=user_id)
 
     async def submit(
         self,
@@ -894,7 +990,7 @@ class JobRuntime:
                 "parent_job_id": parent_job_id,
             },
         )
-        await self._queue.put(job_id)
+        self._enqueue(job_id, user_id, type_, priority, payload)
         return job_id
 
     async def cancel(self, job_id: str) -> bool:
@@ -906,9 +1002,8 @@ class JobRuntime:
           and updates the row + emits the event. For a subprocess module the
           token can't reach the worker, so we additionally run the two-phase
           soft→grace→hard cancel (see below).
-        - If queued: we mark the row cancelled and emit the event right away;
-          when the worker pulls the id off the queue it'll see the status and
-          skip the work.
+        - If queued: it leaves the queue, the row is marked cancelled and the
+          event emitted right away.
         """
         sm = get_sessionmaker()
         async with sm() as session:
@@ -923,7 +1018,9 @@ class JobRuntime:
             if not running:
                 job.status = "cancelled"
                 job.finished_at = _utcnow_naive()
+                await self._unfinished(session, job.type, dict(job.payload_json), _CANCELLED)
                 await session.commit()
+                self._queue.remove(job_id)
 
         token = self._cancel_tokens.get(job_id)
         if token is not None:
@@ -1133,10 +1230,8 @@ class JobRuntime:
         for job_id in rows:
             if await self.cancel(job_id):
                 cancelled += 1
-        # Drop parked queue state so a re-created account (same sub) never
-        # inherits the deleted user's paused flag or deferred job ids.
-        self._paused_users.discard(user_id)
-        self._deferred.pop(user_id, None)
+        # A re-created account (same sub) must not inherit the deleted one's pause.
+        self._queue.resume(user_id)
         return cancelled
 
     async def retry(self, job_id: str) -> str | None:
@@ -1159,62 +1254,59 @@ class JobRuntime:
         return new_id
 
     async def _worker_loop(self) -> None:
-        sm = get_sessionmaker()
+        me = asyncio.current_task()
         while self._running:
-            try:
-                item = await self._queue.get()
-            except asyncio.CancelledError:
+            # Graceful scale-down (`set_concurrency`): the surplus retires between jobs.
+            if self._live_worker_count() > self._target_concurrency:
+                self._workers = [w for w in self._workers if w is not me]
                 return
+            await self._work("general")
 
-            try:
-                if item is _RETIRE:
-                    # Graceful scale-down signal: retire this worker iff we're
-                    # still over target. A scale-up that arrived after the
-                    # sentinel was queued cancels the need - then it's a no-op.
-                    if self._live_worker_count() > self._target_concurrency:
-                        current = asyncio.current_task()
-                        self._workers = [w for w in self._workers if w is not current]
-                        return
-                    continue
-                if not isinstance(item, str):
-                    continue
-                job_id = item
-                # Pause is per-user: if this job's owner is paused, park it and
-                # move on so other tenants' jobs keep running. resume_queue()
-                # re-enqueues the parked ids.
-                if await self._maybe_defer(job_id, sm):
-                    continue
-                await self._run_one(job_id, sm)
-            except Exception as exc:
-                log.exception("job_runtime.unexpected_error", job_id=item, error=str(exc))
-            finally:
-                self._queue.task_done()
+    async def _import_loop(self) -> None:
+        while self._running:
+            await self._work("import")
 
-    async def _maybe_defer(self, job_id: str, sm: async_sessionmaker) -> bool:
-        """Park *job_id* if its owner is currently paused. Returns True if parked.
+    async def _work(self, lane: Lane) -> None:
+        """Run the next job of *lane*, or wait until the queue changes."""
+        job = self._queue.take(lane)
+        if job is None:
+            await self._queue.changed()
+            return
+        try:
+            await self._run_one(job.id, get_sessionmaker())
+        except Exception as exc:
+            log.exception("job_runtime.unexpected_error", job_id=job.id, error=str(exc))
+        finally:
+            self._queue.done(job)
 
-        Fast-paths the common case (nobody paused) without touching the DB.
+    async def _once_database_answers[T](self, job_id: str, step: Callable[[], Awaitable[T]]) -> T:
+        """Run a database step of a job; while the database is away, wait for it.
+
+        The queue lives in memory: a job dropped here stays "queued" or "running" for
+        its owner until the next restart. *step* must be safe to run again.
         """
-        if not self._paused_users:
-            return False
-        async with sm() as session:
-            owner = await session.scalar(select(Job.user_id).where(Job.id == job_id))
-        if owner is not None and owner in self._paused_users:
-            self._deferred.setdefault(owner, []).append(job_id)
-            return True
-        return False
+        delay = 1.0
+        while True:
+            try:
+                return await step()
+            except Exception as exc:
+                if not (is_database_away(exc) or isinstance(exc, OSError)):
+                    raise
+                log.warning("job_runtime.waiting_for_database", job_id=job_id, error=str(exc))
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 10.0)
 
-    async def _run_one(self, job_id: str, sm: async_sessionmaker) -> None:
+    async def _begin(self, job_id: str, sm: async_sessionmaker[AsyncSession]) -> Job | None:
+        """Mark a queued job running. None when there is nothing to run."""
         bus = self._ensure_bus()
-
         async with sm() as session:
             job = await session.get(Job, job_id)
             if job is None:
                 log.warning("job_runtime.missing_job", job_id=job_id)
-                return
+                return None
             if job.status == "cancelled":
                 # Cancelled while queued - already handled in `cancel()`.
-                return
+                return None
             handler = self._handlers.get(job.type)
             if handler is None:
                 job.status = "failed"
@@ -1230,17 +1322,43 @@ class JobRuntime:
                         "error": job.error,
                     },
                 )
-                return
+                return None
             job.status = "running"
             job.started_at = _utcnow_naive()
             await session.commit()
+            return job
 
-            handle_payload = dict(job.payload_json)
-            handle_title = job.title
-            handle_subtitle = job.subtitle
-            handle_module_id = job.module_id
-            handle_type = job.type
-            handle_user_id = job.user_id
+    async def _end(self, handle: JobHandle, status: str, error: str | None = None) -> None:
+        """Record how a job ended, and settle what it was for if it did not complete."""
+        finished_at = _utcnow_naive()
+
+        async def write() -> None:
+            async with handle.sessionmaker() as session:
+                await session.execute(
+                    update(Job)
+                    .where(Job.id == handle.id)
+                    .values(status=status, error=error, finished_at=finished_at)
+                )
+                if status != "completed":
+                    await self._unfinished(
+                        session, handle.type, handle.payload, error or _CANCELLED
+                    )
+                await session.commit()
+
+        await self._once_database_answers(handle.id, write)
+
+    async def _run_one(self, job_id: str, sm: async_sessionmaker[AsyncSession]) -> None:
+        bus = self._ensure_bus()
+        job = await self._once_database_answers(job_id, lambda: self._begin(job_id, sm))
+        if job is None:
+            return
+
+        handle_payload = dict(job.payload_json)
+        handle_title = job.title
+        handle_subtitle = job.subtitle
+        handle_module_id = job.module_id
+        handle_type = job.type
+        handle_user_id = job.user_id
 
         token = CancelToken()
         self._cancel_tokens[job_id] = token
@@ -1269,6 +1387,7 @@ class JobRuntime:
             bus=bus,
             cancel_token=token,
             started_at=time.monotonic(),
+            run_import_child=self.run_import_child,
         )
 
         # Stamp the owning job/user onto the context *before* the handler task is
@@ -1307,13 +1426,7 @@ class JobRuntime:
                     f"Job exceeded the {self.settings.job_execution_timeout_seconds}s "
                     "execution timeout and was stopped."
                 )
-                async with sm() as session:
-                    await session.execute(
-                        update(Job)
-                        .where(Job.id == job_id)
-                        .values(status="failed", error=error, finished_at=_utcnow_naive()),
-                    )
-                    await session.commit()
+                await self._end(handle, "failed", error)
                 await bus.publish(
                     "job.failed",
                     {
@@ -1324,13 +1437,7 @@ class JobRuntime:
                     },
                 )
                 return
-            async with sm() as session:
-                await session.execute(
-                    update(Job)
-                    .where(Job.id == job_id)
-                    .values(status="cancelled", finished_at=_utcnow_naive()),
-                )
-                await session.commit()
+            await self._end(handle, "cancelled")
             await bus.publish(
                 "job.cancelled",
                 {"id": job_id, "user_id": handle_user_id, "reason": "running"},
@@ -1338,24 +1445,15 @@ class JobRuntime:
             return
         except Exception as exc:
             logging.exception("Job handler failed for %s", job_id)
-            async with sm() as session:
-                await session.execute(
-                    update(Job)
-                    .where(Job.id == job_id)
-                    .values(
-                        status="failed",
-                        error=str(exc),
-                        finished_at=_utcnow_naive(),
-                    )
-                )
-                await session.commit()
+            error = _DATABASE_LOST if is_database_away(exc) else str(exc)
+            await self._end(handle, "failed", error)
             await bus.publish(
                 "job.failed",
                 {
                     "id": job_id,
                     "user_id": handle_user_id,
                     "type": handle_type,
-                    "error": str(exc),
+                    "error": error,
                 },
             )
             return
@@ -1386,13 +1484,7 @@ class JobRuntime:
             if escalation is not None:
                 escalation.cancel()
 
-        async with sm() as session:
-            await session.execute(
-                update(Job)
-                .where(Job.id == job_id)
-                .values(status="completed", finished_at=_utcnow_naive()),
-            )
-            await session.commit()
+        await self._end(handle, "completed")
 
         await bus.publish(
             "job.completed",

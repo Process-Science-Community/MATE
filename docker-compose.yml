@@ -1,4 +1,27 @@
 services:
+  # Runs first and ends: hands data/ and modules/ to the user below and, in production,
+  # refuses to start on missing or known secrets (infra/preflight.sh).
+  preflight:
+    image: postgres:16-alpine # any image with a shell; this one is needed anyway
+    container_name: mate-preflight
+    user: "0:0"
+    entrypoint: ["sh", "/preflight.sh"]
+    network_mode: none
+    read_only: true
+    cap_drop: ["ALL"]
+    # Reading and changing the owner of files that belong to somebody else, nothing more.
+    cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      MATE_UID: ${MATE_UID:-1000}
+      MATE_GID: ${MATE_GID:-1000}
+    volumes:
+      - ./infra/preflight.sh:/preflight.sh:ro
+      - ./data:/work/data
+      - ./modules:/work/modules
+      - module-sandbox:/work/sandbox
+    restart: "no"
+
   # Application database. Deliberately a separate instance from keycloak-db:
   # different failure domain, different backup cadence, and on Kubernetes the
   # two become separate CloudNativePG clusters anyway.
@@ -17,6 +40,8 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    # Time for a clean shutdown with a checkpoint; the default 10 s can end in recovery.
+    stop_grace_period: 60s
     restart: unless-stopped
 
   keycloak-db:
@@ -34,6 +59,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    stop_grace_period: 60s
     restart: unless-stopped
 
   keycloak:
@@ -85,8 +111,19 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+      args:
+        # The commit named in cited results. `make up` passes it, scripts/deploy.sh sets the tag.
+        MATE_COMMIT: ${MATE_COMMIT:-${MATE_IMAGE_TAG:-unknown}}
+    # Also what the module-sandbox service runs. scripts/deploy.sh sets the tag to a commit.
+    image: mate-api:${MATE_IMAGE_TAG:-latest}
     container_name: mate-api
     env_file: .env
+    # Not root. On Linux: the owner of this checkout (`id -u`, `id -g`), see .env.example.
+    user: "${MATE_UID:-1000}:${MATE_GID:-1000}"
+    security_opt: ["no-new-privileges:true"]
+    # Longer than the API needs to end its streams, stop the running jobs and record them
+    # (10 s for requests, then twice 6 s); after that Docker kills it.
+    stop_grace_period: 45s
     # PID-1 init (tini) so SIGTERM is forwarded to uvicorn and orphaned
     # grandchildren (offload/forkserver workers) are reaped instead of zombied.
     init: true
@@ -96,6 +133,8 @@ services:
       # Module folder is the platform's extension point – exposed read/write so
       # the install flow can write modules/<id>/ into the host filesystem.
       - ./modules:/app/modules
+      # Sockets and log copies for the module-sandbox container.
+      - module-sandbox:/sandbox
       # The CV4CDD model (Temporal Dynamics module) is uploaded at runtime into
       # modules/cv4cdd/model/, which the ./modules mount above already exposes at
       # /app/modules/cv4cdd/model – no separate, host-specific mount needed. Set
@@ -105,9 +144,21 @@ services:
       MODULES_DIR: /app/modules
       DATABASE_URL: postgresql+asyncpg://mate:${APP_DB_PASSWORD:-mate}@app-db:5432/mate
       LOG_LEVEL: info
-      # Usage-tracking default/policy: force | on | off. `force` keeps tracking
-      # on for everyone and hides the privacy step + Settings → Privacy tab.
-      USER_TRACKING_ONBOARDING: ${USER_TRACKING_ONBOARDING:-force}
+      # What the tracking notice at first sign-in preselects: on | off. Nothing is
+      # recorded before it is answered, and every user can switch tracking off.
+      USER_TRACKING_ONBOARDING: ${USER_TRACKING_ONBOARDING:-on}
+      USAGE_RETENTION_DAYS: ${USAGE_RETENTION_DAYS:-90}
+      # Encrypts stored AI keys and module passwords. Without it none can be saved.
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-}
+      # Impressum and privacy policy. Empty values show as "not filled in yet".
+      OPERATOR_NAME: ${OPERATOR_NAME:-European Research Center for Information Systems (ERCIS), University of Münster}
+      OPERATOR_ADDRESS: ${OPERATOR_ADDRESS:-}
+      OPERATOR_REPRESENTATIVE: ${OPERATOR_REPRESENTATIVE:-}
+      OPERATOR_EMAIL: ${OPERATOR_EMAIL:-}
+      OPERATOR_PHONE: ${OPERATOR_PHONE:-}
+      PRIVACY_CONTACT: ${PRIVACY_CONTACT:-}
+      PRIVACY_AUTHORITY: ${PRIVACY_AUTHORITY:-Landesbeauftragte für Datenschutz und Informationsfreiheit Nordrhein-Westfalen}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-60}
       # Never-tracked accounts, whatever the policy above: holders of these realm
       # roles + the listed usernames / Keycloak ids (comma-separated).
       USER_TRACKING_EXEMPT_ROLES: ${USER_TRACKING_EXEMPT_ROLES:-reviewer}
@@ -115,15 +166,35 @@ services:
       # Sample logs + starter dashboard seeded into listed accounts at start
       # (written by infra/keycloak/create-reviewer-accounts.sh). Empty = off.
       SAMPLE_CONTENT_MANIFEST: ${SAMPLE_CONTENT_MANIFEST:-}
-      # Module archive upload in the UI/API. Off: uploaded code is not sandboxed
-      # (it runs inside the API with every account's data and the secrets).
-      # Modules ship by reviewed pull request; see docs/strategy/hub-roadmap.md.
+      # Module archive upload in the UI/API. Needs the `module-sandbox` service
+      # (profile "sandbox") and MODULE_SANDBOX_DIR=/sandbox; without them it stays off.
       MODULE_UPLOAD_ENABLED: ${MODULE_UPLOAD_ENABLED:-false}
+      MODULE_SANDBOX_DIR: ${MODULE_SANDBOX_DIR:-}
       # Dataset hub (/datasets). false hides routes + nav; gates on derived logs stay.
       HUB_DATASETS_ENABLED: ${HUB_DATASETS_ENABLED:-true}
       # Realm roles confined to their own account: no module upload, no custom
       # watched-folder path, no API tokens (see docs/REVIEWER_ACCESS.md).
       SANDBOXED_ROLES: ${SANDBOXED_ROLES:-reviewer}
+      # Listed because the prod overlay drops `env_file`. Same defaults as config.py.
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      JOB_EXECUTION_TIMEOUT_SECONDS: ${JOB_EXECUTION_TIMEOUT_SECONDS:-1800}
+      INGEST_MAX_DECOMPRESSED_BYTES: ${INGEST_MAX_DECOMPRESSED_BYTES:-10737418240}
+      INGEST_MAX_COMPRESSION_RATIO: ${INGEST_MAX_COMPRESSION_RATIO:-1000}
+      INGEST_MAX_ARCHIVE_ENTRIES: ${INGEST_MAX_ARCHIVE_ENTRIES:-10000}
+      # Storage and request limits (docs/DEPLOY.md §4a).
+      USER_STORAGE_QUOTA_BYTES: ${USER_STORAGE_QUOTA_BYTES:-5368709120}
+      USER_MAX_EVENT_LOGS: ${USER_MAX_EVENT_LOGS:-100}
+      STORAGE_MIN_FREE_BYTES: ${STORAGE_MIN_FREE_BYTES:-5368709120}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-2147483648}
+      MAX_REQUEST_BYTES: ${MAX_REQUEST_BYTES:-10485760}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-1200}
+      RATE_LIMIT_IMPORTS_PER_MINUTE: ${RATE_LIMIT_IMPORTS_PER_MINUTE:-60}
+      RATE_LIMIT_AI_PER_MINUTE: ${RATE_LIMIT_AI_PER_MINUTE:-30}
+      RATE_LIMIT_EXPORTS_PER_MINUTE: ${RATE_LIMIT_EXPORTS_PER_MINUTE:-20}
+      RATE_LIMIT_ANONYMOUS_PER_MINUTE: ${RATE_LIMIT_ANONYMOUS_PER_MINUTE:-600}
+      MAX_STREAMS_PER_USER: ${MAX_STREAMS_PER_USER:-60}
+      MAX_UPLOADS_PER_USER: ${MAX_UPLOADS_PER_USER:-6}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
       DEMO_MODE: ${DEMO_MODE:-false}
       DEMO_ADMIN: ${DEMO_ADMIN:-false}
       # Allow the web container's browser-side origin (the host's port 3000).
@@ -134,7 +205,7 @@ services:
       # Keycloak: API validates `iss` against the browser-facing URL.
       # JWKS is fetched over the docker DNS name; the issuer string is what
       # tokens claim. With KC_HOSTNAME_STRICT_BACKCHANNEL=false this works.
-      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://localhost:8080/realms/flows-funds}
+      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://keycloak:8080/realms/flows-funds}
       KEYCLOAK_JWKS_URL: ${KEYCLOAK_JWKS_URL:-http://keycloak:8080/realms/flows-funds/protocol/openid-connect/certs}
       KEYCLOAK_AUDIENCE: ${KEYCLOAK_AUDIENCE:-flows-funds-api}
       # Storage backend (env-only config – no admin UI, no DB row; see
@@ -156,7 +227,9 @@ services:
       LOCAL_CACHE_MAX_BYTES: ${LOCAL_CACHE_MAX_BYTES:-0}
       CACHE_EVICT_DRY_RUN: ${CACHE_EVICT_DRY_RUN:-true}
       CACHE_EVICT_MIN_AGE_SECONDS: ${CACHE_EVICT_MIN_AGE_SECONDS:-600}
-      JOB_RETENTION_DAYS: ${JOB_RETENTION_DAYS:-0}
+      JOB_RETENTION_DAYS: ${JOB_RETENTION_DAYS:-90}
+      # Below this much free space the readiness check fails (GET /health/ready).
+      READINESS_MIN_FREE_MB: ${READINESS_MIN_FREE_MB:-1024}
       # MCP server (opt-in). The api image doesn't bake .env, so every MCP
       # knob must be interpolated through here to reach the container.
       MCP_ENABLED: ${MCP_ENABLED:-false}
@@ -178,23 +251,81 @@ services:
       MATE_NEO4J_URI: ${MATE_NEO4J_URI:-bolt://neo4j:7687}
       MATE_NEO4J_PASSWORD: ${NEO4J_PASSWORD:-mate-graph-dev}
       MATE_NEO4J_IMPORT_DIR: /app/data/neo4j-import
+      # ProM engine sidecar (profile "prom", modules/prom_bridge). Fallbacks
+      # when the module's own settings leave URL/token empty.
+      MATE_PROM_URL: ${MATE_PROM_URL:-http://prom:8095}
+      MATE_PROM_TOKEN: ${MATE_PROM_TOKEN:-}
     ports:
       - "8000:8000"
     depends_on:
+      preflight:
+        condition: service_completed_successfully
       app-db:
         condition: service_healthy
       keycloak:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health').read()"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
+      # Readiness, not liveness: Docker restarts nothing on "unhealthy", it only holds back
+      # what depends on the API. /health stays the cheap "is the process there".
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=8).read()"]
+      interval: 15s
+      timeout: 10s
+      retries: 4
       # First boot installs every module's Python deps before the HTTP server
       # comes up – cv4cdd alone pulls TensorFlow (~500 MB). Subsequent boots
       # reuse the wheels in /app/data/uv-python and start in seconds, but the
       # initial grace period needs to cover the worst case.
       start_period: 600s
+    restart: unless-stopped
+
+  # Where uploaded modules run (compose profile "sandbox"; docs/DEPLOY.md §4b-3). Unreviewed
+  # code, so: no network, no environment of ours, no database, a read-only root, one
+  # system user per module. The api reaches it through the shared /sandbox volume only.
+  # Enable with COMPOSE_PROFILES=sandbox + MODULE_SANDBOX_DIR=/sandbox +
+  # MODULE_UPLOAD_ENABLED=true.
+  module-sandbox:
+    image: mate-api:${MATE_IMAGE_TAG:-latest}
+    pull_policy: never # built as the api service's image
+    container_name: mate-module-sandbox
+    profiles: ["sandbox"]
+    # Root with three capabilities, to start each module as a user of its own. The group is
+    # how the API, which is not root, reaches the control socket.
+    user: "0:${MATE_GID:-1000}"
+    depends_on:
+      preflight:
+        condition: service_completed_successfully
+    command:
+      - python
+      - -I
+      - -u
+      - /app/apps/api/src/mate/api/modules/sandbox_supervisor.py
+      - serve
+      - /sandbox
+    network_mode: none
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777,nr_inodes=200k
+    cap_drop: ["ALL"]
+    # The supervisor's only privileges: starting a worker as its module's user and
+    # pausing it (KILL). Workers have none.
+    cap_add: ["SETUID", "SETGID", "KILL"]
+    environment:
+      # One module's part of the limits below; it is stopped over the memory and slowed
+      # down over the CPU.
+      MODULE_SANDBOX_MODULE_MEMORY: ${MODULE_SANDBOX_MODULE_MEMORY:-1g}
+      MODULE_SANDBOX_MODULE_CPUS: ${MODULE_SANDBOX_MODULE_CPUS:-1}
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 1024
+    cpus: 2
+    # No System V shared memory: it belongs to no process and would outlive its module.
+    sysctls:
+      kernel.shmmni: 0
+    mem_limit: ${MODULE_SANDBOX_MEMORY:-2g}
+    memswap_limit: ${MODULE_SANDBOX_MEMORY:-2g}
+    volumes:
+      - ./data/uploaded_modules:/app/data/uploaded_modules:ro
+      - module-sandbox:/sandbox
     restart: unless-stopped
 
   # Optional graph sidecar (compose profile "graph") for modules that need a
@@ -239,6 +370,30 @@ services:
       timeout: 10s
       retries: 10
       start_period: 120s
+    stop_grace_period: 60s
+    restart: unless-stopped
+
+  # Optional ProM engine (compose profile "prom") for modules/prom_bridge:
+  # ProM 6 plugins (Java 8) behind a small HTTP API. Enable with
+  # COMPOSE_PROFILES=prom. First build resolves ~220 MB of ProM packages.
+  # Holds uploaded logs in memory only, per session, expiring when idle.
+  prom:
+    build:
+      context: ./modules/prom_bridge/server
+    image: mate-prom:latest
+    container_name: mate-prom
+    profiles: ["prom"]
+    environment:
+      MATE_PROM_TOKEN: ${MATE_PROM_TOKEN:-}
+      MATE_PROM_JAVA_OPTS: ${MATE_PROM_JAVA_OPTS:--XX:MaxRAMPercentage=75}
+      MATE_PROM_SESSION_IDLE_MINUTES: ${MATE_PROM_SESSION_IDLE_MINUTES:-120}
+    mem_limit: ${MATE_PROM_MEMORY:-6g}
+    ports:
+      # Loopback-only so host-mode `make dev` reaches http://localhost:8095.
+      # The prod overlay resets this.
+      - "127.0.0.1:8095:8095"
+    volumes:
+      - prom-extensions:/prom/extensions
     restart: unless-stopped
 
   web:
@@ -250,8 +405,11 @@ services:
         # apps/web/lib/api.ts). Set this to the URL the *browser* will use to
         # reach the api – for local docker-compose that's the host's port 8000.
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    image: mate-web:${MATE_IMAGE_TAG:-latest}
     container_name: mate-web
     env_file: .env
+    user: "${MATE_UID:-1000}:${MATE_GID:-1000}"
+    security_opt: ["no-new-privileges:true"]
     volumes:
       # Same modules/ bind-mount as the api container so the entrypoint can
       # esbuild each module's panel into modules/<id>/.dist/ at container
@@ -270,7 +428,7 @@ services:
       AUTH_URL: ${AUTH_URL:-http://localhost:3000}
       AUTH_TRUST_HOST: "true"
       # Keycloak (server-side; never exposed to the browser).
-      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://localhost:8080/realms/flows-funds}
+      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://keycloak:8080/realms/flows-funds}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-flows-funds-web}
       KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:-flows-funds-web-dev-secret}
       # Set to a brokered IdP alias (e.g. "keycloak-oidc") to skip Keycloak's
@@ -282,6 +440,8 @@ services:
     ports:
       - "3000:3000"
     depends_on:
+      preflight:
+        condition: service_completed_successfully
       api:
         condition: service_healthy
       keycloak:
@@ -309,3 +469,5 @@ volumes:
   app-db-data:
   kc-data:
   neo4j-data:
+  prom-extensions:
+  module-sandbox:

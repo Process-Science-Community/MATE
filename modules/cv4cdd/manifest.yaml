@@ -1,6 +1,6 @@
 id: cv4cdd
 name: CV4CDD - Concept Drift Detection
-version: 1.0.0
+version: 1.0.2
 category: advanced
 description: >-
   Detects when and how your process changed. It encodes the log as a similarity
@@ -155,6 +155,7 @@ config_schema:
       maximum: 500
       default: 200
       ui:
+        scope: dataset
         widget: number
         affects: compute
     confidence_threshold:
@@ -166,5 +167,6 @@ config_schema:
       step: 0.05
       default: 0.5
       ui:
+        scope: dataset
         widget: slider
         affects: compute

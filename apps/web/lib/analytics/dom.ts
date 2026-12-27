@@ -3,39 +3,37 @@
 /**
  * DOM introspection for the UI log (Abb & Rehse reference model).
  *
- * Every captured interaction is described as an action on a *target object*
- * inside a UI hierarchy: the atomic element, its enclosing semantic groups,
- * the application, and the system. These helpers derive that context from a
- * DOM node: a stable CSS-ish selector (element identity), the target's
- * descriptive attributes, its current state, and the ancestor group chain.
+ * Every interaction is described as an action on a *target object* inside a UI hierarchy:
+ * the element, its enclosing groups, the application. What is recorded is the kind of
+ * element and where it sits, never what it shows or holds: no text, label, title, dom id,
+ * class, value or length. On this platform nearly every text is somebody's data (activity,
+ * case and file names, chat drafts).
  *
- * Privacy: `isSecretField` marks inputs whose values must never be read
- * (passwords, credential autofill, anything opted out via
- * `data-no-capture-value` or the global `data-no-track`).
+ * The server applies the same rules again (`services/usage_sanitizer.py`), so this file is
+ * what keeps content from leaving the browser, not the only thing that keeps it out of the
+ * log.
  */
+
+import { ELEMENT_NAMES, PATH_SEGMENTS } from "@/lib/analytics/vocabulary";
 
 export interface TargetInfo {
   tag: string;
-  id: string | null;
-  testid: string | null;
-  role: string | null;
-  label: string | null;
-  text: string | null;
-  type: string | null;
+  role?: string;
+  type?: string;
+  /** A name the app gave the element (`data-track-name`, `data-tour`). */
+  name?: string;
 }
 
 export interface UiGroupInfo {
   kind: string;
-  id: string | null;
-  label: string | null;
+  name?: string;
 }
 
-const SELECTOR_MAX_CHARS = 400;
 const GROUP_MAX_DEPTH = 6;
+const PATH_MAX_DEPTH = 12;
 
 // Semantic containers that count as UI groups, innermost first. Mirrors the
-// paper's ui_group component: dialogs, forms, navigation, landmarks, tables,
-// and explicit anchors the app already ships (`data-tour`, dashboard cards).
+// paper's ui_group component: dialogs, forms, navigation, landmarks, tables.
 const GROUP_SELECTOR = [
   "dialog",
   "[role='dialog']",
@@ -48,123 +46,61 @@ const GROUP_SELECTOR = [
   "footer",
   "main",
   "table",
-  "section[id]",
-  "article[id]",
+  "section",
   "[data-ui-group]",
   "[data-tour]",
-  "[data-card-id]",
 ].join(",");
 
-/** Stable, capped selector path for element identity (paper: element selectors). */
-export function cssPath(el: Element): string {
+/** Where the element sits in the page: tag names and positions, nothing else. */
+export function structurePath(el: Element): string {
   const parts: string[] = [];
   let node: Element | null = el;
-  while (node && node !== document.documentElement && parts.length < 12) {
-    const tag = node.tagName.toLowerCase();
-    if (node.id) {
-      // An id anchors the path - everything above it is redundant.
-      parts.unshift(`${tag}#${node.id}`);
-      break;
-    }
-    const testid = node.getAttribute("data-testid");
-    if (testid) {
-      parts.unshift(`${tag}[data-testid="${testid}"]`);
-      node = node.parentElement;
-      continue;
-    }
-    let part = tag;
-    const parent: Element | null = node.parentElement;
-    if (parent) {
-      const siblings = Array.from(parent.children).filter(
-        (c) => c.tagName === node!.tagName,
-      );
-      if (siblings.length > 1) {
-        part += `:nth-of-type(${siblings.indexOf(node) + 1})`;
-      }
-    }
+  while (node && node !== document.documentElement && parts.length < PATH_MAX_DEPTH) {
+    const current: Element = node;
+    let part = current.tagName.toLowerCase();
+    const parent: Element | null = current.parentElement;
+    const siblings = parent
+      ? Array.from(parent.children).filter((c) => c.tagName === current.tagName)
+      : [];
+    if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(current) + 1})`;
     parts.unshift(part);
     node = parent;
   }
-  return parts.join(">").slice(0, SELECTOR_MAX_CHARS);
+  return parts.join(">");
 }
 
-function firstNonEmpty(...values: Array<string | null | undefined>): string | null {
-  for (const v of values) {
-    const t = v?.trim();
-    if (t) return t;
+function givenName(el: Element): string | undefined {
+  for (const attribute of ["data-track-name", "data-tour", "data-ui-group"]) {
+    const value = el.getAttribute(attribute);
+    if (value && ELEMENT_NAMES.has(value)) return value;
   }
-  return null;
+  return undefined;
 }
 
-/** Descriptive attributes of the target element (paper: ui_element). */
+/** What kind of element it is (paper: ui_element). */
 export function elementTarget(el: HTMLElement): TargetInfo {
-  const label = firstNonEmpty(
-    el.getAttribute("aria-label"),
-    el.getAttribute("data-track-name"),
-    el.getAttribute("title"),
-    el.getAttribute("placeholder"),
-    el.getAttribute("alt"),
-  );
   return {
     tag: el.tagName.toLowerCase(),
-    id: el.id || null,
-    testid: el.getAttribute("data-testid"),
-    role: el.getAttribute("role"),
-    label,
-    text: (el.textContent ?? "").trim().slice(0, 80) || null,
-    type: el.getAttribute("type"),
+    role: el.getAttribute("role") ?? undefined,
+    type: el instanceof HTMLInputElement ? el.type : undefined,
+    name: givenName(el),
   };
 }
 
-/** Fields whose values must never be captured, regardless of settings. */
-export function isSecretField(el: HTMLElement): boolean {
-  if (el.closest("[data-no-capture-value],[data-no-track]")) return true;
-  const type = (el.getAttribute("type") || "").toLowerCase();
-  if (type === "password" || type === "hidden") return true;
-  const autocomplete = (el.getAttribute("autocomplete") || "").toLowerCase();
-  return (
-    autocomplete.includes("password") ||
-    autocomplete.startsWith("cc-") ||
-    autocomplete === "one-time-code"
-  );
-}
-
-/**
- * Current state of a stateful element (paper: ui_element.current_state).
- * `captureValue` reflects the `capture_inputs` setting; secret fields are
- * value-redacted unconditionally (only their length is recorded).
- */
-export function elementState(
-  el: HTMLElement,
-  captureValue: boolean,
-): Record<string, unknown> | null {
-  const state: Record<string, unknown> = {};
-  if (el instanceof HTMLInputElement) {
-    if (el.type === "checkbox" || el.type === "radio") state.checked = el.checked;
-    else if (captureValue && !isSecretField(el)) state.value = el.value.slice(0, 256);
-    else state.value_len = el.value.length;
-    if (el.disabled) state.disabled = true;
-    if (el.readOnly) state.readonly = true;
-  } else if (el instanceof HTMLTextAreaElement) {
-    if (captureValue && !isSecretField(el)) state.value = el.value.slice(0, 256);
-    else state.value_len = el.value.length;
-    if (el.disabled) state.disabled = true;
-  } else if (el instanceof HTMLSelectElement) {
-    state.value = el.selectedOptions[0]?.textContent?.trim().slice(0, 160) ?? null;
-    // Paper working example: dropdowns also record the selectable options.
-    state.options = Array.from(el.options)
-      .slice(0, 20)
-      .map((o) => (o.textContent ?? "").trim().slice(0, 60));
-    if (el.disabled) state.disabled = true;
-  } else {
-    const expanded = el.getAttribute("aria-expanded");
-    const selected = el.getAttribute("aria-selected");
-    const checked = el.getAttribute("aria-checked");
-    if (expanded != null) state.expanded = expanded === "true";
-    if (selected != null) state.selected = selected === "true";
-    if (checked != null) state.checked = checked === "true";
-    if ((el as HTMLButtonElement).disabled) state.disabled = true;
+/** Yes/no facts about the element (paper: ui_element.current_state), never its value. */
+export function elementState(el: HTMLElement): Record<string, boolean> | null {
+  const state: Record<string, boolean> = {};
+  if (el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")) {
+    state.checked = el.checked;
   }
+  if ((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.readOnly) {
+    state.readonly = true;
+  }
+  for (const key of ["expanded", "selected", "checked"] as const) {
+    const value = el.getAttribute(`aria-${key}`);
+    if (value != null) state[key] = value === "true";
+  }
+  if ((el as HTMLButtonElement).disabled === true) state.disabled = true;
   return Object.keys(state).length ? state : null;
 }
 
@@ -173,33 +109,55 @@ export function uiGroups(el: Element): UiGroupInfo[] {
   const groups: UiGroupInfo[] = [];
   let node: Element | null = el.closest(GROUP_SELECTOR);
   while (node && groups.length < GROUP_MAX_DEPTH) {
-    const kind =
-      node.getAttribute("data-ui-group") ||
-      node.getAttribute("role") ||
-      node.tagName.toLowerCase();
     groups.push({
-      kind,
-      id:
-        node.id ||
-        node.getAttribute("data-tour") ||
-        node.getAttribute("data-card-id") ||
-        null,
-      label: firstNonEmpty(
-        node.getAttribute("aria-label"),
-        node.querySelector(":scope > h1, :scope > h2, :scope > h3, legend")?.textContent,
-      )?.slice(0, 80) ?? null,
+      kind: node.getAttribute("role") || node.tagName.toLowerCase(),
+      name: givenName(node),
     });
     node = node.parentElement?.closest(GROUP_SELECTOR) ?? null;
   }
   return groups;
 }
 
-/** Paper 5.2.1: the activity name is a function of action type + target id. */
-export function activityName(actionType: string, target: TargetInfo): string {
-  const what = target.role || target.tag;
-  const which = target.label || target.text || target.id || target.testid;
-  return (which ? `${actionType} ${what} "${which.slice(0, 60)}"` : `${actionType} ${what}`).slice(
-    0,
-    200,
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MODULE_ID = /^[a-z][a-z0-9_.-]{0,63}$/;
+
+/** A page address without query and with `*` for every part that is somebody's word. */
+export function pagePath(pathname: string): string {
+  const out: string[] = [];
+  for (const segment of pathname.split(/[?#]/, 1)[0].split("/").filter(Boolean).slice(0, 10)) {
+    const before = out[out.length - 1];
+    const known =
+      PATH_SEGMENTS.has(segment) ||
+      UUID.test(segment) ||
+      /^\d{1,12}$/.test(segment) ||
+      ((before === "modules" || before === "studio") && MODULE_ID.test(segment));
+    out.push(known ? segment : "*");
+  }
+  return `/${out.join("/")}`;
+}
+
+/** Keys that write no character. */
+const NAMED_KEYS = new Set([
+  "Escape",
+  "Enter",
+  "Tab",
+  "Delete",
+  ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`),
+]);
+
+/**
+ * A shortcut, or null for everything that could be typing: a lone character, and one with
+ * Alt (AltGr writes "@", "€" or "ł").
+ */
+export function shortcut(e: KeyboardEvent): string | null {
+  const named = NAMED_KEYS.has(e.key);
+  const isShortcut = e.key.length === 1 && (e.ctrlKey || e.metaKey) && !e.altKey;
+  if (!named && !isShortcut) return null;
+  return (
+    (e.ctrlKey ? "Ctrl+" : "") +
+    (e.metaKey ? "Meta+" : "") +
+    (e.altKey ? "Alt+" : "") +
+    (e.shiftKey ? "Shift+" : "") +
+    (named ? e.key : e.key.toUpperCase())
   );
 }

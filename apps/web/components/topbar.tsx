@@ -23,6 +23,7 @@ import { ModuleAboutContent } from "@/components/modules/module-about";
 import { ModuleGuideTopbarButton } from "@/components/modules/module-guide";
 import { useEventLogs, useModules } from "@/lib/queries";
 import { useDashboards } from "@/lib/dashboard-queries";
+import { useSharedWithMe } from "@/lib/sharing-queries";
 import { resolvePageMeta, type ModuleAbout, type PageMeta } from "@/lib/page-meta";
 
 interface Crumb {
@@ -47,7 +48,7 @@ function deriveCrumbs(
     // Skip the intermediate "modules" segment inside the process module view
     // (…/processes/{id}/modules/{modId}), but keep the top-level /modules
     // section so it shows in the breadcrumb like every other section.
-    if (parts[i] === "modules" && i > 0) {
+    if (parts[i] === "modules" && parts[0] === "processes") {
       continue;
     }
 
@@ -63,7 +64,7 @@ function deriveCrumbs(
 
     // Use the resource's name (not its UUID/slug) when this segment is an id
     // that follows a known collection.
-    let label = parts[i] === "modules" ? "Module Settings" : prettify(parts[i]);
+    let label = parts[i] === "modules" && i === 0 ? "Module Settings" : prettify(parts[i]);
     if (parts[i - 1] === "processes" && logNames.has(parts[i])) {
       label = logNames.get(parts[i])!;
     } else if (parts[i - 1] === "dashboards" && dashboardNames.has(parts[i])) {
@@ -84,7 +85,7 @@ function deriveCrumbs(
 }
 
 // Segments that should render as all-caps acronyms instead of title case.
-const ACRONYMS: Record<string, string> = { ai: "AI" };
+const ACRONYMS: Record<string, string> = { ai: "AI", api: "API & MCP" };
 
 function prettify(seg: string): string {
   if (/^[0-9a-f-]{8,}$/i.test(seg)) return seg;
@@ -99,7 +100,7 @@ function prettify(seg: string): string {
 function isTopLevelRoute(pathname: string): boolean {
   const p = pathname.replace(/\/+$/, "") || "/";
   if (p === "/" || p === "/processes" || p === "/dashboards" || p === "/modules") return true;
-  if (p === "/profile") return true;
+  if (p === "/profile" || p === "/datasets") return true;
   if (p.startsWith("/settings") || p.startsWith("/admin")) return true;
   return false;
 }
@@ -109,10 +110,14 @@ export function Topbar() {
   const router = useRouter();
   const { data: logs } = useEventLogs();
   const { data: dashboards } = useDashboards();
+  // A board someone shared is not in the own list, but its page needs a name too.
+  const { data: shared } = useSharedWithMe(pathname.startsWith("/dashboards/"));
   const { data: modules } = useModules();
 
   const logNames = new Map(logs?.map((log) => [log.id, log.name]) ?? []);
-  const dashboardNames = new Map(dashboards?.map((d) => [d.id, d.name]) ?? []);
+  const dashboardNames = new Map(
+    [...(shared ?? []), ...(dashboards ?? [])].map((d) => [d.id, d.name]),
+  );
   const moduleNames = new Map(modules?.map((m) => [m.id, m.name]) ?? []);
   const moduleMeta = new Map<string, ModuleAbout>(
     modules?.map((m) => [
@@ -127,6 +132,7 @@ export function Topbar() {
         artifacts: m.artifacts,
         license: m.license,
         version: m.version,
+        evaluatesResources: m.evaluates_resources,
       },
     ]) ?? [],
   );
@@ -141,10 +147,11 @@ export function Topbar() {
   const backButtonMode = useUi((s) => s.backButtonMode);
 
   // "parent" = up one level in the breadcrumb hierarchy; "history" (default)
-  // = browser back. Falls back to history when there's no parent crumb to
-  // go to (e.g. a single-segment drill-in route).
+  // = browser back. Each falls back to the other: a page opened from a link has
+  // no history to go back to, a single-segment route has no parent crumb.
   const handleBack = () => {
-    if (backButtonMode === "parent" && crumbs.length >= 2) {
+    const noHistory = window.history.length <= 1;
+    if ((backButtonMode === "parent" || noHistory) && crumbs.length >= 2) {
       router.push(crumbs[crumbs.length - 2].href);
       return;
     }
@@ -264,7 +271,8 @@ function TrimmedBreadcrumbs({ crumbs }: { crumbs: Crumb[] }) {
       <BreadcrumbList className="flex-nowrap">
         {nodes.map((node, i) => (
           <Fragment key={node.kind === "crumb" ? node.crumb.href : `ellipsis-${i}`}>
-            <BreadcrumbItem className="min-w-0">
+            {/* On a phone only the current page fits; the back arrow is the way up. */}
+            <BreadcrumbItem className={cn("min-w-0", i < nodes.length - 1 && "max-sm:hidden")}>
               {node.kind === "ellipsis" ? (
                 <Popover>
                   <PopoverTrigger
@@ -297,7 +305,7 @@ function TrimmedBreadcrumbs({ crumbs }: { crumbs: Crumb[] }) {
                 </BreadcrumbLink>
               )}
             </BreadcrumbItem>
-            {i < nodes.length - 1 && <BreadcrumbSeparator />}
+            {i < nodes.length - 1 && <BreadcrumbSeparator className="max-sm:hidden" />}
           </Fragment>
         ))}
       </BreadcrumbList>

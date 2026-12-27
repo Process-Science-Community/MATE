@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM python:3.12-slim AS base
+FROM python:3.12-slim-trixie AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -8,6 +8,8 @@ ENV PYTHONUNBUFFERED=1 \
 
 # git - required by the module install + AI-refactor flows when the source is a
 #       git URL (shell-out via `asyncio.create_subprocess_exec("git", ...)`).
+# graphviz - `dot` renders Graphviz results of Ocelescope plugins
+#       (modules/ocelescope_bridge) to SVG; without it they show as source.
 # postgresql-client-16 - pg_dump/pg_restore for the metadata backup
 #       (storage/db_backup.py). The MAJOR VERSION MUST MATCH THE SERVER: a newer
 #       pg_dump emits directives an older server cannot execute (18 writes
@@ -19,21 +21,24 @@ ENV PYTHONUNBUFFERED=1 \
 #       together.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
+    graphviz \
     ca-certificates \
     curl \
     gnupg \
     postgresql-common \
     && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \
     && apt-get install -y --no-install-recommends postgresql-client-16 \
+    && apt-get purge -y --auto-remove gnupg postgresql-common \
+    && git --version && dot -V && pg_dump --version \
     && rm -rf /var/lib/apt/lists/*
 
-# uv binary
-COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /usr/local/bin/uv
+# uv binary. Exact, like every other tool here; CI uses the same one (UV_VERSION in ci.yml).
+COPY --from=ghcr.io/astral-sh/uv:0.11.32 /uv /usr/local/bin/uv
 
 # Temurin JRE – runs JVM modules (`runtime: {kind: jvm}`, see modules/PROTOCOL.md).
 # A full JRE rather than a jlink-minimised runtime: uploaded module jars are
 # arbitrary code and may need any JDK module (java.sql, jdk.unsupported, ...).
-# jammy binaries run fine on bookworm (glibc 2.35 < 2.36, forward-compatible).
+# jammy binaries run fine on trixie (glibc 2.35 < 2.41, forward-compatible).
 COPY --from=eclipse-temurin:21-jre-jammy /opt/java/openjdk /opt/java/openjdk
 ENV JAVA_HOME=/opt/java/openjdk \
     PATH="/opt/java/openjdk/bin:${PATH}"
@@ -61,13 +66,26 @@ COPY packages/module-sdk-py/src packages/module-sdk-py/src
 # failed (it always did – uv.lock wasn't COPYed), so the image drifted to
 # whatever was newest on PyPI while dev stayed on the lock. A stale lock should
 # fail the build loudly; fix it with `uv lock`, don't resolve around it.
-RUN uv sync --frozen --no-dev
+# The cache goes in the same layer: UV_LINK_MODE=copy leaves a second copy of every package.
+RUN uv sync --frozen --no-dev && uv cache clean
 
 ENV PATH="/app/.venv/bin:${PATH}" \
     DATA_DIR=/app/data \
     DATABASE_URL=sqlite+aiosqlite:////app/data/metadata.db
 
+# Not root, and the code above belongs to root, so the process cannot change it. It writes to
+# the mounts (/app/data, /app/modules, /sandbox) and to its home: uv's cache, matplotlib's
+# fonts. Compose may set another uid, the owner of the checkout, hence the open home.
+RUN mkdir -m 0777 /home/mate
+ENV HOME=/home/mate
+USER 1000:1000
+
 EXPOSE 8000
+
+# Which source this image was built from, for "About" and cited results. This far down because
+# it changes with every commit and rebuilds every layer below it.
+ARG MATE_COMMIT=unknown
+ENV MATE_COMMIT=${MATE_COMMIT}
 
 # `exec` so uvicorn replaces the shell as the container's main process: without
 # it a non-interactive `sh` sits in front as the signal target, ignores the

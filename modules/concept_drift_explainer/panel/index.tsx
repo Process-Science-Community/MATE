@@ -44,7 +44,7 @@ export function ConceptDriftExplainerPanel({
   const [explainJobId, setExplainJobId] = useState<string | null>(null);
   const running = Boolean(explainJobId) || runExplain.isPending;
 
-  const drifts = driftsQ.data?.drifts ?? [];
+  const drifts = useMemo(() => driftsQ.data?.drifts ?? [], [driftsQ.data]);
   const documents = docsQ.data?.documents ?? [];
   const hasIndexable = documents.some((d) => d.indexable);
   const explanations = explanationsQ.data?.explanations ?? {};

@@ -17,10 +17,13 @@ admin enable toggle, an Origin allowlist and the per-user rate limit.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 
 import structlog
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mate.api.auth import (
@@ -33,9 +36,12 @@ from mate.api.config import get_settings
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import User
 from mate.api.mcp.scopes import effective_scopes, scopes_from_oauth_claims
+from mate.api.rate_limit import check_anonymous
 
 log = structlog.get_logger("mcp.audit")
 SCOPE_PRINCIPAL_KEY = "mate_principal"
+# The whole host name: `http://localhost.example.com` is somebody's website.
+_LOOPBACK_ORIGIN = re.compile(r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?")
 
 
 @dataclass(frozen=True)
@@ -71,7 +77,9 @@ async def resolve_mcp_principal(token: str, session: AsyncSession) -> MCPPrincip
         )
     try:
         cu, claims = await get_current_user_and_claims(token, session)
-    except Exception:
+    except HTTPException as exc:
+        if exc.status_code == 503:  # Keycloak is away, which says nothing about the token
+            raise
         return None
     # The token's `scope` claim maps onto the MCP taxonomy; a token carrying
     # none of our scopes falls back to the read scopes (pre-scope clients).
@@ -127,12 +135,35 @@ class MCPAuthMiddleware:
         # so garbage bearers can't amplify into a DB SELECT + decode per request.
         if token and _plausible_token(token):
             sm = get_sessionmaker()
-            async with sm() as session:
-                principal = await resolve_mcp_principal(token, session)
-                await session.commit()
+            try:
+                async with sm() as session:
+                    principal = await resolve_mcp_principal(token, session)
+                    await session.commit()
+            except HTTPException as exc:
+                # Not a 401: the client would throw its sign-in away and start a new one.
+                log.warning("mcp.rejected", reason="sign_in_unavailable", client=_client(scope))
+                await _send_json(
+                    send,
+                    exc.status_code,
+                    {"error": "unavailable", "detail": exc.detail},
+                    extra_headers=[
+                        (k.lower().encode(), v.encode()) for k, v in (exc.headers or {}).items()
+                    ],
+                )
+                return
 
         if principal is None:
             log.info("mcp.rejected", reason="unauthenticated", client=_client(scope))
+            try:
+                check_anonymous(HTTPConnection(scope))
+            except HTTPException as exc:
+                await _send_json(
+                    send,
+                    429,
+                    {"error": "rate_limited", "detail": exc.detail},
+                    extra_headers=[(b"retry-after", (exc.headers or {})["Retry-After"].encode())],
+                )
+                return
             await _send_json(
                 send,
                 401,
@@ -181,7 +212,7 @@ def _origin(scope: Scope) -> str | None:
 
 def _origin_allowed(origin: str) -> bool:
     """Same-app origins (CORS list + the public base URL) and loopback only."""
-    if origin.startswith(("http://localhost", "http://127.0.0.1", "https://localhost")):
+    if _LOOPBACK_ORIGIN.fullmatch(origin):
         return True
     settings = get_settings()
     allowed = {o.rstrip("/").lower() for o in settings.cors_origins}

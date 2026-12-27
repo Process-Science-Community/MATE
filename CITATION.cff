@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use MATE in your research, please cite it, together with the paper of the method you used (docs/REFERENCES.md)."
+title: "MATE: a modular process mining platform"
+type: software
+authors:
+  - name: "European Research Center for Information Systems (ERCIS), University of Münster"
+repository-code: "https://github.com/Process-Science-Community/MATE"
+license: MIT
+keywords:
+  - process mining
+  - process science
+  - event logs

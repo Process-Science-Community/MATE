@@ -45,6 +45,8 @@ Paste your OpenAI key and click **Check**. A verified key reads "Key verified" w
 | Maximum ranked causes | 3 | The most causes shown for one drift (1 to 10). An analysis uses at most four documents and writes one cause for each, so four is the practical limit. |
 | Cause confidence threshold | 0.25 | Causes with a confidence below this value are dropped (0 to 1 in steps of 0.05). |
 
+The two Pinecone fields belong to your account. The two limits stand under **Dataset defaults** and apply to every log that has no value of its own; to change them for one log, use its **Settings** tab under **Module settings**.
+
 Both limits apply when an analysis runs and are stored with its result. Changing them does not change an explanation that already exists; run the analysis again.
 
 ## Reading the results
@@ -91,6 +93,8 @@ Ask only once the analysis for that drift is done. Without it the question gets 
 Each card has an info icon with a short explanation and an arrow (**Open in module**) that opens this page.
 
 - **Concept drifts**: the number of detected drifts across the run's windows and one row per drift with its type, its window numbers and its confidence. **Min confidence** (0 to 1, default 0) hides drifts below that value on the card only. A log without any detected drift reads "Run drift detection in the Concept Drift Explainer module to populate this card", although there is no run button: the detection starts when the module or the card is first opened.
+
+The module also offers the output **Detected drifts** in the **Cards & data** palette of a dashboard.
 
 ## Tips and limits
 

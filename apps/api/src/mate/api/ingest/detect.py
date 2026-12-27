@@ -42,13 +42,15 @@ OcelFlavor = str  # "json" | "xml" | "sqlite"
 # from being slurped whole just to classify them.
 _JSON_SNIFF_BYTES = 256 * 1024
 _XML_SNIFF_LIMIT = 20000
+# lxml keeps every element it has read, and one attribute may hold 10 MB.
+_XML_SNIFF_BYTES = 16 * 1024 * 1024
 
 
 def _detect_inner(lower: str) -> str | None:
     """Classify an (already compression-stripped) lowercase filename."""
     if lower.endswith(".xes"):
         return "xes"
-    if lower.endswith(".csv"):
+    if lower.endswith((".csv", ".tsv", ".txt")):  # Excel's "Unicode Text" is a .txt
         return "csv"
     if lower.endswith(".jsonocel") or lower.endswith(".xmlocel"):
         return "ocel"
@@ -61,6 +63,21 @@ def _detect_inner(lower: str) -> str | None:
     if lower.endswith(".json"):
         return "json"
     return None
+
+
+_EXCEL_SUFFIXES = (".xlsx", ".xls", ".xlsm", ".xlsb", ".ods")
+
+
+def _unsupported(filename: str) -> ValueError:
+    if filename.lower().endswith(_EXCEL_SUFFIXES):
+        return ValueError(
+            f"{filename!r} is a spreadsheet. Open it, save the sheet with the events as "
+            '"CSV UTF-8" (File → Save As), and import that file.'
+        )
+    return ValueError(
+        f"{filename!r} is not a file type MATE can read. Export the events as CSV, XES, XML, "
+        "JSON or OCEL and import that file."
+    )
 
 
 def detect_format(filename: str) -> str:
@@ -85,7 +102,7 @@ def detect_format(filename: str) -> str:
     if algo is None:
         fmt = _detect_inner(lower)
         if fmt is None:
-            raise ValueError(f"Unsupported file extension: {filename!r}")
+            raise _unsupported(filename)
         return fmt
     fmt = _detect_inner(inner)
     if fmt is not None:
@@ -117,6 +134,8 @@ def original_extension(filename: str, source_format: str) -> str:
         "xes.gz",
         "xes",
         "csv",
+        "tsv",
+        "txt",
         "jsonocel",
         "xmlocel",
         "ocelsqlite",
@@ -140,6 +159,25 @@ def _ocel_flavor_from_extension(filename: str) -> OcelFlavor:
     if lower.endswith(".xmlocel"):
         return "xml"
     return "json"
+
+
+class XmlHead:
+    """The first bytes of a file, for a parser that only has to recognise it."""
+
+    def __init__(self, path: Path) -> None:
+        self._file = path.open("rb")
+        self._left = _XML_SNIFF_BYTES
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = self._file.read(self._left if size < 0 else min(size, self._left))
+        self._left -= len(chunk)
+        return chunk
+
+    def __enter__(self) -> XmlHead:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._file.close()
 
 
 def looks_like_ocel_json(path: Path) -> bool:
@@ -168,28 +206,29 @@ def looks_like_ocel_xml(path: Path) -> bool:
     ``ocel:*`` element names. XES (which also uses ``<log>``) has none of these.
     """
     try:
-        context = etree.iterparse(str(path), events=("start",))
-        seen = 0
-        saw_object_types = False
-        saw_event_types = False
-        for _event, elem in context:
-            seen += 1
-            if seen > _XML_SNIFF_LIMIT:
-                break
-            if not isinstance(elem, etree._Element):
-                continue
-            qname = etree.QName(elem.tag)
-            ns = (qname.namespace or "").lower()
-            local = qname.localname.lower()
-            if "ocel" in ns:
-                return True
-            if local in {"object-types", "objecttypes"}:
-                saw_object_types = True
-            elif local in {"event-types", "eventtypes"}:
-                saw_event_types = True
-            if saw_object_types and saw_event_types:
-                return True
-        return False
+        with XmlHead(path) as head:
+            context = etree.iterparse(head, events=("start",), resolve_entities=False)
+            seen = 0
+            saw_object_types = False
+            saw_event_types = False
+            for _event, elem in context:
+                seen += 1
+                if seen > _XML_SNIFF_LIMIT:
+                    break
+                if not isinstance(elem, etree._Element):
+                    continue
+                qname = etree.QName(elem.tag)
+                ns = (qname.namespace or "").lower()
+                local = qname.localname.lower()
+                if "ocel" in ns:
+                    return True
+                if local in {"object-types", "objecttypes"}:
+                    saw_object_types = True
+                elif local in {"event-types", "eventtypes"}:
+                    saw_event_types = True
+                if saw_object_types and saw_event_types:
+                    return True
+            return False
     except (etree.XMLSyntaxError, OSError):
         return False
 

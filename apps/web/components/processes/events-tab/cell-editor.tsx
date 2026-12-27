@@ -15,7 +15,7 @@ import type { ColumnSpec } from "@/lib/api-types";
 import { ApiError } from "@/lib/api";
 import { usePatchEventRow } from "@/lib/queries";
 import { cn } from "@/lib/cn";
-import { formatDuration, toLocalInputString, toNaiveUtcString } from "@/lib/format";
+import { formatDuration, formatLogTime, parseLogTime, toNaiveUtcString } from "@/lib/format";
 
 export interface CellEditorProps {
   logId: string;
@@ -82,6 +82,12 @@ export function CellEditor({
 
   const save = async (next: string) => {
     setErrorMsg(null);
+    // Leaving a cell as it was is no edit. Sending it would put a line in the history and
+    // mark every module's result as out of date.
+    if (next === toInputValue(value, column)) {
+      cancel();
+      return;
+    }
     try {
       const parsed = parseDraft(next, column);
       await patch.mutateAsync({
@@ -90,12 +96,7 @@ export function CellEditor({
       });
       setEditing(false);
     } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? typeof err.detail === "object" && err.detail !== null && "detail" in err.detail
-            ? String((err.detail as { detail: unknown }).detail)
-            : err.message
-          : (err as Error).message;
+      const { message } = err as Error;
       setErrorMsg(message);
       toastError(message);
     }
@@ -117,7 +118,7 @@ export function CellEditor({
           void save(v);
         }}
       >
-        <SelectTrigger className="h-7 text-sm">
+        <SelectTrigger className="h-7 text-sm" aria-label={`New value for ${column.name}`}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -217,11 +218,8 @@ function CellInput({
 function toInputValue(value: unknown, column: ColumnSpec): string {
   if (value === null || value === undefined) return "";
   if (column.type === "datetime") {
-    // The API serves UTC ISO with offset; datetime-local wants the *local*
-    // wall-clock (matching what formatCell shows next to it).
-    const d = new Date(String(value));
-    if (Number.isNaN(d.getTime())) return String(value);
-    return toLocalInputString(d.getTime());
+    const ms = parseLogTime(value);
+    return Number.isNaN(ms) ? String(value) : toNaiveUtcString(ms);
   }
   return String(value);
 }
@@ -242,10 +240,8 @@ function parseDraft(draft: string, column: ColumnSpec): unknown {
     return draft === "true" || draft === "1";
   }
   if (column.type === "datetime") {
-    // datetime-local is *local* wall-clock; the backend stores naive UTC, so
-    // convert to the instant's UTC components before sending (otherwise every
-    // touched cell would drift by the viewer's UTC offset).
-    const ms = Date.parse(draft);
+    // The input shows the log's own wall clock, which is what the backend stores.
+    const ms = parseLogTime(draft);
     return Number.isNaN(ms) ? draft : toNaiveUtcString(ms);
   }
   return draft;
@@ -253,11 +249,7 @@ function parseDraft(draft: string, column: ColumnSpec): unknown {
 
 function formatCell(value: unknown, column: ColumnSpec): string {
   if (value === null || value === undefined) return "–";
-  if (column.type === "datetime") {
-    const d = new Date(String(value));
-    if (Number.isNaN(d.getTime())) return String(value);
-    return d.toLocaleString();
-  }
+  if (column.type === "datetime") return formatLogTime(value);
   if (column.type === "duration" && typeof value === "number") {
     return formatDuration(value);
   }

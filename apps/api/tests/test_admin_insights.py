@@ -177,13 +177,14 @@ async def test_log_download_missing_original(admin_client: AsyncClient) -> None:
 
 @pytest.mark.asyncio
 async def test_log_download_returns_original(admin_client: AsyncClient) -> None:
-    from sqlalchemy import delete
+    from sqlalchemy import delete, update
 
     from mate.api.db.engine import get_sessionmaker
-    from mate.api.db.models import EventLog
+    from mate.api.db.models import EventLog, User
     from mate.api.ingest.storage import log_paths
 
     log_id = str(uuid.uuid4())
+    other_user_id = "ffffffff-0000-7000-8000-000000000099"
     payload = b"case,activity,timestamp\n1,A,2026-01-01\n"
     sm = get_sessionmaker()
     async with sm() as session:
@@ -209,6 +210,20 @@ async def test_log_download_returns_original(admin_client: AsyncClient) -> None:
         assert resp.content == payload
         # Content-Disposition carries the original upload filename.
         assert "orders.csv" in resp.headers["content-disposition"]
+
+        # The owner gets the same file from their own route; nobody else does.
+        own = f"/api/v1/event-logs/{log_id}/original"
+        resp = await admin_client.get(own)
+        assert resp.status_code == 200
+        assert resp.content == payload
+        async with sm() as session:
+            await session.merge(User(id=other_user_id, email="other@mate.local"))
+            await session.flush()
+            await session.execute(
+                update(EventLog).where(EventLog.id == log_id).values(user_id=other_user_id)
+            )
+            await session.commit()
+        assert (await admin_client.get(own)).status_code == 404
     finally:
         paths.remove()
         async with sm() as session:

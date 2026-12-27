@@ -35,7 +35,7 @@ export default function ActivityThroughput({
 
   return (
     <CardShell loading={isLoading} error={isError} empty={rows.length === 0}>
-      <ResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <BarChart data={rows} margin={{ left: 0, right: 8, top: 4, bottom: 28 }}>
           {/* Solid hairline, not dashed — dashed reads as a threshold. */}
           <CartesianGrid stroke={CHART_CHROME.grid} vertical={false} />

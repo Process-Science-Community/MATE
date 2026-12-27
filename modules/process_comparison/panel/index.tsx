@@ -256,8 +256,13 @@ function SummaryTab({ logId, sides, labels }: TabProps) {
 
 function KpiCard({ kpi }: { kpi: SummaryKpi }) {
   const fmt = (v: number) => (kpi.unit === "seconds" ? formatDuration(v) : formatNumber(v));
+  // Darker than the map's DELTA_COLOR: this is small text, which needs more contrast.
   const color =
-    kpi.delta === 0 ? DELTA_COLOR.same : kpi.delta > 0 ? DELTA_COLOR.up : DELTA_COLOR.down;
+    kpi.delta === 0
+      ? "text-muted-foreground"
+      : kpi.delta > 0
+        ? "text-green-700 dark:text-green-400"
+        : "text-red-700 dark:text-red-400";
   const Arrow = kpi.delta > 0 ? ArrowUp : kpi.delta < 0 ? ArrowDown : Minus;
   const sign = kpi.delta > 0 ? "+" : kpi.delta < 0 ? "-" : "";
 
@@ -271,13 +276,13 @@ function KpiCard({ kpi }: { kpi: SummaryKpi }) {
         <span className="text-muted-foreground">→</span>
         <span className="text-lg font-semibold tabular-nums">{fmt(kpi.value_b)}</span>
       </div>
-      <div className="mt-1 flex items-center gap-1 text-xs tabular-nums" style={{ color }}>
+      <div className={cn("mt-1 flex items-center gap-1 text-xs tabular-nums", color)}>
         <Arrow className="h-3.5 w-3.5" />
         <span>
           {sign}
           {fmt(Math.abs(kpi.delta))}
         </span>
-        {kpi.pct_delta !== null && <span className="opacity-70">({pct(kpi.pct_delta)})</span>}
+        {kpi.pct_delta !== null && <span>({pct(kpi.pct_delta)})</span>}
       </div>
       {kpi.lower_is_better && (
         <div className="mt-0.5 text-[10px] text-muted-foreground">lower is better</div>
@@ -321,7 +326,7 @@ function SimilarityTab({ logId, sides, labels }: TabProps) {
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-xs text-muted-foreground">Metric</span>
         <Select value={metric} onValueChange={(v) => setMetric(v as MetricKey)}>
-          <SelectTrigger className="h-8 w-56 text-xs">
+          <SelectTrigger className="h-8 w-56 text-xs" aria-label="Similarity metric">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -718,7 +723,7 @@ function ActivityDeltasTab({ logId, sides, labels }: TabProps) {
         <p className="mb-3 text-xs text-muted-foreground">
           Activity frequency share per side (top 15 by divergence from A).
         </p>
-        <ResponsiveContainer width="100%" height={320}>
+        <ResponsiveContainer width="100%" height={320} initialDimension={{ width: 1, height: 1 }}>
           <BarChart data={chartData} margin={{ top: 8, right: 8, bottom: 40, left: 0 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
             <XAxis

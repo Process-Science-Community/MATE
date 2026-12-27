@@ -1,160 +1,209 @@
-"""/api/v1/usage ingest gate - the server-side privacy safety net.
+"""Who is recorded: the notice, the opt-out, and the checks that do not trust the browser.
 
-``POST /usage/sync`` only persists events when the caller's tracking config is
-effectively enabled. Two policies are exercised:
-
-* ``force`` (the repo default) - tracking is on for every user regardless of the
-  stored ``enabled`` flag, so a batch is always accepted.
-* ``off`` - tracking is opt-in; a user who hasn't opted in is rejected with 204,
-  and a batch whose ``anon_user_id`` doesn't match the configured seed is dropped
-  even after opting in (stale-client replay guard).
+Nothing is stored before the account answered the notice, and nothing after it switched
+tracking off, whatever the browser sends and whichever recorder writes.
 """
 
 from __future__ import annotations
 
+import asyncio
+import os
 from collections.abc import AsyncIterator, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
 
 from .conftest import TEST_USER_ID
-
-
-def _batch(anon_user_id: str, *, event_name: str) -> dict[str, object]:
-    return {
-        "session": {
-            "id": f"ingest-test-{event_name}",
-            "anon_user_id": anon_user_id,
-            "started_at": datetime.now(UTC).isoformat(),
-        },
-        "events": [
-            {
-                "event_type": "click",
-                "event_name": event_name,
-                "occurred_at": datetime.now(UTC).isoformat(),
-                "path": "/x",
-                "properties": {"kind": "click"},
-            }
-        ],
-    }
-
-
-async def _count(event_name: str) -> int:
-    from sqlalchemy import func, select
-
-    from mate.api.db.engine import get_sessionmaker
-    from mate.api.db.models import AnalyticsEvent
-
-    sm = get_sessionmaker()
-    async with sm() as session:
-        return int(
-            await session.scalar(
-                select(func.count())
-                .select_from(AnalyticsEvent)
-                .where(AnalyticsEvent.event_name == event_name)
-            )
-            or 0
-        )
-
-
-@pytest.fixture
-def tracking_off() -> Iterator[None]:
-    """Flip ``USER_TRACKING_ONBOARDING`` to ``off`` for one test, then restore.
-
-    ``_effective`` reads ``get_settings()`` per request, so clearing the lru_cache
-    after re-setting the env var takes effect for subsequent requests on the same
-    app. Restored in teardown so the default-``force`` tests are unaffected.
-    """
-    import os
-
-    from mate.api import config as cfg
-
-    prev = os.environ.get("USER_TRACKING_ONBOARDING")
-    os.environ["USER_TRACKING_ONBOARDING"] = "off"
-    cfg.get_settings.cache_clear()
-    try:
-        yield
-    finally:
-        if prev is None:
-            os.environ.pop("USER_TRACKING_ONBOARDING", None)
-        else:
-            os.environ["USER_TRACKING_ONBOARDING"] = prev
-        cfg.get_settings.cache_clear()
-
-
-async def _seed(client: AsyncClient) -> str:
-    """Read the user's config so the anon seed exists; return it."""
-    cfg = (await client.get("/api/v1/usage/config")).json()
-    return str(cfg["anon_user_id_seed"])
-
-
-@pytest.mark.asyncio
-async def test_ingest_accepted_under_force(client: AsyncClient) -> None:
-    # Default policy is `force` - tracking is on for everyone, batch persists.
-    seed = await _seed(client)
-    resp = await client.post("/api/v1/usage/sync", json=_batch(seed, event_name="forced.click"))
-    assert resp.status_code == 202
-    assert await _count("forced.click") == 1
-
-
-@pytest.mark.asyncio
-async def test_ingest_rejected_when_disabled(client: AsyncClient, tracking_off: None) -> None:
-    # Under `off`, a user who never opted in is rejected (204) and nothing lands.
-    seed = await _seed(client)
-    resp = await client.post("/api/v1/usage/sync", json=_batch(seed, event_name="disabled.click"))
-    assert resp.status_code == 204
-    assert await _count("disabled.click") == 0
-
-
-@pytest.mark.asyncio
-async def test_ingest_anon_seed_mismatch_dropped(client: AsyncClient, tracking_off: None) -> None:
-    # Opt in so the gate is open, then POST with a stale anon id - the replay
-    # guard silently drops it (204) without persisting.
-    await _seed(client)
-    put = await client.put(
-        "/api/v1/usage/config",
-        json={"enabled": True, "anon_user_id_seed": "00000000-0000-0000-0000-00000000seed"},
-    )
-    assert put.status_code == 200
-    assert put.json()["enabled"] is True
-
-    resp = await client.post(
-        "/api/v1/usage/sync",
-        json=_batch("a-different-anon-id", event_name="mismatch.click"),
-    )
-    assert resp.status_code == 204
-    assert await _count("mismatch.click") == 0
-
-    # The matching seed is accepted - proves the gate itself was open.
-    ok = await client.post(
-        "/api/v1/usage/sync",
-        json=_batch("00000000-0000-0000-0000-00000000seed", event_name="match.click"),
-    )
-    assert ok.status_code == 202
-    assert await _count("match.click") == 1
+from .usage_helpers import accept_notice, batch, event, purge_usage, stored_events
 
 
 @pytest.fixture(autouse=True)
-async def _reset_config() -> AsyncIterator[None]:
-    """Remove this user's analytics config row after each test.
-
-    The config row is per-user and shared across the session DB; resetting it
-    keeps the opt-in/seed state from one test leaking into the next.
-    """
+async def _clean(client: AsyncClient) -> AsyncIterator[None]:
+    await purge_usage(TEST_USER_ID)
     yield
-    from sqlalchemy import delete
+    await purge_usage(TEST_USER_ID)
 
+
+@pytest.fixture
+def onboarding_mode() -> Iterator[object]:
+    """Set ``USER_TRACKING_ONBOARDING`` for one test: ``onboarding_mode("off")``."""
+    from mate.api import config as cfg
+
+    prev = os.environ.get("USER_TRACKING_ONBOARDING")
+
+    def _set(value: str | None) -> None:
+        if value is None:
+            os.environ.pop("USER_TRACKING_ONBOARDING", None)
+        else:
+            os.environ["USER_TRACKING_ONBOARDING"] = value
+        cfg.get_settings.cache_clear()
+
+    yield _set
+    _set(prev)
+
+
+async def _sync(client: AsyncClient, seed: str, **kw: object) -> int:
+    return (await client.post("/api/v1/usage/sync", json=batch(seed), **kw)).status_code  # type: ignore[arg-type]
+
+
+async def test_nothing_is_recorded_before_the_notice_is_answered(client: AsyncClient) -> None:
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.services.usage_recorder import record_server_event
+
+    cfg = (await client.get("/api/v1/usage/config")).json()
+    assert cfg["notice_required"] is True
+    assert cfg["onboarding_mode"] == "on"
+    assert cfg["enabled"] is False
+    # A browser that ignores the answer, and one that asks for tracking without the notice.
+    assert await _sync(client, cfg["anon_user_id_seed"]) == 204
+    put = await client.put("/api/v1/usage/config", json={"enabled": True})
+    assert put.json()["enabled"] is False
+    assert await _sync(client, cfg["anon_user_id_seed"]) == 204
+    async with get_sessionmaker()() as session:
+        await record_server_event(session, user_id=TEST_USER_ID, event_name="import")
+    assert await stored_events(TEST_USER_ID) == []
+
+
+async def test_opt_out_stops_every_recorder_at_once(client: AsyncClient) -> None:
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.services.usage_recorder import (
+        ServerEventDraft,
+        enqueue_server_event,
+        flush_pending_for_tests,
+        record_server_event,
+    )
+
+    cfg = await accept_notice(client)
+    assert cfg["enabled"] is True and cfg["notice_required"] is False
+    assert await _sync(client, cfg["anon_user_id_seed"]) == 202
+    assert len(await stored_events(TEST_USER_ID)) == 1
+
+    # Queued while tracking was on, written after it was switched off: dropped.
+    enqueue_server_event(ServerEventDraft(TEST_USER_ID, "operation", "GET /x", "/x", 1, None))
+    off = (await client.put("/api/v1/usage/config", json={"enabled": False})).json()
+    assert off["enabled"] is False and off["notice_required"] is False
+    await flush_pending_for_tests()
+    async with get_sessionmaker()() as session:
+        await record_server_event(session, user_id=TEST_USER_ID, event_name="import")
+    assert await _sync(client, cfg["anon_user_id_seed"]) == 204
+    assert len(await stored_events(TEST_USER_ID)) == 1
+
+    on = (await client.put("/api/v1/usage/config", json={"enabled": True})).json()
+    assert on["enabled"] is True
+
+
+async def test_the_first_batches_of_a_visit_may_arrive_together(client: AsyncClient) -> None:
+    """The timer's batch and the one a closing page sends both open the same session."""
+    seed = (await accept_notice(client))["anon_user_id_seed"]
+    assert await asyncio.gather(*(_sync(client, seed) for _ in range(20))) == [202] * 20
+    assert len(await stored_events(TEST_USER_ID)) == 20
+    summary = (await client.get("/api/v1/usage/summary")).json()
+    assert summary["total_sessions"] == 1
+
+
+async def test_requests_made_before_the_answer_are_not_recorded_afterwards(
+    client: AsyncClient,
+) -> None:
+    """The page load that showed the notice is still in the writer's queue when it is
+    answered; accepting must not make it count."""
+    from mate.api.services.usage_recorder import (
+        ServerEventDraft,
+        enqueue_server_event,
+        flush_pending_for_tests,
+    )
+
+    enqueue_server_event(ServerEventDraft(TEST_USER_ID, "operation", "GET /before", "/", 1, None))
+    await accept_notice(client)
+    enqueue_server_event(ServerEventDraft(TEST_USER_ID, "operation", "GET /after", "/", 1, None))
+    await flush_pending_for_tests()
+    assert [e.event_name for e in await stored_events(TEST_USER_ID)] == ["GET /after"]
+
+
+async def test_accounts_from_before_the_notice_are_asked_once(client: AsyncClient) -> None:
+    """Older versions stored ``enabled`` without asking (GET wrote the default)."""
     from mate.api.db.engine import get_sessionmaker
     from mate.api.db.models import UserSetting
-    from mate.api.routes.analytics import ANALYTICS_CONFIG_KEY
+    from mate.api.services.usage_config import ANALYTICS_CONFIG_KEY
 
-    sm = get_sessionmaker()
-    async with sm() as session:
-        await session.execute(
-            delete(UserSetting).where(
-                UserSetting.user_id == TEST_USER_ID,
-                UserSetting.key == ANALYTICS_CONFIG_KEY,
+    seed = "0f0f0f0f-1111-4222-8333-444444444444"
+    async with get_sessionmaker()() as session:
+        session.add(
+            UserSetting(
+                user_id=TEST_USER_ID,
+                key=ANALYTICS_CONFIG_KEY,
+                value_json={
+                    "enabled": True,
+                    "retention_days": None,
+                    "opted_in_at": "2026-01-01T00:00:00",
+                    "anon_user_id_seed": seed,
+                },
             )
         )
         await session.commit()
+    cfg = (await client.get("/api/v1/usage/config")).json()
+    assert cfg["notice_required"] is True and cfg["enabled"] is False
+    assert cfg["anon_user_id_seed"] == seed
+    assert (await accept_notice(client, enabled=False))["notice_required"] is False
+    assert (await client.get("/api/v1/usage/config")).json()["notice_required"] is False
+
+
+@pytest.mark.parametrize(
+    ("value", "mode", "recorded"), [("off", "off", False), ("force", "on", True)]
+)
+async def test_policy_decides_the_default_never_the_answer(
+    client: AsyncClient, onboarding_mode, value: str, mode: str, recorded: bool
+) -> None:
+    """``force`` in an old .env no longer means "no opt-out"."""
+    onboarding_mode(value)
+    acknowledged = await client.put("/api/v1/usage/config", json={"notice_acknowledged": True})
+    assert acknowledged.json()["onboarding_mode"] == mode
+    assert acknowledged.json()["enabled"] is recorded
+    for enabled in (True, False):
+        put = await client.put("/api/v1/usage/config", json={"enabled": enabled})
+        assert put.json()["enabled"] is enabled
+
+
+async def test_browser_privacy_signal_is_honoured(client: AsyncClient) -> None:
+    cfg = await accept_notice(client)
+    for header in ("Sec-GPC", "DNT"):
+        assert await _sync(client, cfg["anon_user_id_seed"], headers={header: "1"}) == 204
+    assert await stored_events(TEST_USER_ID) == []
+
+
+async def test_stale_pseudonym_is_dropped(client: AsyncClient) -> None:
+    """A tab still open after "delete my usage data" keeps sending the old pseudonym."""
+    old = (await accept_notice(client))["anon_user_id_seed"]
+    assert await _sync(client, old) == 202
+    wiped = (await client.delete("/api/v1/usage/sync")).json()
+    assert wiped["deleted_events"] == 1
+    assert await _sync(client, old) == 204
+    assert await _sync(client, wiped["new_anon_user_id_seed"]) == 202
+    assert len(await stored_events(TEST_USER_ID)) == 1
+
+
+async def test_event_time_cannot_outlive_retention(client: AsyncClient) -> None:
+    """Retention counts from the event's time, which the browser supplies."""
+    seed = (await accept_notice(client))["anon_user_id_seed"]
+    future = (datetime.now(UTC) + timedelta(days=5000)).isoformat()
+    resp = await client.post("/api/v1/usage/sync", json=batch(seed, event(occurred_at=future)))
+    assert resp.status_code == 202
+    [row] = await stored_events(TEST_USER_ID)
+    assert row.occurred_at <= row.server_received_at
+
+
+async def test_first_requests_in_parallel_agree_on_one_pseudonym(client: AsyncClient) -> None:
+    import asyncio
+
+    replies = await asyncio.gather(*(client.get("/api/v1/usage/config") for _ in range(6)))
+    assert {r.status_code for r in replies} == {200}
+    assert len({r.json()["anon_user_id_seed"] for r in replies}) == 1
+
+
+async def test_own_retention_is_only_ever_shorter(client: AsyncClient) -> None:
+    async def put(days: int) -> int:
+        resp = await client.put("/api/v1/usage/config", json={"retention_days": days})
+        return resp.json()["retention_days"]
+
+    assert await put(30) == 30
+    assert await put(3000) == 90

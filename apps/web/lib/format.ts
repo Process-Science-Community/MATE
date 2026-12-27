@@ -9,15 +9,41 @@ export function formatNumber(n: number | null | undefined): string {
   return new Intl.NumberFormat().format(n);
 }
 
+/**
+ * A point in time from an event log, as epoch ms (NaN if it is none).
+ *
+ * Logs hold wall-clock times without a zone (what the file says; UTC if the file gives an
+ * offset). They travel as UTC, so read AND show them in UTC: in the viewer's zone, 09:43 in
+ * the file would be 11:43 on the page, and differ from what modules compute from it.
+ */
+export function parseLogTime(value: unknown): number {
+  if (typeof value === "number") return value;
+  const s = String(value).trim();
+  const iso = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(s) && !/(Z|[+-]\d{2}:?\d{2})$/i.test(s);
+  return Date.parse(iso ? `${s.replace(" ", "T")}Z` : s);
+}
+
+/** A log's time as text, in the zone of the log (see `parseLogTime`). */
+export function formatLogTime(
+  value: unknown,
+  options: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "medium" },
+): string {
+  if (value === null || value === undefined || value === "") return "–";
+  const ms = parseLogTime(value);
+  if (Number.isNaN(ms)) return String(value);
+  return new Intl.DateTimeFormat(undefined, { ...options, timeZone: "UTC" }).format(ms);
+}
+
 export function formatDateRange(min: string | null, max: string | null): string {
   if (!min || !max) return "–";
-  const a = new Date(min);
-  const b = new Date(max);
-  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return "–";
+  const a = parseLogTime(min);
+  const b = parseLogTime(max);
+  if (Number.isNaN(a) || Number.isNaN(b)) return "–";
   const fmt = new Intl.DateTimeFormat(undefined, {
     year: "numeric",
     month: "short",
     day: "numeric",
+    timeZone: "UTC",
   });
   if (fmt.format(a) === fmt.format(b)) return fmt.format(a);
   return `${fmt.format(a)} → ${fmt.format(b)}`;
@@ -28,7 +54,8 @@ export function formatDateRange(min: string | null, max: string | null): string 
  *
  * Event-log data is stored as naive-UTC timestamps in Parquet, so filter/edit
  * literals sent to the backend (compared against DuckDB TIMESTAMP columns)
- * must be the instant's *UTC* components without an offset suffix.
+ * must be the instant's *UTC* components without an offset suffix. The same string is what
+ * `<input type="datetime-local">` expects.
  */
 export function toNaiveUtcString(ms: number): string {
   const d = new Date(ms);
@@ -36,20 +63,6 @@ export function toNaiveUtcString(ms: number): string {
   return (
     `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}` +
     `T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`
-  );
-}
-
-/**
- * Local wall-clock string (`YYYY-MM-DDTHH:MM:SS`) for an epoch – the value
- * format `<input type="datetime-local">` expects, matching what
- * `toLocaleString()` shows the user elsewhere.
- */
-export function toLocalInputString(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return (
-    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
-    `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
   );
 }
 
@@ -168,10 +181,7 @@ export const VALUE_FORMATS: ValueFormat[] = [
 export function formatValue(v: unknown, fmt?: ValueFormat | unknown, decimals?: number): string {
   if (v === null || v === undefined || v === "") return "—";
   if (fmt === "text") return String(v);
-  if (fmt === "datetime") {
-    const d = new Date(typeof v === "number" ? v : String(v));
-    return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString();
-  }
+  if (fmt === "datetime") return formatLogTime(v);
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN;
   if (!Number.isFinite(n)) return String(v);
   switch (fmt) {
@@ -200,4 +210,10 @@ export function inferFormat(key: string): ValueFormat | undefined {
   if (/(_s|_sec|_secs|_seconds)$/.test(k)) return "duration";
   if (/(_pct|_percent)$/.test(k)) return "percent100";
   return undefined;
+}
+
+/** A job's error without the Python exception class in front ("RuntimeError: No model
+ * is available." -> "No model is available."). The jobs drawer keeps the full text. */
+export function plainReason(error: string): string {
+  return error.replace(/^(?:[A-Za-z_]\w*\.)*[A-Z]\w*(?:Error|Exception|Failed): (?=\S)/, "");
 }

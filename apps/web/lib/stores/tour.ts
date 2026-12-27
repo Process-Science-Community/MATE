@@ -1,7 +1,6 @@
 "use client";
 
 import { create } from "zustand";
-import { useUi } from "@/lib/stores/ui";
 
 /**
  * Run state for the interactive product tour - the live spotlight walkthrough of
@@ -32,45 +31,20 @@ interface TourState {
   stop: () => void;
 }
 
-// The sidebar is collapsed-on-hover by default, and the tour's full-screen click
-// blocker eats the hover that would expand it - the "here's the nav" step would
-// spotlight a bare icon strip. Pin it for the duration and restore the user's
-// own setting afterwards.
-let railWasPinned: boolean | null = null;
-
-function pinRail() {
-  const ui = useUi.getState();
-  railWasPinned = ui.sidebarPinned;
-  if (!ui.sidebarPinned) ui.setSidebarPinned(true);
-}
-
-function restoreRail() {
-  if (railWasPinned === null) return;
-  const wanted = railWasPinned;
-  railWasPinned = null;
-  const ui = useUi.getState();
-  if (ui.sidebarPinned !== wanted) ui.setSidebarPinned(wanted);
-}
-
 export const useTour = create<TourState>((set) => ({
   active: false,
   stepIndex: 0,
   auto: false,
   logId: null,
-  start: (opts) => {
-    pinRail();
+  start: (opts) =>
     set({
       active: true,
       stepIndex: 0,
       auto: opts?.auto ?? false,
       logId: opts?.logId ?? null,
-    });
-  },
+    }),
   next: () => set((s) => ({ stepIndex: s.stepIndex + 1 })),
   prev: () => set((s) => ({ stepIndex: Math.max(0, s.stepIndex - 1) })),
   goTo: (i) => set({ stepIndex: Math.max(0, i) }),
-  stop: () => {
-    restoreRail();
-    set({ active: false, stepIndex: 0, auto: false, logId: null });
-  },
+  stop: () => set({ active: false, stepIndex: 0, auto: false, logId: null }),
 }));

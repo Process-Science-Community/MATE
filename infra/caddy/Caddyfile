@@ -7,6 +7,16 @@
 {
 	# We ship our own cert and sit behind the uni proxy – no ACME.
 	auto_https off
+
+	servers {
+		timeouts {
+			# A connection that never finishes its headers is not a browser. No limits on
+			# reading a body or writing a response: a 1 GB upload over a slow line and the
+			# live event streams both take as long as they take.
+			read_header 15s
+			idle 5m
+		}
+	}
 }
 
 # Bind by port (not hostname): the cert's name (pm-mate-vm, the VM's own
@@ -41,7 +51,33 @@
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
+		# Nothing here uses these, so no injected script gets to ask for them either.
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		Cross-Origin-Opener-Policy "same-origin-allow-popups"
 		-Server
+	}
+
+	# How much one request may send. The API streams uploads to disk and has its own,
+	# tighter limits per route; this bounds what reaches it at all, and what an anonymous
+	# caller can make the login or the web app read into memory. Over it: 413.
+	#
+	# Event logs (import, preview, probes) and the uploads of modules (a detection model has
+	# about 0.5 GB). Raise it here for larger logs.
+	@uploads path /api/v1/event-logs /api/v1/event-logs/* /api/v1/modules/*
+	request_body @uploads {
+		# A little above the API's own limit of 2 GiB (MAX_UPLOAD_BYTES), so that its message shows.
+		max_size 2049MiB
+	}
+	@apiBody {
+		path /api/v1/* /mcp /mcp/*
+		not path /api/v1/event-logs /api/v1/event-logs/* /api/v1/modules/*
+	}
+	request_body @apiBody {
+		max_size 32MB
+	}
+	@otherBody not path /api/v1/* /mcp /mcp/*
+	request_body @otherBody {
+		max_size 5MB
 	}
 
 	# FastAPI backend – REST under /api/v1, plus WebSocket (live jobs/events)
@@ -49,8 +85,9 @@
 	@api path /api/v1/*
 	reverse_proxy @api api:8000
 
-	# Unauthenticated liveness probe (root-level /health on the API).
-	@health path /health
+	# Unauthenticated probes at the API's root: /health (alive) and /health/ready (able to
+	# work; says only yes or no).
+	@health path /health /health/ready
 	reverse_proxy @health api:8000
 
 	# MCP server (streamable HTTP, mounted on the API at /mcp) + its RFC 9728
@@ -112,7 +149,7 @@
 	# (incl. SSE under /api/v1/*) and the hashed, immutable build assets under
 	# /_next/static + /_next/image, which must stay cacheable.
 	@webDoc {
-		not path /api/v1/* /health /auth/* /_next/static/* /_next/image* /assets/* /mcp /mcp/* /.well-known/oauth-protected-resource
+		not path /api/v1/* /health /health/ready /auth/* /_next/static/* /_next/image* /assets/* /mcp /mcp/* /.well-known/oauth-protected-resource
 	}
 	header @webDoc Cache-Control "no-store"
 	# The landing page's images are content-addressed by filename only, so keep
@@ -120,17 +157,14 @@
 	@landingAssets path /assets/*
 	header @landingAssets Cache-Control "public, max-age=3600"
 
-	# Frame protection + CSP for the web app only (NOT /api, /health, or the
-	# Keycloak pages under /auth, which set their own headers). CSP ships in
-	# Report-Only first: it never blocks, it only surfaces violations in the
-	# browser console so the policy can be tightened before it is enforced.
-	# To enforce, rename the header to Content-Security-Policy and drop any
-	# 'unsafe-*' the app no longer needs.
-	@webApp not path /api/v1/* /health /auth/* /mcp /mcp/* /.well-known/oauth-protected-resource
-	header @webApp {
-		X-Frame-Options "SAMEORIGIN"
-		Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
-	}
+	# Frame protection for the web app and the landing page (NOT /api, /health, or the
+	# Keycloak pages under /auth, which set their own headers). The web app sends its own
+	# enforced Content-Security-Policy, with a nonce per request (apps/web/lib/csp.ts); a
+	# second one here could only break it. The static landing page has none of its own, so
+	# it keeps this Report-Only one.
+	@webApp not path /api/v1/* /health /health/ready /auth/* /mcp /mcp/* /.well-known/oauth-protected-resource
+	header @webApp X-Frame-Options "SAMEORIGIN"
+	header @landing Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
 
 	# Everything else – the Next.js app, its static assets, and Auth.js
 	# routes at /api/auth/*.

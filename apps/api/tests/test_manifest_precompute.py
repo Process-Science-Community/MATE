@@ -25,7 +25,7 @@ from mate.sdk.manifest import Manifest
 
 # The modules that precompute in the background on every import. Pinned so a
 # manifest edit that makes another one eager is a test failure, not a bill.
-EAGER = {"discovery"}
+EAGER: set[str] = set()
 
 MODULES_DIR = Path(__file__).resolve().parents[3] / "modules"
 

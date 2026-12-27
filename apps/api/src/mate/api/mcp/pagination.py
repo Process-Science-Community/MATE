@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from mate.api.mcp.errors import CODE_INVALID, tool_error
+from mate.api.mcp.output import fit_items
 
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
@@ -48,12 +49,17 @@ def page_envelope(
     """Build the page envelope from an already-sliced ``items`` window.
 
     ``next_cursor`` is present when the window was full (there may be more) or
-    when ``total`` proves there are more rows.
+    when ``total`` proves there are more rows. A page of large items ends before the size
+    limit, and ``next_cursor`` goes on right there.
     """
-    has_more = (offset + len(items)) < total if total is not None else len(items) >= limit
+    page = fit_items(items)
+    if total is not None:
+        has_more = offset + len(page) < total
+    else:
+        has_more = len(page) < len(items) or len(items) >= limit
     out: dict[str, Any] = {
-        "items": list(items),
-        "next_cursor": encode_cursor(offset + len(items)) if has_more and items else None,
+        "items": page,
+        "next_cursor": encode_cursor(offset + len(page)) if has_more and page else None,
     }
     if total is not None:
         out["total"] = total

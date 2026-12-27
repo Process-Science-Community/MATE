@@ -11,12 +11,10 @@ interface AnalyticsState {
   captureClicks: boolean;
   capturePerf: boolean;
   captureErrors: boolean;
-  // UI-log capture kinds (input values, keyboard combos, pointer traces).
+  // UI-log capture kinds (changed fields, shortcuts, pointer traces).
   captureInputs: boolean;
   captureKeyboard: boolean;
   capturePointer: boolean;
-  // True once the onboarding privacy step has been answered (either way).
-  promptResolved: boolean;
   // Stable anonymous id; matches `analytics.config.anon_user_id_seed` on
   // the server so a wipe can rotate both sides.
   anonUserId: string | null;
@@ -38,7 +36,6 @@ interface AnalyticsState {
       >
     >,
   ) => void;
-  resolvePrompt: (optIn: boolean) => void;
   setAnonUserId: (id: string) => void;
   beginSession: (id: string) => void;
   touchSession: () => void;
@@ -55,15 +52,12 @@ export const useAnalytics = create<AnalyticsState>()(
       captureInputs: true,
       captureKeyboard: true,
       capturePointer: true,
-      promptResolved: false,
       anonUserId: null,
       sessionId: null,
       sessionStartedAt: null,
       lastActivityAt: null,
       setEnabled: (v) => set({ enabled: v }),
       setCaptureFlags: (flags) => set(flags),
-      resolvePrompt: (optIn) =>
-        set({ enabled: optIn, promptResolved: true }),
       setAnonUserId: (id) => set({ anonUserId: id }),
       beginSession: (id) => {
         const now = Date.now();
@@ -80,13 +74,12 @@ export const useAnalytics = create<AnalyticsState>()(
       // Bump when the persisted shape changes – Zustand discards stored
       // state at older versions, so we avoid a stale `anonUserId: null`
       // (from the original v1 schema) silently dropping every event.
-      version: 2,
+      version: 3,
       // Server-sourced fields (enabled, capture flags, anonUserId) are
       // refetched on every mount by `AnalyticsProvider`. Persisting them
       // would cause stale localStorage values to overwrite the freshly
       // fetched ones after rehydration.
       partialize: (s) => ({
-        promptResolved: s.promptResolved,
         sessionId: s.sessionId,
         sessionStartedAt: s.sessionStartedAt,
         lastActivityAt: s.lastActivityAt,

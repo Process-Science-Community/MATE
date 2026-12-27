@@ -1,6 +1,6 @@
 # Language-Agnostic (Polyglot) Module Architecture for Mate
 
-**Status:** Architecture planning / RFC. Conceptual only — no code.
+**Status:** Design record (RFC, June 2026). Phases 0-2 are built, phase 3 for the JVM; see [§8](#8-migration-path-keeps-every-python-module-working-unchanged). The contract that counts is [`modules/PROTOCOL.md`](../../modules/PROTOCOL.md). "Today" and line numbers below mean the code of June 2026.
 **Scope:** How Mate (`FandFPMIF`) supports modules written in any language, by **generalizing the existing `subprocess` isolation mode into a language-neutral worker contract** rather than replacing the module system.
 **Author:** Architecture planning thread.
 **Date:** 2026-06-29.
@@ -15,7 +15,7 @@ Mate already has, in `apps/api/src/mate/api/modules/subprocess_worker.py` + `sub
 
 ## 1. Context: what Mate's module system actually is
 
-The bound facts below are load-bearing for every later decision. All paths under `/Users/t_zimm11/Code/mate/FandFPMIF`.
+The bound facts below are load-bearing for every later decision. All paths are relative to the repository root.
 
 ### 1.1 Two isolation modes, one binding path
 
@@ -133,6 +133,8 @@ Rationale and citations are in §7 (security). The key architectural point: **th
 **Promote the existing Unix-socket JSON-RPC + Parquet protocol to a published, versioned `Worker Contract v1`; add a `runtime` block to the manifest; make `install_module` and `_instantiate` dispatch on `runtime`; keep the absent-`runtime` path bit-identical to today's Python flow; layer Docker/microVM sandbox tiers and an optional Arrow-Flight data plane behind the same contract.**
 
 ### 4.2 New manifest fields
+
+> **As built:** a small top-level block, `runtime: {kind: jvm, jar, requires-java, jvm-args}` (`RuntimeJvm` in the SDK's `manifest.py`). There is no `build`, `entrypoint`, `sandbox`, `limits` or `data_plane` field.
 
 Add a `runtime` block to `Dependencies` (`packages/module-sdk-py/src/mate/sdk/manifest.py`). It is **optional**; absent ⇒ today's Python behavior, so every existing `manifest.yaml` validates and behaves unchanged.
 
@@ -322,6 +324,17 @@ The contract's isolation tiers (§3.2) map onto the cited research as follows.
 ---
 
 ## 8. Migration path (keeps every Python module working unchanged)
+
+| Phase | State on 2026-12-26 |
+|---|---|
+| 0 Contract | Done: `modules/PROTOCOL.md` (instead of `docs/worker-contract-v1.md`) with golden and conformance tests. The stale `python -m` docstring in `subprocess_worker.py` is still there |
+| 1 Manifest block | Done, see the note in §4.2 |
+| 2 Launch dispatch | Done: `apps/api/src/mate/api/modules/runtimes/` |
+| 3 Build dispatch, SDKs | JVM SDK done (`packages/module-sdk-jvm`, reference `modules/performance_java`). No server-side builders and no Node SDK |
+| 4 `ctx.*` gaps | Open: no `object_log`, `open_event_log`, `bus.subscribe`, `cache.set_table` |
+| 5 Container tier | Not built in this form. Uploaded Python modules run in one `module-sandbox` container without access to the Docker API (`modules/sandbox.py`) |
+| 6 Hardened tiers, Arrow Flight | Not built, except the sandbox's own limits (system user per module, rlimits, no network) |
+| 7 ProM as `jvm` module | Not built. ProM came as `modules/prom_bridge`, an in-process client of a ProM engine container |
 
 The migration is structured so that at **every** phase, an existing `manifest.yaml` with no `runtime` block behaves bit-identically to today.
 

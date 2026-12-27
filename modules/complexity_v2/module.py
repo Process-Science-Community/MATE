@@ -22,7 +22,6 @@ import asyncio
 import json
 import os
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from mate.sdk import Module, ModuleContext, job, on_event, route
@@ -32,6 +31,7 @@ from .metrics_core import (
     METRIC_DEFS,
     compute_all,
     is_enriched_supported,
+    log_columns,
     transition_probability_matrix,
 )
 
@@ -41,27 +41,10 @@ _TRANSITION_TOP_K = 25
 # ── Cache helpers (mirror the discovery / complexity pattern) ─────────────────
 
 
-def _cache_is_fresh(ctx: ModuleContext, key: str) -> bool:
-    cache_root = Path(ctx.cache.dir) if hasattr(ctx.cache, "dir") else None  # type: ignore[attr-defined]
-    if cache_root is None:
-        return False
-    candidate = cache_root / f"{key}.json"
-    if not candidate.exists():
-        return False
-    try:
-        events_path = ctx.event_log.events_path  # type: ignore[attr-defined]
-    except AttributeError:
-        return False
-    try:
-        return candidate.stat().st_mtime >= events_path.stat().st_mtime
-    except FileNotFoundError:
-        return False
-
-
 async def _cached_or_compute(
     ctx: ModuleContext, key: str, compute: Callable[[], Any]
 ) -> dict[str, Any]:
-    if _cache_is_fresh(ctx, key):
+    if await ctx.cache.is_current(key):
         cached = await ctx.cache.get(key)
         if cached is not None:
             return cached
@@ -137,19 +120,23 @@ async def _offload(ctx: ModuleContext, worker: Callable[..., Any], *args: Any) -
             await asyncio.to_thread(os.remove, path)
 
 
+def _read_log(path: str, wanted: list[str]) -> Any:
+    import pandas as pd
+    import pyarrow.parquet as pq
+
+    present = pq.read_schema(path).names
+    return pd.read_parquet(path, columns=[c for c in wanted if c in present])
+
+
 def _metrics_worker(
     path: str, detected_schema: dict[str, Any] | None, max_variants: int
 ) -> dict[str, Any]:
-    import pandas as pd
-
-    df = pd.read_parquet(path)
+    df = _read_log(path, log_columns(detected_schema))
     return _assemble(compute_all(df, detected_schema=detected_schema, max_variants=max_variants))
 
 
 def _matrix_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
-
-    df = pd.read_parquet(path)
+    df = _read_log(path, log_columns(None))
     return transition_probability_matrix(df, top_k=_TRANSITION_TOP_K)
 
 

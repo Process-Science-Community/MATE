@@ -22,11 +22,11 @@ AgentSimulator learns from your log how the people and systems in your process w
 
 ### In the panel
 
-Four options sit under the title. Pressing the run button saves them, and a dashboard run uses the saved values. After a run, a badge "Settings changed" appears while the options differ from the result on screen. The same four fields are on the module page.
+Four options sit under the title. Pressing the run button saves them for this event log, and a dashboard run uses the saved values. After a run, a badge "Settings changed" appears while the options differ from the result on screen. An administrator can lock the values; then the options are read-only and every run uses the administrator's values.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Simulated logs | 5 | How many synthetic logs are generated (1 to 10). They are repetitions of the same model, and the simulation is random, so more runs give a steadier fidelity score and take longer. |
+| Simulated logs | 5 | How many synthetic logs are generated (1 to 10). They are repetitions of the same model, each with other random choices, so more of them give a steadier fidelity score and take longer. The random numbers start from a fixed point: a new run on the same log with the same settings gives the same result. |
 | Determine configuration automatically | Off | The module simulates a validation slice of its learning data, the last fifth of the cases by case ID, with all four combinations of handover type and extraneous delays and keeps the one whose case durations are closest to the real ones. This is the most accurate and much slower. While it is on, the next two switches are greyed out and ignored. |
 | Central orchestration | Off | Off means autonomous: every agent decides on its own to whom it hands the work over, following the handovers seen in the log. On means orchestrated: a central orchestrator assigns each next activity to a suitable agent. |
 | Discover extraneous delays | Off | Also models waiting time that the availability of the resources does not explain. This is slower. |
@@ -35,7 +35,7 @@ The button reads **Run simulation** first, **Re-run** once a result exists and "
 
 ### On the module page
 
-Open **Module Settings** in the sidebar and choose this module. The **Configuration** card has the four fields above, and **Save configuration** saves them. An administrator can lock the card, which makes it read-only.
+Open **Module Settings** in the sidebar and choose this module. The **Configuration** card has the four fields above under **Dataset defaults**: they apply to every log that has no values of its own, and **Save configuration** saves them. You can also change them for one log on its **Settings** tab under **Module settings**. An administrator can lock the values, which makes them read-only here, there and in the panel.
 
 ## Reading the results
 

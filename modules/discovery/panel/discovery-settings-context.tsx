@@ -137,49 +137,103 @@ export function useResetPositions() {
   return (viz?: VizKey) => reset(logId, scope, viz);
 }
 
-// -- Module config (server-side) --------------------------------------------
+// -- Mining thresholds (dataset-scoped module config) --------------------
+//
+// Mining parameters, not render settings: they live on the event log
+// (`ui.scope: dataset` in the manifest), so every view of the log - panel,
+// dashboard cards, shared boards - mines with the same values. Written only on
+// slider commit; the server keeps the discovery cache (the thresholds are part
+// of the result cache keys, `ui.invalidates: false`).
 
-export interface ModuleConfigPayload {
+interface DatasetConfig {
   config: Record<string, unknown>;
-  enabled: boolean;
+  editable: boolean;
+  locked: boolean;
 }
 
-export function useModuleConfig() {
-  const { moduleId } = useScope();
-  return useQuery<ModuleConfigPayload>({
-    queryKey: ["modules", moduleId, "config"],
-    queryFn: () => api<ModuleConfigPayload>(`/api/v1/modules/${moduleId}/config`),
-  });
+export interface MiningThresholds {
+  dependencyThreshold: number;
+  andThreshold: number;
+  loopTwoThreshold: number;
+  /** Infrequent Inductive Miner, shared by the Petri net and the process tree. */
+  noiseThreshold: number;
 }
 
-export function useModuleConfigSchema() {
-  const { moduleId } = useScope();
-  return useQuery<Record<string, unknown>>({
-    queryKey: ["modules", moduleId, "config-schema"],
-    queryFn: () => api<Record<string, unknown>>(`/api/v1/modules/${moduleId}/config-schema`),
-  });
-}
+const THRESHOLD_KEYS: Record<keyof MiningThresholds, string> = {
+  dependencyThreshold: "heuristics_dependency_threshold",
+  andThreshold: "heuristics_and_threshold",
+  loopTwoThreshold: "heuristics_loop_two_threshold",
+  noiseThreshold: "imf_noise_threshold",
+};
 
-export function useUpdateModuleConfig() {
-  const { moduleId } = useScope();
+// Mirrors the manifest defaults / `_HEURISTICS_DEFAULTS` in module.py.
+const DEFAULT_THRESHOLDS: MiningThresholds = {
+  dependencyThreshold: 0.5,
+  andThreshold: 0.65,
+  loopTwoThreshold: 0.5,
+  noiseThreshold: 0.2,
+};
+
+export function useMiningThresholds(): {
+  /** `null` until the log's settings have loaded - don't mine with guesses. */
+  thresholds: MiningThresholds | null;
+  set: (patch: Partial<MiningThresholds>) => void;
+  /** Only the log owner may change them, and not under an admin lock. */
+  editable: boolean;
+  /** Says where a change goes, or why there can't be one. */
+  hint: string;
+} {
+  const { logId, moduleId } = useScope();
+  // Same endpoint and query key as the host's `useDatasetModuleConfig`
+  // (`@/lib/queries` is not a module runtime external, so it can't be imported).
+  const url = `/api/v1/modules/${moduleId}/datasets/${logId}/config`;
+  const queryKey = ["modules", moduleId, "datasets", logId, "config"];
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (payload: ModuleConfigPayload) =>
-      api<ModuleConfigPayload>(`/api/v1/modules/${moduleId}/config`, {
-        method: "PUT",
-        json: payload,
-      }),
-    onSuccess: () => {
-      // Invalidate every namespaced query for this module (`config`,
-      // `config-schema`, viz queries). Default `refetchType: "active"` only
-      // refetches what's currently mounted – inactive tabs refresh lazily
-      // when the user opens them. The previous "all" setting cascaded
-      // expensive recomputes (ILP, process-tree) on every save and brought
-      // the API down via OOM / recursion errors.
-      qc.invalidateQueries({ queryKey: ["modules", moduleId] });
-      toast.success("Settings saved");
-    },
+  const { data, isError } = useQuery<DatasetConfig>({
+    queryKey,
+    queryFn: () => api<DatasetConfig>(url),
+    enabled: !!logId,
   });
+  const update = useMutation({
+    // One at a time, so an earlier answer never overwrites a later one.
+    scope: { id: url },
+    // Only the changed keys: the server keeps the log's other settings.
+    mutationFn: (overrides: Record<string, number>) =>
+      api<DatasetConfig>(url, { method: "PUT", json: { overrides } }),
+    // Only the cache entry: the query keys carry the thresholds, so
+    // the model refetches by itself and nothing else needs to.
+    onSuccess: (saved) => qc.setQueryData(queryKey, saved),
+  });
+
+  const thresholds = useMemo(() => {
+    if (!data) return isError ? DEFAULT_THRESHOLDS : null;
+    const out = { ...DEFAULT_THRESHOLDS };
+    for (const [k, key] of Object.entries(THRESHOLD_KEYS) as [keyof MiningThresholds, string][]) {
+      const v = data.config[key];
+      if (typeof v === "number") out[k] = v;
+    }
+    return out;
+  }, [data, isError]);
+
+  const editable = !!data?.editable && !data.locked;
+  const hint = data?.locked
+    ? "Set by an administrator."
+    : editable
+      ? "Saved for this event log."
+      : "Only the log owner can change this.";
+
+  const set = (patch: Partial<MiningThresholds>) => {
+    if (!editable) return;
+    const overrides: Record<string, number> = {};
+    for (const [k, v] of Object.entries(patch) as [keyof MiningThresholds, number][]) {
+      overrides[THRESHOLD_KEYS[k]] = v;
+    }
+    update.mutate(overrides, {
+      onError: (e) => toast.error(`Could not save thresholds: ${(e as Error).message}`),
+    });
+  };
+
+  return { thresholds, set, editable, hint };
 }
 
 export function useDiscoveryScope(): DiscoverySettingsContextValue {

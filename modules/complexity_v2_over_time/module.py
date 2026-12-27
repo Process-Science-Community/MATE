@@ -22,11 +22,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from pathlib import Path
+import os
 from typing import Any
 
 from mate.sdk import Module, ModuleContext, job, on_event, route
 
+from .metrics_core import log_columns
 from .slicing import compute_timeseries
 
 _MODES = ("absolute", "calendar", "sliding")
@@ -35,25 +36,8 @@ _MODES = ("absolute", "calendar", "sliding")
 # ── Cache helpers (mirrors complexity_over_time / complexity_v2 pattern) ──────
 
 
-def _cache_is_fresh(ctx: ModuleContext, key: str) -> bool:
-    cache_root = Path(ctx.cache.dir) if hasattr(ctx.cache, "dir") else None  # type: ignore[attr-defined]
-    if cache_root is None:
-        return False
-    candidate = cache_root / f"{key}.json"
-    if not candidate.exists():
-        return False
-    try:
-        events_path = ctx.event_log.events_path  # type: ignore[attr-defined]
-    except AttributeError:
-        return False
-    try:
-        return candidate.stat().st_mtime >= events_path.stat().st_mtime
-    except FileNotFoundError:
-        return False
-
-
 async def _cached_or_compute(ctx: ModuleContext, key: str, compute: Any) -> dict[str, Any]:
-    if _cache_is_fresh(ctx, key):
+    if await ctx.cache.is_current(key):
         cached = await ctx.cache.get(key)
         if cached is not None:
             return cached
@@ -118,6 +102,56 @@ def _default_key(ctx: ModuleContext) -> str:
         max_variants=_max_variants(ctx),
         min_cases=_int_config(ctx, "min_cases_per_slice", 1),
         granularity="auto",
+    )
+
+
+# Up to this many events a thread of the API is quicker than a process of its own. Above it
+# the computation, pure Python for seconds, would slow every other request down.
+_THREAD_MAX_EVENTS = 50_000
+
+
+async def _run(ctx: ModuleContext, worker: Any, columns: list[str], *args: Any) -> dict[str, Any]:
+    """``worker(log, columns, *args)``, where ``log`` is a frame or the path of a Parquet file."""
+    async with ctx.event_log as log:
+        rows = await log.duckdb_fetch("SELECT COUNT(*) FROM events")
+        if rows[0][0] <= _THREAD_MAX_EVENTS:
+            return await asyncio.to_thread(
+                worker, await log.pandas(columns=columns), columns, *args
+            )
+        path, is_temp = await log.materialize_parquet()
+    try:
+        return await ctx.run_in_process(worker, path, columns, *args)
+    finally:
+        if is_temp:
+            await asyncio.to_thread(os.remove, path)
+
+
+def _frame(log: Any, columns: list[str]) -> Any:
+    if not isinstance(log, str):
+        return log
+    import pandas as pd
+    import pyarrow.parquet as pq
+
+    present = pq.read_schema(log).names
+    return pd.read_parquet(log, columns=[c for c in columns if c in present])
+
+
+def _timeseries_worker(
+    log: Any,
+    columns: list[str],
+    mode: str,
+    params: dict[str, Any],
+    schema: dict[str, Any] | None,
+    max_variants: int,
+    min_cases: int,
+) -> dict[str, Any]:
+    return compute_timeseries(
+        _frame(log, columns),
+        mode,
+        params,
+        detected_schema=schema,
+        max_variants=max_variants,
+        min_cases=min_cases,
     )
 
 
@@ -215,16 +249,15 @@ class ComplexityV2OverTimeModule(Module):
             )
 
         async def _compute() -> dict[str, Any]:
-            async with ctx.event_log as log:
-                df = await log.pandas()
-            return await asyncio.to_thread(
-                compute_timeseries,
-                df,
+            return await _run(
+                ctx,
+                _timeseries_worker,
+                log_columns(schema),
                 mode,
                 params,
-                detected_schema=schema,
-                max_variants=max_variants,
-                min_cases=min_cases,
+                schema,
+                max_variants,
+                min_cases,
             )
 
         return await _cached_or_compute(ctx, key, _compute)
@@ -237,7 +270,7 @@ class ComplexityV2OverTimeModule(Module):
         min_cases = _int_config(ctx, "min_cases_per_slice", 1)
         schema = _read_detected_schema(ctx)
         async with ctx.event_log as log:
-            df = await log.pandas()
+            df = await log.pandas(columns=log_columns(schema))
         await ctx.progress.update(0.2, "Slicing & computing")
 
         # Per-slice ticks from the compute thread (scaled into [0.2, 0.9])

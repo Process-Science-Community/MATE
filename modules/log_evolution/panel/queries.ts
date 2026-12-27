@@ -101,10 +101,8 @@ export function colorAt(i: number): string {
   return CHART_COLORS[i % CHART_COLORS.length];
 }
 
-// Short axis label for an epoch-ms tick on the dotted chart.
+// Axis label of the dotted chart: the log's own day. Its times travel as UTC, whatever
+// zone the viewer is in.
 export function formatDay(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate(),
-  ).padStart(2, "0")}`;
+  return new Date(ms).toISOString().slice(0, 10);
 }

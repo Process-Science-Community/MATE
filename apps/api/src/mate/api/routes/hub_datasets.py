@@ -162,7 +162,7 @@ async def disable_dataset(
     curator: CuratorDep,
 ) -> DatasetDetail:
     ds = await _curated(session, namespace, name)
-    ds = await service.disable(session, ds, curator, body.reason)
+    ds = await service.disable(session, ds, curator.id, body.reason)
     return await service.get_detail(session, ds, curator)
 
 

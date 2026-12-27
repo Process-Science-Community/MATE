@@ -1,3 +1,5 @@
+import random
+
 import pandas as pd
 from mesa import Model
 from mesa.datacollection import DataCollector
@@ -67,6 +69,9 @@ class Case:
 
 class BusinessProcessModel(Model):
     def __init__(self, data, simulation_parameters):
+        # PATCHED: Mesa seeds this generator from the clock. Taken from the global one, a
+        # seeded run can be repeated and the runs of one simulation still differ.
+        self.random.seed(random.random())
         self.data = data
         self.resources = sorted(set(self.data['agent']))
         activities = sorted(set(self.data['activity_name']))

@@ -41,16 +41,19 @@ Staged files live under `data/staging/{user}/{token}/` and are removed after two
 | `resource` | no | Actor analyses (`actor_performance` requires it). |
 | `cost` | no | Cost aggregations where a module uses them. |
 
-Format extras appear where they apply: CSV delimiter, XML event element, a JSON array key, and an optional timestamp format (offered for every mapping-based format, used when the sample is ambiguous). Each row carries a confidence chip — `user` → *Your choice*, `exact` → *Matched*, `fuzzy` → *Guessed*, `fallback` → *Inferred from data*. When a provider is configured the wizard re-proposes low-confidence rows automatically and marks them **AI**. Any edit re-opens the confirmation gate; **Confirm mapping** unlocks the import, and **Start import** runs it.
+For a CSV file the wizard says which text encoding and delimiter it found; if dates like `03/04` can be read two ways, it asks whether the day or the month comes first. Format extras appear where they apply: XML event element, a JSON array key, and an optional timestamp format (offered for every mapping-based format, used when the sample is ambiguous). Each row carries a confidence chip — `user` → *Your choice*, `exact` → *Matched*, `fuzzy` → *Guessed*, `fallback` → *Inferred from data*. When a provider is configured the wizard re-proposes low-confidence rows automatically and marks them **AI**. Any edit re-opens the confirmation gate; **Confirm mapping** unlocks the import, and **Start import** runs it.
 
 > [!TIP]
 > A wrong timestamp format is the most common import mistake. If the probe preview shows dates but a module later reports empty time bounds, remap the roles in the log's settings tab.
 
 ## Progress and repair
 
-The checklist mirrors the real job: *Uploading file*, *Reading columns*, *Reading data*, *Processing events*, *Saving*. When *Saving* is done the process is open; there is no module step to wait for, because modules compute the first time you open them. The few *eager* ones (Discovery) warm up in the background and appear in the jobs drawer.
+The checklist mirrors the real job: *Uploading file*, *Reading columns*, *Reading data*, *Processing events*, *Saving*. When *Saving* is done the process is open; there is no module step to wait for, because modules compute the first time you open them. Modules an admin marked *eager* warm up in the background and appear in the jobs drawer.
 
 Fixable problems are repaired rather than rejected — case-insensitive duplicate columns are merged, values are coerced to their column type, timestamps normalised — and the count of fixes is reported. A module that fails is marked and never affects the log.
+
+> [!NOTE]
+> Every account has a storage limit and a maximum number of event logs. The import page shows how much of it you use, and *Settings → General* shows what uses the space. Module results count too. If you need more, delete logs or ask an admin.
 
 ## After the import
 
@@ -58,6 +61,7 @@ Fixable problems are repaired rather than rejected — case-insensitive duplicat
 | --- | --- | --- |
 | Re-run import | Row menu, or *Maintenance* in the log's settings | Rebuilds from the retained original upload. |
 | Remap columns | Log settings → *Column roles* | Forces new roles and re-runs the import. |
+| Download original | Row menu | Saves the file as you uploaded it, without filters or cell edits. Not offered for a copy of a published dataset. |
 | Duplicate | Row menu | Clones the log row and directory — useful for comparing filtered views. |
 | Rename | Row menu → *Rename* (dialog) | Display name only; URLs keep the log id. |
 | Delete | Row menu | Cancels its jobs, removes the data on disk and the S3 prefix. |
@@ -85,8 +89,7 @@ A committed filter is part of the analysis: a bottleneck ranking after excluding
 
 | Action | How | Effect |
 | --- | --- | --- |
-| Edit a cell | Events tab → *Edit mode* → click a cell (<kbd>Enter</kbd> commits, <kbd>Esc</kbd> cancels) | Rewrites the value in `events.parquet` and appends to the edit history. |
-| Bulk fill | Select rows → *Bulk fill* | One value across many rows. |
+| Edit a cell | Events tab → *Edit* → click a cell (<kbd>Enter</kbd> commits, <kbd>Esc</kbd> cancels) | Rewrites the value in `events.parquet` and appends to the edit history. |
 | Rename an activity | Activities tab → *Display name* | Changes the label across the app without touching the data. |
 | Rename a column | Log settings → *Source & schema* | Sets a display label for a column. |
 
@@ -129,12 +132,15 @@ The card per folder shows mode, interval, last scan, and a status badge (`active
 | Section | Holds |
 | --- | --- |
 | General | Display name and description. |
+| Module settings | Analysis settings that belong to this log, one form per enabled module that has any. A field you leave alone uses the module's **Dataset defaults** ([Modules](modules.html#module-settings)). Saving a changed value usually clears the module's results for the log and computes them again; modules you start by hand, such as Conformance Checking, need a new run. |
 | Column roles | Required and optional roles with confidence hints; remap re-runs the import. |
 | Data quality | Completeness per column. |
 | Source & schema | Original filename, format, import time, time bounds, per-column labels. |
 | Edit history | Every cell edit with its timestamp. |
 | Maintenance | Re-run import, delete. |
-| Publish as dataset | Admins only: publish the log to the dataset catalog. |
+| Publish as dataset | Admins only, for a case-centric log that is not itself a copy: publish it to the dataset catalog. |
+
+An OCEL log has only *General*, *Module settings* and *Maintenance*.
 
 # Datasets
 
@@ -163,7 +169,7 @@ A dataset you cannot see answers "not found". The page shows the card (license, 
 | Attribution | A banner on the process and module pages names the dataset, its license and citation; dashboards on a copy carry the same footer. Cite the dataset when you publish results. |
 | Not available | Re-import and column remapping (there is no original file). |
 | External AI | Allowed unless the dataset's license forbids it; then MATE AI and MCP clients refuse the copy. |
-| Withdrawn | If an admin withdraws the dataset, your copy stops serving data and shows why; you can still delete it. |
+| Withdrawn | If an admin withdraws the dataset, or its *Retain until* date has passed, your copy stops serving data and shows why; you can still delete it. |
 
 ## Publishing (admins)
 
@@ -177,7 +183,7 @@ The process page is the workspace for one log. Its tabs are URL-backed, so any v
 
 ## Process page layout
 
-The breadcrumb carries the name and the Overview tab opens with the stat strip (format, cases, events, variants, date range, import time); OCEL logs are also badged object-centric. The data tabs — Events, Variants, Activities (or Objects/Events/Relationships on an OCEL log) — stay disabled until the log is `ready`; Overview and Settings are always available. Banners appear for a mapping that needs review, an import in progress, and a failure.
+The breadcrumb carries the name and the Overview tab opens with the stat strip (format, cases, events, variants, date range, import time); an OCEL log is badged object-centric and shows its object types, objects, events and activities instead. The data tabs — Events, Variants, Activities (or Objects/Events/Relationships on an OCEL log) — stay disabled until the log is `ready`; Overview and Settings are always available. Banners appear for a mapping that needs review, an import in progress, and a failure.
 
 | Tab | Contents |
 | --- | --- |
@@ -204,26 +210,59 @@ OCEL logs swap the middle tabs for **Objects**, **Events**, and **Relationships*
 
 The variants tab filters by activity and minimum case count, sorts by cases, duration, or recency, and shows each variant's share of all cases. Opening a variant gives its sequence, a duration histogram, attribute breakdowns, and the list of its cases. The activities tab lists each activity with its event count and lets you set a display name used across the app.
 
+**Download CSV** on either tab saves every row that matches the current filter, not only the page you see. Values are raw, for use in a script: durations in seconds, shares as fractions, dates in ISO format, a variant's activities as a JSON list. Table cards on dashboards have the same download below the table, and every graph has **Download as image** in its toolbar.
+
 ## Cross-module navigation
 
 Wherever a module renders an activity or a variant, the label links into the matching view, carrying the standard drill parameters (`activity`, `case`, `variant`, `object_type`, `ts_from`/`ts_to`, `view`, `metric`; `from`/`to` name the two ends of a graph edge). That is what makes a chart a starting point rather than an endpoint.
 
 # Modules
 
-Modules are the platform's capabilities. The **Modules** page manages which ones your account has.
+Modules are the platform's capabilities. The **Module Settings** page in the sidebar manages which ones your account has.
 
 ## Module library
 
 | Element | Detail |
 | --- | --- |
+| Search | Filters by name, description, and keywords, over your modules and the ones you can add. |
 | Row | Name, version, description, a *Configure* link, and the enable switch. Modules are grouped under category headings. |
 | Enable switch | Turns the module on or off for your account; disabled modules disappear from grids and dashboards. |
-| Configure | The settings form generated from the module's schema. |
-| Import | Upload an archive — `.zip`, `.tar`, `.tar.gz`, or `.tgz`. |
+| Configure | Opens the module's page with its settings form. |
+| Restore defaults | Re-adds the default modules you removed. |
+| Add modules | The modules you do not have: ones that ship with the platform and uploads an administrator approved. *Add* puts one into your account only. |
+| Install a module | Upload an archive — `.zip`, `.tar`, `.tar.gz`, or `.tgz`. |
 
-Installation runs as a job: unpack, validate the manifest, `uv sync`, bundle the frontend, mount. A failed install rolls back, so nothing is left half-installed, and no restart is needed.
+Installation runs as a job: unpack, validate, scan the code, install its dependencies, start it once. A failed install names the reason and leaves the earlier version in place. No restart is needed. If import is turned off on your platform, the page explains the alternatives.
+
+A module you uploaded carries an *Uploaded* badge and is private to you. The **Uploaded module** card on its page shows the status (*Private*, *Review requested*, *Approved* or *Not approved*), the scan report and *Ask for review*: an administrator reads the code and decides. After the approval every account can add the module under *Add modules*. If you upload a new version then, it waits for its own review, and the approved version keeps running for everyone until it is decided.
+
+An uploaded module always runs in a sandbox, also after the approval: it has no network and sees only the event log it is opened with. This works for Python modules on case-centric logs whose page is a `layout.json`.
+
+*Reviewed* means an administrator checked that the module is safe to run. It says nothing about its results.
+
+## Where a result comes from
+
+The last line of a module page names the module version that computed the stored result, the time, and the state of your log's data (its *data revision*, which goes up with every import, edit, and committed filter). Dashboard cards show the same under ⓘ. If the module or the log changed since, the line says so. *Cite this result* shows how the result was produced: module and library versions, the module's analysis settings, the filter, the checksum (SHA-256) of the uploaded file, and the literature behind the method. *Copy text* is for a report, *Download JSON* for whoever repeats the analysis. The name of the log and the values of the filter are left out unless you tick them. Choices made on the page itself, such as a selected algorithm, are not recorded, and the text says so. MATE does not archive the log either; use a published dataset if others must be able to repeat the analysis.
+
+## Feedback on a module
+
+*Send feedback*, next to the origin, sends a short text about the module. The dialog lists everything that is sent before you send it. The person who uploaded the module sees your text, the module version, whether a filter was active, and the day, but not who you are. Administrators also see your account. Do not enter names, case numbers, or figures from your log. Nobody can reply there, and feedback is deleted after 365 days. If you uploaded a module, you read its feedback on the module's page.
+
+Some modules evaluate individual resources, for example `actor_performance`. MATE says so on the module: if the resources are people, clarify first whether you may do that.
 
 The module detail page shows an About popover (description, longer *about*, cited works, artifacts), the *Provides*/*Consumes* lists, the configuration forms, a live tail of that module's log lines, and the *Uninstall* action in its danger zone.
+
+## Module settings
+
+A module's settings belong either to your account or to the event log.
+
+| Setting | Where | Applies to |
+| --- | --- | --- |
+| Of your account (layout options, connections, keys) | **Module Settings** → the module → **Configuration** | You, on every log. |
+| Of the event log (thresholds, window counts), as a default | The same card, under **Dataset defaults** | Every log of yours without its own value. |
+| Of the event log, for one log | The log's **Settings** tab → **Module settings** | That log. Only its owner can change it. |
+
+When an administrator controls a module's configuration, both places are read-only.
 
 ## How to use
 
@@ -249,30 +288,33 @@ Each module name links to its guide, the same text the app shows behind the modu
 
 | Module | Id | Category | Needs | Produces |
 | --- | --- | --- | --- | --- |
-| [Discovery](guide-discovery.html) | `discovery` | foundation | `case_id`, `activity`, `timestamp`; ≥50 events, ≥2 cases | DFG, Petri nets, process tree, heuristics net, BPMN; outputs + 3 widgets |
-| [Performance](guide-performance.html) | `performance` | foundation | case, activity, timestamp | Throughput, cycle and lead times, P90, bottleneck ranking; 3 widgets |
-| [OCEL discovery](guide-ocel-discovery.html) | `ocel_discovery` | foundation | object-centric log | OC-DFG, object-centric Petri net, per-type summaries; 4 widgets |
-| [Performance (JVM)](guide-performance-java.html) | `performance_java` | foundation | case, activity, timestamp; a JRE | Timing metrics computed in Java; 3 outputs |
-| [Complexity](guide-complexity.html) | `complexity` | advanced | ≥50 events, ≥2 cases | Entropy, Lempel-Ziv, affinity, structure, Pentland metrics; 2 widgets |
-| [Complexity v2](guide-complexity-v2.html) | `complexity_v2` | advanced | ≥50 events, ≥2 cases | A 28-metric suite plus a transition-probability matrix |
-| [Complexity over time](guide-complexity-over-time.html) | `complexity_over_time` | advanced | ≥50 events, ≥2 cases | Complexity metrics per time slice |
-| [Complexity v2 over time](guide-complexity-v2-over-time.html) | `complexity_v2_over_time` | advanced | ≥50 events, ≥2 cases | The 28-metric suite per time slice |
-| [Conformance](guide-conformance.html) | `conformance` | advanced | a reference BPMN; ≥50 events | Fitness, precision, ranked deviations; 2 widgets |
-| [CV4CDD](guide-cv4cdd.html) | `cv4cdd` | advanced | ≥200 events, ≥20 cases, model upload | CNN-based concept-drift detections |
-| [Concept drift explainer](guide-concept-drift-explainer.html) | `concept_drift_explainer` | advanced | `cv4cdd`; ≥200 events, ≥20 cases; OpenAI + Pinecone | Ranked, citation-backed explanations for each drift |
-| [Log evolution](guide-log-evolution.html) | `log_evolution` | advanced | case, activity, timestamp | Arrivals vs completions, WIP, activity mix, dotted chart; 4 widgets |
-| [Performance over time](guide-performance-over-time.html) | `performance_over_time` | advanced | case, activity, timestamp | Performance KPIs per time slice |
-| [Temporal mapper](guide-temporal-mapper.html) | `temporal_mapper` | advanced | case, activity, timestamp; ≥50 events, ≥2 cases | States of similar calendar periods, their directed transitions, a time-to-time distance heatmap |
-| [Actor performance](guide-actor-performance.html) | `actor_performance` | advanced | `resource`; ≥100 events, ≥5 cases; Neo4j sidecar | Waiting-time decomposition per actor behaviour |
-| [Agent simulator](guide-agentsimulator.html) | `agentsimulator` | advanced | case, activity, timestamp, `resource`; ≥200 events, ≥20 cases | Agent-based simulation plus a fidelity score; 3 widgets |
-| [PComp](guide-pcomp.html) | `pcomp` | comparison | two logs | Two-sample hypothesis test on Earth Mover's Distance |
-| [Process comparison](guide-process-comparison.html) | `process_comparison` | comparison | two logs | Side-by-side DFG diff, variant differences, EMD similarity |
+| [Discovery](guide-discovery.html) | `discovery` | foundation | `case_id`, `activity`, `timestamp`; ≥50 events, ≥2 cases | DFG, Petri nets, process tree, heuristics net, BPMN; 4 outputs + 3 widgets |
+| [Performance](guide-performance.html) | `performance` | foundation | case, activity, timestamp; ≥100 events, ≥5 cases | Throughput, cycle and lead times, P90, bottleneck ranking; 5 outputs + 3 widgets |
+| [Object-Centric Discovery](guide-ocel-discovery.html) | `ocel_discovery` | foundation | object-centric log | OC-DFG, object-centric Petri net, per-type summaries; 5 outputs + 4 widgets |
+| [Performance Metrics (Java)](guide-performance-java.html) | `performance_java` | foundation | case, activity, timestamp; ≥10 events; a JRE | Timing metrics computed in Java; 3 outputs |
+| [Complexity](guide-complexity.html) | `complexity` | advanced | ≥50 events, ≥2 cases | Entropy, Lempel-Ziv, affinity, structure, Pentland metrics; 1 output + 2 widgets |
+| [Complexity V2](guide-complexity-v2.html) | `complexity_v2` | advanced | ≥50 events, ≥2 cases | A 28-metric suite plus a transition-probability matrix; 1 output + 2 widgets |
+| [Complexity Over Time](guide-complexity-over-time.html) | `complexity_over_time` | advanced | ≥50 events, ≥2 cases | Complexity metrics per time slice; 1 widget |
+| [Complexity V2 Over Time](guide-complexity-v2-over-time.html) | `complexity_v2_over_time` | advanced | ≥50 events, ≥2 cases | The 28-metric suite per time slice; 1 widget |
+| [Conformance Checking](guide-conformance.html) | `conformance` | advanced | a reference BPMN; ≥50 events, ≥2 cases | Fitness, precision, ranked deviations; 2 outputs + 2 widgets |
+| [CV4CDD - Concept Drift Detection](guide-cv4cdd.html) | `cv4cdd` | advanced | ≥200 events, ≥20 cases, model upload | CNN-based concept-drift detections; 1 output + 1 widget |
+| [Concept Drift Explainer](guide-concept-drift-explainer.html) | `concept_drift_explainer` | advanced | `cv4cdd`; ≥200 events, ≥20 cases; OpenAI + Pinecone | Ranked, citation-backed explanations for each drift; 1 output + 1 widget |
+| [Log Evolution](guide-log-evolution.html) | `log_evolution` | advanced | case, activity, timestamp; ≥50 events, ≥2 cases | Arrivals vs completions, WIP, activity mix, dotted chart; 2 outputs + 4 widgets |
+| [Performance Over Time](guide-performance-over-time.html) | `performance_over_time` | advanced | case, activity, timestamp; ≥50 events, ≥2 cases | Performance KPIs per time slice; 1 widget |
+| [Temporal Mapper](guide-temporal-mapper.html) | `temporal_mapper` | advanced | case, activity, timestamp; ≥50 events, ≥2 cases | States of similar calendar periods, their directed transitions, a time-to-time distance heatmap |
+| [Actor Performance](guide-actor-performance.html) | `actor_performance` | advanced | `resource`; ≥100 events, ≥5 cases; Neo4j sidecar | Waiting-time decomposition per actor behaviour |
+| [AgentSimulator](guide-agentsimulator.html) | `agentsimulator` | advanced | case, activity, timestamp, `resource`; ≥200 events, ≥20 cases | Agent-based simulation plus a fidelity score; 3 widgets |
+| [Pcomp](guide-pcomp.html) | `pcomp` | comparison | two logs; ≥50 events, ≥2 cases | Two-sample hypothesis test on Earth Mover's Distance |
+| [Process Comparison](guide-process-comparison.html) | `process_comparison` | comparison | two logs; ≥50 events, ≥2 cases | Side-by-side DFG diff, variant differences, EMD similarity |
+| [Activity summary](guide-activity-summary.html) | `activity_summary` | other | case, activity, timestamp | Events and cases per activity; 1 output |
+| [ProM Bridge](guide-prom-bridge.html) | `prom_bridge` | other | case-centric log; the ProM engine | Runs ProM plugins on the log |
+| [Ocelescope Bridge](guide-ocelescope-bridge.html) | `ocelescope_bridge` | other | object-centric log | Installs Ocelescope plugins; each one becomes a module of its own |
 
-Three modules have notable behaviour: **Discovery** can derive Petri nets (Alpha, Alpha+, Inductive, ILP, IMF), process trees, heuristics nets, and BPMN, and publishes its models as outputs other modules can render. **Performance** declares an optional dependency on Discovery so graphs arrive labelled, and runs in a killable worker because its native work can be long. **Concept drift explainer** is the reference for a module with an external dependency chain and an `ai_models` block that renders its own model pickers.
+Three modules have notable behaviour: **Discovery** can derive Petri nets (Alpha, Alpha+, Inductive, ILP, IMF), process trees, heuristics nets, and BPMN, and publishes its models as outputs other modules can render. **Performance** declares an optional dependency on Discovery: without it, the module is marked **Limited**. **Concept Drift Explainer** is the reference for a module with an external dependency chain and an `ai_models` block that renders its own model pickers.
 
 ## Ownership
 
-Module ownership is per account and reference-counted: uninstalling removes *your* install, and shared artifacts (virtual environment, bundle, caches) are deleted when the last owner leaves. **Restore defaults** re-adds the modules you removed. Uploaded modules live in `data/uploaded_modules/`, never in the repository's `modules/` tree. Operators can withhold a module from new accounts, or change what new accounts get, on *Admin → Modules*; existing owners keep their install.
+Module ownership is per account and reference-counted: uninstalling removes *your* install, and shared artifacts (virtual environment, bundle, caches) are deleted when the last owner leaves. **Restore defaults** on the **Module Settings** page re-adds the default modules you removed. Uploaded modules live in `data/uploaded_modules/`, never in the repository's `modules/` tree. Operators can withhold a module from new accounts, or change what new accounts get, on *Admin → Modules*; existing owners keep their install.
 
 # Jobs and the interface
 
@@ -297,7 +339,7 @@ Every long operation is a job, and the interface reports them consistently.
 | Stall hint | After three minutes without a tick. A hint about the job, not an error. |
 | Actions | *Cancel*; *Retry* when the job failed. The job id copies from the details dialog. |
 
-The queue runs `WORKER_CONCURRENCY` jobs in parallel (default `2`, changeable live by an admin). A job's declared priority is shown in its details but there is no manual reordering, the queue can be paused without interrupting running work, and a job past `JOB_EXECUTION_TIMEOUT_SECONDS` (default 1800) is force-stopped, offload children included.
+The queue runs `WORKER_CONCURRENCY` jobs in parallel (default `2`, changeable live by an admin) and takes turns between accounts, so one person's long list does not hold up everyone else. Imports have places of their own, with one large file at a time. A job's declared priority orders your own jobs only and is shown in its details; there is no manual reordering. The queue can be paused without interrupting running work, and a job past `JOB_EXECUTION_TIMEOUT_SECONDS` (default 1800) is force-stopped, offload children included.
 
 ## Keyboard shortcuts
 
@@ -327,7 +369,7 @@ A dashboard is a canvas of cards from any module, scoped by one filter bar and s
 
 :::steps
 1. Open **Dashboards** and choose **New dashboard**, **Start from template**, or **Import** a JSON snapshot.
-2. Switch to edit mode: the palette lists widgets modules ship and module outputs the platform renders.
+2. Switch to edit mode: the **Cards & data** palette lists widgets modules ship and module outputs the platform renders.
 3. Drag a card onto the grid, move it by its body, resize it by its corner.
 4. Select a card to open the inspector: title, and the options the card declares.
 5. Leave edit mode — changes autosave, there is no save button.
@@ -337,7 +379,7 @@ A dashboard is a canvas of cards from any module, scoped by one filter bar and s
 | --- | --- |
 | Zoom | Buttons, <kbd>cmd</kbd>/<kbd>ctrl</kbd> + wheel, pinch, *Fit*. |
 | Selection | Click, shift-click, or drag; arrows nudge. |
-| Undo / redo | Toolbar buttons. |
+| Undo / redo | Toolbar buttons, or <kbd>cmd</kbd>/<kbd>ctrl</kbd> + <kbd>Z</kbd> and <kbd>cmd</kbd>/<kbd>ctrl</kbd> + <kbd>shift</kbd> + <kbd>Z</kbd>. |
 | Board filters | Column filters and a time range, applied to every card. |
 
 Card filtering is deliberately not per card: filtering belongs to the board or to the card's own declared options. Sizes are enforced in two units — grid units keep the layout tidy, and the card's declared pixel floors keep it readable.
@@ -357,7 +399,7 @@ Card filtering is deliberately not per card: filtering belongs to the board or t
 | Revoke | Owner | Immediate. |
 | Join a team | Admin-managed | Teams are the sharing unit; without one, the dialog says so. |
 
-A shared board opens read-only — no palette, no inspector — but readers can still apply their own filters without changing what the owner saved. **Export** writes a portable JSON snapshot with placements, layout keys, and settings but no dashboard or database ids, so it can be imported into another account or installation.
+A shared board opens read-only: no palette, no inspector, no filters. If the owner filtered it, readers are told that the figures do not cover the full log. **Export** writes a portable JSON snapshot with placements, layout keys, and settings but no dashboard or database ids, so it can be imported into another account or installation.
 
 # MATE AI
 
@@ -387,7 +429,7 @@ The form takes a key (masked afterwards; leaving it blank keeps the stored key),
 > [!WARNING]
 > Neither MATE AI nor the MCP server can read raw event rows. The restriction is structural: the context built for an AI request has its event-log accessors replaced by objects that raise on any access. What reaches a model is aggregates, cached module outputs, and metadata the page already shows.
 
-One switch decides how much context is used, off by default: *access process data* enables both the process list (which logs exist and their headline figures) and activity and variant aggregates, capped at 40 activities and the top 15 variants and skipped for OCEL logs.
+One switch decides what the chat may use, off by default: *Access process data* enables the process list (which logs exist and their headline figures), activity and variant aggregates (at most 40 activities and the top 15 variants, not for OCEL logs), and the stored module results of the open process. While it is off, the chat explains concepts and modules but has none of your data. A guidance card is a separate request: it sends the module's result to the provider when you generate or refresh it.
 
 # Settings and admin
 
@@ -397,15 +439,15 @@ Settings are per user and stored server-side, so they follow the account across 
 
 | Tab | Contents |
 | --- | --- |
-| General | Theme (light/dark/system), back-button behaviour, notification muting, process proficiency, confidential-modules-only filter, time zone, date format, CSV delimiter and timestamp format, storage gauge. |
-| Privacy | Tracking explainer, master switch and its granular toggles (form values, keyboard, pointer), your data by type, exports (NDJSON, OCEL 2.0 JSON/SQLite), delete-all. Hidden when the operator forces tracking. |
+| General | Theme (light/dark/system), back-button behaviour, notification muting, process proficiency, confidential-modules-only filter, storage gauge. |
+| Privacy | Usage tracking on or off, with separate switches for changed fields, shortcuts, and mouse movement, and how long records are kept; your records by type, their exports (NDJSON, OCEL 2.0 JSON/SQLite) and deletion; export of all your data and deletion of your account. |
 | AI | Provider, key, base URL, model, and prompt fields for [MATE AI](mate-ai.html). |
 | API & MCP | MCP endpoint and client snippet, the external-data-access consent, and personal access tokens (name + scopes at creation, secret shown once, revoke). |
 | About | Version, restart the product tour, and **Copy diagnostics** — one blob with system facts, versions, module summaries, and recent log lines. |
 
 ## Onboarding
 
-The first login walks through a welcome step (experience level), the privacy choice (omitted when tracking is forced), an embedded import form, and then a seven-step product tour. Completion is per-user server state, resettable from *About*.
+The first login starts with the tracking notice: allow usage tracking or not. Everyone answers it once, also accounts that existed before. Then follow a welcome step (experience level), an embedded import form, a step that shows the prepared analysis, and then a seven-step product tour. Completion is per-user server state, resettable from *About*.
 
 ## Admin
 
@@ -417,7 +459,7 @@ The `admin` realm role unlocks an **Admin** section. Every page is gated server-
 | Users | Search, per-user ownership detail, account deletion (Mate data plus the Keycloak identity). |
 | Teams | Create, rename, delete teams; manage members. |
 | Jobs | The whole queue: pause/resume, cancel, retry, force-kill a process tree, live per-job log tail. |
-| Modules | Per-user installs, defaults, withholding a module platform-wide. |
+| Modules | Approving or rejecting uploaded modules, per-user installs, defaults, precompute on import, withholding a module from new users. |
 | Controls | Platform-wide module configuration, the shared AI configuration, per-module model pins, worker-pool sizing. |
 | Event logs | Every log with owner, status, format, and a download of the original upload. |
 | System | Live CPU and memory, load by source, running jobs. |

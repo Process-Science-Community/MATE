@@ -181,6 +181,8 @@ class ConceptDriftExplainerModule(Module):
     async def upload_doc(self, ctx: ModuleContext, file: UploadFile) -> dict[str, Any]:
         if not file.filename:
             raise HTTPException(status_code=422, detail="filename missing")
+        if re.search(r"[/\\\x00]", file.filename):
+            raise HTTPException(status_code=422, detail="The filename must not contain a path.")
         if not FILENAME_PREFIX_RE.match(file.filename):
             raise HTTPException(
                 status_code=422,
@@ -403,7 +405,10 @@ class ConceptDriftExplainerModule(Module):
         }
 
         await ctx.progress.update(0.97, "Saving explanation")
-        existing = await ctx.cache.get("explanations") or {}
+        # Explanations of the log's earlier data go; kept, they would count as current.
+        existing = None
+        if await ctx.cache.is_current("explanations"):
+            existing = await ctx.cache.get("explanations")
         if not isinstance(existing, dict):
             existing = {}
         existing[body.drift_key] = {
@@ -486,13 +491,20 @@ class ConceptDriftExplainerModule(Module):
 
     async def _adapted_drifts(self, ctx: ModuleContext) -> tuple[list[dict[str, Any]], int]:
         """Read cv4cdd's detections and adapt them into the CDE drift shape."""
-        from mate.api.modules.cache import ResultCache
+        from mate.api.modules.cache import DataVersion, ResultCache
 
-        # cv4cdd writes its detections to *its own* per-user result cache. Scope
-        # the read to the same user (ResultCache requires user_id since the
-        # multi-user migration) or the lookup raises and we silently get no drifts.
-        cv4cdd_cache = ResultCache(log_id=ctx.log_id, module_id="cv4cdd", user_id=ctx.user_id)
-        detections = await cv4cdd_cache.get("detections")
+        # The results live with the log's owner. For a shared dashboard's viewer
+        # ctx.user_id is the viewer, while ctx.event_log already points at the owner.
+        revision = ctx.cache.revision
+        cv4cdd_cache = ResultCache(
+            ctx.log_id,
+            "cv4cdd",
+            ctx.event_log.user_id,
+            data_version=DataVersion(revision, None) if revision is not None else None,
+        )
+        # Drifts found before a filter or an edit are not drifts of the log as it is now.
+        current = await cv4cdd_cache.is_current("detections")
+        detections = await cv4cdd_cache.get("detections") if current else None
         if not isinstance(detections, dict):
             return [], 0
 
@@ -507,16 +519,15 @@ class ConceptDriftExplainerModule(Module):
         return adapted, n_windows
 
     async def _events_preview(self, ctx: ModuleContext):
-        """Return the platform's events.parquet as a pandas DataFrame.
+        """Case, activity and time of every event: all that the drift record and the
+        trace excerpt of the drift agent read.
 
-        Timestamps in this dataframe are tz-naive UTC (the platform's ingest
-        path normalises them at write time -
-        [apps/api/src/mate/api/ingest/dispatch.py:121](../../apps/api/src/mate/api/ingest/dispatch.py#L121)).
-        Downstream code must NOT call ``pd.to_datetime(..., utc=False)`` on
-        them - that path silently drops mixed-offset rows.
+        Timestamps are tz-naive UTC, as the ingest writes them. Downstream code must NOT
+        call ``pd.to_datetime(..., utc=False)`` on them - that path silently drops
+        mixed-offset rows.
         """
         async with ctx.event_log as log:
-            return await log.pandas()
+            return await log.pandas(columns=["case_id", "activity", "timestamp"])
 
     async def _process_name(self, ctx: ModuleContext) -> str:
         async with ctx.event_log as log:

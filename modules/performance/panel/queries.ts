@@ -12,8 +12,8 @@ function perfUrl(path: string, logId: string): string {
 }
 
 // Log-level summary (counts + calendar span) – process context shown at the top
-// of the panel. Pulled straight from the platform event-log endpoint so the
-// numbers match the processes list exactly; the module never recomputes them.
+// of the panel. Pulled straight from the platform, under the filter in force, so
+// the numbers match the process page exactly; the module never recomputes them.
 export interface LogSummary {
   cases_count: number | null;
   events_count: number | null;
@@ -76,7 +76,7 @@ export interface CycleTimeDistribution {
 export function useLogSummary(logId: string) {
   return useQuery<LogSummary>({
     queryKey: ["event-logs", "summary", logId],
-    queryFn: () => api<LogSummary>(`/api/v1/event-logs/${encodeURIComponent(logId)}`),
+    queryFn: () => api<LogSummary>(`/api/v1/event-logs/${encodeURIComponent(logId)}/counts`),
     enabled: Boolean(logId),
     staleTime: STALE_TIME,
   });

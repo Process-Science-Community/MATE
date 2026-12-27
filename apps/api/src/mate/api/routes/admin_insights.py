@@ -45,11 +45,10 @@ from mate.api.db.models import (
     UserSetting,
 )
 from mate.api.db.session import SessionDep
-from mate.api.ingest.storage import log_paths
 from mate.api.jobs.runtime import get_job_runtime
 from mate.api.schemas.common import UtcDateTime
+from mate.api.services import log_aggregates
 from mate.api.storage import s3 as storage_s3
-from mate.api.storage import sync as storage_sync
 from mate.api.storage.config import get_storage_settings
 
 log = structlog.get_logger(__name__)
@@ -1106,21 +1105,6 @@ async def download_event_log(log_id: str, user: AdminUserDep, session: SessionDe
     if row is None or row.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event log not found")
 
-    paths = log_paths(log_id, row.user_id)
-    # The retained upload may live only in S3 on a cold cache - pull just the
-    # original (this serves the file; it never reads the parquet) before locating
-    # it. No-op in local mode.
-    await storage_sync.hydrate_original(row.user_id, log_id)
-    located = paths.find_original()
-    if located is None or not located.exists():
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Original upload is not available for this log.",
-        )
-
+    response = await log_aggregates.original_file(row)
     log.info("admin_log_download", admin_id=user.id, log_id=log_id, owner_id=row.user_id)
-    return FileResponse(
-        located,
-        media_type="application/octet-stream",
-        filename=row.source_filename or located.name,
-    )
+    return response

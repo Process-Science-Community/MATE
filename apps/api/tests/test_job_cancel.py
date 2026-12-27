@@ -60,13 +60,14 @@ def test_cancel_exceptions_subclass_base_exception() -> None:
 
 def test_sdk_cancellation_surface_is_backward_compatible() -> None:
     """The SDK exposes a defaulted, no-op cancellation on `ModuleContext` (so
-    existing modules construct unchanged) and bumped to 0.2.0."""
+    existing modules construct unchanged). The SDK is at 0.3.0, the release that added the
+    manifest `sdk:` range."""
     import dataclasses
 
     import mate.sdk as sdk
     from mate.sdk.context import ModuleContext
 
-    assert sdk.__version__ == "0.2.0"
+    assert sdk.__version__ == "0.3.0"
 
     fields = {f.name: f for f in dataclasses.fields(ModuleContext)}
     assert "cancellation" in fields

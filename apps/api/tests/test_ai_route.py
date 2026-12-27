@@ -325,6 +325,18 @@ def test_route_intent_routes_non_english_intent_via_llm(monkeypatch) -> None:
     assert res.targets[0].id == "performance"
 
 
+def test_route_intent_falls_back_to_chat_when_the_classifier_hangs(monkeypatch) -> None:
+    async def _hang(*_a, **_k):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(ai_nav, "classify_intent", _hang)
+    monkeypatch.setattr(ai_nav, "CLASSIFY_TIMEOUT_SECONDS", 0.01)
+    result = asyncio.run(
+        route_intent(_cfg(), message="tell me a joke", destinations=DESTS, log_id=None)
+    )
+    assert result.intent == "chat"
+
+
 def test_route_intent_skips_llm_for_unambiguous_nav(monkeypatch) -> None:
     def _boom(*a, **k):
         raise AssertionError("classifier must not be called for unambiguous nav")
@@ -403,7 +415,7 @@ def test_route_intent_drops_target_for_current_page(monkeypatch) -> None:
 # ── settings actions ─────────────────────────────────────────────────────────
 
 
-def test_resolve_action_enum_bool_tz_delimiter() -> None:
+def test_resolve_action_enum_and_bool() -> None:
     a = resolve_action({"setting": "theme", "value": "dark"})
     assert a is not None and a.setting == "theme" and a.value == "dark" and a.target == "theme"
     assert "dark" in a.label.lower()
@@ -411,22 +423,13 @@ def test_resolve_action_enum_bool_tz_delimiter() -> None:
     b = resolve_action({"setting": "notifications_muted", "value": "off"})
     assert b is not None and b.value is False and b.target == "ui"
 
-    c = resolve_action({"setting": "timezone", "value": "Europe/Berlin"})
-    assert c is not None and c.value == "Europe/Berlin"
-
-    d = resolve_action({"setting": "csv_delimiter", "value": "semicolon"})
-    assert d is not None and d.value == ";"
-
     e = resolve_action({"setting": "experience_level", "value": "expert"})
     assert e is not None and e.target == "onboarding" and e.value == "expert"
 
 
 def test_resolve_action_rejects_invalid_values() -> None:
     assert resolve_action({"setting": "theme", "value": "blue"}) is None
-    assert resolve_action({"setting": "timezone", "value": "Not/AZone"}) is None
-    assert resolve_action({"setting": "csv_delimiter", "value": "weird"}) is None
     assert resolve_action({"setting": "notifications_muted", "value": "maybe"}) is None
-    assert resolve_action({"setting": "csv_timestamp_format", "value": "x" * 200}) is None
 
 
 def test_resolve_action_rejects_blocked_and_malformed_settings() -> None:

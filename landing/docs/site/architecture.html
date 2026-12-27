@@ -867,6 +867,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
     <details class="side-group" data-group="Module guides" open>
       <summary><span>Module guides</span><svg class="caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></summary>
       <ul>
+        <li><a class="side-link" href="guide-activity-summary.html">Activity summary</a></li>
         <li><a class="side-link" href="guide-actor-performance.html">Actor Performance</a></li>
         <li><a class="side-link" href="guide-agentsimulator.html">AgentSimulator</a></li>
         <li><a class="side-link" href="guide-complexity.html">Complexity</a></li>
@@ -879,11 +880,13 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <li><a class="side-link" href="guide-discovery.html">Discovery</a></li>
         <li><a class="side-link" href="guide-log-evolution.html">Log Evolution</a></li>
         <li><a class="side-link" href="guide-ocel-discovery.html">Object-Centric Discovery</a></li>
+        <li><a class="side-link" href="guide-ocelescope-bridge.html">Ocelescope Bridge</a></li>
         <li><a class="side-link" href="guide-pcomp.html">Pcomp</a></li>
         <li><a class="side-link" href="guide-performance.html">Performance</a></li>
         <li><a class="side-link" href="guide-performance-java.html">Performance Metrics (Java)</a></li>
         <li><a class="side-link" href="guide-performance-over-time.html">Performance Over Time</a></li>
         <li><a class="side-link" href="guide-process-comparison.html">Process Comparison</a></li>
+        <li><a class="side-link" href="guide-prom-bridge.html">ProM Bridge</a></li>
         <li><a class="side-link" href="guide-temporal-mapper.html">Temporal Mapper</a></li>
       </ul>
     </details>
@@ -950,7 +953,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
     </div>
     <div class="prose">
 <h2 id="services">Services<a class="h-anchor" href="#services" aria-label="Link to this section">#</a></h2>
-<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Service</th><th>Technology</th><th>Role</th><th>Port</th></tr></thead><tbody><tr><td><code>api</code></td><td>Python 3.12, FastAPI</td><td>Routes, module loader, jobs, ingest, MATE AI proxy, MCP server</td><td><code>8000</code></td></tr><tr><td><code>web</code></td><td>Next.js 15, React 19</td><td>Interface, plus esbuild bundling of module frontends</td><td><code>3000</code></td></tr><tr><td><code>keycloak</code></td><td>Keycloak 26</td><td>OIDC login, realms, roles</td><td><code>8080</code></td></tr><tr><td><code>app-db</code></td><td>Postgres 16</td><td>Application metadata — the only database the platform reads</td><td>internal</td></tr><tr><td><code>keycloak-db</code></td><td>Postgres 16</td><td>Keycloak's own store</td><td>internal</td></tr><tr><td><code>neo4j</code></td><td>Neo4j 5</td><td>Sidecar for graph-backed modules, behind the <code>graph</code> compose profile</td><td>loopback</td></tr></tbody></table></div></div>
+<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Service</th><th>Technology</th><th>Role</th><th>Port</th></tr></thead><tbody><tr><td><code>api</code></td><td>Python 3.12, FastAPI</td><td>Routes, module loader, jobs, ingest, MATE AI proxy, MCP server</td><td><code>8000</code></td></tr><tr><td><code>web</code></td><td>Next.js 15, React 19</td><td>Interface, plus esbuild bundling of module frontends</td><td><code>3000</code></td></tr><tr><td><code>keycloak</code></td><td>Keycloak 26</td><td>OIDC login, realms, roles</td><td><code>8080</code></td></tr><tr><td><code>app-db</code></td><td>Postgres 16</td><td>Application metadata — the only database the platform reads</td><td>internal</td></tr><tr><td><code>keycloak-db</code></td><td>Postgres 16</td><td>Keycloak's own store</td><td>internal</td></tr><tr><td><code>neo4j</code></td><td>Neo4j 5</td><td>Sidecar for graph-backed modules, behind the <code>graph</code> compose profile</td><td>loopback</td></tr><tr><td><code>prom</code></td><td>Java 8, ProM 6</td><td>Engine for <code>prom_bridge</code>, behind the <code>prom</code> profile</td><td>loopback</td></tr><tr><td><code>module-sandbox</code></td><td>The API image</td><td>Runs uploaded modules without network, secrets or database, behind the <code>sandbox</code> profile</td><td>none</td></tr></tbody></table></div></div>
 <p>A host development API runs on SQLite instead, so <code>make dev</code> and the test suite need no database server.</p>
 <figure class="diagram diagram-stack">
   <div class="dg-canvas">
@@ -976,9 +979,8 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 <span class="t-glyph">├──</span> modules/                 <span class="t-note"># bundled modules – discovered at startup</span>
 <span class="t-glyph">├──</span> packages/
 <span class="t-glyph">│</span>   ├── module-sdk-py/       <span class="t-note"># Python SDK (mate.sdk)</span>
-<span class="t-glyph">│</span>   ├── module-sdk-ts/       <span class="t-note"># frontend SDK for panels and widgets</span>
-<span class="t-glyph">│</span>   ├── module-sdk-jvm/      <span class="t-note"># Java SDK</span>
-<span class="t-glyph">│</span>   └── shared-types/        <span class="t-note"># generated TypeScript types</span>
+<span class="t-glyph">│</span>   ├── module-sdk-ts/       <span class="t-note"># index of the frontend exports panels may use</span>
+<span class="t-glyph">│</span>   └── module-sdk-jvm/      <span class="t-note"># Java SDK</span>
 <span class="t-glyph">├──</span> data/                    <span class="t-note"># bind-mounted state</span>
 <span class="t-glyph">├──</span> docs/                    <span class="t-note"># design spec, deploy runbook, MCP reference</span>
 <span class="t-glyph">├──</span> infra/                   <span class="t-note"># Caddyfile, Keycloak realm and scripts</span>
@@ -988,7 +990,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 <h2 id="technology-choices">Technology choices<a class="h-anchor" href="#technology-choices" aria-label="Link to this section">#</a></h2>
 <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Concern</th><th>Choice</th><th>Why</th></tr></thead><tbody><tr><td>Metadata</td><td>Postgres (SQLite in dev and tests)</td><td>Transactions and concurrency where they matter, zero setup where they do not.</td></tr><tr><td>Event data</td><td>Parquet</td><td>Columnar, compressed, 5–20× smaller than XES, readable by every Python data tool.</td></tr><tr><td>Queries</td><td>DuckDB</td><td>Embedded SQL over Parquet; no service to run, sub-second aggregation.</td></tr><tr><td>Jobs</td><td>asyncio queue + job rows</td><td>No broker, no extra container, state that survives a restart.</td></tr><tr><td>Live updates</td><td>Server-Sent Events</td><td>The production proxy chain carries HTTP streaming but drops WebSocket upgrades.</td></tr><tr><td>Types</td><td>Pydantic → OpenAPI → <code>openapi-typescript</code></td><td>One schema, generated types, no drift.</td></tr></tbody></table></div></div>
 <h2 id="metadata-tables">Metadata tables<a class="h-anchor" href="#metadata-tables" aria-label="Link to this section">#</a></h2>
-<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Group</th><th>Tables</th></tr></thead><tbody><tr><td>Identity and access</td><td><code>users</code> (a mirror of the Keycloak subject), <code>api_tokens</code>, <code>user_settings</code>, <code>system_settings</code>, <code>control_policies</code></td></tr><tr><td>Logs</td><td><code>process_logs</code>, <code>process_folders</code>, <code>watched_folders</code>, <code>watched_folder_files</code>, <code>event_edits</code></td></tr><tr><td>Work</td><td><code>jobs</code> (status, progress, payload, parent job)</td></tr><tr><td>Modules</td><td><code>module_configs</code>, <code>module_installs</code>, <code>module_layouts</code></td></tr><tr><td>Sharing</td><td><code>dashboards</code>, <code>teams</code>, <code>team_members</code>, <code>dashboard_shares</code></td></tr><tr><td>Usage (optional)</td><td><code>analytics_sessions</code>, <code>analytics_events</code>, plus the OCEL-shaped <code>analytics_objects</code>, <code>analytics_object_relations</code>, <code>analytics_event_objects</code></td></tr></tbody></table></div></div>
+<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Group</th><th>Tables</th></tr></thead><tbody><tr><td>Identity and access</td><td><code>users</code> (a mirror of the Keycloak subject), <code>api_tokens</code>, <code>user_settings</code>, <code>system_settings</code>, <code>control_policies</code></td></tr><tr><td>Logs</td><td><code>process_logs</code>, <code>process_folders</code>, <code>watched_folders</code>, <code>watched_folder_files</code>, <code>event_edits</code></td></tr><tr><td>Work</td><td><code>jobs</code> (status, progress, payload, parent job)</td></tr><tr><td>Modules</td><td><code>module_configs</code> (per user), <code>log_module_configs</code> (per event log), <code>log_module_runs</code> (compute state), <code>module_installs</code>, <code>module_reviews</code> (approval of uploads), <code>module_feedback</code>, <code>module_layouts</code></td></tr><tr><td>Datasets</td><td><code>hub_datasets</code>, <code>hub_dataset_revisions</code></td></tr><tr><td>Sharing</td><td><code>dashboards</code>, <code>teams</code>, <code>team_members</code>, <code>dashboard_shares</code></td></tr><tr><td>Usage (optional)</td><td><code>analytics_sessions</code>, <code>analytics_events</code>, plus the OCEL-shaped <code>analytics_objects</code>, <code>analytics_object_relations</code>, <code>analytics_event_objects</code></td></tr></tbody></table></div></div>
 <p>Logs, folders, watched folders, and teams use soft deletes: the row stays for audit and cascade bookkeeping while the data is removed.</p>
 <h2 id="on-disk-layout">On-disk layout<a class="h-anchor" href="#on-disk-layout" aria-label="Link to this section">#</a></h2>
 <figure class="codeblock" data-lang="tree">
@@ -1002,6 +1004,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 <span class="t-glyph">│</span>   │   ├── original.*        <span class="t-note"># the untouched upload, for re-import and export</span>
 <span class="t-glyph">│</span>   │   └── ocel/             <span class="t-note"># events, objects, relations, o2o (OCEL only)</span>
 <span class="t-glyph">│</span>   └── module_results/{log_id}/{module_id}/
+<span class="t-glyph">├──</span> datasets/{dataset_id}/r{n}/    <span class="t-note"># published dataset revisions, immutable</span>
 <span class="t-glyph">├──</span> staging/{user_id}/{token}/     <span class="t-note"># uploads awaiting confirmation (swept after 2 h)</span>
 <span class="t-glyph">├──</span> uploaded_modules/{module_id}/  <span class="t-note"># modules installed by upload</span>
 <span class="t-glyph">└──</span> uv-python/                     <span class="t-note"># cached interpreters and wheels</span></code></pre>

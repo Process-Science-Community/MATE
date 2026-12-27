@@ -1,6 +1,22 @@
 # Module model after upload removal: plan
 
-Status: approved by the owner on 2026-11-18 with the decisions in §5; not started. Built from a code map (backend, upload machinery,
+> **Update 2026-12-26.** The owner decided to keep the archive upload, but only sandboxed and
+> private until approved (`modules/sandbox.py`, `modules/reviews.py`, [`hub-roadmap.md`](./hub-roadmap.md)
+> §6). Stage 2 (remove the upload machinery) and the end of `module_installs` no longer apply:
+> the table is now the access gate for uploads. The active flag for repository modules (§2) is
+> still open.
+>
+> | Part | Status (checked in the code 2026-12-26) |
+> |---|---|
+> | Step 0, stage 1 | Done 2026-11-19 |
+> | Stage 2 (remove upload) | Dropped. Entry-point discovery (D3) could still go on its own; it is in `modules/discovery.py` |
+> | Stage 3 (owned → loaded/active) | Open, not started. Needs a revision first: data paths may use "loaded" only for repository modules, uploads must keep the ownership check (`ModuleLoader._require_usable`), and the install, review and "Admin → Modules" parts stay |
+> | Stage 4 (drop `module_installs`) | Dropped |
+>
+> Per-user activation itself already works (`module_configs.enabled`, manifest `default_enabled`).
+> What is open is that repository modules also need an install row.
+
+Status: approved by the owner on 2026-11-18 with the decisions in §5; changed on 2026-12-26, see the table above. Built from a code map (backend, upload machinery,
 frontend, data/ops), three candidate designs and a skeptical review against the repo.
 Line numbers refer to `main` at `961fb1c`.
 
@@ -130,6 +146,8 @@ SELECT count(*) FROM user_settings WHERE key='modules_defaults_seeded';
 
 ### Stage 2: Remove the upload machinery (hosted and lite)
 
+**Dropped 2026-12-26.** Kept as a record. Upload runs in the sandbox instead.
+
 Done before the ownership switch so stage 3 doesn't have to keep dead install-row writers alive.
 
 - **API:**
@@ -171,6 +189,9 @@ Done before the ownership switch so stage 3 doesn't have to keep dead install-ro
 
 ### Stage 3: Switch from "owned" to "loaded/active" (backend + web + data migration, one PR)
 
+**Open.** The steps below assume that upload is gone. Where they delete installs, defaults,
+`uninstall.py` or the ownership gate, read "for repository modules only".
+
 Atomic: if the reconcile disappears but the ownership gate on `PUT /config` (`routes/modules.py:459`)
 stays, new users can't toggle anything.
 
@@ -183,8 +204,7 @@ stays, new users can't toggle anything.
   - `analysis.py:206`
   - `routes/ai_guidance.py:150-160`, fixing the wrong `True` fallback at `:159`.
 - **Migration `NNNN_module_activation`** (data only, no schema change, Postgres + SQLite; takes the
-  next free number: `0017_rename_module_outputs` is the current head, and the dataset hub plan also
-  claims the next one, so check `alembic heads` when building it):
+  next free number: `0020_module_reviews` is the head on 2026-12-26; check `alembic heads` when building it):
   - for each user whose `modules_defaults_seeded` is a list, and each id in it that is **in
     `modules/` today** and has no install row (= the user removed it): set
     `module_configs.enabled=false` (update `enabled` only, keep `config_json`);
@@ -272,6 +292,8 @@ stays, new users can't toggle anything.
 
 ### Stage 4 (a later release, after stage 3 has been stable): Drop the table
 
+**Dropped 2026-12-26.** `module_installs` decides who may use an uploaded module.
+
 - **`NNNN_drop_module_installs`** (the number after the activation migration):
   - drop `module_installs` + index;
   - delete the `modules_defaults_seeded`, `modules.default_ids` and
@@ -301,10 +323,10 @@ stays, new users can't toggle anything.
 | # | Question | Decision |
 |---|---|---|
 | D1 | Per-user activate/deactivate, or admin-only? | **Per user** (it already exists). Admin influence via manifest `default_enabled` + precompute switch. |
-| D2 | Remove archive upload from lite too? | **Yes.** A folder + `make new` + hot reload + Studio cover authoring. |
-| D3 | Remove Python entry-point discovery (`mate.modules`)? | **Yes.** |
+| D2 | Remove archive upload from lite too? | **Yes.** A folder + `make new` + hot reload + Studio cover authoring. *Reversed 2026-12-26: upload stays, sandboxed.* |
+| D3 | Remove Python entry-point discovery (`mate.modules`)? | **Yes.** *Not done yet.* |
 | D4 | Does deactivating hide cards already on dashboards? | **No.** Cards keep working; only grid, palette, nav and auto-run change. |
-| D5 | Uploads `case_count` / `num_cases`? | Ask the authors to open PRs; archive offline, delete in stage 4. |
+| D5 | Uploads `case_count` / `num_cases`? | Ask the authors to open PRs; archive offline, delete in stage 4. *Stage 4 is dropped; state on the server not verified.* |
 | D6 | `cv4cdd` (needs a model file) for new users? | **Stays on by default** for all users, with the model setup as it is today. No manifest change. |
 | D7 | Users whose old seed flag is a bare `true` get removed defaults back once. | Accepted; mention in the release note. |
 
@@ -312,6 +334,7 @@ stays, new users can't toggle anything.
 
 - Admin availability (opt-in/off for everyone): only if a concrete case appears.
 - Roadmap stage 2 (sandboxed community modules): admitted at instance level into the same catalog,
-  with consent per user on `module_configs`, not a revived install table.
+  with consent per user on `module_configs`, not a revived install table. *Built differently on
+  2026-12-26: private per uploader through `module_installs`, for everyone after approval.*
 - A dedicated `PUT /modules/{id}/active` endpoint.
 - A Postgres migration CI lane.

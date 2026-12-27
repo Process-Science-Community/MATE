@@ -18,7 +18,7 @@ Object-Centric Discovery shows how a process runs when several kinds of objects,
 
 The six tabs are **Overview**, **OC-DFG**, **OC Petri net**, **Object graph**, **Activity / type** and **Objects**. **Overview** is open first. The module has no configuration on its module page.
 
-The three graph tabs are canvases with a toolbar in the top right corner: **Zoom out**, **Zoom in**, **Fit to view**, **Graph settings** (the sliders icon), **Reset layout** and **Fullscreen**. Their controls sit in **Graph settings**. **Reset layout** lays the graph out again and discards nodes you moved, which are not kept. A mini-map appears at the bottom right while you pan or zoom.
+The three graph tabs are canvases with a toolbar in the top right corner: **Zoom out**, **Zoom in**, **Fit to view**, **Graph settings** (the sliders icon), **Reset layout**, **Download as image** (a PNG of the whole graph) and **Fullscreen**. Their controls sit in **Graph settings**. **Reset layout** lays the graph out again and discards nodes you moved, which are not kept. A mini-map appears at the bottom right while you pan or zoom.
 
 ### Overview
 
@@ -104,6 +104,8 @@ Cards follow the filters of their dashboard. Each has an info icon with a short 
 - **Object-centric DFG**: a picker for the object type and a ranked list of its edges with the number of unique objects. It is a list, not a graph.
 - **Activity / object-type matrix**: the compact matrix, counting events.
 - **Object lifecycles**: per object type the number of objects, the median lifecycle, the average number of events and, when available, the average number interacting.
+
+The module also offers the outputs **OCEL overview**, **Objects per type**, **Activity x object type**, **Object type lifecycles** and **OC-DFG edges** in the **Cards & data** palette of a dashboard.
 
 ## Tips and limits
 

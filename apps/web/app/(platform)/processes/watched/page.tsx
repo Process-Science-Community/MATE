@@ -18,6 +18,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageContainer, PageHeader } from "@/components/page";
 import { toastError } from "@/lib/toast";
@@ -50,7 +51,7 @@ function fmtTime(iso: string | null): string {
 }
 
 export default function WatchedFoldersPage() {
-  const { data, isLoading, isError, error } = useWatchedFolders();
+  const { data, isLoading, isError, error, refetch } = useWatchedFolders();
 
   return (
     <PageContainer>
@@ -72,11 +73,7 @@ export default function WatchedFoldersPage() {
       )}
 
       {isError && (
-        <EmptyState
-          icon={FolderClock}
-          title="Couldn't load watched folders"
-          description={(error as Error)?.message ?? "Unknown error"}
-        />
+        <ErrorState error={error} what="your watched folders" onRetry={() => void refetch()} />
       )}
 
       {!isLoading && !isError && (!data || data.length === 0) && (

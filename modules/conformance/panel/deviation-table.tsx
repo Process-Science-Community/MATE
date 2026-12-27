@@ -99,7 +99,7 @@ function ActivityTable({
               <td className="px-3 py-2">
                 {/* "not in log" rows name a model-only activity — no page to
                     link to, so those stay plain text. */}
-                {r.matched ? (
+                {r.matched || r.log_moves > 0 ? (
                   <Link
                     href={activityHref(logId, r.activity)}
                     className="font-mono text-xs hover:underline underline-offset-2"
@@ -113,9 +113,13 @@ function ActivityTable({
                   <span
                     className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-500"
                     style={{ cursor: "help" }}
-                    title="In the model but never recorded in the log - likely an activity-name mismatch"
+                    title={
+                      r.log_moves > 0
+                        ? "Recorded in the log but not in the model - every event of it is a deviation"
+                        : "In the model but never recorded in the log - likely an activity-name mismatch"
+                    }
                   >
-                    not in log
+                    {r.log_moves > 0 ? "not in model" : "not in log"}
                   </span>
                 ) : null}
               </td>
@@ -194,7 +198,7 @@ function VariantTable({ logId, rows }: { logId: string; rows: PerVariant[] }) {
                         href={variantHref(logId, r.variant_id)}
                         title="Open variant view"
                         aria-label={`Open variant view for variant ${i + 1}`}
-                        className="ml-0.5 inline-flex align-middle text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
+                        className="ml-0.5 inline-flex align-middle text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <ArrowUpRight className="h-3.5 w-3.5" />

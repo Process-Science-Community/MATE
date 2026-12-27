@@ -23,14 +23,6 @@ export function useWatchedFolders() {
   });
 }
 
-export function useWatchedFolder(id: string | null) {
-  return useQuery({
-    queryKey: id ? watchedKeys.detail(id) : ["watched-folders", "noop"],
-    queryFn: () => api<WatchedFolderDetail>(`/api/v1/watched-folders/${id}`),
-    enabled: Boolean(id),
-  });
-}
-
 export function useUpdateWatchedFolder() {
   const qc = useQueryClient();
   return useMutation({

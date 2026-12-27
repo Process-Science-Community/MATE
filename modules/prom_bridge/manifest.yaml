@@ -1,0 +1,86 @@
+id: prom_bridge
+name: ProM Bridge
+version: 0.1.2
+category: other
+description: >-
+  Runs ProM 6 plugins on the event log: discovery, conformance checking,
+  social networks, model conversions. Results show as graphs and tables in MATE.
+about: >-
+  ProM is the reference toolkit of process mining, with hundreds of plugins
+  written in Java. This module runs them unchanged in the ProM engine, a
+  separate service next to MATE: pick a plugin, choose its inputs (this event
+  log or an earlier result) and settings, and see the result as a Petri net,
+  graph, table or diagram. Results can feed later plugins (mine a heuristics
+  net, then convert it to a Petri net), and event logs and Petri nets download
+  as XES and PNML. Plugins that only have a ProM dialog are reachable through
+  MATE adapters, such as the Inductive Miner and alignment-based conformance.
+keywords: ["prom", "plugin", "java", "bridge", "discovery", "conformance", "alignments", "petri net", "social network"]
+source:
+  - title: "The ProM Framework: A New Era in Process Mining Tool Support"
+    fullCitation: >-
+      B. F. van Dongen, A. K. A. de Medeiros, H. M. W. Verbeek, A. J. M. M. Weijters,
+      W. M. P. van der Aalst: The ProM Framework: A New Era in Process Mining Tool
+      Support. Applications and Theory of Petri Nets 2005, LNCS 3536, Springer
+    url: https://doi.org/10.1007/11494744_25
+  - title: "ProM4Py - A Python Wrapper For The ProM Framework"
+    fullCitation: >-
+      H. Kaemmerling, E. Goulart Rocha, W. M. P. van der Aalst: ProM4Py - A Python
+      Wrapper For The ProM Framework. ICPM 2024 Demo Track, CEUR-WS Vol-3783
+    url: https://ceur-ws.org/Vol-3783/paper_367.pdf
+artifacts:
+  - name: ProM Tools
+    url: https://promtools.org
+  - name: ProM packages (promworkbench)
+    url: https://github.com/promworkbench/Releases
+license: MIT
+default_enabled: false
+# The log leaves the API process for the ProM engine container.
+isConfidentialSafe: false
+
+requirements:
+  event_log:
+    log_model: case_centric
+    required_columns: [case_id, activity, timestamp]
+    min_events: 1
+
+consumes: []
+provides: []
+
+dependencies:
+  python:
+    requires-python: ">=3.12"
+    packages: []
+    inherit:
+      - pm4py
+      - pandas
+      - httpx
+    isolation: in_process
+
+config_schema:
+  type: object
+  properties:
+    prom_url:
+      type: string
+      title: ProM engine URL
+      description: 'Leave empty for automatic: MATE_PROM_URL (docker: http://prom:8095), else http://localhost:8095.'
+      default: ""
+    token:
+      type: string
+      title: Access token
+      description: 'Leave empty for automatic: MATE_PROM_TOKEN. Must match the engine''s MATE_PROM_TOKEN, if it has one.'
+      default: ""
+      ui: { widget: password }
+    run_timeout_minutes:
+      type: integer
+      title: Run time limit (minutes)
+      description: A plugin run that takes longer is stopped.
+      default: 30
+      minimum: 1
+      maximum: 720
+
+frontend:
+  panel: ./panel/index.tsx
+
+permissions:
+  - read:event_log
+  - write:module_results

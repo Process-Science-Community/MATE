@@ -10,6 +10,8 @@ import {
   SelectionMode,
   useNodesInitialized,
   useReactFlow,
+  useStore,
+  useStoreApi,
   type Edge,
   type EdgeMouseHandler,
   type EdgeTypes,
@@ -20,11 +22,15 @@ import {
   type OnNodeDrag,
   type OnNodesChange,
   type ReactFlowProps,
+  type Rect,
+  type Viewport,
 } from "@xyflow/react";
 
 import "@xyflow/react/dist/style.css";
 
 import { cn } from "@/lib/cn";
+import { saveBlob } from "@/lib/download";
+import { toastError } from "@/lib/toast";
 import { useCanvasIdleVisibility, useFullscreen } from "./canvas-controls";
 import {
   CanvasBusyChip,
@@ -83,6 +89,41 @@ const minimapNodeColor = (_node: Node): string => "rgb(148, 163, 184)"; // slate
 /** Movement below this (px, canvas space) is a click, not a drag – see below. */
 const DRAG_PERSIST_THRESHOLD_PX = 2;
 
+const FIT_PADDING = 0.1;
+/** Below this zoom node labels can no longer be read. */
+const READABLE_ZOOM = 0.6;
+const EDGE_MARGIN_PX = 24;
+
+/** Where to open a graph that would be unreadable if fitted whole; `null` if it fits. */
+function readableViewport(
+  bounds: Rect,
+  nodes: Rect[],
+  pane: { width: number; height: number },
+): Viewport | null {
+  const zoom = READABLE_ZOOM;
+  const room = 1 - 2 * FIT_PADDING;
+  if (bounds.width * zoom <= pane.width * room && bounds.height * zoom <= pane.height * room) {
+    return null;
+  }
+  const centred = (size: number, start: number, length: number) =>
+    size / 2 - (start + length / 2) * zoom;
+  const tooTall = bounds.height * zoom > pane.height - 2 * EDGE_MARGIN_PX;
+  const tooWide = bounds.width * zoom > pane.width - 2 * EDGE_MARGIN_PX;
+  // Too big both ways: the topmost node is where a top-down graph starts.
+  const top = nodes.reduce((a, b) => (b.y < a.y ? b : a));
+  return {
+    zoom,
+    x: !tooWide
+      ? centred(pane.width, bounds.x, bounds.width)
+      : tooTall
+        ? centred(pane.width, top.x, top.width)
+        : EDGE_MARGIN_PX - bounds.x * zoom,
+    y: tooTall
+      ? EDGE_MARGIN_PX - bounds.y * zoom
+      : centred(pane.height, bounds.y, bounds.height),
+  };
+}
+
 function CanvasInner({
   nodes,
   edges,
@@ -119,21 +160,45 @@ function CanvasInner({
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
 }) {
-  const { fitView, zoomIn, zoomOut } = useReactFlow();
+  const { fitView, zoomIn, zoomOut, getNodes, getNodesBounds, setViewport } = useReactFlow();
+  const store = useStoreApi();
   const lastKey = useRef<string | number | undefined>(undefined);
 
   // Minimap is hidden by default and fades in only while the user actively
   // pans/zooms/drags (see the activity handlers below), auto-hiding on idle.
   const { visible: minimapVisible, notifyActivity } = useCanvasIdleVisibility({ idleMs: 1200 });
 
+  // How a graph is framed when it opens: whole if its labels stay readable, else its
+  // start at a readable zoom (a long chain fitted whole is a thin line of dots). The
+  // toolbar's "Fit to view" still shows everything.
+  const frame = useCallback(
+    (duration = 0) => {
+      const graph = getNodes();
+      const { width, height } = store.getState();
+      if (graph.length === 0 || width === 0 || height === 0) return;
+      const viewport = readableViewport(
+        getNodesBounds(graph),
+        graph.map((n) => getNodesBounds([n])),
+        { width, height },
+      );
+      if (viewport) void setViewport(viewport, { duration });
+      else void fitView({ duration, padding: FIT_PADDING });
+    },
+    [fitView, getNodes, getNodesBounds, setViewport, store],
+  );
+
+  // Set once a person pans or zooms: from then on the view is theirs to keep.
+  const moved = useRef(false);
+
   useEffect(() => {
     if (fitViewKey !== lastKey.current) {
       lastKey.current = fitViewKey;
+      moved.current = false;
       // Defer to next paint so dagre positions are committed first.
-      const id = requestAnimationFrame(() => fitView({ duration: 200, padding: 0.2 }));
+      const id = requestAnimationFrame(() => frame(200));
       return () => cancelAnimationFrame(id);
     }
-  }, [fitViewKey, fitView]);
+  }, [fitViewKey, frame]);
 
   // Exact initial framing. The `fitView` prop (and any mount-time rAF) can run
   // before React Flow's ResizeObserver has measured node dimensions — the fit
@@ -145,9 +210,9 @@ function CanvasInner({
   useEffect(() => {
     if (!nodesInitialized || didInitFit.current) return;
     didInitFit.current = true;
-    const id = requestAnimationFrame(() => fitView({ padding: 0.2 }));
+    const id = requestAnimationFrame(() => frame());
     return () => cancelAnimationFrame(id);
-  }, [nodesInitialized, fitView]);
+  }, [nodesInitialized, frame]);
 
   // Re-fit when entering/leaving fullscreen (the viewport just resized). Skip
   // the initial run – the `fitView` prop already frames the graph on mount.
@@ -157,11 +222,33 @@ function CanvasInner({
       didMountFs.current = true;
       return;
     }
-    const id = requestAnimationFrame(() => fitView({ duration: 200, padding: 0.2 }));
+    const id = requestAnimationFrame(() => frame(200));
     return () => cancelAnimationFrame(id);
-  }, [isFullscreen, fitView]);
+  }, [isFullscreen, frame]);
 
-  const onFit = useCallback(() => fitView({ duration: 200, padding: 0.2 }), [fitView]);
+  // A card that is resized, or a side panel that opens, would leave the graph half
+  // outside its frame.
+  const paneWidth = useStore((state) => state.width);
+  useEffect(() => {
+    if (!didInitFit.current || moved.current || paneWidth === 0) return;
+    const id = setTimeout(() => frame(200), 150);
+    return () => clearTimeout(id);
+  }, [paneWidth, frame]);
+
+  const onFit = useCallback(() => fitView({ duration: 200, padding: FIT_PADDING }), [fitView]);
+
+  const paneRef = useRef<HTMLDivElement>(null);
+  const onDownloadImage = useCallback(async () => {
+    const viewport = paneRef.current?.querySelector<HTMLElement>(".react-flow__viewport");
+    if (!viewport) return;
+    try {
+      const { graphToPng } = await import("@/lib/graph-image");
+      const background = getComputedStyle(document.body).backgroundColor;
+      saveBlob(await graphToPng(viewport, getNodesBounds(getNodes()), background), "graph.png");
+    } catch {
+      toastError("This browser could not draw the graph as an image. Try Chrome, Edge or Firefox.");
+    }
+  }, [getNodes, getNodesBounds]);
 
   // Persist-on-drag guard, applied for every canvas. A plain click can end as a
   // zero-distance "drag" (React Flow still fires onNodeDragStop), and a canvas
@@ -193,6 +280,7 @@ function CanvasInner({
     // softly instead of popping. Opacity-only, so xyflow's own layout math is
     // unaffected; runtime external => module canvases inherit this free.
     <div
+      ref={paneRef}
       className="relative h-full w-full animate-in fade-in-0 duration-300"
       // Wheel-zoom and pointer-pan are extra activity signals that RF's
       // onMove* may not cover on every browser; capture-phase so RF can't
@@ -206,7 +294,11 @@ function CanvasInner({
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         proOptions={proOptions ?? { hideAttribution: true }}
-        onMoveStart={notifyActivity}
+        onMoveStart={(event) => {
+          // `event` is null when the code moves the view, not a person.
+          if (event) moved.current = true;
+          notifyActivity();
+        }}
         onMove={notifyActivity}
         onNodeDrag={notifyActivity}
         nodesDraggable
@@ -226,6 +318,7 @@ function CanvasInner({
         zoomOnScroll
         panOnScroll
         fitView
+        fitViewOptions={{ padding: FIT_PADDING }}
         minZoom={0.1}
         maxZoom={2}
         onNodeClick={onNodeClick}
@@ -274,9 +367,16 @@ function CanvasInner({
       </ReactFlow>
 
       <CanvasControlCluster
-        onZoomIn={() => zoomIn({ duration: 150 })}
-        onZoomOut={() => zoomOut({ duration: 150 })}
+        onZoomIn={() => {
+          moved.current = true;
+          void zoomIn({ duration: 150 });
+        }}
+        onZoomOut={() => {
+          moved.current = true;
+          void zoomOut({ duration: 150 });
+        }}
         onFit={onFit}
+        onDownloadImage={nodes.length > 0 ? onDownloadImage : undefined}
         isFullscreen={isFullscreen}
         onToggleFullscreen={onToggleFullscreen}
         settings={settings}

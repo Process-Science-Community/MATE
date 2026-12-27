@@ -1,0 +1,66 @@
+name: Module submission
+description: Propose a new module, or a new version of an existing one.
+title: "[module] "
+labels: ["module"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Requirements and steps: [docs/MODULE_REVIEW.md](https://github.com/Process-Science-Community/MATE/blob/main/docs/MODULE_REVIEW.md).
+        The code itself arrives as a pull request that links this issue.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it?
+      options: [New module, New version of an existing module]
+    validations: { required: true }
+  - type: input
+    id: module_id
+    attributes:
+      label: Module id
+      description: Lowercase snake_case, as in `manifest.yaml`.
+      placeholder: rework_analysis
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: 1.0.0
+    validations: { required: true }
+  - type: textarea
+    id: question
+    attributes:
+      label: Which question does it answer?
+      description: For a new version, what changes for people who use it?
+    validations: { required: true }
+  - type: dropdown
+    id: log_model
+    attributes:
+      label: Event logs
+      options: [Case-centric, Object-centric (OCEL)]
+    validations: { required: true }
+  - type: textarea
+    id: source
+    attributes:
+      label: Method and source
+      description: Paper, thesis or repository the method comes from, and its license.
+    validations: { required: true }
+  - type: checkboxes
+    id: needs
+    attributes:
+      label: Does it need any of this?
+      description: None of it is forbidden, each needs a reason in the text below.
+      options:
+        - label: Network access
+        - label: Credentials or an API key
+        - label: Another program, container or a GPU
+        - label: Dependencies that do not come from PyPI or npm
+  - type: textarea
+    id: needs_why
+    attributes:
+      label: Why it needs them
+  - type: input
+    id: code
+    attributes:
+      label: Code
+      description: Link to the pull request or repository, if it exists already.

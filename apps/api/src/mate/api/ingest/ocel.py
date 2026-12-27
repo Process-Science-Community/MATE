@@ -11,10 +11,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
 import structlog
+
+from mate.sdk.ingest.xml_guard import refuse_entities
 
 log = structlog.get_logger(__name__)
 
@@ -46,6 +48,7 @@ def _read_ocel(path: Path, flavor: str) -> Any:
     if flavor == "sqlite":
         return pm4py.read_ocel2_sqlite(spath)
     if flavor == "xml":
+        refuse_entities(path, encoding="utf-8")  # what pm4py forces
         # XML can be OCEL 1.0 or 2.0 - try 2.0 first, fall back to 1.0.
         try:
             return pm4py.read_ocel2_xml(spath)
@@ -56,6 +59,33 @@ def _read_ocel(path: Path, flavor: str) -> Any:
         return pm4py.read_ocel2_json(spath)
     except Exception:
         return pm4py.read_ocel_json(spath)
+
+
+def _with_initial_attribute_values(
+    objects: pd.DataFrame, changes: pd.DataFrame | None, cols: dict[str, str]
+) -> pd.DataFrame:
+    """Fill each object's attribute columns from OCEL 2.0 attribute changes.
+
+    pm4py's OCEL 2.0 readers keep the objects table's attribute columns empty and
+    put every value - the initial one included - into ``object_changes``. MATE
+    keeps only the objects table, so without this the values were lost. Each
+    attribute gets its earliest recorded value; later changes are not kept.
+    """
+    field_col = "ocel:field"
+    oid = cols["object_id"]
+    if changes is None or changes.empty or field_col not in changes.columns:
+        return objects
+    ts = "ocel:timestamp" if "ocel:timestamp" in changes.columns else None
+    ordered = changes.sort_values(ts, kind="stable") if ts else changes
+    objects = objects.copy()
+    for field, rows in ordered.groupby(field_col, sort=False):
+        if field not in rows.columns:
+            continue
+        known = rows.dropna(subset=[field]).drop_duplicates(oid)
+        first = pd.Series(known[field].to_numpy(), index=known[oid])
+        current = objects[field] if field in objects.columns else pd.Series(index=objects.index)
+        objects[field] = current.where(current.notna(), cast(pd.Series, objects[oid]).map(first))
+    return objects
 
 
 def _ocel_version(flavor: str) -> str:
@@ -96,6 +126,8 @@ def parse_ocel(path: Path, *, flavor: str = "json") -> OcelParseResult:
 
     if events.empty:
         raise ValueError("OCEL file contained zero events.")
+
+    objects = _with_initial_attribute_values(objects, getattr(ocel, "object_changes", None), cols)
 
     object_types = pm4py.ocel_get_object_types(ocel)
     # Total objects per type, taken straight from the objects table (pm4py's

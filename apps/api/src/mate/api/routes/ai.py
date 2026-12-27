@@ -4,7 +4,7 @@ The API keys and system prompt live as a single JSON blob in
 ``user_settings`` under the ``ai.config`` key. The provider model and
 pricing endpoints proxy through the backend so that:
 
-* keys never leave the SQLite database,
+* keys never reach a browser again once saved (they are stored encrypted),
 * we sidestep browser CORS restrictions on provider ``/v1/models`` endpoints, and
 * the public litellm pricing catalog can be cached server-side with a TTL.
 """
@@ -15,7 +15,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncGenerator
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import httpx
 import structlog
@@ -28,15 +28,17 @@ from mate.api.ai_config import (
     AI_CONFIG_KEY,
     AiConfigOut,
     AiConfigPayload,
+    AiConfigUpdate,
     Provider,
     ProviderConfig,
-    _load_config,
     _provider_creds,
     ai_control_state,
+    from_storage,
     load_ai_config,
     mask_config,
-    merge_ai_payload,
+    update_for_storage,
 )
+from mate.api.ai_guidance import ANTHROPIC_CUT_OFF, ANTHROPIC_MAX_TOKENS, anthropic_stop_error
 from mate.api.ai_models import FetchModelsResponse, ModelInfo, fetch_provider_models
 from mate.api.ai_nav import (
     RoutingResult,
@@ -47,10 +49,14 @@ from mate.api.ai_nav import (
 from mate.api.auth import CurrentUserDep, get_owned_event_log
 from mate.api.db.models import EventLog, UserSetting
 from mate.api.db.session import SessionDep
+from mate.api.db.upsert import save_user_setting
 from mate.api.hub.gate import lineage_for
-from mate.api.net_guard import assert_public_url
+from mate.api.net_guard import ProviderTransport
 from mate.api.sharing import user_can_access_log
 from mate.api.shutdown import is_shutting_down
+
+if TYPE_CHECKING:
+    from mate.api.modules.cache import ResultCache
 
 # Re-exported so any caller that previously imported these names from
 # `routes.ai` still works. The real definitions live in `_ai_config`.
@@ -62,7 +68,6 @@ __all__ = [
     "ModelInfo",
     "Provider",
     "ProviderConfig",
-    "_load_config",
     "_provider_creds",
     "load_ai_config",
     "router",
@@ -86,7 +91,7 @@ async def get_config(session: SessionDep, user: CurrentUserDep) -> AiConfigOut:
 
 @router.put("/config", response_model=AiConfigOut)
 async def put_config(
-    payload: AiConfigPayload,
+    payload: AiConfigUpdate,
     session: SessionDep,
     user: CurrentUserDep,
 ) -> AiConfigOut:
@@ -95,18 +100,12 @@ async def put_config(
             status_code=403,
             detail="AI settings are controlled by your administrator.",
         )
-    row = await session.get(UserSetting, (user.id, AI_CONFIG_KEY))
-    existing = _load_config(row)
-    # Masked GET means the browser sends blank keys to mean "keep the stored
-    # one"; merge so a save never wipes a key the user can't see.
-    merged = merge_ai_payload(payload, existing)
-    data = merged.model_dump()
-    if row is None:
-        session.add(UserSetting(user_id=user.id, key=AI_CONFIG_KEY, value_json=data))
-    else:
-        row.value_json = data
+    row = await session.get(UserSetting, (user.id, AI_CONFIG_KEY), with_for_update=True)
+    # Masked GET means the browser sends blank keys to mean "keep the stored one".
+    data = update_for_storage(payload, row.value_json if row is not None else None)
+    await save_user_setting(session, user.id, AI_CONFIG_KEY, data)
     await session.commit()
-    return mask_config(merged, controlled_by_admin=False)
+    return mask_config(from_storage(data), controlled_by_admin=False)
 
 
 # --------------------------------------------------------------------------
@@ -122,6 +121,7 @@ async def fetch_models(
     user: CurrentUserDep,
 ) -> FetchModelsResponse:
     api_key, base_url = await _provider_creds(session, provider, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     return await fetch_provider_models(provider, api_key, base_url)
 
 
@@ -234,22 +234,31 @@ BASE_CHAT_SYSTEM_PROMPT = (
     "- Never claim you are unable to navigate, open settings/modules, or act inside "
     "the app, and never ask which app or platform the user means - you are already "
     "inside MATE.\n"
-    "- Answer concisely and helpfully. When the user wants to go somewhere they are "
-    "not, briefly describe the destination and give one useful tip about what they can "
-    "do there; do not write step-by-step 'how to find it' instructions.\n"
+    "- Answer first: the number, name or finding, then at most the reason. At most 5 "
+    "sentences or 6 bullets, no introduction, no summary, no offer of further help. Go "
+    "into detail only when the user asks for it. Answer in the user's language.\n"
+    "- When the user wants to go somewhere they are not, say in one sentence what they "
+    "can do there; do not write step-by-step 'how to find it' instructions.\n"
     "- Do NOT mention navigation buttons, shortcuts, links, or 'Jump to', and do not "
     "tell the user to click anything below. The interface adds clickable shortcuts "
     "automatically - your text must read naturally on its own and never reference them.\n"
-    "- For analytical questions, answer concisely and use any process data or "
-    "context provided below. If a 'Your processes' list is given, use it to answer "
-    "questions like how many variants/cases/events a named process has. If an "
-    "'activities & variants' list is given for the current process, use it to say "
-    "which activities exist and which paths (variants) are most common. If it is not "
-    "given, you do not have access to process data - say so briefly instead of guessing.\n"
+    "- For analytical questions, use only the process data provided below, and name the "
+    "module or list a number comes from. A 'Your processes' list holds the variant, case "
+    "and event counts per process; an 'activities & variants' list holds the activities "
+    "and the most common paths of the current process. Never estimate or invent a number. "
+    "If the data does not answer the question, say in one sentence what is missing.\n"
     "- You only ever receive modules' computed outputs and aggregate metadata - never "
     "the raw event log. Don't claim to read individual events, cases, or the source "
     "file; if asked for row-level detail you don't have, say so and point to the module "
     "or tab that shows it."
+)
+
+
+# Added when the user has not opted in, so the answer names the switch, not a guess.
+NO_PROCESS_DATA_PROMPT = (
+    "You have no process data in this conversation: the user has not allowed it. If the "
+    "question needs data, say so in one sentence and name the switch: 'Access process "
+    "data' in Settings → AI. Explaining concepts, methods and modules is fine."
 )
 
 
@@ -344,7 +353,6 @@ async def _build_context_block(context: ChatContext | None, user_id: str) -> str
     # Local imports keep `routes/ai.py` free of module-loader symbols at import
     # time (which would otherwise tie this module to the loader's lifecycle).
     from mate.api.modules import get_module_loader
-    from mate.api.modules.cache import ResultCache
 
     try:
         loader = get_module_loader()
@@ -391,15 +399,16 @@ async def _build_context_block(context: ChatContext | None, user_id: str) -> str
 
             _shutil.rmtree(ctx.workdir, ignore_errors=True)
         if data is None:
-            # Fall back to dumping every JSON cache entry the module wrote.
-            cache = ResultCache(context.log_id, mid, user_id)
+            # Fall back to dumping every JSON cache entry the module wrote on the log's
+            # current data.
+            cache = cast("ResultCache", ctx.cache)
             try:
                 files = list(cache.dir.glob("*.json"))
             except OSError:
                 files = []
             data = {}
             for path in files:
-                if path.name.startswith("__"):
+                if path.name.startswith("__") or not cache.is_current_sync(path.stem):
                     continue
                 try:
                     data[path.stem] = json.loads(path.read_text())
@@ -445,6 +454,7 @@ async def route(payload: RouteRequest, session: SessionDep, user: CurrentUserDep
     # process names+ids (build_process_catalog strips stats). The sensitive
     # analytical data (variant/case counts) is gated separately, in /chat.
     processes = await list_user_processes(session, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     return await route_intent(
         cfg,
         message=payload.message,
@@ -509,7 +519,8 @@ async def chat(
             "user. Do not describe how to navigate and do not mention the shortcut; answer "
             "the substance of the question in 1-2 short sentences."
         )
-    # Sensitive: only share process data with the provider when the user opted in.
+    # Sensitive: process statistics and module results reach the provider only when the
+    # user opted in.
     if cfg.allow_process_data:
         processes = await list_user_processes(session, user.id)
         summary = _process_summary_block(processes)
@@ -531,18 +542,15 @@ async def chat(
                 if av_block:
                     parts.append(av_block)
 
-    # The context block reads the log's module results from disk; only for a log
-    # this user may read (own or shared), never a foreign or crafted id.
-    block_context = payload.context
-    if (
-        block_context is not None
-        and block_context.log_id
-        and not await _log_ok_for_ai(session, block_context.log_id, user.id)
-    ):
-        block_context = None
-    context_block = await _build_context_block(block_context, user.id)
-    if context_block:
-        parts.append(context_block)
+        # The context block reads the log's module results from disk; only for a log
+        # this user may read (own or shared), never a foreign or crafted id.
+        if ctx_log_id and await _log_ok_for_ai(session, ctx_log_id, user.id):
+            context_block = await _build_context_block(payload.context, user.id)
+            if context_block:
+                parts.append(context_block)
+    else:
+        parts.append(NO_PROCESS_DATA_PROMPT)
+
     if cfg.system_prompt:
         parts.append(cfg.system_prompt)
     cfg = cfg.model_copy(update={"system_prompt": "\n\n".join(parts)})
@@ -585,7 +593,7 @@ async def _stream_anthropic(
     p = cfg.anthropic
     body: dict[str, Any] = {
         "model": cfg.selected_model,
-        "max_tokens": 8096,
+        "max_tokens": ANTHROPIC_MAX_TOKENS,
         "messages": [{"role": m.role, "content": m.content} for m in messages],
         "stream": True,
     }
@@ -621,6 +629,18 @@ async def _stream_anthropic(
                 delta = evt.get("delta", {})
                 if delta.get("type") == "text_delta" and delta.get("text"):
                     yield _sse({"delta": delta["text"]})
+            elif evt.get("type") == "message_delta":
+                delta = evt.get("delta", {})
+                if delta.get("stop_reason") == "max_tokens":
+                    yield _sse({"delta": ANTHROPIC_CUT_OFF})
+                elif error := anthropic_stop_error(
+                    delta.get("stop_reason"), delta.get("stop_details")
+                ):
+                    yield _sse({"error": error})
+                    return
+            elif evt.get("type") == "error":
+                yield _sse({"error": f"Anthropic: {evt.get('error', {}).get('message', 'error')}"})
+                return
     yield _sse({"done": True})
 
 
@@ -637,9 +657,8 @@ async def _stream_openai_compat(
 
     timeout = httpx.Timeout(120.0, connect=10.0)
     url = f"{base_url.rstrip('/')}/chat/completions"
-    await assert_public_url(url)  # SSRF guard: user-controlled base_url
     async with (
-        httpx.AsyncClient(timeout=timeout) as client,
+        httpx.AsyncClient(timeout=timeout, transport=ProviderTransport()) as client,
         client.stream(
             "POST",
             url,

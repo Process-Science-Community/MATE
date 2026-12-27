@@ -210,7 +210,12 @@ function ControlHeader({
         <span className="text-xs text-muted-foreground">
           {locked ? "Admin-controlled" : "Per-user"}
         </span>
-        <Switch checked={locked} onCheckedChange={onToggle} disabled={saving} />
+        <Switch
+          aria-label={`Lock ${item.label} for every user`}
+          checked={locked}
+          onCheckedChange={onToggle}
+          disabled={saving}
+        />
       </div>
     </div>
   );
@@ -308,8 +313,6 @@ function SettingRow({ item }: { item: ControlItem }) {
         <AiAdminEditor />
       ) : item.key === "worker_concurrency" ? (
         <WorkerConcurrencyEditor item={item} />
-      ) : item.key === "analytics.config" ? (
-        <AnalyticsEditor item={item} />
       ) : (
         <p className="text-xs text-muted-foreground">No editor for this setting.</p>
       )}
@@ -375,51 +378,6 @@ function WorkerConcurrencyEditor({ item }: { item: ControlItem }) {
           onChange={(e) => setValue(Number(e.target.value))}
           className="w-24"
         />
-      </div>
-      <Button size="sm" onClick={onSave} disabled={set.isPending} className="cursor-pointer gap-2">
-        {set.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-        Apply
-      </Button>
-    </div>
-  );
-}
-
-function AnalyticsEditor({ item }: { item: ControlItem }) {
-  const set = useSetControl("setting");
-  const current =
-    item.admin_value && typeof item.admin_value === "object"
-      ? ((item.admin_value as { mode?: string }).mode ?? "on")
-      : "on";
-  const [mode, setMode] = useState(current);
-  useEffect(() => setMode(current), [current]);
-
-  const onSave = async () => {
-    try {
-      await set.mutateAsync({
-        key: "analytics.config",
-        control_mode: "admin",
-        admin_value: { mode, enabled: mode !== "off" },
-      });
-      toast.success("Analytics policy saved");
-    } catch (e) {
-      toastError(`Save failed: ${(e as Error).message}`);
-    }
-  };
-
-  return (
-    <div className="flex items-end gap-3">
-      <div className="space-y-1.5">
-        <Label htmlFor="analytics-mode">Mode</Label>
-        <Select value={mode} onValueChange={setMode}>
-          <SelectTrigger id="analytics-mode" className="w-40">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="force">Force on (no opt-out)</SelectItem>
-            <SelectItem value="on">On (opt-out allowed)</SelectItem>
-            <SelectItem value="off">Off</SelectItem>
-          </SelectContent>
-        </Select>
       </div>
       <Button size="sm" onClick={onSave} disabled={set.isPending} className="cursor-pointer gap-2">
         {set.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -542,7 +500,12 @@ function ModelCardControl({ item }: { item: ControlItem }) {
             <span className="text-xs text-muted-foreground">
               {locked ? "Admin-controlled" : "Per-user"}
             </span>
-            <Switch checked={locked} onCheckedChange={onToggleLock} disabled={set.isPending} />
+            <Switch
+              aria-label="Lock the detection model for every user"
+              checked={locked}
+              onCheckedChange={onToggleLock}
+              disabled={set.isPending}
+            />
           </div>
         </div>
       </CardHeader>
@@ -807,6 +770,7 @@ function ConfigCardControl({ item }: { item: ControlItem }) {
     >
       {hasSchema ? (
         <ModuleConfigForm
+          secretsSet={item.secrets_set}
           properties={properties}
           values={draft}
           onChange={(key, val) => setDraft((d) => ({ ...d, [key]: val }))}
@@ -915,7 +879,7 @@ function AiCardControl({ item }: { item: ControlItem }) {
       {selfHosted ? (
         <ModuleOpenAiCard
           moduleId={moduleId}
-          savedApiKey={moduleDraft.api_key}
+          keySet={item.secrets_set.includes("ai.api_key")}
           llmSlot={ai?.llm ?? null}
           embeddingSlot={ai?.embedding ?? null}
           value={moduleDraft}

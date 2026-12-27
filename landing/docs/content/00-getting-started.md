@@ -4,14 +4,15 @@
 
 # Introduction
 
-MATE is a self-hosted platform for process mining: it turns event logs into process models, performance figures, conformance results, and drift reports, and it treats every analysis as an installable module.
+MATE is an open-source platform for process mining. It turns methods from papers into tools that you apply to your own event log: process models, performance figures, conformance results, drift reports. Every analysis is a module. You can host MATE yourself or use the hosted instance of ERCIS, University of Münster, at [mate.uni-muenster.de](https://mate.uni-muenster.de).
 
 ## Audience
 
 | Role | What MATE gives you |
 | --- | --- |
+| **Student or lecturer** | Published event logs and ready-made methods in the browser, one workspace per person. |
+| **Researcher** | Methods from papers on your own log, with a record of how each result was produced. For your own method: scheduling, progress, caching, a settings UI, dashboard cards, and your citation next to the result. |
 | **Analyst** | A guided path from an uploaded log to charts, models, and dashboards — no code. |
-| **Researcher** | A runtime for your method: scheduling, progress, caching, isolation, a settings UI, dashboard cards, and citations that travel with the code. |
 | **Operator** | One compose stack to deploy, back up, and monitor. |
 
 ## How a log becomes a result
@@ -30,9 +31,17 @@ MATE is a self-hosted platform for process mining: it turns event logs into proc
 
 Three properties shape everything else in this manual:
 
-- **Local-first.** Logs, results, and metadata stay on your host. Nothing is sent anywhere unless you configure an external service on purpose.
+- **Data stays on the instance.** Logs, results, and metadata are stored on the server MATE runs on: yours if you host it, the operator's on the hosted instance. Data leaves it only through a service that someone configures on purpose, such as an AI provider, S3 storage, or an MCP client.
 - **Modular.** The bundled analyses use the same SDK, loader, and gating rules as modules you install later. There are no privileged hooks.
 - **Typed end to end.** Pydantic defines the API, one OpenAPI schema generates the web app's types, and module authors program against Protocols.
+
+## What MATE is not
+
+- **Not a store for confidential company data by default.** On the hosted instance, the people who run the server can access the stored logs. Upload confidential or personal data only after an agreement with the operator, or host MATE yourself.
+- **Not a finished product with support.** It is research software under the MIT license, without a service level or a warranty.
+- **Not a judge of methods.** A module review checks that the code is safe to run, not that its results are right.
+- **Not a publisher.** Papers and datasets stay with their publishers; MATE links to them.
+- **Not monitoring in real time.** MATE analyses logs that you import, once or from a watched folder.
 
 ## Reading paths
 
@@ -63,9 +72,10 @@ Process mining has its own vocabulary; MATE adds a few terms.
 | **OCEL** | Object-centric event log: events relate to many objects of different types, so there is no single case notion. |
 | **Module** | The unit of extension: a folder with a manifest, a handler class, and optionally a frontend. |
 | **Manifest** | `manifest.yaml` — identity, log requirements, dependencies, capabilities, frontend, citations. |
-| **Precompute** | The job a module runs for a log to fill its cache. It starts the first time the module is opened (or right after import, for the few *eager* modules), so every later open is instant. |
+| **Precompute** | The job a module runs for a log to fill its cache. It starts the first time the module is opened (or right after import, if an admin made the module *eager*), so every later open is instant. |
 | **Capability** | A named request/response function one module publishes for another. |
 | **Event bus** | In-process pub/sub; modules emit and subscribe to declared topics. |
+| **Dataset** | An event log an administrator published in the dataset hub. Using it copies it into your workspace. |
 | **Job** | A persisted, observable long operation: import, precompute, install, re-import. |
 | **Output** | A typed data output a module declares under `outputs:` (`table`, `graph`, `kpi`, `tree`, `blob`); the platform renders it itself. |
 | **Widget** | A dashboard card a module ships as a React component. |
@@ -94,11 +104,14 @@ Python, Node, `uv`, and `pnpm` are only needed for host development ([Contributi
    cd mate
    ```
 
-2. Create the environment file, then rotate its two secrets before the stack is reachable by anyone else.
+2. Create the environment file and make the bundled Keycloak reachable under the name it announces, `keycloak`.
 
    ```bash title="Terminal"
    cp .env.example .env
+   echo "127.0.0.1 keycloak" | sudo tee -a /etc/hosts
    ```
+
+   In `.env`, set `AUTH_SECRET` (`openssl rand -base64 32`). Before anyone else can reach the stack, also rotate `KEYCLOAK_CLIENT_SECRET`, in `.env` and in the realm.
 
 3. Build and start everything.
 
@@ -108,7 +121,7 @@ Python, Node, `uv`, and `pnpm` are only needed for host development ([Contributi
 
 4. Open [http://localhost:3000](http://localhost:3000) and sign in as `admin@flows-funds.local` with `flowsfunds`. Keycloak forces a password change on first login.
 
-5. Add users in the Keycloak console at [http://localhost:8080/admin](http://localhost:8080/admin) (`admin` / `admin`), realm `flows-funds`.
+5. Add users in the Keycloak console at [http://keycloak:8080/admin](http://keycloak:8080/admin) (`admin` / `admin`), realm `flows-funds`.
 :::
 
 > [!WARNING]
@@ -144,10 +157,10 @@ make up                       # start again, reusing module environments
 docker compose logs -f api    # follow the API log (also: web, keycloak)
 ```
 
-`make clean` wipes event logs, module results, the metadata database, and the Keycloak volume. This cannot be undone. `make reset` deletes only the lite stack's `data/lite/`. `make help` lists every target.
+`docker compose down -v` deletes the database volumes: all metadata and all Keycloak users. `make clean` does the same and also deletes event logs, results, datasets and the host-development SQLite database under `data/`. Neither can be undone. `make reset` deletes only the lite stack's `data/lite/`. `make help` lists every target.
 
 > [!NOTE]
-> For a workshop without Keycloak, `DEMO_MODE=true` signs everyone in as a fixed local user. Never enable it on a shared deployment — the MCP server refuses the demo token by design.
+> For a workshop without Keycloak, `DEMO_MODE=true` together with `ENV=dev` signs everyone in as a fixed local user. Never enable it on a shared deployment — the MCP server refuses the demo token by design.
 
 # Your first analysis
 
@@ -157,7 +170,7 @@ One log from import to dashboard: import it, monitor the jobs, open a module, an
 
 :::steps
 1. Open **Processes** and click **Import event log**.
-2. Drop a file: `.xes`, `.xes.gz`, `.csv`, `.xml`, `.json`, `.jsonocel`, `.xmlocel`, `.sqlite`, and `.gz`/`.bz2`/`.xz`/`.zip` variants.
+2. Drop a file: `.xes`, `.xes.gz`, `.csv`, `.xml`, `.json`, `.jsonocel`, `.xmlocel`, `.sqlite`, `.ocelsqlite`, `.gz`/`.bz2`/`.xz`/`.zip` variants, and `.tar` archives.
 3. The upload stages, then the server probes a few hundred events and proposes column roles.
 4. Confirm the mapping — the only step where a wrong answer costs a re-import.
 5. Submit. The wizard switches to a live checklist: reading, processing, saving. The process is ready the moment it is saved.
@@ -175,7 +188,7 @@ Each row shows how the proposal was made — `user` → *Your choice*, `exact` �
 
 ## 2. Watch the jobs
 
-The checklist ends when the file is saved, and the process is **ready** from that moment — nothing waits on modules. They compute lazily: each runs the first time you open it. The few marked *eager* (Discovery) also warm up in the background right after the import, and show in the jobs drawer; a module that fails never affects the log.
+The checklist ends when the file is saved, and the process is **ready** from that moment — nothing waits on modules. They compute lazily: each runs the first time you open it. An admin can mark a module *eager*: it then also warms up in the background right after the import, and shows in the jobs drawer. A module that fails never affects the log.
 
 | Status | Meaning |
 | --- | --- |
@@ -198,7 +211,7 @@ Click the row. The process page opens on the module grid, grouped by category.
 
 ## 4. Read a module
 
-Open **Discovery** for the process as a directly-follows graph (and Petri net, process tree, heuristics net, or BPMN), **Performance** for throughput and bottlenecks, **Complexity v2** for a metric suite. The first time you open a module for a log it computes: you see live progress with a **Cancel**, and the page appears when it finishes. Later opens are instant, and the result refreshes by itself after the log's data changes. Each page is the module's own panel inside the platform's frame: breadcrumb, version, **Configure** (a form generated from the module's schema, saved per user), an info hint with the module's description and citations, and a **How to use** button that opens the module's guide beside the page: what the module needs, every setting, and how to read each view.
+Open **Discovery** for the process as a directly-follows graph (and Petri net, process tree, heuristics net, or BPMN), **Performance** for throughput and bottlenecks, **Complexity v2** for a metric suite. The first time you open a module for a log it computes: you see live progress with a **Cancel**, and the page appears when it finishes. Later opens are instant, and the result refreshes by itself after the log's data changes. Each page is the module's own panel inside the platform's frame: breadcrumb, version, **Configure** (a form generated from the module's schema, saved per user; analysis thresholds are saved per event log, under the log's *Settings → Module settings*), an info hint with the module's description and citations, and a **How to use** button that opens the module's guide beside the page: what the module needs, every setting, and how to read each view.
 
 ## 5. Compose a dashboard
 
@@ -222,6 +235,6 @@ The MATE AI panel attaches context from the current view — process, open modul
 | --- | --- |
 | Dropped a file | Staged, probed, parsed, normalised, written as Parquet under `data/users/{uid}/event_logs/{log_id}/`. |
 | Confirmed a mapping | Column roles stored on the log; a `log.imported` event dispatched. |
-| Watched a checklist | The file was saved and the process became ready; only eager modules (Discovery) started in the background. |
+| Watched a checklist | The file was saved and the process became ready; modules compute when you open them. |
 | Opened a module | The first time, the platform ran its job (and any module it depends on) with live progress, then mounted its panel on the cached result. |
 | Filtered the log | The filter was committed and the modules you had already opened re-ran, so results match what you see; the rest compute when opened. |

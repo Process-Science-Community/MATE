@@ -1,13 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 
+import { AccountDataCard } from "@/components/settings/account-data";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,68 +29,66 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { rawFetch } from "@/lib/api";
-import { useAnalytics } from "@/lib/stores/analytics";
+import { trackCustom } from "@/lib/analytics/client";
+import { shouldRespectPrivacySignal } from "@/lib/analytics/dnt";
+import { EV } from "@/lib/analytics/events";
 import {
   useAnalyticsConfig,
   useAnalyticsSummary,
   useUpdateAnalyticsConfig,
   useWipeAnalytics,
-  type AnalyticsConfig,
+  type AnalyticsConfigChange,
 } from "@/lib/analytics-queries";
-import { trackCustom } from "@/lib/analytics/client";
-import { EV } from "@/lib/analytics/events";
-import { useProgressRouter } from "@/lib/use-progress-router";
+import { toastError } from "@/lib/toast";
+import { useMounted } from "@/lib/use-mounted";
+
+const DETAILS = [
+  {
+    key: "capture_inputs",
+    label: "Changed fields",
+    text: "That a field, switch or list was changed. Never what is in it.",
+  },
+  {
+    key: "capture_keyboard",
+    label: "Keyboard shortcuts",
+    text: "Shortcuts such as Ctrl+S and Escape. Never what you type.",
+  },
+  {
+    key: "capture_pointer",
+    label: "Mouse movement and scrolling",
+    text: "A few positions per second while the mouse moves, and how far you scroll.",
+  },
+] as const;
+
+const RETENTION_CHOICES = [7, 30, 90, 180, 365];
 
 export default function PrivacySettingsPage() {
-  const router = useProgressRouter();
   const cfgQuery = useAnalyticsConfig();
   const summaryQuery = useAnalyticsSummary();
   const updateMut = useUpdateAnalyticsConfig();
   const wipeMut = useWipeAnalytics();
-  const setStoreEnabled = useAnalytics((s) => s.setEnabled);
-  const setAnonId = useAnalytics((s) => s.setAnonUserId);
-  const setCaptureFlags = useAnalytics((s) => s.setCaptureFlags);
   const [wipeOpen, setWipeOpen] = useState(false);
+  const mounted = useMounted();
 
   const cfg = cfgQuery.data;
+  const exempt = !!cfg?.tracking_exempt;
+  const browserSaysNo = mounted && shouldRespectPrivacySignal();
+  const retention = cfg
+    ? [
+        ...new Set([
+          ...RETENTION_CHOICES.filter((d) => d < cfg.max_retention_days),
+          cfg.retention_days,
+          cfg.max_retention_days,
+        ]),
+      ].sort((a, b) => a - b)
+    : [];
 
-  // `force` mandates tracking – the tab is hidden, so a direct URL hit lands
-  // here; bounce to General rather than show controls that can't be changed.
-  const forced = cfg?.onboarding_mode === "force";
-  useEffect(() => {
-    if (forced) router.replace("/settings/general");
-  }, [forced, router]);
-  if (forced) return null;
-
-  function patch(partial: Partial<AnalyticsConfig>) {
-    if (!cfg) return;
-    // The base kinds (clicks/perf/errors) ride the global switch; the UI-log
-    // kinds (inputs/keyboard/pointer) have their own toggles below and are
-    // passed through from the current config unless the patch changes them.
-    const next: AnalyticsConfig = {
-      ...cfg,
-      ...partial,
-      capture_clicks: true,
-      capture_perf: true,
-      capture_errors: true,
-      retention_days: null,
-    };
+  function change(next: AnalyticsConfigChange) {
     updateMut.mutate(next, {
-      onSuccess: (saved) => {
-        setStoreEnabled(saved.enabled);
-        setAnonId(saved.anon_user_id_seed);
-        setCaptureFlags({
-          captureClicks: saved.capture_clicks,
-          capturePerf: saved.capture_perf,
-          captureErrors: saved.capture_errors,
-          captureInputs: saved.capture_inputs,
-          captureKeyboard: saved.capture_keyboard,
-          capturePointer: saved.capture_pointer,
-        });
-        if (partial.enabled === true) trackCustom(EV.ANALYTICS_OPT_IN);
-        if (partial.enabled === false) trackCustom(EV.ANALYTICS_OPT_OUT);
+      onSuccess: () => {
+        if (next.enabled === true) trackCustom(EV.ANALYTICS_OPT_IN);
       },
-      onError: (err) => toast.error(`Could not save: ${(err as Error).message}`),
+      onError: (err) => toastError(`Could not save: ${(err as Error).message}`),
     });
   }
 
@@ -95,7 +102,7 @@ export default function PrivacySettingsPage() {
       const blob = await res.blob();
       const name =
         format === "ndjson"
-          ? "analytics-export.ndjson"
+          ? "usage-export.ndjson"
           : `ui-log.ocel.${format.slice(5)}`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -106,20 +113,19 @@ export default function PrivacySettingsPage() {
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
-      toast.error(`Export failed: ${(err as Error).message}`);
+      toastError(`Export failed: ${(err as Error).message}`);
     }
   }
 
   async function onWipe() {
     try {
       const res = await wipeMut.mutateAsync();
-      setAnonId(res.new_anon_user_id_seed);
       toast.success(
-        `Deleted ${res.deleted_events} events and ${res.deleted_sessions} sessions.`,
+        `Deleted ${res.deleted_events} records.`,
       );
       setWipeOpen(false);
     } catch (err) {
-      toast.error(`Wipe failed: ${(err as Error).message}`);
+      toastError(`Could not delete: ${(err as Error).message}`);
     }
   }
 
@@ -127,92 +133,111 @@ export default function PrivacySettingsPage() {
     <div className="space-y-4">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Behaviour tracking</CardTitle>
+          <CardTitle className="text-base">Usage tracking</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <p className="text-xs text-muted-foreground">
-            Records your interactions as a research-grade UI log (Abb &amp;
-            Rehse reference model): pages, every click with its on-screen
-            context, committed form values, keyboard shortcuts, sampled mouse
-            movement, and - on the server - API operations and job outcomes.
-            Data never leaves your machine - it lives in the same SQLite file
-            as your processes, and you can export it as an object-centric OCEL
-            2.0 event log below.
-          </p>
-
-          <Label className="flex items-center justify-between gap-3">
-            <span className="space-y-0.5">
-              <span className="block text-sm font-medium">Enable tracking</span>
-              <span className="block text-xs text-muted-foreground">
-                Off by default. Toggle any time. When on, clicks, performance,
-                and errors are all captured and kept forever (no auto-pruning).
-              </span>
-            </span>
-            <Switch
-              checked={!!cfg?.enabled}
-              onCheckedChange={(v) => patch({ enabled: v })}
-              disabled={!cfg}
-              className="cursor-pointer"
-            />
-          </Label>
-
-          <div className="space-y-3 border-t border-border pt-3">
-            <p className="text-xs text-muted-foreground">
-              Detailed UI-log capture (used for task mining and the OCEL
-              export). Each kind can be turned off individually.
+          {exempt ? (
+            <p className="text-sm font-medium">
+              This account is not tracked. Nothing is recorded about how you use MATE.
             </p>
-            <Label className="flex items-center justify-between gap-3">
-              <span className="space-y-0.5">
-                <span className="block text-sm font-medium">Form input values</span>
-                <span className="block text-xs text-muted-foreground">
-                  The text you commit into fields. Passwords and fields marked
-                  sensitive are never captured, regardless of this switch.
+          ) : (
+            <>
+              <Label className="flex items-center justify-between gap-3">
+                <span className="space-y-0.5">
+                  <span className="block text-sm font-medium">Record how I use MATE</span>
+                  <span className="block text-xs font-normal text-muted-foreground">
+                    Everything works the same without it. Switching it off takes effect at once;
+                    records made before stay until you delete them below or they expire.
+                  </span>
                 </span>
-              </span>
-              <Switch
-                checked={!!cfg?.capture_inputs}
-                onCheckedChange={(v) => patch({ capture_inputs: v })}
-                disabled={!cfg || !cfg.enabled}
-                className="cursor-pointer"
-              />
-            </Label>
-            <Label className="flex items-center justify-between gap-3">
-              <span className="space-y-0.5">
-                <span className="block text-sm font-medium">Keyboard shortcuts</span>
-                <span className="block text-xs text-muted-foreground">
-                  Modifier combos and special keys only (Ctrl+S, Escape, …) -
-                  plain typing is never recorded key-by-key.
-                </span>
-              </span>
-              <Switch
-                checked={!!cfg?.capture_keyboard}
-                onCheckedChange={(v) => patch({ capture_keyboard: v })}
-                disabled={!cfg || !cfg.enabled}
-                className="cursor-pointer"
-              />
-            </Label>
-            <Label className="flex items-center justify-between gap-3">
-              <span className="space-y-0.5">
-                <span className="block text-sm font-medium">Mouse movement &amp; scrolling</span>
-                <span className="block text-xs text-muted-foreground">
-                  Sampled pointer traces (a few points per second while moving)
-                  and scroll depth.
-                </span>
-              </span>
-              <Switch
-                checked={!!cfg?.capture_pointer}
-                onCheckedChange={(v) => patch({ capture_pointer: v })}
-                disabled={!cfg || !cfg.enabled}
-                className="cursor-pointer"
-              />
-            </Label>
-          </div>
+                <Switch
+                  checked={!!cfg?.enabled}
+                  onCheckedChange={(v) => change({ enabled: v })}
+                  disabled={!cfg || updateMut.isPending}
+                  className="cursor-pointer"
+                />
+              </Label>
+              {browserSaysNo && (
+                <p className="text-xs text-muted-foreground">
+                  Your browser asks websites not to track you, so nothing is recorded from this
+                  browser. If tracking is on, the server still records which functions you start.
+                </p>
+              )}
+
+              <div className="space-y-3 border-t border-border pt-3">
+                {DETAILS.map((d) => (
+                  <Label key={d.key} className="flex items-center justify-between gap-3">
+                    <span className="space-y-0.5">
+                      <span className="block text-sm font-medium">{d.label}</span>
+                      <span className="block text-xs font-normal text-muted-foreground">
+                        {d.text}
+                      </span>
+                    </span>
+                    <Switch
+                      checked={!!cfg?.enabled && cfg[d.key]}
+                      onCheckedChange={(v) => change({ [d.key]: v })}
+                      disabled={!cfg?.enabled}
+                      className="cursor-pointer"
+                    />
+                  </Label>
+                ))}
+                <div className="flex items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-medium">Delete records after</p>
+                    <p className="text-xs text-muted-foreground">
+                      Older records are deleted once a day.
+                    </p>
+                  </div>
+                  <Select
+                    value={cfg ? String(cfg.retention_days) : undefined}
+                    onValueChange={(v) => change({ retention_days: Number(v) })}
+                    disabled={!cfg}
+                  >
+                    <SelectTrigger className="w-32" aria-label="Delete records after">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {retention.map((d) => (
+                        <SelectItem key={d} value={String(d)}>
+                          {d} days
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="space-y-2 border-t border-border pt-3 text-xs text-muted-foreground">
+                <p>
+                  <span className="font-medium text-foreground">Recorded:</span> pages you open,
+                  clicks (which kind of element and where, not what it says), errors, loading
+                  times, copy and paste as such, and the functions you start, each with your
+                  account and the time.
+                </p>
+                <p>
+                  <span className="font-medium text-foreground">Never recorded:</span> what you
+                  type or select, chat messages, table contents, the clipboard, and names of
+                  activities, cases, logs or files.
+                </p>
+                <p>
+                  <span className="font-medium text-foreground">Who sees it:</span> administrators
+                  of this server can read and export the records. They are not passed on.
+                </p>
+              </div>
+            </>
+          )}
+          <Link
+            href="/legal/privacy"
+            className="inline-block text-sm underline underline-offset-4"
+          >
+            Privacy policy
+          </Link>
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Your data</CardTitle>
+          <CardTitle className="text-base">Your usage records</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4 text-sm">
           {summaryQuery.data ? (
@@ -260,7 +285,6 @@ export default function PrivacySettingsPage() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!cfg?.enabled}
               onClick={() => void onExport("ndjson")}
             >
               Export NDJSON
@@ -268,7 +292,6 @@ export default function PrivacySettingsPage() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!cfg?.enabled}
               onClick={() => void onExport("ocel-json")}
             >
               Export OCEL 2.0 JSON
@@ -276,7 +299,6 @@ export default function PrivacySettingsPage() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!cfg?.enabled}
               onClick={() => void onExport("ocel-sqlite")}
             >
               Export OCEL 2.0 SQLite
@@ -284,15 +306,15 @@ export default function PrivacySettingsPage() {
             <AlertDialog open={wipeOpen} onOpenChange={setWipeOpen}>
               <AlertDialogTrigger asChild>
                 <Button variant="destructive" size="sm">
-                  Delete all analytics data
+                  Delete all usage records
                 </Button>
               </AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
-                  <AlertDialogTitle>Delete all analytics data?</AlertDialogTitle>
+                  <AlertDialogTitle>Delete all usage records?</AlertDialogTitle>
                   <AlertDialogDescription>
-                    Permanently removes every event and session row and rotates
-                    your anonymous id. Cannot be undone.
+                    Removes everything recorded about how you used MATE. This cannot be undone.
+                    Tracking itself stays as it is set above.
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -312,48 +334,7 @@ export default function PrivacySettingsPage() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Anonymous identifier</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3 text-sm">
-          <p className="text-xs text-muted-foreground">
-            Random uuid used to group events from your installation. Not tied
-            to any account or personal data. Deleting all analytics data above
-            rotates this id.
-          </p>
-          {cfg && (
-            <code className="block rounded bg-muted px-2 py-1 font-mono text-xs">
-              {cfg.anon_user_id_seed.slice(0, 8)}…
-            </code>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">What is never captured</CardTitle>
-        </CardHeader>
-        <CardContent className="text-xs text-muted-foreground">
-          <ul className="list-disc space-y-1 pl-4">
-            <li>
-              Passwords and credential fields (redacted even when form input
-              capture is on; other form values are only captured while that
-              toggle is enabled)
-            </li>
-            <li>Plain typing, key by key (only shortcuts and special keys)</li>
-            <li>Clipboard contents (only that a copy/cut/paste happened)</li>
-            <li>AI chat message content</li>
-            <li>Contents of imported processes</li>
-            <li>URL query parameters</li>
-            <li>Raw user-agent string</li>
-            <li>
-              Anything inside a UI element marked <code>data-no-track</code>{" "}
-              (values also via <code>data-no-capture-value</code>)
-            </li>
-          </ul>
-        </CardContent>
-      </Card>
+      <AccountDataCard />
     </div>
   );
 }

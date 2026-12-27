@@ -14,6 +14,7 @@ from modules.complexity_v2.metrics_core import (
     _levenshtein,
     activity_variation,
     compute_all,
+    log_columns,
     order_variation,
     transition_probability_matrix,
 )
@@ -277,10 +278,10 @@ def test_affinity_matches_bruteforce():
 # ── Lempel-Ziv: trie parse == naive slice-hash parse ──────────────────────────
 
 
-def test_lz76_matches_naive_parse():
+def test_lz78_matches_naive_parse():
     import random
 
-    from modules.complexity_v2.metrics_core import _lz76_phrases
+    from modules.complexity_v2.metrics_core import _lz78_phrases
 
     def naive(seq: tuple[int, ...]) -> int:
         n = len(seq)
@@ -299,7 +300,7 @@ def test_lz76_matches_naive_parse():
     rng = random.Random(5)
     for _ in range(20):
         seq = tuple(rng.randint(0, 2) for _ in range(rng.randint(0, 200)))
-        assert _lz76_phrases(seq) == naive(seq)
+        assert _lz78_phrases(seq) == naive(seq)
 
 
 # ── Robustness: NaT timestamps & JSON-safety ──────────────────────────────────
@@ -337,3 +338,37 @@ def test_levenshtein_word_op_budget_shrinks_selection(monkeypatch):
     assert downsampled is True
     assert 2 <= len(variants) < 20
     assert len(weights) == len(variants)
+
+
+def test_the_enriched_metrics_read_only_the_columns_the_module_loads():
+    """A module asks the log for `log_columns` alone; an attribute missing from that list
+    would silently change the enriched figures."""
+    schema = {
+        "trace_attributes": ["variant", "concept:name", "creator", "variant-index"],
+        "event_attributes": [
+            "time:timestamp",
+            "Resource",
+            "lifecycle:transition",
+            "concept:name",
+            "Activity",
+            "org:resource",
+        ],
+    }
+    n = 60
+    df = pd.DataFrame(
+        {
+            "case_id": [f"c{i // 5}" for i in range(n)],
+            "activity": ["a", "b", "c", "b", "d"] * (n // 5),
+            "timestamp": pd.date_range("2024-01-01", periods=n, freq="h"),
+            "resource": [f"r{i % 4}" for i in range(n)],
+            "lifecycle": ["start", "complete"] * (n // 2),
+            "variant-index": [i // 20 for i in range(n)],
+            "creator": [f"k{i % 7}" for i in range(n)],
+            "unused": range(n),
+        }
+    )
+    loaded = df[[c for c in log_columns(schema) if c in df.columns]]
+    assert "unused" not in loaded
+    with_all, with_loaded = (compute_all(f, detected_schema=schema) for f in (df, loaded))
+    assert with_loaded == with_all
+    assert with_all["en_var_e"] != with_all["var_e"]

@@ -256,6 +256,22 @@ def compute_timeseries(
         specs, freq = _build_calendar(starts, granularity)
         resolved_params = {"granularity": granularity, "freq": freq}
 
+    # Absolute/calendar slices are disjoint (a case belongs to exactly one
+    # slice), so the sub-logs come from one groupby pass instead of a
+    # per-slice `isin` scan over the whole frame. Sliding windows overlap
+    # and keep the per-window filter.
+    frames: dict[int, pd.DataFrame] | None = None
+    if mode != "sliding":
+        case_to_slice: dict[Any, int] = {}
+        for i, spec in enumerate(specs):
+            for cid in spec.case_ids:
+                case_to_slice[cid] = i
+        frames = {}
+        if case_to_slice:
+            slice_key = df["case_id"].map(case_to_slice)
+            frames = {int(key): sub for key, sub in df.groupby(slice_key, sort=False)}
+
+    empty = df.iloc[0:0]
     metric_keys: list[str] | None = None
     slices_out: list[dict[str, Any]] = []
     for i, spec in enumerate(specs):
@@ -263,7 +279,11 @@ def compute_timeseries(
         metrics: dict[str, Any] | None = None
         n_events = 0
         if n_cases >= min_cases:
-            sub_df = df[df["case_id"].isin(spec.case_ids)]
+            sub_df = (
+                frames.get(i, empty)
+                if frames is not None
+                else df[df["case_id"].isin(set(spec.case_ids))]
+            )
             metrics = compute_perf_metrics(sub_df) or None
             n_events = len(sub_df)
             if metrics is not None and metric_keys is None:

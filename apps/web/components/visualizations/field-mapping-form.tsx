@@ -97,7 +97,7 @@ function ColumnBinder({
         value={value ?? AUTO}
         onValueChange={(v) => onChange(v === AUTO ? undefined : v)}
       >
-        <SelectTrigger className="h-8 text-xs">
+        <SelectTrigger className="h-8 text-xs" aria-label={field.label}>
           <SelectValue placeholder="Auto" />
         </SelectTrigger>
         <SelectContent>
@@ -155,7 +155,7 @@ function DataSelect({
           });
         }}
       >
-        <SelectTrigger className="h-8 text-xs">
+        <SelectTrigger className="h-8 text-xs" aria-label="Module output">
           <SelectValue placeholder="Choose an output" />
         </SelectTrigger>
         <SelectContent>
@@ -251,7 +251,7 @@ export function FieldMappingForm({
       <div className="space-y-1.5">
         <Label className="text-xs">Visualization</Label>
         <Select value={item.viz_id ?? ""} onValueChange={(v) => onChange({ viz_id: v })}>
-          <SelectTrigger className="h-8 text-xs">
+          <SelectTrigger className="h-8 text-xs" aria-label="Visualization">
             <SelectValue placeholder="Choose a visualization" />
           </SelectTrigger>
           <SelectContent>

@@ -37,6 +37,7 @@ export interface SharedDashboard {
   name: string;
   description: string | null;
   event_log_id: string | null;
+  event_log_name: string | null;
   log_model: LogModel;
   card_count: number;
   owner_label: string;
@@ -88,10 +89,11 @@ export const sharingKeys = {
 
 // ── User-facing ─────────────────────────────────────────────────────────────
 
-export function useSharedWithMe() {
+export function useSharedWithMe(enabled = true) {
   return useQuery({
     queryKey: sharingKeys.sharedWithMe(),
     queryFn: () => api<SharedDashboard[]>("/api/v1/sharing/shared-with-me"),
+    enabled,
   });
 }
 

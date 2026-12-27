@@ -14,10 +14,10 @@
  * `.dark` CSS-variable overrides so theme switches need no JS. Classes are always
  * ALSO named in text (legend, cards, table) - color never carries identity alone.
  *
- * Run params travel through module config (PUT /config) because subprocess jobs
- * read ctx.config - and PUT replaces the stored dict, so the panel merges the
- * fetched config before writing (never wipe bolt_uri/password set on the
- * settings page).
+ * Run params travel through module config because subprocess jobs read
+ * ctx.config. They are dataset-scoped (stored on the log via
+ * PUT /datasets/{log_id}/config); the Neo4j connection fields stay per user on
+ * the settings page and are never touched here.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -148,6 +148,9 @@ interface ApHealth {
 const hours = (h: number | undefined) => formatDuration(h != null ? h * 3600 : null);
 const pct = (p: number | undefined) => `${((p ?? 0) * 100).toFixed(1)}%`;
 
+/** The run options: dataset settings of this log. `locked`: an administrator set them. */
+type DatasetConfig = { config: Record<string, unknown>; locked: boolean };
+
 // ── panel ────────────────────────────────────────────────────────────────────
 
 export default function ActorPerformancePanel({ logId }: { logId: string; moduleId: string }) {
@@ -169,23 +172,25 @@ export default function ActorPerformancePanel({ logId }: { logId: string; module
   const data = results.data;
   const ready = data?.status === "ready";
 
-  const cfg = useQuery<{ config: Record<string, unknown>; enabled: boolean }>({
-    queryKey: ["actor_performance", "config"],
-    queryFn: () => api(`/api/v1/modules/actor_performance/config`),
+  const configKey = ["modules", "actor_performance", "datasets", logId, "config"];
+  const cfg = useQuery<DatasetConfig>({
+    queryKey: configKey,
+    queryFn: () => api(`/api/v1/modules/actor_performance/datasets/${logId}/config`),
     staleTime: 60_000,
-    retry: false,
   });
   const [minFreq, setMinFreq] = useState(0);
   const [maxEdges, setMaxEdges] = useState(150);
   const seeded = useRef(false);
   useEffect(() => {
-    if (!seeded.current && cfg.isSuccess) {
-      seeded.current = true;
-      const c = cfg.data?.config ?? {};
+    // Locked values always win over what was typed: they are what the run computes with.
+    if (cfg.data && (!seeded.current || cfg.data.locked)) {
+      seeded.current = !cfg.data.locked; // after a lock, the log's own values come back
+      const c = cfg.data.config;
       setMinFreq(Number(c.edge_min_freq ?? 0) || 0);
       setMaxEdges(Number(c.max_edges ?? 150) || 150);
     }
-  }, [cfg.isSuccess, cfg.data]);
+  }, [cfg.data]);
+  const locked = !!cfg.data?.locked;
 
   // ── run lifecycle (panel-local; the job dock shows it globally too) ────────
   const [kicking, setKicking] = useState(false);
@@ -202,16 +207,16 @@ export default function ActorPerformancePanel({ logId }: { logId: string; module
     if (running) return;
     setKicking(true);
     try {
-      // Merge over the fetched config - PUT replaces the whole dict and the
-      // connection fields (bolt_uri/password/...) must survive.
-      const existing = cfg.data?.config ?? {};
-      await api(`/api/v1/modules/actor_performance/config`, {
-        method: "PUT",
-        json: {
-          config: { ...existing, edge_min_freq: minFreq, max_edges: maxEdges },
-          enabled: cfg.data?.enabled ?? true,
-        },
-      });
+      if (!locked) {
+        const saved = await api<DatasetConfig>(
+          `/api/v1/modules/actor_performance/datasets/${logId}/config`,
+          {
+            method: "PUT",
+            json: { overrides: { edge_min_freq: minFreq, max_edges: maxEdges } },
+          },
+        );
+        qc.setQueryData(configKey, saved);
+      }
       const r = await api<{ job_id: string }>(
         `/api/v1/modules/actor_performance/run?log_id=${encodeURIComponent(logId)}`,
         { method: "POST" },
@@ -295,7 +300,7 @@ export default function ActorPerformancePanel({ logId }: { logId: string; module
                   Re-run to apply
                 </Badge>
               )}
-              <Button size="sm" onClick={run} disabled={running || health.isLoading || !healthy}>
+              <Button size="sm" onClick={run} disabled={running || !cfg.data || health.isLoading || !healthy}>
                 {running ? (
                   <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                 ) : ready ? (
@@ -317,7 +322,7 @@ export default function ActorPerformancePanel({ logId }: { logId: string; module
                 value={minFreq}
                 onChange={(e) => setMinFreq(Math.max(0, Number(e.target.value) || 0))}
                 className="h-8 w-32 rounded-md border bg-background px-2 text-xs"
-                disabled={running}
+                disabled={running || locked}
               />
             </label>
             <label className="flex flex-col gap-1">
@@ -329,9 +334,12 @@ export default function ActorPerformancePanel({ logId }: { logId: string; module
                 value={maxEdges}
                 onChange={(e) => setMaxEdges(Math.max(10, Math.min(1000, Number(e.target.value) || 150)))}
                 className="h-8 w-32 rounded-md border bg-background px-2 text-xs"
-                disabled={running}
+                disabled={running || locked}
               />
             </label>
+            {locked && (
+              <span className="pb-2 text-muted-foreground">An administrator set these values.</span>
+            )}
             {ready && data?.generated_at && (
               <span className="ml-auto text-muted-foreground">
                 Last run {formatRelative(data.generated_at)}

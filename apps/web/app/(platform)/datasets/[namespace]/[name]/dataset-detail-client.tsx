@@ -17,7 +17,7 @@ import type { DatasetDetail } from "@/lib/api-types";
 import { formatDateRange, formatNumber, formatRelative } from "@/lib/format";
 import { useDataset } from "@/lib/hub-queries";
 import { PageContainer } from "@/components/page";
-import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { DetailSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -33,26 +33,17 @@ const Markdown = dynamic(
 );
 
 export function DatasetDetailClient({ namespace, name }: { namespace: string; name: string }) {
-  const { data: ds, isLoading, isError, error } = useDataset(namespace, name);
+  const { data: ds, isLoading, isError, error, refetch } = useDataset(namespace, name);
 
   if (isLoading) return <DetailSkeleton />;
   if (isError || !ds) {
-    const notFound = error instanceof ApiError && error.status === 404;
     return (
       <PageContainer>
-        <EmptyState
-          icon={Database}
-          title={notFound ? "Dataset not found" : "Couldn't load this dataset"}
-          description={
-            notFound
-              ? "It doesn't exist, or you don't have access to it."
-              : ((error as Error)?.message ?? "Unknown error")
-          }
-          primaryAction={
-            <Button asChild variant="outline">
-              <Link href="/datasets">Back to datasets</Link>
-            </Button>
-          }
+        <ErrorState
+          error={error}
+          what="this dataset"
+          onRetry={() => void refetch()}
+          back={{ href: "/datasets", label: "Back to datasets" }}
         />
       </PageContainer>
     );

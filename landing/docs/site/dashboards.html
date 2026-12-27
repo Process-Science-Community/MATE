@@ -864,6 +864,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
     <details class="side-group" data-group="Module guides" open>
       <summary><span>Module guides</span><svg class="caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></summary>
       <ul>
+        <li><a class="side-link" href="guide-activity-summary.html">Activity summary</a></li>
         <li><a class="side-link" href="guide-actor-performance.html">Actor Performance</a></li>
         <li><a class="side-link" href="guide-agentsimulator.html">AgentSimulator</a></li>
         <li><a class="side-link" href="guide-complexity.html">Complexity</a></li>
@@ -876,11 +877,13 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <li><a class="side-link" href="guide-discovery.html">Discovery</a></li>
         <li><a class="side-link" href="guide-log-evolution.html">Log Evolution</a></li>
         <li><a class="side-link" href="guide-ocel-discovery.html">Object-Centric Discovery</a></li>
+        <li><a class="side-link" href="guide-ocelescope-bridge.html">Ocelescope Bridge</a></li>
         <li><a class="side-link" href="guide-pcomp.html">Pcomp</a></li>
         <li><a class="side-link" href="guide-performance.html">Performance</a></li>
         <li><a class="side-link" href="guide-performance-java.html">Performance Metrics (Java)</a></li>
         <li><a class="side-link" href="guide-performance-over-time.html">Performance Over Time</a></li>
         <li><a class="side-link" href="guide-process-comparison.html">Process Comparison</a></li>
+        <li><a class="side-link" href="guide-prom-bridge.html">ProM Bridge</a></li>
         <li><a class="side-link" href="guide-temporal-mapper.html">Temporal Mapper</a></li>
       </ul>
     </details>
@@ -948,18 +951,18 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 <h2 id="creating-and-editing">Creating and editing<a class="h-anchor" href="#creating-and-editing" aria-label="Link to this section">#</a></h2>
 <ol class="steps">
     <li class="step"><span class="step-num" aria-hidden="true">1</span><div class="step-body"><p>Open <strong>Dashboards</strong> and choose <strong>New dashboard</strong>, <strong>Start from template</strong>, or <strong>Import</strong> a JSON snapshot.</p></div></li>
-    <li class="step"><span class="step-num" aria-hidden="true">2</span><div class="step-body"><p>Switch to edit mode: the palette lists widgets modules ship and module outputs the platform renders.</p></div></li>
+    <li class="step"><span class="step-num" aria-hidden="true">2</span><div class="step-body"><p>Switch to edit mode: the <strong>Cards &amp; data</strong> palette lists widgets modules ship and module outputs the platform renders.</p></div></li>
     <li class="step"><span class="step-num" aria-hidden="true">3</span><div class="step-body"><p>Drag a card onto the grid, move it by its body, resize it by its corner.</p></div></li>
     <li class="step"><span class="step-num" aria-hidden="true">4</span><div class="step-body"><p>Select a card to open the inspector: title, and the options the card declares.</p></div></li>
     <li class="step"><span class="step-num" aria-hidden="true">5</span><div class="step-body"><p>Leave edit mode — changes autosave, there is no save button.</p></div></li>
   </ol>
-<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Control</th><th>Behaviour</th></tr></thead><tbody><tr><td>Zoom</td><td>Buttons, <kbd>cmd</kbd>/<kbd>ctrl</kbd> + wheel, pinch, <em>Fit</em>.</td></tr><tr><td>Selection</td><td>Click, shift-click, or drag; arrows nudge.</td></tr><tr><td>Undo / redo</td><td>Toolbar buttons.</td></tr><tr><td>Board filters</td><td>Column filters and a time range, applied to every card.</td></tr></tbody></table></div></div>
+<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Control</th><th>Behaviour</th></tr></thead><tbody><tr><td>Zoom</td><td>Buttons, <kbd>cmd</kbd>/<kbd>ctrl</kbd> + wheel, pinch, <em>Fit</em>.</td></tr><tr><td>Selection</td><td>Click, shift-click, or drag; arrows nudge.</td></tr><tr><td>Undo / redo</td><td>Toolbar buttons, or <kbd>cmd</kbd>/<kbd>ctrl</kbd> + <kbd>Z</kbd> and <kbd>cmd</kbd>/<kbd>ctrl</kbd> + <kbd>shift</kbd> + <kbd>Z</kbd>.</td></tr><tr><td>Board filters</td><td>Column filters and a time range, applied to every card.</td></tr></tbody></table></div></div>
 <p>Card filtering is deliberately not per card: filtering belongs to the board or to the card's own declared options. Sizes are enforced in two units — grid units keep the layout tidy, and the card's declared pixel floors keep it readable.</p>
 <h2 id="card-types">Card types<a class="h-anchor" href="#card-types" aria-label="Link to this section">#</a></h2>
 <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Kind</th><th>Source</th><th>When to use it</th></tr></thead><tbody><tr><td>Widget</td><td>A React component the module ships, declared in <code>manifest.frontend.widgets</code></td><td>The visual is the point: a bespoke chart or layout.</td></tr><tr><td>Output</td><td>A typed data output (<code>table</code>, <code>graph</code>, <code>kpi</code>, <code>tree</code>, <code>blob</code>) the module declares under <code>outputs:</code>, rendered by the platform</td><td>The result is data: you get the platform's table, graph, or KPI rendering for free.</td></tr></tbody></table></div></div>
 <h2 id="sharing">Sharing<a class="h-anchor" href="#sharing" aria-label="Link to this section">#</a></h2>
 <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Action</th><th>Who</th><th>Notes</th></tr></thead><tbody><tr><td>Share with a user or a team</td><td>Owner</td><td>Read-only; recipients find it under <em>Shared with me</em>.</td></tr><tr><td>Revoke</td><td>Owner</td><td>Immediate.</td></tr><tr><td>Join a team</td><td>Admin-managed</td><td>Teams are the sharing unit; without one, the dialog says so.</td></tr></tbody></table></div></div>
-<p>A shared board opens read-only — no palette, no inspector — but readers can still apply their own filters without changing what the owner saved. <strong>Export</strong> writes a portable JSON snapshot with placements, layout keys, and settings but no dashboard or database ids, so it can be imported into another account or installation.</p>
+<p>A shared board opens read-only: no palette, no inspector, no filters. If the owner filtered it, readers are told that the figures do not cover the full log. <strong>Export</strong> writes a portable JSON snapshot with placements, layout keys, and settings but no dashboard or database ids, so it can be imported into another account or installation.</p>
     </div>
   <nav class="pager" aria-label="Pagination">
     <a class="prev" href="jobs-and-the-interface.html" rel="prev"><span class="dir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg> Previous</span><b>Jobs and the interface</b></a>

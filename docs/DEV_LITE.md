@@ -45,6 +45,7 @@ Other targets:
 | `make test ID=x` | Run `modules/x/tests` (`mate-module test`) |
 | `make modules` | List every module: id, version, name, runtime (isolation/execution or jvm), UI (panel, layout, widgets, outputs), folder (`mate-module list`) |
 | `make validate` | Check every module's manifest, `HOW_TO_USE.md` and `layout.json` (`mate-module validate`) |
+| `make catalog` | Regenerate `modules/CATALOG.md` from every manifest |
 
 ## Why no Docker
 
@@ -72,6 +73,7 @@ anything. The values that matter:
 | `DATA_DIR`, `DATABASE_URL` | `data/lite/`, `data/lite/metadata.db` | Isolated from `make dev` data |
 | `STORAGE_MODE`, `MCP_ENABLED` | `local`, `false` | Nothing leaves the machine |
 | `MODULES_ONLY` | `$MODULES` | Module allowlist (applies to `modules/` and uploads) |
+| `MODULE_UPLOAD_ENABLED` | `true` | **Modules → Install a module** works; uploads run as a plain child process (see step 6 [below](#creating-a-module-new-run-build-ui-test-validate-ship)) |
 | `DEV_FORCE_THREAD` | `true` | `execution: worker` jobs run in the API process so breakpoints bind |
 | `DEBUGPY_PORT` | `5678` | The API listens for a debugger here; it never waits for one |
 | `CORS_ORIGINS`, `AUTH_URL`, `NEXT_PUBLIC_API_URL`, `INTERNAL_API_URL` | derived from the ports | Web and API find each other on non-default ports |
@@ -83,7 +85,7 @@ None of these are measured yet; the order is the expected impact.
 
 1. **`MODULES=`**. Every loaded `in_process` module imports its dependencies into
    the API process, every `isolation: subprocess` module keeps a worker running,
-   and the JVM module keeps a JVM. Loading two modules instead of eighteen is the
+   and the JVM module keeps a JVM. Loading two modules instead of all 21 is the
    biggest saving.
 2. **Job and offload slots**: `WORKER_CONCURRENCY=1`, `MODULE_PROCESS_POOL_SIZE=1`,
    `MAX_OFFLOADS_PER_USER=1`. One job and one `ctx.run_in_process` child at a time.
@@ -120,7 +122,7 @@ make lite MODULES=my_module,other_module
    `manifest.yaml` (`in_process`, inherits pandas and duckdb, one `summary` table
    output with a `top` param), a `module.py` (route `GET /summary?top=` with
    activity counts plus a `POST /recount` `@job` example that caches them), a
-   `HOW_TO_USE.md` that passes the guide check, a `layout.json` that shows every
+   `HOW_TO_USE.md` that passes the guide check, a `CHANGELOG.md`, a `layout.json` that shows every
    card kind (an intro text, a `top` slider, a **Recount** button and the
    `summary` table), and `tests/test_my_module.py` (named after the id so several
    modules' tests can run together). `PANEL=1` adds
@@ -142,15 +144,21 @@ make lite MODULES=my_module,other_module
    (`sample_log`, `build_test_context`, `load_module`, see
    [modules/README.md §10](../modules/README.md#10-testing)). To debug a test,
    open a file of the module in VS Code and run **Python: module tests**.
+   To see a route answer on a log file without the platform, run
+   `uv run mate-module run modules/my_module /summary --log events.csv`
+   (no sandbox, filters or other modules: [modules/README.md §10](../modules/README.md#10-testing)).
 5. **Validate.** `make validate` checks the manifest, the guide and
    `layout.json` (rules under [Validation](#validation)). Exit code 1 on any
    problem.
-6. **Ship.** Open a pull request that adds the folder under `modules/` (it
+6. **Ship.** Add the version to `CHANGELOG.md`, run `make catalog` and
+   `make check-changed` (rules: [MODULE_REVIEW.md](./MODULE_REVIEW.md)), then open
+   a pull request that adds the folder under `modules/` (it
    becomes a bundled default for everyone once merged and deployed; see
-   [modules/README.md §11](../modules/README.md#11-distribution)). Shared
-   instances turn archive upload off (`MODULE_UPLOAD_ENABLED=false`, the
-   default) because uploaded code is not sandboxed. Lite mode turns it on for
-   itself, so **Modules → Install a module** still works on your own machine.
+   [modules/README.md §11](../modules/README.md#11-distribution)). To try the
+   archive upload, use **Modules → Install a module**. Lite mode has no sandbox
+   container: the uploaded module runs as a plain child process with a cleaned
+   environment and the same limits as in the sandbox, so what works here works
+   there, but nothing contains hostile code. Upload only code you trust.
 
 ## Studio: building a page without TSX
 
@@ -286,7 +294,7 @@ shape, so most routes need no change:
 | `tree` | a process tree (`kind: "process_tree"`, operators kept); a prefix tree (`kind: "prefix_tree"`) |
 | `blob` | `value` (text) or `xml` |
 
-Modules with outputs: discovery, conformance, complexity, cv4cdd,
+Modules with outputs: activity_summary, discovery, conformance, complexity, cv4cdd,
 performance_java, performance, log_evolution, complexity_v2, ocel_discovery
 (OCEL logs) and concept_drift_explainer. `apps/web/e2e/fixtures/e2e_viz` has one
 sample route per shape and rule.
@@ -321,12 +329,17 @@ refused.
 
 `make e2e` scaffolds a throwaway `modules/e2e_studio`, copies the fixture module
 `apps/web/e2e/fixtures/e2e_viz` to `modules/e2e_viz`, starts the lite stack with
-both on ports 8777/3777 with a temporary data dir (your `data/lite` is not
-touched) and runs two Playwright specs: `studio-parity.spec.ts` checks that the
+both and `discovery` on ports 8777/3777 with a temporary data dir (your
+`data/lite` is not touched) and runs three Playwright specs. `core-flows.spec.ts`
+signs in as two ordinary users, through a stand-in for Keycloak
+(`e2e/fixtures/oidc.mjs`, port 13777), and follows a file to its first result, a
+dashboard and a colleague's read-only view, plus a file that fails to import;
+`studio-parity.spec.ts` checks that the
 Studio's cards sit exactly where the module page puts them (1600x1000 and
 1280x800); `studio-catalog.spec.ts` checks the catalog groups, the footer,
 catalog cards that bind data and render, placeholders and the inspector. Then it
-stops the stack and deletes both folders and the data dir. It downloads no browser itself.
+stops the stack and deletes both folders and the data dir. It downloads no browser
+itself; `E2E_CHANNEL=chrome make e2e` uses the installed Chrome.
 `@playwright/test` is pinned to 1.58.2 (Chromium r1208); if Playwright says no
 browser is available on your machine, run once
 `pnpm --filter web exec playwright install chromium`.

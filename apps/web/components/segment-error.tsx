@@ -1,11 +1,8 @@
 "use client";
 
 import { useEffect } from "react";
-import { AlertTriangle } from "lucide-react";
 
-import { ApiError } from "@/lib/api";
-import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { PageContainer } from "@/components/page";
 
 /**
@@ -28,30 +25,9 @@ export function SegmentError({
     console.error(error);
   }, [error]);
 
-  const isAuth = error instanceof ApiError && error.status === 401;
-
   return (
     <PageContainer>
-      <EmptyState
-        icon={AlertTriangle}
-        title={isAuth ? "Your session has expired" : "Couldn't load this page"}
-        description={
-          isAuth
-            ? "Please sign in again to continue."
-            : "Something went wrong loading this section. Try again, or reload the page."
-        }
-        primaryAction={
-          isAuth ? (
-            <Button asChild className="cursor-pointer">
-              <a href="/login">Sign in</a>
-            </Button>
-          ) : (
-            <Button onClick={reset} className="cursor-pointer">
-              Try again
-            </Button>
-          )
-        }
-      />
+      <ErrorState error={error} what="this page" onRetry={reset} />
     </PageContainer>
   );
 }

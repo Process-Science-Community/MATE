@@ -12,6 +12,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { LegalLinks } from "@/components/legal/legal-links";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -43,6 +44,7 @@ type DiagnosticsVersions = {
   pm4py?: string | null;
   sqlalchemy?: string | null;
   fastapi?: string | null;
+  mate_sdk?: string | null;
   sqlite?: string | null;
 };
 
@@ -59,6 +61,7 @@ type DiagnosticsLogs = {
 
 type Diagnostics = {
   platform_version?: string;
+  commit?: string;
   python?: string;
   is_admin?: boolean;
   system?: DiagnosticsSystem;
@@ -138,9 +141,11 @@ export default function AboutPage() {
         </CardHeader>
         <CardContent className="space-y-4 text-sm">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Stat label="Version" value={data?.platform_version ?? "0.1.1"} />
+            <Stat label="Version" value={data?.platform_version ?? "—"} />
+            <Stat label="Commit" value={data?.commit ?? "—"} />
             <Stat label="License" value="MIT" />
           </div>
+          <LegalLinks />
         </CardContent>
       </Card>
 
@@ -223,6 +228,7 @@ export default function AboutPage() {
                 <Info label="pm4py" value={versions?.pm4py} />
                 <Info label="SQLite" value={versions?.sqlite} />
                 <Info label="FastAPI" value={versions?.fastapi} />
+                <Info label="Module SDK" value={versions?.mate_sdk} />
               </dl>
             </div>
           )}

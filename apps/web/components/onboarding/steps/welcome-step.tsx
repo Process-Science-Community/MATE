@@ -46,13 +46,14 @@ export function WelcomeStep() {
         </p>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div role="group" aria-label="Your experience" className="grid gap-3 sm:grid-cols-3">
         {LEVELS.map(({ value, title, description, icon: Icon }) => {
           const selected = experienceLevel === value;
           return (
             <button
               key={value}
               type="button"
+              aria-pressed={selected}
               onClick={() => setExperienceLevel(value)}
               className={cn(
                 "flex cursor-pointer flex-col items-start gap-3 rounded-xl border bg-surface p-4 text-left transition-all",

@@ -49,6 +49,10 @@ _AGG_PANDAS: dict[str, str] = {
 }
 
 
+# Rows x columns a step may produce. Generous for a chart, small enough to hold in memory.
+MAX_CELLS = 2_000_000
+
+
 class TransformError(ValueError):
     """Raised on a malformed transform step (bad op, unknown column, ...)."""
 
@@ -161,6 +165,17 @@ def _step_sql(step: dict[str, Any], columns: set[str]) -> tuple[str, list[Any]]:
     raise TransformError(f"unsupported transform op {op!r}; allowed: {sorted(TRANSFORM_OPS)}")
 
 
+def _check_size(cells: int, before: int) -> None:
+    """Refuse a step whose result would be huge, before it is computed: a few steps can
+    multiply a small table until the API has no memory left. A table that is already
+    large may still be made smaller."""
+    if cells > max(MAX_CELLS, before):
+        raise TransformError(
+            f"The result would have {cells:,} cells, more than the {MAX_CELLS:,} allowed. "
+            "Filter or aggregate first."
+        )
+
+
 def _pivot(df: Any, step: dict[str, Any]) -> Any:
     import pandas as pd
 
@@ -169,6 +184,7 @@ def _pivot(df: Any, step: dict[str, Any]) -> Any:
     values = step.get("values")
     if not index or columns not in df.columns or values not in df.columns:
         raise TransformError("pivot needs an index, a `columns` field and a `values` field.")
+    _check_size(len(df[index].drop_duplicates()) * (len(index) + df[columns].nunique()), df.size)
     aggfunc = _AGG_PANDAS.get(str(step.get("agg", "sum")).lower(), "sum")
     pv = pd.pivot_table(
         df, index=index, columns=columns, values=values, aggfunc=aggfunc, fill_value=0
@@ -180,6 +196,8 @@ def _pivot(df: Any, step: dict[str, Any]) -> Any:
 def _unpivot(df: Any, step: dict[str, Any]) -> Any:
     id_vars = [c for c in (step.get("id_vars") or []) if c in df.columns]
     value_vars = [c for c in (step.get("value_vars") or []) if c in df.columns]
+    stacked = len(value_vars) or len(df.columns) - len(set(id_vars))
+    _check_size(len(df) * stacked * (len(id_vars) + 2), df.size)
     return df.melt(
         id_vars=id_vars or None,
         value_vars=value_vars or None,
@@ -242,6 +260,10 @@ def apply_transforms(env: OutputEnvelope, transforms: list[dict[str, Any]]) -> O
     try:
         for step in transforms:
             op = step.get("op")
+            before = df.size
+            if op in {"select", "aggregate"}:  # both may name a column any number of times
+                named = [step.get(k) or [] for k in ("columns", "group_by", "aggregations")]
+                _check_size(len(df) * sum(map(len, named)), before)
             if op in _SQL_OPS:
                 con.register("t", df)
                 sql, params = _step_sql(step, set(df.columns))
@@ -262,6 +284,7 @@ def apply_transforms(env: OutputEnvelope, transforms: list[dict[str, Any]]) -> O
                 raise TransformError(
                     f"unsupported transform op {op!r}; allowed: {sorted(TRANSFORM_OPS - {'join'})}"
                 )
+            _check_size(df.size, before)
     finally:
         con.close()
 

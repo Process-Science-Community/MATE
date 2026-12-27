@@ -1,0 +1,10 @@
+[Unit]
+Description=Check MATE every five minutes
+Documentation=https://github.com/Process-Science-Community/MATE/blob/main/docs/DEPLOY.md
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

@@ -50,7 +50,7 @@ export function CycleTimeHistogram({ data }: CycleTimeHistogramProps) {
 
   return (
     <div className="w-full">
-      <ResponsiveContainer width="100%" height={288}>
+      <ResponsiveContainer width="100%" height={288} initialDimension={{ width: 1, height: 1 }}>
         {/* top margin leaves room for the ReferenceLine labels, which render above the plot area */}
         <BarChart data={chartData} margin={{ top: 20, right: 32, left: 0, bottom: 16 }}>
           <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />

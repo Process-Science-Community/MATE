@@ -23,7 +23,7 @@ import {
   ZAxis,
 } from "recharts";
 
-import { formatNumber } from "@/lib/format";
+import { formatLogTime, formatNumber, parseLogTime } from "@/lib/format";
 import type { ColumnSpec, VizComponentProps } from "@/lib/visualizations/types";
 import { VizEmpty } from "@/components/visualizations/viz-shell";
 import {
@@ -181,7 +181,14 @@ function Cartesian({
 
   const valueTick = percent ? pctTick : fmt;
   const catAxis = horizontal ? (
-    <YAxis type="category" dataKey={x} width={96} {...AXIS} />
+    <YAxis
+      type="category"
+      dataKey={x}
+      width={96}
+      // recharts leaves out every other name by default, even with room to spare.
+      interval={data.length <= 12 ? 0 : "preserveStart"}
+      {...AXIS}
+    />
   ) : (
     <XAxis dataKey={x} {...AXIS} />
   );
@@ -211,7 +218,7 @@ function Cartesian({
 
   const offset = percent ? "expand" : undefined;
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       {kind === "bar" ? (
         <BarChart
           data={data}
@@ -240,7 +247,7 @@ export function AreaViz(props: VizComponentProps) {
 }
 
 const isNum = (cols: ColumnSpec[], id: string) => numericCols(cols).some((c) => c.id === id);
-const timeTick = (v: unknown) => new Date(Number(v)).toLocaleDateString();
+const timeTick = (v: unknown) => formatLogTime(Number(v), { dateStyle: "short" });
 
 /** Scatter: x/y columns, optional color series. `x_time` plots x as a time
  * axis (dotted chart); a non-numeric y becomes a category axis. */
@@ -258,7 +265,7 @@ export function ScatterViz({ output, mapping, options }: VizComponentProps) {
     return <VizEmpty message={output.meta?.note ?? "Needs two numeric columns."} />;
   }
   const rows = xTime
-    ? table.rows.map((r) => ({ ...r, [x]: typeof r[x] === "number" ? r[x] : Date.parse(String(r[x])) }))
+    ? table.rows.map((r) => ({ ...r, [x]: typeof r[x] === "number" ? r[x] : parseLogTime(r[x]) }))
     : table.rows;
   const groups = new Map<string, Array<Record<string, unknown>>>();
   for (const r of rows) {
@@ -268,11 +275,11 @@ export function ScatterViz({ output, mapping, options }: VizComponentProps) {
   const dot = Number(options.dot_size);
   const area = dot > 0 ? Math.PI * dot * dot : undefined;
   const yNum = isNum(cols, y);
-  const xFmt = (v: unknown) => (xTime ? new Date(Number(v)).toLocaleString() : formatValue(v, columnFormat(cols, x)));
+  const xFmt = (v: unknown) => (xTime ? formatLogTime(Number(v)) : formatValue(v, columnFormat(cols, x)));
   const yFmt = (v: unknown) => (yNum ? formatValue(v, columnFormat(cols, y)) : String(v ?? ""));
   const legend = series && groups.size > 1 ? legendPos(options) : "off";
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <ScatterChart margin={MARGIN}>
         <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" />
         <XAxis
@@ -332,7 +339,7 @@ export function PieViz({ output, mapping, options }: VizComponentProps) {
   }
   if (data.length === 0) return <VizEmpty />;
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <PieChart>
         <Tooltip {...TOOLTIP} formatter={(v, _n, item) => formatValue(v, item?.payload?.format)} />
         <Pie data={data} dataKey="value" nameKey="name" innerRadius="45%" outerRadius="80%" paddingAngle={1}>
@@ -410,7 +417,7 @@ export function HistogramViz({ output, mapping, options }: VizComponentProps) {
   }
 
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <BarChart data={buckets} margin={MARGIN}>
         <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" />
         <XAxis dataKey="label" {...AXIS} />

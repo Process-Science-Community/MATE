@@ -97,15 +97,19 @@ export function ShareDialog({
       await add.mutateAsync(kind === "team" ? { target_team_id: id } : { target_user_id: id });
       setSelected("");
     } catch (e) {
-      toast.error(e instanceof ApiError && e.status === 409 ? "Already shared" : "Could not share");
+      toast.error(
+        e instanceof ApiError && e.status === 409
+          ? "Already shared"
+          : `Could not share: ${(e as Error).message}`,
+      );
     }
   };
 
   const onRemove = async (shareId: string) => {
     try {
       await remove.mutateAsync(shareId);
-    } catch {
-      toast.error("Could not remove share");
+    } catch (e) {
+      toast.error(`Could not remove the share: ${(e as Error).message}`);
     }
   };
 
@@ -113,24 +117,29 @@ export function ShareDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>Share "{dashboardName}"</DialogTitle>
+          <DialogTitle>Share “{dashboardName}”</DialogTitle>
           <DialogDescription>
-            Give other members read-only access to this dashboard.
+            They can look but not change anything. They see the cards with your filters applied,
+            and the name of the event log.
           </DialogDescription>
         </DialogHeader>
 
         {/* Add a target */}
         {targets.isLoading ? (
           <Skeleton className="h-10 w-full" />
+        ) : targets.error && !targets.data ? (
+          <p role="alert" className="text-sm text-destructive">
+            Could not load your teams. {targets.error.message}
+          </p>
         ) : (targets.data ?? []).length === 0 ? (
           <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">
-            You're not in any team yet. Ask an admin to add you to a team – you can then share
+            You’re not in any team yet. Ask an admin to add you to a team – you can then share
             with your teammates.
           </p>
         ) : (
           <div className="flex items-center gap-2">
             <Select value={selected} onValueChange={setSelected}>
-              <SelectTrigger className="min-w-0 flex-1">
+              <SelectTrigger className="min-w-0 flex-1" aria-label="Member or team to share with">
                 <SelectValue placeholder="Pick a member or team…" />
               </SelectTrigger>
               <SelectContent>
@@ -195,6 +204,10 @@ export function ShareDialog({
                 <Skeleton key={i} className="h-9 w-full" />
               ))}
             </div>
+          ) : shares.error && !shares.data ? (
+            <p role="alert" className="text-sm text-destructive">
+              Could not load who has access. {shares.error.message}
+            </p>
           ) : (shares.data ?? []).length === 0 ? (
             <p className="text-sm text-muted-foreground">Not shared with anyone yet.</p>
           ) : (

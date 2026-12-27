@@ -29,7 +29,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, select
+from fastapi import HTTPException
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.db.models import (
@@ -38,6 +39,7 @@ from mate.api.db.models import (
     AnalyticsObject,
     AnalyticsObjectRelation,
 )
+from mate.api.storage.free_space import ensure_free_space
 
 OcelFormat = Literal["json", "sqlite", "xml"]
 
@@ -58,13 +60,27 @@ class UiLogFrame:
     o2o: list[tuple[str, str, str]]  # (src, tgt, qualifier)
 
 
+# pm4py builds the whole log in memory, about 11 KB per event in this process.
+MAX_OCEL_EVENTS = 100_000
+
+
 async def load_ui_log(session: AsyncSession, filters: list[ColumnElement[bool]]) -> UiLogFrame:
     """Load the filtered event set plus exactly the objects/relations it touches.
 
     ``filters`` are ``AnalyticsEvent`` predicates (per-user exports pass a
     ``user_id`` filter; the admin export passes its shared filter set). E2O
-    rows come from a join so no oversized ``IN`` lists hit SQLite.
+    rows come from a join so no oversized ``IN`` lists hit SQLite. More than
+    :data:`MAX_OCEL_EVENTS` events are refused with a 413.
     """
+    count = await session.scalar(select(func.count(AnalyticsEvent.id)).where(*filters)) or 0
+    if count > MAX_OCEL_EVENTS:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"The filter matches {count:,} events; an OCEL export holds at most "
+                f"{MAX_OCEL_EVENTS:,}. Narrow the filter or take the NDJSON export."
+            ),
+        )
     events = list(
         (
             await session.execute(
@@ -231,6 +247,7 @@ def write_ocel_tmp(ocel: Any, fmt: OcelFormat) -> Path:
     """Write ``ocel`` to a private temp file in ``fmt``; caller deletes it."""
     import pm4py
 
+    ensure_free_space(path=Path(tempfile.gettempdir()))
     fd, tmp_name = tempfile.mkstemp(prefix="ui-log-ocel-", suffix=f".{fmt}")
     os.close(fd)
     path = Path(tmp_name)

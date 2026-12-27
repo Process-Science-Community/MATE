@@ -17,31 +17,34 @@ import shutil
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 from urllib.parse import unquote, urlparse
 
 import aiofiles
 import httpx
 import structlog
 from fastapi import HTTPException
-from sqlalchemy import select
+from fastapi.responses import FileResponse
+from sqlalchemy import CursorResult, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mate.api import rate_limit
 from mate.api.auth import get_owned_event_log
 from mate.api.config import get_settings
-from mate.api.db.models import EventLog, Folder
+from mate.api.db.models import EventLog, Folder, LogModuleConfig
 from mate.api.events import get_event_bus
 from mate.api.ingest.compression import DecompressionLimitError, human_bytes
 from mate.api.ingest.detect import detect_format, original_extension, sniff_format
 from mate.api.ingest.dispatch import IMPORT_JOB_TYPE
-from mate.api.ingest.storage import log_paths
+from mate.api.ingest.storage import LogPaths, log_paths
 from mate.api.jobs.runtime import JobRuntime
+from mate.api.modules.event_editing import EDITED_BEFORE_COPY, cells_edited
 from mate.api.modules.event_filters import quote_ident as _quote_ident
 from mate.api.modules.event_filters import validate_filters
 from mate.api.modules.event_log_access import EventLogAccess, file_identity
 from mate.api.modules.object_centric_log_access import ObjectCentricLogAccess
 from mate.api.modules.processing import log_imported_payload
-from mate.api.net_guard import assert_public_url
+from mate.api.net_guard import PublicOnlyTransport
 from mate.api.path_segments import safe_segment
 from mate.api.schemas.common import utc_isoformat
 from mate.api.schemas.event_log_data import (
@@ -52,6 +55,7 @@ from mate.api.schemas.event_log_data import (
     AttributeBreakdownEntry,
     ColumnSpec,
     DataQuality,
+    EventsHeader,
     TimeBounds,
     VariantCase,
     VariantCasesPage,
@@ -64,8 +68,10 @@ from mate.api.schemas.event_logs import (
     XmlColumnMapping,
 )
 from mate.api.schemas.ocel_data import OcelObjectTypeEntry, OcelOverview
+from mate.api.storage import admission
 from mate.api.storage import sync as storage_sync
 from mate.api.uuid7 import uuid7_str
+from mate.sdk.ingest.mapping import ALL_ROLES, REQUIRED_ROLES
 
 log = structlog.get_logger(__name__)
 
@@ -84,6 +90,9 @@ def _utcnow() -> datetime:
 
 
 # ── readiness gates ──────────────────────────────────────────────────────────
+#
+# What follows them reads Parquet and may first wait for a place. The commit gives the
+# database connection back for that time: there are ten for everybody.
 
 
 async def require_ready_case_centric(log_id: str, session: AsyncSession, user_id: str) -> EventLog:
@@ -106,6 +115,7 @@ async def require_ready_case_centric(log_id: str, session: AsyncSession, user_id
                 "do not apply."
             ),
         )
+    await session.commit()
     return row
 
 
@@ -121,10 +131,10 @@ async def require_ready_ocel(log_id: str, session: AsyncSession, user_id: str) -
         raise HTTPException(
             status_code=409,
             detail=(
-                "This is a case-centric log; the /ocel/* endpoints apply only to "
-                "object-centric (OCEL) logs."
+                "This is a case-centric log; object types exist only in object-centric (OCEL) logs."
             ),
         )
+    await session.commit()
     return row
 
 
@@ -304,6 +314,41 @@ async def variant_table(
     return entries
 
 
+def _cases_in(entries: list[VariantEntry]) -> int:
+    """All cases under the applied filter: what a share of cases is a share of. The log row
+    counts the unfiltered log."""
+    return sum(e.case_count for e in entries)
+
+
+async def log_counts(
+    log_row: EventLog, user_id: str, override: list[dict[str, Any]] | None = None
+) -> EventsHeader:
+    """The log's size as every tab and module sees it: under the applied filter, or under the
+    one that replaces it for this request (`X-FF-Event-Filter`)."""
+    applied = log_row.active_filter if override is None else override
+    if not applied:
+        return EventsHeader(
+            events_count=int(log_row.events_count or 0),
+            cases_count=int(log_row.cases_count or 0),
+            variants_count=int(log_row.variants_count or 0),
+            date_min=log_row.date_min,
+            date_max=log_row.date_max,
+        )
+    entries = await variant_table(log_row.id, user_id, applied)
+    async with EventLogAccess(log_row.id, user_id, applied) as access:
+        rows = await access.duckdb_fetch(
+            "SELECT COUNT(*), MIN(timestamp), MAX(timestamp) FROM events"
+        )
+    events, first, last = rows[0]
+    return EventsHeader(
+        events_count=int(events),
+        cases_count=_cases_in(entries),
+        variants_count=len(entries),
+        date_min=first,
+        date_max=last,
+    )
+
+
 def _sort_variants(
     entries: list[VariantEntry], sort_col: str, direction: str
 ) -> list[VariantEntry]:
@@ -326,18 +371,22 @@ async def variant_rows(
     sort: str,
     activity_contains: str | None,
     min_case_count: int | None,
-    total_cases: int,
     active_filter: list[dict[str, Any]] | None = None,
 ) -> tuple[list[VariantRow], int]:
     """One page of the variants listing + the (filtered) total."""
     sort_col, _, direction = sort.partition(":")
     direction = (direction or "desc").lower()
     if sort_col not in VARIANT_SORTS:
-        raise HTTPException(status_code=422, detail=f"Unknown variants sort: {sort_col!r}.")
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown variants sort: {sort_col!r}. Use one of {', '.join(VARIANT_SORTS)}, with "
+            "':asc' or ':desc' behind it.",
+        )
     if direction not in {"asc", "desc"}:
         raise HTTPException(status_code=422, detail="sort direction must be asc/desc.")
 
     entries = await variant_table(log_id, user_id, active_filter)
+    total_cases = _cases_in(entries)
     if activity_contains:
         needle = activity_contains.lower()
         entries = [e for e in entries if needle in e.activities_str.lower()]
@@ -370,11 +419,10 @@ async def variant_rows(
 
 async def variant_detail(log_row: EventLog, user_id: str, variant_id: str) -> VariantDetail:
     """Rank, aggregates, duration histogram + attribute breakdowns for one variant."""
-    total_cases = int(log_row.cases_count or 0)
-
     # Rank + aggregates come from the cached variant table (default order is
     # already case_count desc).
     entries = await variant_table(log_row.id, user_id, log_row.active_filter)
+    total_cases = _cases_in(entries)
     rank = 0
     target: VariantEntry | None = None
     for i, e in enumerate(entries, start=1):
@@ -554,13 +602,12 @@ async def variant_cases_page(
 
 async def activity_detail(log_row: EventLog, user_id: str, activity: str) -> ActivityDetail:
     """Frequency, case coverage, start/end role + containing variants for one activity."""
-    total_cases = int(log_row.cases_count or 0)
-
     # Containing variants come from the cached variant table (default order is
     # already case_count desc, so rank is positional). Membership is exact -
     # the variants listing's `activity_contains` is a substring match, this
     # must not treat "ship" as contained in "ship extra".
     entries = await variant_table(log_row.id, user_id, log_row.active_filter)
+    total_cases = _cases_in(entries)
     variant_count = 0
     top_variants: list[VariantRow] = []
     for i, e in enumerate(entries, start=1):
@@ -800,25 +847,26 @@ _STORABLE_ENCODINGS = frozenset({"", "identity", "gzip", "x-gzip"})
 
 
 _MAX_DOWNLOAD_REDIRECTS = 5
+_DOWNLOAD_SECONDS = 1800  # 2 GB at 1.1 MB/s
 
 
-async def _download(url: str, dest: Path) -> None:
-    """Stream ``url`` to ``dest``, capped at the upload unpack limit.
+async def _download(url: str, dest: Path, grant: admission.Grant) -> None:
+    """Stream ``url`` to ``dest``, capped at the upload limit and the user's storage.
 
     Raw bytes only: httpx would otherwise undo a ``Content-Encoding`` in memory
     with no bound, so a few KB of gzip or brotli from a hostile server could
     inflate to gigabytes before a single byte reached the disk.
 
-    SSRF guard: every URL — the original and each redirect hop — is validated by
-    ``assert_public_url`` before the request, and redirects are followed manually
-    so an external URL can't 302 to an internal one. See mate.api.net_guard.
+    SSRF guard: ``PublicOnlyTransport`` checks every URL, the original and each
+    redirect hop. See mate.api.net_guard.
     """
-    limit = get_settings().ingest_max_decompressed_bytes
+    limit = get_settings().max_upload_bytes
     current = url
     try:
-        async with httpx.AsyncClient(timeout=120, follow_redirects=False) as client:
+        async with httpx.AsyncClient(
+            timeout=120, follow_redirects=False, transport=PublicOnlyTransport()
+        ) as client:
             for _hop in range(_MAX_DOWNLOAD_REDIRECTS + 1):
-                await assert_public_url(current)
                 async with client.stream(
                     "GET", current, headers={"Accept-Encoding": "identity"}
                 ) as resp:
@@ -851,8 +899,9 @@ async def _download(url: str, dest: Path) -> None:
                                 raise HTTPException(
                                     status_code=413,
                                     detail=f"The download is larger than {human_bytes(limit)}, "
-                                    "the import limit (INGEST_MAX_DECOMPRESSED_BYTES).",
+                                    "the import limit (MAX_UPLOAD_BYTES).",
                                 )
+                            await grant.grow(written)
                             await out.write(chunk)
                     return
             raise HTTPException(
@@ -915,53 +964,62 @@ async def import_log_from_url(
 
     log_id = uuid7_str()
     paths = log_paths(log_id, user_id)
-    paths.ensure()
+    async with admission.admit(user_id, size=None, new_logs=1, path=paths.root) as grant:
+        try:
+            paths.ensure()
+            ext = original_extension(filename, coarse_format)
+            original_path = paths.original_for(ext)
 
-    ext = original_extension(filename, coarse_format)
-    original_path = paths.original_for(ext)
+            # The server at the other end sets the pace, so each download counts as one of the
+            # user's simultaneous uploads and has to end at some point.
+            try:
+                with rate_limit.upload_slot(user_id):
+                    async with asyncio.timeout(_DOWNLOAD_SECONDS):
+                        await _download(url, original_path, grant)
+            except TimeoutError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="The download took too long. Download the file yourself and upload it.",
+                ) from exc
 
-    try:
-        await _download(url, original_path)
-    except Exception:
-        await asyncio.to_thread(paths.remove)
-        raise
+            # Refine the coarse guess from the downloaded content (OCEL vs case-centric;
+            # a bare .zip / tar resolves to its single member's format - ValueError
+            # means an empty or multi-log archive, or one that trips a zip-bomb guard).
+            try:
+                source_format, ocel_flavor = await asyncio.to_thread(
+                    sniff_format, original_path, coarse_format, filename=filename
+                )
+            except ValueError as exc:
+                code = 413 if isinstance(exc, DecompressionLimitError) else 415
+                raise HTTPException(status_code=code, detail=str(exc)) from exc
 
-    # Refine the coarse guess from the downloaded content (OCEL vs case-centric;
-    # a bare .zip / tar resolves to its single member's format - ValueError
-    # means an empty or multi-log archive, or one that trips a zip-bomb guard).
-    try:
-        source_format, ocel_flavor = await asyncio.to_thread(
-            sniff_format, original_path, coarse_format, filename=filename
-        )
-    except ValueError as exc:
-        await asyncio.to_thread(paths.remove)
-        code = 413 if isinstance(exc, DecompressionLimitError) else 415
-        raise HTTPException(status_code=code, detail=str(exc)) from exc
+            display_name = (name or filename).strip() or filename
+            # Strip the extension (and a compression suffix) from auto-derived names.
+            if not name:
+                for comp in (".gz", ".gzip", ".bz2", ".xz", ".lzma", ".zip"):
+                    if display_name.lower().endswith(comp):
+                        display_name = display_name[: -len(comp)]
+                        break
+                for suffix in (".xes.gz", ".xes", ".csv", ".xml", ".json", ".jsonocel", ".xmlocel"):
+                    if display_name.lower().endswith(suffix):
+                        display_name = display_name[: -len(suffix)]
+                        break
 
-    display_name = (name or filename).strip() or filename
-    # Strip the extension (and a compression suffix) from auto-derived names.
-    if not name:
-        for comp in (".gz", ".gzip", ".bz2", ".xz", ".lzma", ".zip"):
-            if display_name.lower().endswith(comp):
-                display_name = display_name[: -len(comp)]
-                break
-        for suffix in (".xes.gz", ".xes", ".csv", ".xml", ".json", ".jsonocel", ".xmlocel"):
-            if display_name.lower().endswith(suffix):
-                display_name = display_name[: -len(suffix)]
-                break
-
-    session.add(
-        EventLog(
-            id=log_id,
-            user_id=user_id,
-            name=display_name,
-            source_format=source_format,
-            source_filename=filename,
-            status="importing",
-            created_at=datetime.now(UTC).replace(tzinfo=None),
-        )
-    )
-    await session.commit()
+            session.add(
+                EventLog(
+                    id=log_id,
+                    user_id=user_id,
+                    name=display_name,
+                    source_format=source_format,
+                    source_filename=filename,
+                    status="importing",
+                    created_at=datetime.now(UTC).replace(tzinfo=None),
+                )
+            )
+            await session.commit()
+        except Exception:
+            await asyncio.to_thread(paths.remove)
+            raise
 
     job_id = await runtime.submit(
         type_=IMPORT_JOB_TYPE,
@@ -984,9 +1042,44 @@ async def import_log_from_url(
         log_id=log_id,
         job_id=job_id,
         source_format=source_format,
-        url=url,
+        host=urlparse(url).hostname,  # the rest may hold a password or a signed query
     )
     return log_id, job_id
+
+
+def _retained_upload(paths: LogPaths, source_format: str) -> Path:
+    # Kept under its real suffix (`original.csv.gz`, `original.jsonocel`), not always the format's.
+    path = paths.original_for(source_format)
+    located = path if path.exists() else paths.find_original()
+    if located is None or not located.exists():
+        raise HTTPException(
+            status_code=409,
+            detail="The uploaded file is no longer on the server. Import it again as a new process.",
+        )
+    return located
+
+
+def _saved_settings(paths: LogPaths) -> tuple[dict[str, Any] | None, str | None]:
+    """How the log was read the last time: the format's mapping and the OCEL flavor."""
+    try:
+        meta = json.loads(paths.meta.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None, None
+    if not isinstance(meta, dict):
+        return None, None
+    mapping, flavor = meta.get("mapping"), meta.get("ocel_flavor")
+    return (
+        mapping if isinstance(mapping, dict) else None,
+        flavor if isinstance(flavor, str) else None,
+    )
+
+
+# The roles that are part of a format's mapping (`CsvColumnMapping` and the like).
+_MAPPING_ROLES = tuple(r for r in ALL_ROLES if r in CsvColumnMapping.model_fields)
+
+
+def _mapping_payload(source_format: str, mapping: dict[str, Any] | None) -> dict[str, Any]:
+    return {f"{f}_mapping": mapping if source_format == f else None for f in ("csv", "xml", "json")}
 
 
 def reimport_preflight(row: EventLog) -> str:
@@ -1002,6 +1095,37 @@ def reimport_preflight(row: EventLog) -> str:
     return row.source_format
 
 
+async def original_file(row: EventLog) -> FileResponse:
+    """The upload as the owner sent it (``original.{ext}``), not the Parquet."""
+    # On a cold cache the upload may live only in S3 (no-op in local mode).
+    await storage_sync.hydrate_original(row.user_id, row.id)
+    located = log_paths(row.id, row.user_id).find_original()
+    if located is None or not located.exists():
+        raise HTTPException(
+            status_code=409, detail="Original upload is not available for this log."
+        )
+    return FileResponse(
+        located,
+        media_type="application/octet-stream",
+        filename=row.source_filename or located.name,
+    )
+
+
+async def _claim_for_import(session: AsyncSession, row: EventLog) -> None:
+    """Set the log to importing, for one of several requests that arrive together.
+
+    The counts stay: they describe the data that is there until the import has succeeded,
+    and still do if it fails (`ingest/dispatch.py:_settle_unfinished`)."""
+    claimed = await session.execute(
+        update(EventLog)
+        .where(EventLog.id == row.id, EventLog.status != "importing", EventLog.deleted_at.is_(None))
+        .values(status="importing", error=None)
+    )
+    await session.commit()
+    if not cast("CursorResult[Any]", claimed).rowcount:
+        raise HTTPException(status_code=409, detail="Import already in progress.")
+
+
 async def reimport_log(
     session: AsyncSession, runtime: JobRuntime, row: EventLog, user_id: str
 ) -> str:
@@ -1012,6 +1136,7 @@ async def reimport_log(
     new import job id.
     """
     source_format = reimport_preflight(row)
+    await admission.ensure_within_limits(user_id)
     log_id = row.id
 
     paths = log_paths(log_id, user_id)
@@ -1019,53 +1144,20 @@ async def reimport_log(
     # the log dir back before locating it (no-op in local mode).
     await storage_sync.hydrate_log(user_id, log_id)
     await storage_sync.hydrate_original(user_id, log_id)
-    # OCEL stores its upload under the real suffix (jsonocel/xmlocel/sqlite), not
-    # original.ocel - locate by glob so re-import works for every format.
-    original_path = paths.original_for(source_format)
-    if not original_path.exists():
-        located = paths.find_original()
-        if located is None:
-            raise HTTPException(
-                status_code=409,
-                detail="Original upload is missing on disk - cannot re-run import.",
-            )
-        original_path = located
+    original_path = _retained_upload(paths, source_format)
 
-    saved_mapping: dict[str, Any] | None = None
     # OCEL reader flavor is content-detected at first import; recover it from
     # meta so re-import picks the same pm4py reader (the .json/.xml suffix alone
     # is not enough to distinguish OCEL json from OCEL xml).
-    ocel_flavor: str | None = None
-    if paths.meta.exists():
-        try:
-            meta = json.loads(paths.meta.read_text())
-            if isinstance(meta, dict):
-                mapping = meta.get("mapping")
-                saved_mapping = mapping if isinstance(mapping, dict) else None
-                flavor = meta.get("ocel_flavor")
-                ocel_flavor = flavor if isinstance(flavor, str) else None
-        except (OSError, json.JSONDecodeError):
-            saved_mapping = None
+    saved_mapping, ocel_flavor = _saved_settings(paths)
+    column_roles = row.column_roles
+    if row.mapping_needs_review:
+        # Nobody has confirmed these columns: guess again and keep asking for a review.
+        column_roles = None
+        if saved_mapping is not None:
+            saved_mapping |= {r: "" if r in REQUIRED_ROLES else None for r in _MAPPING_ROLES}
 
-    csv_mapping_data = saved_mapping if source_format == "csv" else None
-    xml_mapping_data = saved_mapping if source_format == "xml" else None
-    json_mapping_data = saved_mapping if source_format == "json" else None
-
-    # Reset derived state so the listing reflects "importing" while the worker
-    # rebuilds events.parquet / cases.parquet / meta.json.
-    row.status = "importing"
-    row.error = None
-    row.events_count = None
-    row.cases_count = None
-    row.variants_count = None
-    row.objects_count = None
-    row.object_types_count = None
-    row.relations_count = None
-    row.date_min = None
-    row.date_max = None
-    row.detected_schema = None
-    row.imported_at = None
-    await session.commit()
+    await _claim_for_import(session, row)
 
     job_id = await runtime.submit(
         type_=IMPORT_JOB_TYPE,
@@ -1077,9 +1169,8 @@ async def reimport_log(
             "source_format": source_format,
             "ocel_flavor": ocel_flavor,
             "original_path": str(original_path),
-            "csv_mapping": csv_mapping_data,
-            "xml_mapping": xml_mapping_data,
-            "json_mapping": json_mapping_data,
+            **_mapping_payload(source_format, saved_mapping),
+            "column_roles": column_roles,
         },
     )
     log.info("event_log.reimport_started", log_id=log_id, job_id=job_id)
@@ -1112,7 +1203,7 @@ def validate_remap_roles(row: EventLog, roles: dict[str, str]) -> None:
     schema = row.detected_schema if isinstance(row.detected_schema, dict) else {}
     known = schema.get("source_columns") or schema.get("columns")
     if isinstance(known, list) and known:
-        unknown = sorted({c for c in roles.values() if c not in known})
+        unknown = sorted({c for c in roles.values() if c and c not in known})
         if unknown:
             raise HTTPException(
                 status_code=422,
@@ -1131,33 +1222,30 @@ async def remap_log(
     column roles forced. Returns the new import job id.
     """
     source_format = remap_preflight(row)
+    await admission.ensure_within_limits(user_id)
     log_id = row.id
 
     paths = log_paths(log_id, user_id)
     # Pull the retained upload back from S3 if the local cache is cold.
     await storage_sync.hydrate_log(user_id, log_id)
     await storage_sync.hydrate_original(user_id, log_id)
-    original_path = paths.original_for(source_format)
-    if not original_path.exists():
-        raise HTTPException(
-            status_code=409, detail="Original upload is missing on disk - cannot re-map."
-        )
+    original_path = _retained_upload(paths, source_format)
 
     validate_remap_roles(row, roles)
 
-    row.status = "importing"
-    row.error = None
-    row.events_count = None
-    row.cases_count = None
-    row.variants_count = None
-    row.date_min = None
-    row.date_max = None
-    await session.commit()
+    await _claim_for_import(session, row)
 
-    # The explicit `column_roles` override is authoritative - applied centrally
-    # in dispatch over the freshly re-parsed columns - so we deliberately don't
-    # pass the previous csv/xml mapping (which would re-trigger the parser's own
-    # rename and fight the override).
+    # The roles are the user's; how the file is written (delimiter, event element, date
+    # format) stays as it was.
+    mapping, _ = _saved_settings(paths)
+    if mapping is not None:
+        # A log of an older version lists its mapped columns under the names of their roles.
+        known = (row.detected_schema or {}).get("source_columns") or []
+        roles = {
+            role: str(mapping[column]) if mapping.get(column) not in (None, "", *known) else column
+            for role, column in roles.items()
+        }
+        mapping |= {r: "" if r in REQUIRED_ROLES else None for r in _MAPPING_ROLES}
     job_id = await runtime.submit(
         type_=IMPORT_JOB_TYPE,
         user_id=user_id,
@@ -1167,8 +1255,7 @@ async def remap_log(
             "log_id": log_id,
             "source_format": source_format,
             "original_path": str(original_path),
-            "csv_mapping": None,
-            "xml_mapping": None,
+            **_mapping_payload(source_format, mapping),
             "column_roles": roles,
         },
     )
@@ -1201,52 +1288,92 @@ async def duplicate_log(session: AsyncSession, src: EventLog, user_id: str) -> E
 
     new_id = uuid7_str()
     new_paths = log_paths(new_id, user_id)
-    try:
-        shutil.copytree(src_paths.root, new_paths.root)
-    except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"Copy failed: {exc}") from exc
+    size = await asyncio.to_thread(admission.tree_size, src_paths.root)
+    async with admission.admit(user_id, size=size, new_logs=1, path=new_paths.root):
+        try:
+            try:
+                await asyncio.to_thread(
+                    shutil.copytree,
+                    src_paths.root,
+                    new_paths.root,
+                    ignore=shutil.ignore_patterns(".import-*", "*.tmp"),
+                )
+            except OSError as exc:
+                log.exception("event_log.duplicate_failed", source_log_id=src.id)
+                raise HTTPException(
+                    status_code=500, detail="Copying the event log failed."
+                ) from exc
 
-    # Sit the duplicate right after the source within the same folder.
-    now = datetime.now(UTC).replace(tzinfo=None)
-    duplicate = EventLog(
-        id=new_id,
-        user_id=user_id,
-        name=f"{src.name} (copy)",
-        source_format=src.source_format,
-        source_filename=src.source_filename,
-        log_model=src.log_model,
-        status="ready",
-        events_count=src.events_count,
-        cases_count=src.cases_count,
-        variants_count=src.variants_count,
-        objects_count=src.objects_count,
-        object_types_count=src.object_types_count,
-        relations_count=src.relations_count,
-        date_min=src.date_min,
-        date_max=src.date_max,
-        detected_schema=src.detected_schema,
-        column_roles=src.column_roles,
-        mapping_needs_review=src.mapping_needs_review,
-        description=src.description,
-        column_overrides=src.column_overrides,
-        active_filter=src.active_filter,
-        # Lineage + license travel with a duplicate of a dataset copy. Module
-        # results do not (only the log root is cloned), so the seed gate's file
-        # check makes the duplicate recompute. ``duplicate_of`` keeps the hub's
-        # idempotent "use" from handing back an edited duplicate as the copy.
-        dataset_revision_id=src.dataset_revision_id,
-        license_snapshot=(
-            {**src.license_snapshot, "duplicate_of": src.id}
-            if isinstance(src.license_snapshot, dict)
-            else src.license_snapshot
-        ),
-        folder_id=src.folder_id,
-        position=src.position + 1,
-        created_at=now,
-        imported_at=now,
-    )
-    session.add(duplicate)
-    await session.commit()
+            unchanged = await session.scalar(
+                select(EventLog.id).where(
+                    EventLog.id == src.id,
+                    EventLog.status == "ready",
+                    EventLog.data_revision == src.data_revision,
+                    EventLog.deleted_at.is_(None),
+                )
+            )
+            if unchanged is None:
+                raise HTTPException(
+                    status_code=409, detail="The event log changed while it was copied. Try again."
+                )
+
+            # Sit the duplicate right after the source within the same folder.
+            now = datetime.now(UTC).replace(tzinfo=None)
+            duplicate = EventLog(
+                id=new_id,
+                user_id=user_id,
+                name=f"{src.name} (copy)",
+                source_format=src.source_format,
+                source_filename=src.source_filename,
+                log_model=src.log_model,
+                status="ready",
+                events_count=src.events_count,
+                cases_count=src.cases_count,
+                variants_count=src.variants_count,
+                objects_count=src.objects_count,
+                object_types_count=src.object_types_count,
+                relations_count=src.relations_count,
+                date_min=src.date_min,
+                date_max=src.date_max,
+                detected_schema=(
+                    {**(src.detected_schema or {}), EDITED_BEFORE_COPY: True}
+                    if await cells_edited(session, src)
+                    else src.detected_schema
+                ),
+                column_roles=src.column_roles,
+                mapping_needs_review=src.mapping_needs_review,
+                description=src.description,
+                column_overrides=src.column_overrides,
+                active_filter=src.active_filter,
+                # Lineage + license travel with a duplicate of a dataset copy. Module
+                # results do not (only the log root is cloned), so the seed gate's file
+                # check makes the duplicate recompute. ``duplicate_of`` keeps the hub's
+                # idempotent "use" from handing back an edited duplicate as the copy.
+                dataset_revision_id=src.dataset_revision_id,
+                license_snapshot=(
+                    {**src.license_snapshot, "duplicate_of": src.id}
+                    if isinstance(src.license_snapshot, dict)
+                    else src.license_snapshot
+                ),
+                folder_id=src.folder_id,
+                position=src.position + 1,
+                created_at=now,
+                imported_at=now,
+            )
+            session.add(duplicate)
+            settings = await session.scalars(
+                select(LogModuleConfig).where(LogModuleConfig.log_id == src.id)
+            )
+            for row in settings.all():
+                session.add(
+                    LogModuleConfig(
+                        log_id=new_id, module_id=row.module_id, config_json=row.config_json
+                    )
+                )
+            await session.commit()
+        except Exception:
+            await asyncio.to_thread(new_paths.remove)
+            raise
     # Mirror the cloned dir to the S3 primary store (no-op in local mode).
     await storage_sync.persist_log(user_id, new_id)
     log.info("event_log.duplicated", source_log_id=src.id, new_log_id=new_id)
@@ -1258,27 +1385,28 @@ async def delete_log_and_data(
 ) -> None:
     """Soft-delete a log after cancelling its jobs, then remove its on-disk data."""
     log_id = row.id
-    # Terminate active jobs (import / re-import / module runs) before tearing
-    # down the row + on-disk data so workers don't keep writing to a directory
-    # we're about to rmtree.
+    # First the row, then its jobs: an import that starts in between sees that the log is gone
+    # (`ingest/dispatch.py:_stop_if_deleted`).
+    row.deleted_at = datetime.now(UTC).replace(tzinfo=None)
+    await session.commit()
     cancelled = await runtime.cancel_for_logs([log_id])
     if cancelled:
         log.info("event_log.jobs_cancelled", log_id=log_id, count=cancelled)
-    row.deleted_at = datetime.now(UTC).replace(tzinfo=None)
-    await session.commit()
-    paths = log_paths(log_id, user_id)
-    if paths.exists():
-        try:
-            shutil.rmtree(paths.root)
-        except OSError as exc:
-            log.warning("event_log.cleanup_failed", log_id=log_id, error=str(exc))
-    # Remove the mirrored copy from the S3 primary store too (no-op in local mode).
+    await _remove_log_data(user_id, log_id)
+
+
+async def _remove_log_data(user_id: str, log_id: str) -> None:
+    """Everything stored for a deleted log: its files, the results of modules, and the
+    mirrored copies in S3 (no-op in local mode)."""
+    try:
+        await asyncio.to_thread(log_paths(log_id, user_id).remove)
+    except OSError as exc:
+        log.warning("event_log.cleanup_failed", log_id=log_id, error=str(exc))
     await storage_sync.delete_log(user_id, log_id)
-    # ... and the log's module results, which live outside the log dir.
     results = get_settings().module_results_dir_for(user_id) / safe_segment(log_id, "log id")
     if results.exists():
         try:
-            shutil.rmtree(results)
+            await asyncio.to_thread(shutil.rmtree, results)
         except OSError as exc:
             log.warning("event_log.results_cleanup_failed", log_id=log_id, error=str(exc))
     await storage_sync.delete_dir_remote(results)
@@ -1385,12 +1513,7 @@ async def cascade_delete_folder(
     cancelled_jobs = await runtime.cancel_for_logs(deleted_log_ids)
 
     for log_id in deleted_log_ids:
-        paths = log_paths(log_id, user_id)
-        if paths.exists():
-            try:
-                shutil.rmtree(paths.root)
-            except OSError as exc:
-                log.warning("event_log.cleanup_failed", log_id=log_id, error=str(exc))
+        await _remove_log_data(user_id, log_id)
 
     log.info(
         "folder.deleted",

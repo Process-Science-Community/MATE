@@ -60,8 +60,11 @@ The table is generated from that schema: after changing a route, a request model
 | Log data | `GET /event-logs/{log_id}/events` | `?limit=50&offset=0&q=…` | `200` `{"rows":["…"],"total":25,"offset":25,"limit":25,"columns":[{…}],"header":{…}}` |
 | Log data | `POST /event-logs/{log_id}/events/bulk-fill` | `{"row_indices":[25],"field":"…","value":null}` | `200` `{"updated":25,"header":{"events_count":25,"cases_count":25,…}}` |
 | Log data | `PATCH /event-logs/{log_id}/events/{row_index}` | `{"field":"…","value":null}` | `200` `{"row":null,"row_index":25,"new_row_index":25,"header":{…}}` |
+| Log data | `GET /event-logs/{log_id}/modules/{module_id}/origin` | — | `200` `{"module_id":"018f2c9a…","module_name":"…","module_version":"…","data_revision":5,…}` |
+| Log data | `GET /event-logs/{log_id}/modules/{module_id}/origin/method` | — | `200` `{"module_id":"018f2c9a…","settings":{…},"software":{…},"text":"…",…}` |
 | Log data | `GET /event-logs/{log_id}/module-runs` | — | `200` `[{"module_id":"018f2c9a…","status":"idle","job_id":"018f2c9a…","precompute":"eager",…}]` |
 | Log data | `POST /event-logs/{log_id}/module-runs/{module_id}` | `{"force":false}` | `200` `[{"module_id":"018f2c9a…","status":"idle","job_id":"018f2c9a…","precompute":"eager",…}]` |
+| Log data | `GET /event-logs/{log_id}/original` | — | `200` `null` |
 | Log data | `POST /event-logs/{log_id}/reimport` | — | `202` `{"log_id":"018f2c9a…","job_id":"018f2c9a…"}` |
 | Log data | `POST /event-logs/{log_id}/remap` | `{"case_id":"018f2c9a…","activity":"…","timestamp":"2026-01-01T00:00:00Z",…}` | `202` `{"log_id":"018f2c9a…","job_id":"018f2c9a…"}` |
 | Log data | `GET /event-logs/{log_id}/time-bounds` | — | `200` `{"field":"…","min_ts":"…","max_ts":"…"}` |
@@ -99,15 +102,23 @@ The table is generated from that schema: after changing a route, a request model
 | Modules | `GET /modules/cards` | — | `200` `[{"module_id":"018f2c9a…","module_name":"…","widget_id":"018f2c9a…",…}]` |
 | Modules | `GET /modules/install/status` | — | `200` `{"enabled":false,"detail":"…"}` |
 | Modules | `GET /modules/readme` | — | `200` `null` |
+| Modules | `GET /modules/catalog` | — | `200` `[{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}]` |
 | Modules | `DELETE /modules/{module_id}` | — | `204` — |
+| Modules | `POST /modules/{module_id}/add` | — | `204` — |
 | Modules | `GET /modules/{module_id}/assets/{asset_path}` | — | `200` `null` |
 | Modules | `GET /modules/{module_id}/config` | — | `200` `{"config":null,"enabled":true,"controlled_by_admin":false,"controlled_cards":null}` |
 | Modules | `PUT /modules/{module_id}/config` | `{"config":null,"enabled":true,"controlled_by_admin":false,"controlled_cards":null}` | `200` `{"config":null,"enabled":true,"controlled_by_admin":false,"controlled_cards":null}` |
 | Modules | `GET /modules/{module_id}/config-schema` | — | `200` `null` |
+| Modules | `GET /modules/{module_id}/datasets/{log_id}/config` | — | `200` `{"config":null,"defaults":null,"overrides":null,"editable":false,"locked":false}` |
+| Modules | `PUT /modules/{module_id}/datasets/{log_id}/config` | `{"config":null,"defaults":null,"overrides":null,"editable":false,"locked":false}` | `200` `{"config":null,"defaults":null,"overrides":null,"editable":false,"locked":false}` |
+| Modules | `GET /modules/{module_id}/feedback` | — | `200` `[{"text":"…","module_version":"…","filter_active":false,"day":"2026-12-27"}]` |
+| Modules | `POST /modules/{module_id}/feedback` | `{"text":"…","module_version":"…","data_revision":5,"filter_active":false,"computed_at":null}` | `204` — |
 | Modules | `GET /modules/{module_id}/guide` | — | `200` `{"module_id":"018f2c9a…","markdown":"…"}` |
 | Modules | `GET /modules/{module_id}/layout` | — | `200` `{"layout":null}` |
 | Modules | `PUT /modules/{module_id}/layout` | `?log_id=018f2c9a…` · `{"layout":null}` | `200` `{"layout":null}` |
 | Modules | `GET /modules/{module_id}/manifest` | — | `200` `null` |
+| Modules | `GET /modules/{module_id}/review` | — | `200` `{"module_id":"018f2c9a…","version":"…","content_hash":"…","status":"private",…}` |
+| Modules | `POST /modules/{module_id}/review/request` | `{"note":"…"}` | `200` `{"module_id":"018f2c9a…","version":"…","content_hash":"…","status":"private",…}` |
 | Module outputs | `GET /module-outputs/catalog` | — | `200` `[{"module_id":"018f2c9a…","module_name":"…","output_id":"018f2c9a…",…}]` |
 | Module outputs | `GET /module-outputs/{module_id}/{output_id}` | `?log_id=018f2c9a…` | `200` `{"shape":"table","schema":{"columns":[{…}]},"data":{"columns":[{…}],…},"meta":{…}}` |
 | Module outputs | `POST /module-outputs/{module_id}/{output_id}/transform` | `{"log_id":"018f2c9a…","transforms":["…"]}` | `200` `{"shape":"table","schema":{"columns":[{…}]},"data":{"columns":[{…}],…},"meta":{…}}` |
@@ -122,6 +133,17 @@ The table is generated from that schema: after changing a route, a request model
 | Dashboards | `GET /dashboards/{dashboard_id}/shares` | — | `200` `[{"id":"018f2c9a…","dashboard_id":"018f2c9a…","kind":"user","target_id":"018f2c9a…",…}]` |
 | Dashboards | `POST /dashboards/{dashboard_id}/shares` | `{"target_user_id":"018f2c9a…","target_team_id":"018f2c9a…"}` | `201` `{"id":"018f2c9a…","dashboard_id":"018f2c9a…","kind":"user","target_id":"018f2c9a…",…}` |
 | Dashboards | `DELETE /dashboards/{dashboard_id}/shares/{share_id}` | — | `204` — |
+| Dataset hub | `GET /hub/datasets` | `?limit=24&offset=0&q=…` | `200` `{"items":[{"id":"018f2c9a…","namespace":"…",…}],"total":25,"limit":25,"offset":25}` |
+| Dataset hub | `POST /hub/datasets` | `{"title":"nightly import","summary":"…","description_md":"…","license_id":"018f2c9a…",…}` | `201` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
+| Dataset hub | `GET /hub/datasets/{namespace}/{name}` | — | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
+| Dataset hub | `PATCH /hub/datasets/{namespace}/{name}` | `{"title":"nightly import","summary":"…","description_md":"…","license_id":"018f2c9a…",…}` | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
+| Dataset hub | `POST /hub/datasets/{namespace}/{name}/disable` | `{"reason":"…"}` | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
+| Dataset hub | `POST /hub/datasets/{namespace}/{name}/enable` | — | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
+| Dataset hub | `POST /hub/datasets/{namespace}/{name}/purge` | `{"confirm":"…"}` | `200` `{"id":"018f2c9a…","namespace":"…","name":"nightly import","slug":"…",…}` |
+| Dataset hub | `POST /hub/datasets/{namespace}/{name}/use` | `{"new_copy":false}` | `200` `{"log":{"id":"018f2c9a…","name":"nightly import","status":"importing",…},"created":false}` |
+| Dataset hub | `GET /hub/licenses` | — | `200` `[{"id":"018f2c9a…","spdx":"…","name":"nightly import",…}]` |
+| Dataset hub | `GET /hub/publish-candidates/{log_id}` | — | `200` `[{"module_id":"018f2c9a…","name":"nightly import","config_is_default":false}]` |
+| Dataset hub | `GET /hub/status` | — | `200` `{"enabled":false,"can_curate":false}` |
 | Sharing | `GET /sharing/shared-with-me` | — | `200` `[{"id":"018f2c9a…","name":"nightly import","description":"…",…}]` |
 | Sharing | `GET /sharing/targets` | — | `200` `[{"kind":"user","id":"018f2c9a…","label":"nightly import","sublabel":"…"}]` |
 | AI | `POST /ai/chat` | `{"messages":[{"role":"user","content":"…"}],"context":{…},"nav_hint":{…}}` | `200` `null` |
@@ -147,7 +169,11 @@ The table is generated from that schema: after changing a route, a request model
 | Account | `GET /preferences/{key}` | — | `200` `null` |
 | Account | `PUT /preferences/{key}` | — | `200` `null` |
 | Account | `GET /usage/config` | — | `200` `{"enabled":false,"retention_days":25,"capture_clicks":true,"capture_perf":true,…}` |
-| Account | `PUT /usage/config` | `{"enabled":false,"retention_days":25,"capture_clicks":true,"capture_perf":true,…}` | `200` `{"enabled":false,"retention_days":25,"capture_clicks":true,"capture_perf":true,…}` |
+| Account | `PUT /usage/config` | `{"enabled":false}` (any subset of the fields) | `200` `{"enabled":false,"retention_days":25,"capture_clicks":true,"capture_perf":true,…}` |
+| Account | `GET /account/summary` | — | `200` `{"event_logs":25,"dashboards":25,"running_jobs":25,"can_delete":true,…}` |
+| Account | `POST /account/export` | — | `200` `{"path":"/api/v1/account/export/…","expires_in_seconds":60}` |
+| Account | `GET /account/export/{ticket}` | — | `200` zip file |
+| Account | `DELETE /account` | `{"confirm":"DELETE"}` | `200` `{"deleted":true,"sign_in_account_removed":false,"files_pending":false}` |
 | Account | `GET /usage/export` | `?format=ndjson` | `200` `null` |
 | Account | `GET /usage/summary` | — | `200` `{"enabled":false,"total_events":25,"total_sessions":25,"sessions_last_30d":25,…}` |
 | Account | `POST /usage/sync` | — | `202` `null` |
@@ -194,9 +220,15 @@ The table is generated from that schema: after changing a route, a request model
 | Admin | `POST /admin/jobs/{job_id}/retry` | — | `200` `null` |
 | Admin | `GET /admin/modules` | — | `200` `[{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}]` |
 | Admin | `PUT /admin/modules/{module_id}/default` | `{"is_default":false}` | `200` `{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}` |
+| Admin | `GET /admin/modules/{module_id}/feedback` | — | `200` `[{"id":"018f2c9a…","sender":"…","text":"…","module_version":"…",…}]` |
+| Admin | `DELETE /admin/modules/{module_id}/feedback/{feedback_id}` | — | `204` — |
 | Admin | `POST /admin/modules/{module_id}/installs` | `{"user_id":"018f2c9a…"}` | `200` `{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}` |
 | Admin | `DELETE /admin/modules/{module_id}/installs/{user_id}` | — | `204` — |
 | Admin | `PUT /admin/modules/{module_id}/precompute` | `{"mode":"eager"}` | `200` `{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}` |
+| Admin | `GET /admin/modules/{module_id}/review` | — | `200` `{"module_id":"018f2c9a…","version":"…","content_hash":"…","status":"private",…}` |
+| Admin | `PUT /admin/modules/{module_id}/review` | `{"approve":false,"content_hash":"…","note":"…"}` | `200` `{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}` |
+| Admin | `GET /admin/modules/{module_id}/source` | — | `200` `[{"path":"module.py","size":25,"change":null}]` |
+| Admin | `GET /admin/modules/{module_id}/source/{path}` | — | `200` `{"text":"…","truncated":false}` |
 | Admin | `PUT /admin/modules/{module_id}/withhold` | `{"withheld":false}` | `200` `{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}` |
 | Admin | `GET /admin/teams` | — | `200` `[{"id":"018f2c9a…","name":"nightly import","member_count":0,…}]` |
 | Admin | `POST /admin/teams` | `{"name":"nightly import"}` | `201` `{"id":"018f2c9a…","name":"nightly import","member_count":0,…}` |
@@ -317,7 +349,7 @@ Independently of the credential, each user opts in once to *external data access
 | Scope | Grants |
 | --- | --- |
 | `processes:read` / `processes:write` | Log metadata and aggregates / import, rename, filter, delete, folders |
-| `modules:read` / `modules:write` / `modules:manage` | Module outputs and the typed output catalogue / per-module configuration / install lifecycle |
+| `modules:read` / `modules:write` / `modules:manage` | Module outputs and the typed output catalogue / per-module configuration / uninstall and restore the defaults |
 | `dashboards:read` / `dashboards:write` | Read boards (own and shared) / create, edit, share, delete |
 | `jobs:read` / `jobs:control` | List, get, wait / cancel, retry, queue pause and resume |
 | `watched:read` / `watched:write` | Read watched folders / create, update, scan, delete |
@@ -328,7 +360,7 @@ Independently of the credential, each user opts in once to *external data access
 | --- | --- |
 | `meta` (always on) | `get_server_info`, `whoami` |
 | `processes` | Log listing and detail, activities, variants, data quality, OCEL views, folders, import, remap, re-import, duplicate, delete |
-| `analysis` | Module inventory and availability, curated module outputs, the typed module-output catalogue (`list_module_outputs` / `get_module_output_data`), cached guidance, module configuration, plus the convenience readers `get_bottlenecks`, `get_conformance`, `get_process_model`, `get_drifts` |
+| `analysis` | Module inventory and availability, curated module outputs, the typed module-output catalogue (`list_module_outputs` / `get_module_output_data`), how a result was produced (`get_result_method`), cached guidance, module configuration, plus the convenience readers `get_bottlenecks`, `get_conformance`, `get_process_model`, `get_drifts` |
 | `dashboards` | Board CRUD, card catalogue, export and import, shares, share targets |
 | `jobs` | List, get, wait, cancel, retry, queue control |
 | `watched` | Watched-folder CRUD and scan |
@@ -342,9 +374,10 @@ Independently of the credential, each user opts in once to *external data access
 | Dry runs | Destructive tools take `confirm: bool`; without it they return a preview and mutate nothing. |
 | Long operations | Answer with `{ job_id }`; follow up with `get_job` or block on `wait_for_job`, where a timeout returns the current state with `timed_out: true` rather than an error. |
 | Pagination | `cursor` and `limit` (max 200), returning `{ items, next_cursor, total }`. |
-| Output cap | About 200 KB per result, truncated with a preview — narrow the query instead. |
+| Output limit | About 40 KB per result, always valid JSON. Items that do not fit are left out whole; `omitted` names the `path` and `offset` to continue with. |
+| Visible tools | `tools/list` shows only the tools the token's scopes allow. |
 | Rate limits | 120 requests/min per user (burst 40), writes 30/min (burst 10), 4 concurrent calls, 30 s per call. |
-| Errors | A stable prefix: `[not_found]`, `[forbidden]`, `[conflict]`, `[invalid]`, `[rate_limited]`, `[timeout]`, `[read_only]`, `[consent_required]`, `[scope_missing]`, `[confirm_required]`, `[internal]`. |
+| Errors | A stable prefix: `[not_found]`, `[forbidden]`, `[conflict]`, `[invalid]`, `[rate_limited]`, `[timeout]`, `[read_only]`, `[consent_required]`, `[scope_missing]`, `[confirm_required]`, `[gone]`, `[internal]`. |
 
 ## The data wall
 
@@ -377,10 +410,11 @@ For an OAuth-capable client, omit the header and point it at the same URL: the f
 | Task | Tools behind it |
 | --- | --- |
 | Orient | `get_server_info`, `whoami`, `list_processes` |
+| Start from a published dataset | `search_datasets` → `get_dataset` → `use_dataset` |
 | Import and wait | `import_process_from_url` → `wait_for_job` |
 | Understand a process | `get_process`, `get_process_overview`, then `get_bottlenecks` / `get_drifts` / `get_conformance` |
 | Drill into detail | `get_variants` → `get_variant` → `get_variant_cases` |
-| Explain a number | `get_cached_guidance`, `get_module_output` (cache-only, never triggers a model call) |
+| Explain a number | `get_cached_guidance`, `get_module_output` (neither calls a language model; the first read of a module that has not run starts its job) |
 | Build a board | `get_dashboard_card_catalog` → `create_dashboard` → `share_dashboard` |
 | Recover a failure | `list_jobs(status="failed")` → `get_job` → `retry_job` |
 
@@ -388,10 +422,10 @@ For an OAuth-capable client, omit the header and point it at the same URL: the f
 
 | Symptom | Cause |
 | --- | --- |
-| `503` "MCP is disabled" | The boot flag is off, or the live admin kill switch is on. |
+| `503` "MCP is disabled" | The live admin kill switch is on. |
 | `401` on every call | Token missing, expired, revoked, or wrong OAuth audience. |
 | `[consent_required]` | The user has not enabled external data access. |
 | `[scope_missing]` | The token lacks the scope; scopes are fixed at mint time. |
 | `[read_only]` on a write | Server-wide read-only, from the boot flag or the live toggle. |
-| `404` on `/mcp` | The flag never reached the container, or the proxy route is missing. |
+| `404` on `/mcp` | `MCP_ENABLED` is off or never reached the container, or the proxy route is missing. |
 | `403` "Origin not allowed" | A browser-based client on a foreign origin — use a native or server-side client. |

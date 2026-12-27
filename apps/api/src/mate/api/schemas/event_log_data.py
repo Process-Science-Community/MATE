@@ -105,9 +105,9 @@ class FilterEntryModel(BaseModel):
 
 class ActiveFilterUpdate(BaseModel):
     """Body for `PUT /active-filter` - the filter to commit. An empty list
-    clears the filter (full dataset)."""
+    clears the filter (full dataset); a body without ``filter`` is a mistake, not a clear."""
 
-    filter: list[FilterEntryModel] = Field(default_factory=list)
+    filter: list[FilterEntryModel]
 
 
 class ActiveFilterResult(BaseModel):

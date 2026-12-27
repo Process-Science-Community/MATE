@@ -152,10 +152,9 @@ def make_ctx_dispatcher(
         # (shared filesystem) and hand the worker the path; it loads locally via
         # pandas/polars/pm4py. Rides the workdir's auto-cleanup.
         ctx = ctx_for(params["ctx_token"])
-        async with ctx.event_log as log_access:
-            df = await log_access.pandas()
         out = Path(ctx.workdir) / f"_eventlog_{uuid.uuid4().hex}.parquet"
-        await asyncio.to_thread(df.to_parquet, str(out))
+        async with ctx.event_log as log_access:
+            await log_access.write_parquet(out)
         return str(out)
 
     async def bus_emit(params: dict[str, Any]) -> None:
@@ -174,6 +173,10 @@ def make_ctx_dispatcher(
     async def cache_exists(params: dict[str, Any]) -> bool:
         ctx = ctx_for(params["ctx_token"])
         return await ctx.cache.exists(params["key"])
+
+    async def cache_is_current(params: dict[str, Any]) -> bool:
+        ctx = ctx_for(params["ctx_token"])
+        return await ctx.cache.is_current(params["key"])
 
     async def cache_delete(params: dict[str, Any]) -> None:
         ctx = ctx_for(params["ctx_token"])
@@ -217,6 +220,7 @@ def make_ctx_dispatcher(
         "ctx.cache.get": cache_get,
         "ctx.cache.set": cache_set,
         "ctx.cache.exists": cache_exists,
+        "ctx.cache.is_current": cache_is_current,
         "ctx.cache.delete": cache_delete,
         "ctx.registry.call": registry_call,
         "ctx.progress.update": progress_update,

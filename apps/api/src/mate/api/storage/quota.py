@@ -1,4 +1,5 @@
-"""Global storage-quota enforcement (S3_OFFLOAD Phase 3.2).
+"""Global storage-quota enforcement (S3_OFFLOAD Phase 3.2). The limits per user are in
+``admission.py``, which also asks this module.
 
 ``STORAGE_S3_QUOTA_BYTES`` is an operator-set ceiling on total bucket usage
 (under the configured prefix). This gates new-data writes (event-log imports) so
@@ -23,6 +24,7 @@ from mate.api.storage.config import get_storage_settings
 _TTL_SECONDS = 30.0
 _lock = threading.Lock()
 _cached: tuple[float, int] | None = None  # (expires_at_epoch, used_bytes)
+_cached_users: dict[str, tuple[float, int]] = {}
 
 
 def _usage_bytes_cached() -> int | None:
@@ -45,11 +47,33 @@ def _usage_bytes_cached() -> int | None:
     return used
 
 
+def user_usage_bytes(user_id: str) -> int | None:
+    """What the bucket holds for one user, cached like the total. ``None`` without S3 and
+    on an S3 error."""
+    settings = get_storage_settings()
+    if not settings.is_s3:
+        return None
+    now = time.time()
+    with _lock:
+        cached = _cached_users.get(user_id)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+    prefix = settings.prefix.strip("/")
+    try:
+        used = s3.usage(f"{prefix}/users/{user_id}" if prefix else f"users/{user_id}").used_bytes
+    except s3.StorageError:
+        return None
+    with _lock:
+        _cached_users[user_id] = (now + _TTL_SECONDS, used)
+    return used
+
+
 def invalidate_usage_cache() -> None:
-    """Drop the cached usage total (called after a delete frees space)."""
+    """Drop the cached usage totals (called after a delete frees space)."""
     global _cached
     with _lock:
         _cached = None
+        _cached_users.clear()
 
 
 def over_quota_sync() -> bool:

@@ -154,7 +154,7 @@ def _activity_mix(
 
     bucketed = df["activity"].where(df["activity"].isin(top), "Other")
     grouped = (
-        pd.DataFrame({"period": event_periods.to_numpy(), "activity": bucketed.to_numpy()})
+        pd.DataFrame({"period": event_periods.array, "activity": bucketed.to_numpy()})
         .groupby(["activity", "period"])
         .size()
     )

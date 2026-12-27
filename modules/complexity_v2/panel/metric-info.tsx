@@ -9,8 +9,8 @@ import { InfoHint } from "./info-hint";
  * (panel tables, header badges, transition heatmap, dashboard widgets).
  *
  * Each measure is credited to the author who introduced it (as compiled in
- * Langer's thesis, §2.4.3–2.4.6 + Table 3.3), grounded in the papers under
- * `papers/`: the EPA entropy measures (Augusto et al., 2022), the enriched
+ * Langer's thesis, §2.4.3–2.4.6 + Table 3.3), grounded in the papers listed in
+ * `docs/REFERENCES.md`: the EPA entropy measures (Augusto et al., 2022), the enriched
  * entropy (Vidgof & Mendling, 2023), and the size / variation / distance
  * measures (Günther 2009, van der Aalst 2016, Pentland 2003, Hærem et al.
  * 2015, Lindberg et al. 2016, Grisold et al. 2022, and
@@ -33,7 +33,7 @@ const GRISOLD = "Grisold et al., 2022";
 export interface MetricInfo {
   title: string;
   text: string;
-  /** Author who introduced the measure (paper is in `papers/`). */
+  /** Author who introduced the measure (see `docs/REFERENCES.md`). */
   source: string;
 }
 
@@ -145,7 +145,7 @@ export const METRIC_INFO: Record<string, MetricInfo> = {
   lempel_ziv: {
     title: "Lempel-Ziv Complexity",
     text:
-      "Number of distinct sub-sequences (LZ76 phrases) needed to describe the event stream without repetition (Pentland, 2003). Repetitive behavior compresses into few phrases; random-looking behavior needs many.",
+      "Number of distinct sub-sequences (LZ78 phrases) needed to describe the event stream without repetition (Pentland, 2003). Repetitive behavior compresses into few phrases; random-looking behavior needs many.",
     source: PENTLAND,
   },
   n_unique_seq: {

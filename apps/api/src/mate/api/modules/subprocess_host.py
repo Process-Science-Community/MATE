@@ -16,16 +16,20 @@ real `ModuleContext` looked up by `ctx_token`.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
+import inspect
 import os
 import shutil
 import signal
 import tempfile
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import structlog
+from fastapi import Body
 
 from mate.api.config import get_settings
 from mate.api.jobs.supervisor import ChildHandle, get_child_supervisor
@@ -68,6 +72,32 @@ _STABLE_UPTIME_RESET_SECONDS = 60.0
 
 class SubprocessHostError(RuntimeError):
     pass
+
+
+_PARAM_ANNOTATIONS: dict[str, Any] = {
+    "str": str | None,
+    "int": int | None,
+    "float": float | None,
+    "bool": bool | None,
+    "body": Annotated[Any, Body()],
+}
+
+
+def _route_signature(params: list[dict[str, Any]]) -> inspect.Signature:
+    """The stub's signature for the route parameters a worker declared, so the loader
+    forwards exactly those from the HTTP request."""
+    declared = [
+        inspect.Parameter(
+            str(p["name"]),
+            inspect.Parameter.KEYWORD_ONLY,
+            default=p.get("default"),
+            annotation=_PARAM_ANNOTATIONS.get(str(p.get("type")), str | None),
+        )
+        for p in params
+        if p.get("name") != "log_id"  # the platform's own parameter, bound to the ctx
+    ]
+    ctx = inspect.Parameter("ctx", inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    return inspect.Signature([ctx, *declared])
 
 
 class SubprocessModule:
@@ -137,8 +167,11 @@ class SubprocessModule:
                         method=route_meta["method"],
                         path=route_meta["path"],
                         name=route_meta.get("name"),
+                        read_only=route_meta.get("read_only") is True,
                     ),
                 )
+                if route_meta.get("params") is not None:
+                    stub.__signature__ = _route_signature(route_meta["params"])  # type: ignore[attr-defined]
                 installed = True
             event_meta = entry.get("on_event")
             if event_meta:
@@ -233,6 +266,13 @@ class SubprocessBridge:
         # The worker's registration with the platform child supervisor, so a
         # global `kill_all()` (shutdown) reaps it too. Re-set on every (re)spawn.
         self._sup_handle: ChildHandle | None = None
+        # The worker's last lines, for the error message when it never gets ready.
+        self.last_output: collections.deque[str] = collections.deque(maxlen=40)
+
+    @property
+    def handlers_meta(self) -> list[dict[str, Any]]:
+        """The handlers the worker declared in `ready`."""
+        return self._handlers_meta
 
     def worker_pid(self) -> int | None:
         """PID of the live worker process, or None if not running/exited.
@@ -243,7 +283,7 @@ class SubprocessBridge:
         proc = self._proc
         if proc is None or proc.returncode is not None:
             return None
-        return proc.pid
+        return proc.pid or None
 
     async def start(self) -> SubprocessModule:
         # Spawn the worker, wait for its `ready` (which carries the handler
@@ -255,21 +295,28 @@ class SubprocessBridge:
         os.chmod(self._socket_path, 0o600)
 
         await self._spawn_worker()
-        try:
-            await asyncio.wait_for(self._ready_evt.wait(), timeout=30.0)
-        except TimeoutError as exc:
+        assert self._proc is not None
+        ready = asyncio.ensure_future(self._ready_evt.wait())
+        exited = asyncio.ensure_future(self._proc.wait())
+        await asyncio.wait({ready, exited}, timeout=30.0, return_when=asyncio.FIRST_COMPLETED)
+        ready.cancel()
+        exited.cancel()
+        if not self._ready_evt.is_set():
+            crashed = self._proc.returncode is not None
             await self.stop()
             raise SubprocessHostError(
-                f"Subprocess module {self.manifest.id!r} did not signal ready in 30s."
-            ) from exc
+                f"Subprocess module {self.manifest.id!r} "
+                + ("exited before it was ready." if crashed else "did not signal ready in 30s.")
+            )
         if self._ready_error is not None:
             error = self._ready_error
             await self.stop()
             raise SubprocessHostError(error)
 
-        return SubprocessModule(
-            self.manifest.id, self._handlers_meta, self, guidance_meta=self._guidance_meta
-        )
+        # One class per module: the stubs are also set on the type (see `_install_stubs`),
+        # so a shared class would offer every module's handlers on every other module.
+        shim = type(f"SubprocessModule_{self.manifest.id}", (SubprocessModule,), {})
+        return shim(self.manifest.id, self._handlers_meta, self, guidance_meta=self._guidance_meta)
 
     async def _spawn_worker(self) -> None:
         """Spawn (or respawn) the worker process against the live socket.
@@ -286,7 +333,29 @@ class SubprocessBridge:
             str(self._socket_path),
             str(self.folder),
         ]
-        self._proc = await asyncio.create_subprocess_exec(
+        self.last_output.clear()  # of the previous worker
+        self._proc = await self._launch_process(cmd)
+        # Register (replacing any prior handle from a respawn) so the platform
+        # controller can reap this worker's whole group on shutdown. Per-job
+        # cancel still goes through `cancel_active()` (kill + respawn) - this
+        # worker is shared across jobs, so it carries no single job_id.
+        get_child_supervisor().unregister(self._sup_handle)
+        self._sup_handle = None
+        if self._proc.pid:  # 0 = runs in the sandbox container, not a child of ours
+            self._sup_handle = get_child_supervisor().register(
+                ChildHandle(
+                    pid=self._proc.pid, kind="subprocess_worker", module_id=self.manifest.id
+                )
+            )
+
+        # Pipe worker stderr to our log so author tracebacks aren't lost. These
+        # outlive the call, so they need a strong reference (see `tasks.spawn`)
+        # or the GC can collect them and the drain stops silently.
+        spawn(self._drain_pipe(self._proc.stderr, "stderr"))
+        spawn(self._drain_pipe(self._proc.stdout, "stdout"))
+
+    async def _launch_process(self, cmd: list[str]) -> asyncio.subprocess.Process:
+        return await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -294,20 +363,6 @@ class SubprocessBridge:
             cwd=str(self._launch.cwd) if self._launch.cwd is not None else None,
             start_new_session=True,
         )
-        # Register (replacing any prior handle from a respawn) so the platform
-        # controller can reap this worker's whole group on shutdown. Per-job
-        # cancel still goes through `cancel_active()` (kill + respawn) - this
-        # worker is shared across jobs, so it carries no single job_id.
-        get_child_supervisor().unregister(self._sup_handle)
-        self._sup_handle = get_child_supervisor().register(
-            ChildHandle(pid=self._proc.pid, kind="subprocess_worker", module_id=self.manifest.id)
-        )
-
-        # Pipe worker stderr to our log so author tracebacks aren't lost. These
-        # outlive the call, so they need a strong reference (see `tasks.spawn`)
-        # or the GC can collect them and the drain stops silently.
-        spawn(self._drain_pipe(self._proc.stderr, "stderr"))
-        spawn(self._drain_pipe(self._proc.stdout, "stdout"))
 
     async def cancel_active(self) -> None:
         """Hard-stop whatever the worker is running by killing its process
@@ -424,6 +479,9 @@ class SubprocessBridge:
         proc = self._proc
         if proc is None or proc.returncode is not None:
             return
+        if not proc.pid:  # not our child: `getpgid(0)` would name the API's own group
+            proc.kill()
+            return
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
@@ -472,10 +530,14 @@ class SubprocessBridge:
 
     async def _drain_pipe(self, stream, label: str) -> None:
         while True:
-            line = await stream.readline()
+            try:
+                line = await stream.readline()
+            except ValueError:  # a line over the buffer limit was dropped; keep draining
+                continue
             if not line:
                 break
             text = line.decode("utf-8", errors="replace").rstrip()
+            self.last_output.append(text)
             log.info(
                 "modules.subprocess.worker_output",
                 module_id=self.manifest.id,
@@ -493,15 +555,24 @@ class SubprocessBridge:
             for job_id in {*self._token_job.values()}:
                 get_job_log_buffer().append(job_id, level, text, {"stream": label})
 
+    # -- what the module may reach; the sandbox narrows these (`modules/sandbox.py`) --
+
+    def _ctx_dispatcher(self) -> dict[str, Callable[[dict[str, Any]], Any]]:
+        return make_ctx_dispatcher(self._ctx_registry.get, self._is_cancelled)
+
+    def _ctx_meta(self, ctx: Any) -> dict[str, Any]:
+        return build_ctx_meta(ctx)
+
+    def _call_finished(self, token: str) -> None:
+        """Hook: the call behind *token* returned or failed."""
+
     async def _on_connect(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         conn = WireConnection(reader, writer)
         self._conn = conn
 
         # Worker → host RPCs for ctx.* (shared dispatcher; each call is a
         # cooperative cancel poll point via `_is_cancelled`).
-        for method, handler in make_ctx_dispatcher(
-            self._ctx_registry.get, self._is_cancelled
-        ).items():
+        for method, handler in self._ctx_dispatcher().items():
             conn.register(method, handler)
         conn.register("ready", self._on_ready)
 
@@ -519,6 +590,10 @@ class SubprocessBridge:
                 module_id=self.manifest.id,
                 error=str(exc) or type(exc).__name__,
             )
+        except Exception:
+            # A frame no worker of ours sends (oversized, nested too deep, not an object).
+            # End the connection like a crash, or its callers would wait forever.
+            log.warning("modules.subprocess.bad_frame", module_id=self.manifest.id, exc_info=True)
 
         # The connection ended - the worker exited (cancel kill, crash, or
         # clean shutdown). Close our transport half too: Python 3.12's
@@ -531,7 +606,10 @@ class SubprocessBridge:
         # was the live worker and we're not deliberately stopping, drop ready
         # and auto-respawn (a spontaneous crash used to strand the module
         # until the next hard cancel).
-        conn.fail_all_pending(SubprocessHostError(f"Worker for {self.manifest.id!r} exited."))
+        # The sandbox says why it stopped a worker (its memory limit).
+        last = self.last_output[-1] if self.last_output else ""
+        why = f" {last}" if last.startswith("module sandbox: ") else ""
+        conn.fail_all_pending(SubprocessHostError(f"Worker for {self.manifest.id!r} exited.{why}"))
         if conn is self._conn and not self._stopping:
             self._ready_evt.clear()
             self._schedule_respawn()
@@ -605,7 +683,7 @@ class SubprocessBridge:
                 {
                     "handler": attr,
                     "ctx_token": token,
-                    "ctx": build_ctx_meta(ctx),
+                    "ctx": self._ctx_meta(ctx),
                     "args": [jsonify(a) for a in args],
                     "kwargs": {k: jsonify(v) for k, v in kwargs.items()},
                 },
@@ -616,6 +694,7 @@ class SubprocessBridge:
         finally:
             self._ctx_registry.pop(token, None)
             self._token_job.pop(token, None)
+            self._call_finished(token)
             # The call returned (completed, cooperatively cancelled, or killed):
             # drop the job's cancel flag so a later call reusing this worker
             # isn't immediately rejected by a stale flag.

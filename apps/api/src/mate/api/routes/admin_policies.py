@@ -10,7 +10,7 @@ controllable thing into one of two modes:
 Two scopes:
 
 * ``setting`` - a curated catalog of server-side settings (``ai.config``,
-  ``analytics.config``, ``worker_concurrency``).
+  ``worker_concurrency``).
 * ``card`` - one item per settings *card* a loaded module exposes (config / ai /
   model, from :func:`mate.api.modules.cards.derive_cards`), keyed
   ``"<module_id>:<card_id>"``. Locking a card pins only that card's slice of
@@ -26,7 +26,7 @@ chokepoints via ``mate.api.policy``; see ``ai_config.load_ai_config`` and
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 import structlog
 from fastapi import APIRouter, HTTPException, Path, status
@@ -35,12 +35,15 @@ from sqlalchemy import distinct, select
 
 from mate.api.ai_config import (
     AI_CONFIG_KEY,
+    PROVIDERS,
     AiConfigOut,
     AiConfigPayload,
+    AiConfigUpdate,
     Provider,
     ProviderConfig,
+    from_storage,
     mask_config,
-    merge_ai_payload,
+    update_for_storage,
 )
 from mate.api.ai_models import FetchModelsResponse, fetch_provider_models
 from mate.api.auth import AdminUserDep
@@ -53,7 +56,7 @@ from mate.api.jobs.runtime import (
     get_job_runtime,
     save_persisted_concurrency,
 )
-from mate.api.modules import get_module_loader
+from mate.api.modules import config_secrets, get_module_loader
 from mate.api.modules.cards import (
     CARD_AI,
     CARD_CONFIG,
@@ -63,6 +66,7 @@ from mate.api.modules.cards import (
     derive_cards,
     parse_card_key,
 )
+from mate.api.modules.dataset_config import invalidate_module_everywhere, validate_config
 from mate.api.policy import (
     MODE_ADMIN,
     MODE_USER,
@@ -100,12 +104,6 @@ _SETTINGS: tuple[_SettingSpec, ...] = (
         has_secret=True,
     ),
     _SettingSpec(
-        "analytics.config",
-        "Usage analytics",
-        "Whether product-usage analytics are captured. Lock to force on/off for all users.",
-        has_secret=False,
-    ),
-    _SettingSpec(
         WORKER_CONCURRENCY_KEY,
         "Job worker concurrency",
         "Number of concurrent background workers. Already a system-wide admin "
@@ -133,8 +131,10 @@ class ControlItem(BaseModel):
     # editor can prefill it. Secrets (ai.config) leave this None and rely on
     # ``secret_set`` instead.
     admin_value: Any | None = None
-    # True when *any* secret is stored in the admin value (ai.config only).
+    # True when *any* secret is stored in the admin value.
     secret_set: bool = False
+    # Card scope: which secrets the shared value holds (``ai.api_key`` or a property name).
+    secrets_set: list[str] = []
     # The config card's JSON-schema so the editor can render inputs.
     config_schema: dict[str, Any] | None = None
     # Card scope only: which module + card this item controls, the card's human
@@ -162,13 +162,11 @@ class ControlUpdate(BaseModel):
 
 
 def _ai_secret_set(value: Any | None) -> bool:
-    if not isinstance(value, dict):
-        return False
     try:
-        cfg = AiConfigPayload.model_validate(value)
-    except Exception:
+        cfg = from_storage(value)
+    except ValueError:
         return False
-    return any(bool(getattr(cfg, p).api_key) for p in ("anthropic", "openai", "unigpt", "custom"))
+    return any(getattr(cfg, provider).api_key for provider in PROVIDERS)
 
 
 def _setting_item(spec: _SettingSpec, policy_value: Any | None, mode: str) -> ControlItem:
@@ -186,9 +184,18 @@ def _setting_item(spec: _SettingSpec, policy_value: Any | None, mode: str) -> Co
     )
 
 
+def _card_value(manifest: Any | None, value: Any | None) -> tuple[Any | None, list[str]]:
+    """A card's shared value without its secrets, and the names of those it holds."""
+    if not isinstance(value, dict):
+        return value, []
+    stored = cast("dict[str, Any]", value)
+    return config_secrets.masked(manifest, stored), config_secrets.secrets_set(manifest, stored)
+
+
 def _card_item(module_id: str, card: CardSpec, manifest: Any, policy: Any | None) -> ControlItem:
     """A per-card control item, carrying the manifest hints the admin UI renders
     the card's editor from (config schema / model store / ai models)."""
+    value, secrets = _card_value(manifest, policy.admin_value_json if policy is not None else None)
     return ControlItem(
         scope=SCOPE_CARD,
         key=card_key(module_id, card.card_id),
@@ -198,7 +205,9 @@ def _card_item(module_id: str, card: CardSpec, manifest: Any, policy: Any | None
         title=card.title,
         control_mode=policy.control_mode if policy is not None else MODE_USER,
         admin_value_set=policy is not None and policy.admin_value_json is not None,
-        admin_value=policy.admin_value_json if policy is not None else None,
+        admin_value=value,
+        secret_set=bool(secrets),
+        secrets_set=secrets,
         config_schema=(manifest.config_schema if card.card_id == CARD_CONFIG else None),
         model_store=(
             manifest.model_store.model_dump()
@@ -211,26 +220,6 @@ def _card_item(module_id: str, card: CardSpec, manifest: Any, policy: Any | None
             else None
         ),
     )
-
-
-def _merge_ai_value(new: dict[str, Any], old: Any | None) -> dict[str, Any]:
-    """Validate an ai.config admin value, keeping stored keys when blank - mirrors
-    ``admin_storage._settings_from_in`` and ``routes/ai.put_config``."""
-    incoming = AiConfigPayload.model_validate(new)
-    prev = AiConfigPayload.model_validate(old) if isinstance(old, dict) else AiConfigPayload()
-
-    def merge(p: ProviderConfig, q: ProviderConfig) -> ProviderConfig:
-        return ProviderConfig(api_key=(p.api_key or None) or q.api_key, base_url=p.base_url)
-
-    merged = incoming.model_copy(
-        update={
-            "anthropic": merge(incoming.anthropic, prev.anthropic),
-            "openai": merge(incoming.openai, prev.openai),
-            "unigpt": merge(incoming.unigpt, prev.unigpt),
-            "custom": merge(incoming.custom, prev.custom),
-        }
-    )
-    return merged.model_dump()
 
 
 # --------------------------------------------------------------------------
@@ -290,6 +279,7 @@ async def list_items(
         if parsed is None:
             continue
         omid, ocid = parsed
+        value, secrets = _card_value(None, policy.admin_value_json)
         items.append(
             ControlItem(
                 scope=SCOPE_CARD,
@@ -300,7 +290,9 @@ async def list_items(
                 title=ocid,
                 control_mode=policy.control_mode,
                 admin_value_set=policy.admin_value_json is not None,
-                admin_value=policy.admin_value_json,
+                admin_value=value,
+                secret_set=bool(secrets),
+                secrets_set=secrets,
             )
         )
     return ControlItems(items=items)
@@ -337,6 +329,10 @@ async def set_item(
         else:
             admin_value = await _validate_admin_value(scope, key, body.admin_value, session)
 
+    prev = await get_policy(session, scope, key)
+    prev_effective = (
+        prev.admin_value_json if prev is not None and prev.control_mode == MODE_ADMIN else None
+    )
     row = await set_policy(
         session,
         scope,
@@ -346,6 +342,18 @@ async def set_item(
         updated_by=user.id,
     )
     await session.commit()
+
+    # A locked config card overrides analysis settings on every log: results
+    # computed with the previous (or no) admin value are now stale.
+    new_effective = admin_value if body.control_mode == MODE_ADMIN else None
+    if scope == SCOPE_CARD and new_effective != prev_effective:
+        parsed_card = parse_card_key(key)
+        try:
+            loaded_mod = get_module_loader().loaded.get(parsed_card[0]) if parsed_card else None
+        except HTTPException:  # loader not ready
+            loaded_mod = None
+        if parsed_card and parsed_card[1] == CARD_CONFIG and loaded_mod is not None:
+            await invalidate_module_everywhere(session, loaded_mod.manifest)
 
     # worker_concurrency owns live state in routes/system.py - delegate, don't
     # fork: apply the locked value immediately so the pool resizes now.
@@ -383,6 +391,7 @@ async def set_item(
         if card is not None:
             return _card_item(module_id, card, loaded.manifest, row)
     # Unknown / orphan card - echo minimal state.
+    value, secrets = _card_value(None, row.admin_value_json)
     return ControlItem(
         scope=SCOPE_CARD,
         key=key,
@@ -392,7 +401,9 @@ async def set_item(
         title=card_id,
         control_mode=row.control_mode,
         admin_value_set=row.admin_value_json is not None,
-        admin_value=row.admin_value_json,
+        admin_value=value,
+        secret_set=bool(secrets),
+        secrets_set=secrets,
     )
 
 
@@ -409,10 +420,7 @@ async def set_item(
 async def _admin_ai_payload(session: SessionDep) -> AiConfigPayload:
     """The stored shared ai.config admin value as a payload (empty when unset)."""
     existing = await get_policy(session, SCOPE_SETTING, AI_CONFIG_KEY)
-    value = existing.admin_value_json if existing is not None else None
-    if isinstance(value, dict):
-        return AiConfigPayload.model_validate(value)
-    return AiConfigPayload()
+    return from_storage(existing.admin_value_json if existing is not None else None)
 
 
 @router.get("/ai/config", response_model=AiConfigOut)
@@ -426,7 +434,7 @@ async def get_ai_config(user: AdminUserDep, session: SessionDep) -> AiConfigOut:
 
 @router.put("/ai/config", response_model=AiConfigOut)
 async def put_ai_config(
-    payload: AiConfigPayload, user: AdminUserDep, session: SessionDep
+    payload: AiConfigUpdate, user: AdminUserDep, session: SessionDep
 ) -> AiConfigOut:
     """Save the shared AI config and lock ``ai.config`` to admin control.
 
@@ -434,18 +442,18 @@ async def put_ai_config(
     the per-user PUT. Configuring the shared value implies admin control, so
     this sets ``control_mode=admin``.
     """
-    existing = await _admin_ai_payload(session)
-    merged = merge_ai_payload(payload, existing)
+    existing = await get_policy(session, SCOPE_SETTING, AI_CONFIG_KEY)
+    data = update_for_storage(payload, existing.admin_value_json if existing else None)
     await set_policy(
         session,
         SCOPE_SETTING,
         AI_CONFIG_KEY,
         control_mode=MODE_ADMIN,
-        admin_value=merged.model_dump(),
+        admin_value=data,
         updated_by=user.id,
     )
     await session.commit()
-    return mask_config(merged, controlled_by_admin=True)
+    return mask_config(from_storage(data), controlled_by_admin=True)
 
 
 @router.post("/ai/models/{provider}", response_model=FetchModelsResponse)
@@ -471,16 +479,16 @@ async def _validate_admin_value(
     if scope == SCOPE_SETTING and key == AI_CONFIG_KEY:
         if not isinstance(value, dict):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="ai.config admin value must be an object.",
             )
         existing = await get_policy(session, scope, key)
         prev = existing.admin_value_json if existing is not None else None
         try:
-            return _merge_ai_value(value, prev)
-        except Exception as exc:
+            return update_for_storage(AiConfigUpdate.model_validate(value), prev)
+        except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Invalid AI config: {exc}",
             ) from exc
 
@@ -489,26 +497,10 @@ async def _validate_admin_value(
             n = int(value)  # type: ignore[arg-type]
         except (TypeError, ValueError) as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="worker_concurrency admin value must be an integer.",
             ) from exc
         return max(MIN_WORKERS, min(MAX_WORKERS, n))
-
-    if scope == SCOPE_SETTING and key == "analytics.config":
-        from mate.api.routes.analytics import AnalyticsConfigPayload
-
-        if not isinstance(value, dict):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="analytics.config admin value must be an object.",
-            )
-        try:
-            return AnalyticsConfigPayload.model_validate(value).model_dump()
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Invalid analytics config: {exc}",
-            ) from exc
 
     if scope == SCOPE_CARD:
         # A card's admin value is the dict merged into config_json for the slice
@@ -517,7 +509,7 @@ async def _validate_admin_value(
         parsed = parse_card_key(key)
         if parsed is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Invalid card key {key!r}.",
             )
         _module_id, card_id = parsed
@@ -525,7 +517,7 @@ async def _validate_admin_value(
             return {}
         if not isinstance(value, dict):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Card admin config must be an object.",
             )
         if card_id == CARD_MODEL and not any(
@@ -534,9 +526,26 @@ async def _validate_admin_value(
             # Pinning a model card requires a concrete model name; an empty pin
             # would just make every user's autodetect fail with "no model".
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Select a model to lock; the shared value must name a model.",
             )
-        return value
+        try:
+            loaded = get_module_loader().loaded.get(_module_id)
+        except HTTPException:  # loader not ready
+            loaded = None
+        if card_id == CARD_CONFIG:
+            errors = validate_config(loaded.manifest, value) if loaded is not None else []
+            if errors:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Invalid settings: " + "; ".join(errors),
+                )
+        existing = await get_policy(session, scope, key)
+        prev = existing.admin_value_json if existing is not None else None
+        return config_secrets.for_storage(
+            loaded.manifest if loaded is not None else None,
+            cast("dict[str, Any]", value),
+            prev if isinstance(prev, dict) else {},
+        )
 
     return value

@@ -21,7 +21,7 @@ Actor Performance explains why work waits between two steps of a case. For every
 
 ### In the panel
 
-Two fields sit under the title. Pressing the run button saves their values, so the next run starts with them. After a run, a badge "Re-run to apply" appears while the fields differ from the result on screen.
+Two fields sit under the title. Pressing the run button saves their values for this event log, so the next run starts with them. After a run, a badge "Re-run to apply" appears while the fields differ from the result on screen. An administrator can lock the values; then the fields are read-only and every run uses the administrator's values.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ The button reads **Run analysis** first, **Re-run** once a result exists and "Ru
 
 ### On the module page
 
-Open **Module Settings** in the sidebar and choose this module. The **Configuration** card has six fields. Save them with **Save configuration**. An administrator can lock the card, which makes it read-only. The first two fields below repeat the panel's fields and start from the same values.
+Open **Module Settings** in the sidebar and choose this module. The **Configuration** card has six fields. Save them with **Save configuration**. An administrator can lock the card, which makes it read-only. The first two fields below stand under **Dataset defaults**: they are the starting values of the panel's fields for every log that has no value of its own. You can also change them for one log on its **Settings** tab under **Module settings**. The other four fields belong to your account.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |

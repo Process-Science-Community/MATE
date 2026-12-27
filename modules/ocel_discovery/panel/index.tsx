@@ -52,7 +52,7 @@ export function OcelDiscoveryPanel({ logId }: { logId: string; moduleId: string 
       <div
         role="tablist"
         aria-label="Object-centric discovery views"
-        className="inline-flex w-fit items-center gap-1 rounded-lg bg-muted p-[3px]"
+        className="inline-flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-muted p-[3px]"
       >
         {VIEWS.map((v) => {
           const active = v.value === view;
@@ -64,7 +64,7 @@ export function OcelDiscoveryPanel({ logId }: { logId: string; moduleId: string 
               aria-selected={active}
               onClick={() => setView(v.value)}
               className={cn(
-                "cursor-pointer whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition-all",
+                "shrink-0 cursor-pointer whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition-all",
                 active
                   ? "bg-background text-foreground shadow-sm"
                   : "text-foreground/60 hover:text-foreground",
@@ -111,7 +111,7 @@ function ObjectTypePicker({
 }) {
   return (
     <Select value={value ?? undefined} onValueChange={onChange}>
-      <SelectTrigger className="h-8 w-[220px]">
+      <SelectTrigger className="h-8 w-[220px]" aria-label="Object type">
         <SelectValue placeholder="Object type" />
       </SelectTrigger>
       <SelectContent>
@@ -347,7 +347,7 @@ function MatrixTab({ logId }: { logId: string }) {
           How often each activity touches each object type.
         </p>
         <Select value={metric} onValueChange={(v) => setMetric(v as MatrixMetric)}>
-          <SelectTrigger className="h-8 w-[150px]">
+          <SelectTrigger className="h-8 w-[150px]" aria-label="Count">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

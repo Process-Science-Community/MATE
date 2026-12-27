@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, Loader2, Search } from "lucide-react";
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -17,18 +17,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useColumnValues } from "@/lib/queries";
-import { formatNumber, toLocalInputString, toNaiveUtcString } from "@/lib/format";
+import { formatNumber, parseLogTime, toNaiveUtcString } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import type { ColumnSpec, FilterEntry, FilterOp } from "@/lib/api-types";
 
-/** A persisted datetime filter value is a naive-UTC literal (what DuckDB
- * compares against the stored naive-UTC column). The datetime-local input is
- * local wall-clock, so convert when seeding it. */
+/** A persisted datetime filter value as the datetime-local input takes it. Both are the log's
+ * own wall clock (`parseLogTime`). */
 function toDatetimeInputValue(raw: unknown): string {
-  const s = String(raw);
-  // Naive literal = UTC components; suffix it so Date.parse reads it as UTC.
-  const ms = Date.parse(/(Z|[+-]\d\d:?\d\d)$/.test(s) ? s : `${s}Z`);
-  return Number.isNaN(ms) ? s : toLocalInputString(ms);
+  const ms = parseLogTime(raw);
+  return Number.isNaN(ms) ? String(raw) : toNaiveUtcString(ms);
 }
 
 // Single-value operators offered in the "Advanced" section. The Excel-style
@@ -78,8 +75,8 @@ export function ColumnFilter({
   // ── value checklist state ────────────────────────────────────────────────
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  // `checked === null` means "no checklist restriction" (all values). Once the
-  // user touches the list it becomes a concrete set of the values to keep.
+  // `checked === null` means the list was not touched: no restriction. Once the user touches
+  // it, it becomes the concrete set of values to keep.
   const [checked, setChecked] = useState<Set<string> | null>(
     current?.op === "in" && Array.isArray(current.value)
       ? new Set(current.value.map(String))
@@ -111,45 +108,30 @@ export function ColumnFilter({
   );
   const values = data?.values ?? [];
 
-  // Default the checklist to "everything selected" the first time the full
-  // (unsearched) value list arrives, unless we already inherited an `in` set.
-  useEffect(() => {
-    if (!open) return;
-    if (checked !== null) return;
-    if (debouncedSearch) return;
-    if (!data) return;
-    setChecked(new Set(data.values.map((v) => v.value)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, data, debouncedSearch]);
+  // The list as it is without a search. If it does not hold every value of the column, "all
+  // ticked" would silently drop the ones not listed; such a list starts with nothing ticked.
+  const { data: all } = useColumnValues(logId, column.name, "", open);
+  const partial = !all || all.truncated;
+  const everything = partial ? [] : all.values.map((v) => v.value);
+  const isKept = (value: string) => (checked ? checked.has(value) : !partial);
 
-  const toggleValue = (value: string) => {
-    setChecked((prev) => {
-      const next = new Set(prev ?? values.map((v) => v.value));
-      if (next.has(value)) next.delete(value);
-      else next.add(value);
-      return next;
-    });
+  const update = (change: (next: Set<string>) => void) => {
+    const next = new Set(checked ?? everything);
+    change(next);
+    setChecked(partial && next.size === 0 ? null : next);
   };
-
-  const selectAllVisible = () => {
-    setChecked((prev) => {
-      const next = new Set(prev ?? []);
-      for (const v of values) next.add(v.value);
-      return next;
+  const toggleValue = (value: string) =>
+    update((next) => {
+      if (!next.delete(value)) next.add(value);
     });
-  };
+  const selectAllVisible = () => update((next) => values.forEach((v) => next.add(v.value)));
+  const clearAllVisible = () => update((next) => values.forEach((v) => next.delete(v.value)));
 
-  const clearAllVisible = () => {
-    setChecked((prev) => {
-      const next = new Set(prev ?? values.map((v) => v.value));
-      for (const v of values) next.delete(v.value);
-      return next;
-    });
-  };
-
-  const checkedCount = checked?.size ?? values.length;
-  const allVisibleChecked =
-    values.length > 0 && values.every((v) => checked?.has(v.value) ?? true);
+  const selection = checked
+    ? `${formatNumber(checked.size)} selected`
+    : all
+      ? `All ${formatNumber(all.total_distinct)} values`
+      : "";
 
   const apply = () => {
     // Advanced operator takes precedence when the user has opened it and set
@@ -168,12 +150,14 @@ export function ColumnFilter({
     }
     // Otherwise fall back to the value checklist.
     if (checked === null) {
-      // Never touched – no restriction.
-      onChange(null);
-    } else if (checked.size === 0) {
-      onChange({ field: column.name, op: "in", value: [] });
-    } else if (!debouncedSearch && !data?.truncated && allVisibleChecked) {
-      // Every (loaded) value is selected and nothing is hidden → no filter.
+      // Searched but nothing ticked: what the search found. Otherwise no restriction.
+      const text = search.trim();
+      onChange(
+        text && ops.includes("contains")
+          ? { field: column.name, op: "contains", value: text }
+          : null,
+      );
+    } else if (!partial && everything.every((v) => checked.has(v))) {
       onChange(null);
     } else {
       onChange({ field: column.name, op: "in", value: [...checked] });
@@ -223,7 +207,7 @@ export function ColumnFilter({
           </div>
 
           <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span className="tabular-nums">{checkedCount} selected</span>
+            <span className="tabular-nums">{selection}</span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -238,7 +222,7 @@ export function ColumnFilter({
                 className="hover:text-foreground"
                 onClick={clearAllVisible}
               >
-                Clear
+                Select none
               </button>
             </div>
           </div>
@@ -251,11 +235,13 @@ export function ColumnFilter({
                 </div>
               ) : (
                 values.map((v) => {
-                  const isChecked = checked?.has(v.value) ?? true;
+                  const isChecked = isKept(v.value);
                   return (
                     <button
                       key={v.value}
                       type="button"
+                      role="checkbox"
+                      aria-checked={isChecked}
                       onClick={() => toggleValue(v.value)}
                       className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-muted"
                     >
@@ -284,7 +270,8 @@ export function ColumnFilter({
           {data?.truncated && (
             <p className="text-xs text-amber-600 dark:text-amber-400">
               Showing the {formatNumber(values.length)} most common of{" "}
-              {formatNumber(data.total_distinct)} values - search to narrow.
+              {formatNumber(data.total_distinct)} values. Tick the ones to keep; search for the
+              others.
             </p>
           )}
 
@@ -302,7 +289,7 @@ export function ColumnFilter({
           {showAdvanced && (
             <div className="grid grid-cols-2 gap-2">
               <Select value={op} onValueChange={(v) => setOp(v as FilterOp)}>
-                <SelectTrigger className="h-8 text-sm">
+                <SelectTrigger className="h-8 text-sm" aria-label="Condition">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -316,7 +303,7 @@ export function ColumnFilter({
               {showValueInput &&
                 (column.type === "enum" && column.enum_values ? (
                   <Select value={opValue} onValueChange={setOpValue}>
-                    <SelectTrigger className="h-8 text-sm">
+                    <SelectTrigger className="h-8 text-sm" aria-label="Value">
                       <SelectValue placeholder="Pick…" />
                     </SelectTrigger>
                     <SelectContent>
@@ -360,9 +347,7 @@ function castValue(raw: string, column: ColumnSpec): string | number | boolean |
   }
   if (column.type === "boolean") return raw === "true";
   if (column.type === "datetime") {
-    // datetime-local gives *local* wall-clock; the stored column is naive UTC,
-    // so send the instant's UTC components (inverse of toDatetimeInputValue).
-    const ms = Date.parse(raw);
+    const ms = parseLogTime(raw);
     return Number.isNaN(ms) ? raw : toNaiveUtcString(ms);
   }
   return raw;

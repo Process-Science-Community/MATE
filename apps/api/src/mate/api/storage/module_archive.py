@@ -30,6 +30,7 @@ log = structlog.get_logger(__name__)
 # so the module content-hash reuses the exact same set (single source of truth).
 BUILD_ARTIFACT_NAMES = {
     ".venv",
+    ".deps",
     ".dist",
     "node_modules",
     ".installed-hash",

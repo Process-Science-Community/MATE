@@ -23,12 +23,14 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mate.api.auth.jwks import get_signing_key
+from mate.api import rate_limit
+from mate.api.auth.deleted_accounts import ensure_not_in_progress, signed_in_before_deletion
+from mate.api.auth.jwks import KeycloakAwayError, get_signing_key
 from mate.api.auth.sandbox_flag import sync_sandbox_flag
 from mate.api.config import get_settings
 from mate.api.db.models import User
 from mate.api.db.session import SessionDep
-from mate.api.services.tracking_exemption import invalidate_tracking_cache, sync_role_exemption
+from mate.api.services.tracking_exemption import sync_role_exemption
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,13 @@ async def _decode_token(token: str) -> dict[str, object]:
 
     try:
         key = await get_signing_key(kid)
+    except KeycloakAwayError as exc:
+        # Not a 401: the web app would tell people that their session has expired.
+        raise HTTPException(
+            status_code=503,
+            detail="The sign-in service does not answer right now. Please try again in a moment.",
+            headers={"Retry-After": "10"},
+        ) from exc
     except Exception as exc:
         raise _UNAUTH from exc
 
@@ -108,6 +117,7 @@ async def _decode_token(token: str) -> dict[str, object]:
             algorithms=["RS256"],
             audience=settings.keycloak_audience,
             issuer=settings.keycloak_issuer,
+            leeway=10,  # the clocks of Keycloak and this server differ a little
             options={"require": ["exp", "iat", "sub", "aud", "iss"]},
         )
     except jwt.PyJWTError as exc:
@@ -150,7 +160,7 @@ async def _jit_sync_user(session: AsyncSession, user: CurrentUser) -> None:
 
     # Persist a tracking exemption carried by the token's roles (e.g. `reviewer`)
     # so recorders that only know the user id honour it too.
-    exemption_changed = await sync_role_exemption(session, user.id, user.roles)
+    await sync_role_exemption(session, user.id, user.roles)
     # Persist the sandboxed state too: a share recipient is known by id only, and
     # a sandboxed account must not read a non-open dataset copy through a share.
     await sync_sandbox_flag(session, user.id, is_sandboxed(user.roles))
@@ -163,8 +173,6 @@ async def _jit_sync_user(session: AsyncSession, user: CurrentUser) -> None:
     except IntegrityError:
         # A parallel first request committed the same rows first - theirs stand.
         await session.rollback()
-    if exemption_changed:
-        invalidate_tracking_cache(user.id)
 
     _seen_user_ids.add(user.id)
     # Ensure the on-disk per-user dirs exist before any handler tries to write
@@ -183,11 +191,15 @@ async def get_current_user_and_claims(
     settings = get_settings()
     if settings.demo_mode and token == DEMO_ACCESS_TOKEN:
         user = replace(DEMO_USER, roles=("admin",)) if settings.demo_admin else DEMO_USER
+        ensure_not_in_progress(user.id)
         await _jit_sync_user(session, user)
         return user, {}
     claims = await _decode_token(token)
     sub = _claim_str(claims, "sub")
     if not sub:
+        raise _UNAUTH
+    ensure_not_in_progress(sub)
+    if sub not in _seen_user_ids and await signed_in_before_deletion(session, sub, claims):
         raise _UNAUTH
     user = CurrentUser(
         id=sub,
@@ -205,9 +217,28 @@ async def get_current_user_from_token(token: str, session: AsyncSession) -> Curr
     return user
 
 
+async def verified_user(authorization: str | None) -> tuple[str, tuple[str, ...]]:
+    """User id and roles of a valid ``Authorization`` header, 401 otherwise. Touches no database:
+    for a check before a large request body is read (``middleware/request_guard.py``)."""
+    token = _extract_bearer(authorization)
+    if get_settings().demo_mode and token == DEMO_ACCESS_TOKEN:
+        return DEMO_USER.id, (ADMIN_ROLE,) if get_settings().demo_admin else ()
+    claims = await _decode_token(token)
+    sub = _claim_str(claims, "sub")
+    if not sub:
+        raise _UNAUTH
+    return sub, _extract_roles(claims)
+
+
 async def get_current_user(request: Request, session: SessionDep) -> CurrentUser:
-    token = _extract_bearer(request.headers.get("authorization"))
-    user = await get_current_user_from_token(token, session)
+    try:
+        token = _extract_bearer(request.headers.get("authorization"))
+        user = await get_current_user_from_token(token, session)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            rate_limit.check_anonymous(request)
+        raise
+    rate_limit.check_user(user.id, request.method, request.url.path)
     # Expose the resolved id on the ASGI scope state so the usage-tracking
     # middleware can attribute a business operation without re-decoding the JWT.
     request.state.user_id = user.id

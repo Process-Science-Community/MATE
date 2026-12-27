@@ -46,6 +46,8 @@ def default_source_path(user_id: str, watch_id: str) -> str:
 
 
 def _is_supported(name: str) -> bool:
+    if name.lower().endswith(".txt"):
+        return False  # notes and READMEs; a log saved as .txt can be uploaded by hand
     try:
         detect_format(name)
         return True

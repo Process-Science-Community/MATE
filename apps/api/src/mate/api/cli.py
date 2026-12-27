@@ -10,8 +10,11 @@ from __future__ import annotations
 import argparse
 
 import uvicorn
+from uvicorn.config import LOGGING_CONFIG
 
+from mate.api.config import get_settings
 from mate.api.shutdown import set_shutdown_probe
+from mate.api.system.log_format import configure_stdlib_logging
 
 
 def main() -> None:
@@ -37,11 +40,15 @@ def main() -> None:
     # Prod: own the Server so SSE streams can poll `should_exit` and self-close
     # during the connection-drain phase, before the grace timeout force-cancels
     # them (which otherwise dumps a CancelledError ASGI traceback on shutdown).
+    json_lines = get_settings().env == "prod"  # a developer reads the terminal
+    if json_lines:
+        configure_stdlib_logging(get_settings().log_level)
     config = uvicorn.Config(
         "mate.api.main:app",
         host=args.host,
         port=args.port,
         timeout_graceful_shutdown=10,
+        log_config=None if json_lines else LOGGING_CONFIG,
     )
     server = uvicorn.Server(config)
     set_shutdown_probe(lambda: server.should_exit)

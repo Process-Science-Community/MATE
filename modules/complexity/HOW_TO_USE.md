@@ -17,11 +17,11 @@ Complexity puts numbers on how tangled your process is. It scores the log with e
 
 ## Settings
 
-The panel has no controls apart from the two tabs described below. The module has one setting, on its module page: open **Module Settings** in the sidebar and choose this module. An administrator can lock the **Configuration** card, which makes it read-only. Save with **Save configuration**.
+The panel has no controls apart from the two tabs described below. The module has one setting, which belongs to the event log. Change it for one log on its **Settings** tab under **Module settings** and press **Save**. The value for all your logs without one of their own is under **Dataset defaults**: open **Module Settings** in the sidebar, choose this module and press **Save configuration**. An administrator can lock the setting, which makes it read-only in both places.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Exponential forgetting k | 1.0 | The coefficient k of the exponentially forgetting sequence entropy (0.1 to 10 in steps of 0.1). Larger values make older events count less. The original paper uses 1. The panel shows the value in the row's name. Saving does not recompute results that already exist; the new value applies the next time the measures are computed, for example after the log's data has changed. |
+| Exponential forgetting k | 1.0 | The coefficient k of the exponentially forgetting sequence entropy (0.1 to 10 in steps of 0.1). Larger values make older events count less. The original paper uses 1. The panel shows the value in the row's name. Saving a changed value computes the measures again for the logs it applies to, if the module was already opened for them. |
 
 ## Reading the results
 
@@ -52,7 +52,7 @@ One row per measure with its **Value** and a short **Description**.
 - **Distinct traces**: the number of distinct variants, that is of different activity sequences, as a share of the number of cases, in percent. 100% means every case took its own path, and 25% means that each path is taken by four cases on average.
 - **Deviation from random**: 1 minus the distance between the shares of transitions and an even spread over all pairs of activities. Close to 1 the transitions are spread almost evenly, like random behaviour; lower, a few transitions dominate.
 - **Lempel-Ziv complexity**: the number of phrases needed to describe the stream of all events in time order without repetition. Repetitive behaviour needs few, random-looking behaviour many.
-- **Pentland's task complexity**: the sum of the frequencies of the leaf states of the prefix automaton. It has no info icon.
+- **Pentland's task complexity**: the sum of the lengths of the paths from the start to each leaf state of the prefix automaton, that is of all variants that no other variant continues. It has no info icon.
 - **Pentland's process complexity**: `10^(0.08·(1 + e − v))` with e distinct directly-follows connections and v distinct activities, an estimate of the number of routes through the process. A log with very many connections shows "–", because the value would exceed what can be represented.
 
 A "–" in any row means the measure is undefined for this log, for example **Affinity** with fewer than two cases.

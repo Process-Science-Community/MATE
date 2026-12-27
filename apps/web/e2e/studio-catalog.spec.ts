@@ -144,11 +144,29 @@ test("the scaffolded widget template renders its output", async ({ page }) => {
 
 test("an entry without compatible data is a Needs data placeholder", async ({ page }) => {
   await openStudio(page, TABLE_MODULE);
+  // Its own layout loads after the stage; addEntry counts the cards that are there.
+  await expect(page.locator("[data-grid-id]").first()).toBeVisible();
   await addEntry(page, "Petri net");
   const card = page.locator('[data-viz-id="petri-net"][data-viz-state="needs-data"]');
   await expect(card).toBeVisible();
   await expect(card).toContainText("Needs data");
   await expect(card).toContainText("shape: graph");
+});
+
+test("an entry pressed before the board is there is added once it is", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/\/api\/v1\/modules\?log_id=/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await openStudio(page, VIZ_MODULE);
+  await search(page).fill("Ranked bars");
+  await page.getByText("Ranked bars", { exact: true }).first().click();
+  await expect(page.locator("[data-grid-id]")).toHaveCount(0);
+  release();
+  await expect(page.locator('[data-viz-id="bar"][data-viz-state="ready"]')).toBeVisible();
+  await expect(page.locator("[data-grid-id]")).toHaveCount(1);
 });
 
 test("switching the visualization in the inspector re-renders the card", async ({ page }) => {

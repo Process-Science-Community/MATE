@@ -871,6 +871,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
     <details class="side-group" data-group="Module guides" open>
       <summary><span>Module guides</span><svg class="caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></summary>
       <ul>
+        <li><a class="side-link" href="guide-activity-summary.html">Activity summary</a></li>
         <li><a class="side-link" href="guide-actor-performance.html">Actor Performance</a></li>
         <li><a class="side-link" href="guide-agentsimulator.html">AgentSimulator</a></li>
         <li><a class="side-link" href="guide-complexity.html">Complexity</a></li>
@@ -884,11 +885,13 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <li><a class="side-link" href="guide-log-evolution.html" aria-current="page">Log Evolution</a></li>
         <li><ul class="side-sub"><li><a data-toc href="#when-to-use-it">When to use it</a></li><li><a data-toc href="#before-you-start">Before you start</a></li><li><a data-toc href="#settings">Settings</a></li><li><a data-toc href="#reading-the-results">Reading the results</a><ul class="side-sub-2"><li><a data-toc href="#arrivals-completions">Arrivals &amp; completions</a></li><li><a data-toc href="#active-cases-work-in-progress">Active cases (work in progress)</a></li><li><a data-toc href="#activity-mix-over-time">Activity mix over time</a></li><li><a data-toc href="#dotted-chart">Dotted chart</a></li><li><a data-toc href="#dashboard-cards">Dashboard cards</a></li></ul></li><li><a data-toc href="#tips-and-limits">Tips and limits</a></li><li><a data-toc href="#method">Method</a></li></ul></li>
         <li><a class="side-link" href="guide-ocel-discovery.html">Object-Centric Discovery</a></li>
+        <li><a class="side-link" href="guide-ocelescope-bridge.html">Ocelescope Bridge</a></li>
         <li><a class="side-link" href="guide-pcomp.html">Pcomp</a></li>
         <li><a class="side-link" href="guide-performance.html">Performance</a></li>
         <li><a class="side-link" href="guide-performance-java.html">Performance Metrics (Java)</a></li>
         <li><a class="side-link" href="guide-performance-over-time.html">Performance Over Time</a></li>
         <li><a class="side-link" href="guide-process-comparison.html">Process Comparison</a></li>
+        <li><a class="side-link" href="guide-prom-bridge.html">ProM Bridge</a></li>
         <li><a class="side-link" href="guide-temporal-mapper.html">Temporal Mapper</a></li>
       </ul>
     </details>
@@ -973,6 +976,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 <h3 id="dashboard-cards">Dashboard cards<a class="h-anchor" href="#dashboard-cards" aria-label="Link to this section">#</a></h3>
 <p>Cards follow the filters of their dashboard. Each has an info icon with a short explanation and an arrow (<strong>Open in module</strong>) that opens this page.</p>
 <ul><li><strong>Arrivals &amp; completions</strong>: the arrivals and completions lines. <strong>Granularity</strong> (default Auto) sets the period.</li><li><strong>Active cases (WIP)</strong>: the open cases at the end of each period. <strong>Granularity</strong> (default Auto) sets the period.</li><li><strong>Activity mix over time</strong>: the stacked event counts per activity. <strong>Granularity</strong> (default Auto) sets the period, and <strong>Activities shown</strong> (2 to 12, default 8) sets how many activities keep their own band.</li><li><strong>Dotted chart</strong>: one dot per event, with the <strong>Activities</strong> filter. <strong>Max points</strong> (500 to 20,000 in steps of 500, default 8,000) sets how many events are drawn.</li></ul>
+<p>The module also offers the outputs <strong>Arrivals, completions and WIP</strong> and <strong>Dotted chart points</strong> in the <strong>Cards &amp; data</strong> palette of a dashboard.</p>
 <h2 id="tips-and-limits">Tips and limits<a class="h-anchor" href="#tips-and-limits" aria-label="Link to this section">#</a></h2>
 <ul><li>A case counts as completed in the period of its last recorded event. The module does not know about end activities, so a case that is still running when the log ends counts as completed in the period of its latest event.</li><li>The charts count cases and events and say nothing about duration. For cycle time or throughput per period, use Performance Over Time.</li><li><strong>Granularity</strong> applies to the three time charts, <strong>Activities shown</strong> only to Activity mix over time, and <strong>Dotted-chart points</strong> only to the Dotted chart. A coarser period smooths out day-to-day noise, and a finer one shows exact peaks.</li><li>The dotted chart never draws more than 20,000 events, whatever the log size or the setting. Its vertical axis spans every case in a chart of fixed height, so on logs with many cases the rows are drawn on top of each other.</li><li>A filter bar above the panel (<strong>Add filter</strong> and a time range you confirm with <strong>Apply</strong>) narrows the log, and the module recomputes on the filtered events.</li><li>The module shows volumes over time, not a process model. Use Discovery for the structure of the process.</li></ul>
 <h2 id="method">Method<a class="h-anchor" href="#method" aria-label="Link to this section">#</a></h2>

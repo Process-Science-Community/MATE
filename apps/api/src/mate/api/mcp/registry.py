@@ -6,14 +6,16 @@ happens once, at server import, for the toolsets enabled via ``MCP_TOOLSETS``.
 Boot-time ``MCP_READ_ONLY`` additionally skips registering write tools
 entirely; the *live* read-only flag is enforced per call in ``core.authz``.
 
-Toolset gating is boot-time by design (FastMCP's tool list is static); the
-live admin kill-switches are the ``mcp.enabled`` / ``mcp.read_only`` system
-settings.
+Toolset gating is boot-time by design; the live admin kill-switches are the
+``mcp.enabled`` / ``mcp.read_only`` system settings. Which of the registered tools a
+caller sees is decided per request (:class:`mate.api.mcp.server.MateMCP`).
 """
 
 from __future__ import annotations
 
+import functools
 import importlib
+import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, TypeVar
@@ -23,6 +25,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from mate.api.config import Settings, get_settings
+from mate.api.mcp.output import cap, dumps
 
 log = structlog.get_logger("mcp.registry")
 
@@ -46,6 +49,8 @@ class ToolSpec:
     fn: Callable[..., Any]
     name: str
     toolset: str
+    # What the tool asks `core.authz` for; None: it describes the caller, no scope needed.
+    scope: str | None
     write: bool
     destructive: bool
     idempotent: bool | None
@@ -66,6 +71,7 @@ _registered_toolsets: tuple[str, ...] = ()
 def mcp_tool(
     *,
     toolset: str,
+    scope: str | None,
     write: bool = False,
     destructive: bool = False,
     idempotent: bool | None = None,
@@ -85,6 +91,7 @@ def mcp_tool(
                 fn=fn,
                 name=tool_name,
                 toolset=toolset,
+                scope=scope,
                 write=write,
                 destructive=destructive,
                 idempotent=idempotent,
@@ -125,6 +132,20 @@ def enabled_toolsets(settings: Settings | None = None) -> frozenset[str]:
     return frozenset(requested & all_names) | {"meta"}
 
 
+def _as_json(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """The tool as the client gets it: compact JSON, once, bounded.
+
+    FastMCP on its own sends an indented text and the same data again as
+    ``structuredContent``; both would count against the reader's context.
+    """
+
+    @functools.wraps(fn)
+    async def tool(*args: Any, **kwargs: Any) -> str:
+        return dumps(cap(await fn(*args, **kwargs)))
+
+    return tool
+
+
 def register_enabled(mcp: FastMCP) -> tuple[str, ...]:
     """Register every collected spec whose toolset is enabled. Idempotent-once:
     call exactly once per process (server.py does)."""
@@ -145,7 +166,12 @@ def register_enabled(mcp: FastMCP) -> tuple[str, ...]:
             idempotentHint=spec.idempotent,
             openWorldHint=False,
         )
-        mcp.tool(name=spec.name, annotations=annotations)(spec.fn)
+        mcp.tool(
+            name=spec.name,
+            description=inspect.cleandoc(spec.fn.__doc__ or ""),
+            annotations=annotations,
+            structured_output=False,
+        )(_as_json(spec.fn))
         tools += 1
     resources = 0
     for rspec in _RESOURCE_SPECS:

@@ -3,7 +3,10 @@
     mate-module new my_module [--name "My module"] [--panel] [--dir modules]
     mate-module validate [PATH ...]      # default: every module under ./modules
     mate-module list [PATH ...]          # id, version, name, runtime, UI, folder
-    mate-module test my_module [--dir modules] [PYTEST_ARGS ...]
+    mate-module list --markdown          # the module catalogue (modules/CATALOG.md)
+    mate-module scan [PATH ...]          # static security scan (mate.sdk.scan)
+    mate-module test my_module|FOLDER [--dir modules] [PYTEST_ARGS ...]
+    mate-module run FOLDER [ROUTE] [key=value ...] [--log FILE] [--config key=value]
     mate-module widget my_module my-widget [--dir modules] [--title T] [--output O]
 
 ``widget`` writes ``widgets/MyWidget.tsx`` and adds its ``frontend.widgets`` entry to
@@ -14,7 +17,11 @@
 that every card points at one of the module's own manifest ``outputs`` /
 ``frontend.widgets`` (a viz card without data is a problem), that ``controls`` keys are declared
 (``params_schema`` / ``config_schema``) and that ``action`` routes exist in the source.
-Exit status 0 when all pass, else 1.
+Exit status 0 when all pass, else 1. It also prints ``note:`` lines that do not change the
+exit status: a missing ``sdk:`` range, a TODO left in ``manifest.yaml`` or ``HOW_TO_USE.md``,
+and what would not work as an upload (``mate.sdk.upload``).
+
+``run`` calls one route of a module on a log file in this process (``mate.sdk.run``).
 """
 
 from __future__ import annotations
@@ -30,9 +37,17 @@ from pathlib import Path
 from typing import Any
 
 from mate.sdk.errors import ModuleManifestError
-from mate.sdk.guide import _module_dirs, check_guide  # pyright: ignore[reportPrivateUsage]
+from mate.sdk.guide import (
+    NO_SETTINGS_SENTENCE,
+    _module_dirs,  # pyright: ignore[reportPrivateUsage]
+    check_guide,
+)
 from mate.sdk.layout import LAYOUT_FILENAME, ModuleLayout
 from mate.sdk.manifest import Manifest
+from mate.sdk.run import run_command
+from mate.sdk.scan import scan_module, versioned_files
+from mate.sdk.upload import upload_limits
+from mate.sdk.versioning import parse_version, sdk_problem
 
 # Stricter than the manifest's check (ASCII, starts with a letter) so the id is also a
 # valid Python identifier part and folder name; every id it accepts passes the manifest.
@@ -68,6 +83,7 @@ def _new(args: argparse.Namespace) -> int:
         "manifest.yaml": "manifest.yaml.tmpl",
         "module.py": "module.py.tmpl",
         "HOW_TO_USE.md": "HOW_TO_USE.md.tmpl",
+        "CHANGELOG.md": "CHANGELOG.md.tmpl",
         LAYOUT_FILENAME: "layout.json.tmpl",
         # Named after the module so several modules' tests never clash on pytest's
         # basename import when run together.
@@ -85,8 +101,8 @@ def _new(args: argparse.Namespace) -> int:
         out.write_text(text, encoding="utf-8")
     print(
         f"created {target}\n"
-        f"next: fill in the TODOs, then `make test ID={module_id}` and "
-        f"`make validate`."
+        f"next: fill in the TODOs, then `mate-module test {target}`, "
+        f"`mate-module validate {target}` and `mate-module run {target}`."
     )
     return 0
 
@@ -250,13 +266,28 @@ def check_module(folder: Path) -> list[str]:
         manifest = Manifest.load_yaml(folder / "manifest.yaml")
     except (ModuleManifestError, OSError) as exc:
         return [f"manifest.yaml is invalid: {exc}"]
+    try:
+        parse_version(manifest.version)
+        version_problems: list[str] = []
+    except ValueError as exc:
+        version_problems = [f"manifest.yaml: {exc}."]
+    if problem := sdk_problem(manifest):
+        version_problems.append(f"manifest.yaml: {problem}")
     missing = [
         f"manifest.yaml: widget {w.id!r} {key} {rel!r} does not exist."
         for w in manifest.frontend.widgets
         for key, rel in (("entry", w.entry), ("settings_entry", w.settings_entry))
         if rel and not (folder / rel).is_file()
     ]
-    return check_guide(folder, manifest.name) + missing + _layout_problems(folder, manifest)
+    panel = manifest.frontend.panel
+    if panel and not (folder / panel).is_file():
+        missing.append(f"manifest.yaml: frontend.panel {panel!r} does not exist.")
+    return (
+        check_guide(folder, manifest.name)
+        + version_problems
+        + missing
+        + _layout_problems(folder, manifest)
+    )
 
 
 # shortcut: mirrors the first `accepts` shape of the web vizzes (lib/visualizations);
@@ -345,6 +376,38 @@ def _properties(schema: dict[str, Any] | None) -> dict[str, Any]:
     return props if isinstance(props, dict) else {}
 
 
+def module_notes(folder: Path) -> list[str]:
+    """Things worth knowing that do not make a module invalid."""
+    try:
+        manifest = Manifest.load_yaml(folder / "manifest.yaml")
+    except (ModuleManifestError, OSError):
+        return []
+    notes: list[str] = []
+    if manifest.sdk is None:
+        notes.append(
+            'manifest.yaml has no `sdk:` range. A new upload needs one, e.g. sdk: ">=0.3,<1.0".'
+        )
+    for name in ("manifest.yaml", "HOW_TO_USE.md"):
+        path = folder / name
+        lines = (
+            path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if path.is_file()
+            else []
+        )
+        notes += [
+            f"{name}:{n}: TODO left: {ln.strip()[:70]}"
+            for n, ln in enumerate(lines, 1)
+            if "TODO" in ln
+        ]
+    guide = folder / "HOW_TO_USE.md"
+    settings = ", ".join(_properties(manifest.config_schema))
+    if settings and guide.is_file() and NO_SETTINGS_SENTENCE in guide.read_text("utf-8", "replace"):
+        notes.append(f"HOW_TO_USE.md says it has no settings, `config_schema` declares {settings}.")
+    limits = upload_limits(manifest)
+    notes += [f"as an upload: {reason}" for reason in [*limits.blockers, *limits.notes]]
+    return notes
+
+
 def _validate(args: argparse.Namespace) -> int:
     failed = checked = 0
     for folder in _module_dirs(args.paths or ["modules"]):
@@ -357,6 +420,8 @@ def _validate(args: argparse.Namespace) -> int:
                 print(f"  - {problem}")
         else:
             print(f"ok   {folder.name}")
+        for note in module_notes(folder):
+            print(f"  note: {note}")
     if not checked:
         print("error: no module folder (with a manifest.yaml) found.", file=sys.stderr)
         return 1
@@ -368,7 +433,53 @@ def _count(n: int, noun: str) -> str:
     return f"{n} {noun}{'' if n == 1 else 's'}" if n else ""
 
 
+def _scan(args: argparse.Namespace) -> int:
+    blocked = checked = 0
+    for folder in _module_dirs(args.paths or ["modules"]):
+        checked += 1
+        findings = scan_module(folder, versioned_files(folder))
+        blocking = [f for f in findings if f.severity == "block"]
+        blocked += bool(blocking)
+        shown = blocking if args.quiet else findings
+        print(f"{'BLOCK' if blocking else 'ok   '} {folder.name} ({len(findings)} finding(s))")
+        for finding in shown:
+            print(f"  {finding}")
+    if not checked:
+        print("error: no module folder (with a manifest.yaml) found.", file=sys.stderr)
+        return 1
+    return 1 if blocked else 0
+
+
+def catalog_markdown(paths: Sequence[str]) -> str:
+    """The generated index of every module: what the repository offers, in which version."""
+    lines = [
+        "# Module catalogue",
+        "",
+        "Generated by `make catalog` from every `manifest.yaml`. Do not edit by hand.",
+        "",
+        "| Module | Version | Category | Logs | Runtime | License | What it does |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for folder in _module_dirs(paths):
+        m = Manifest.load_yaml(folder / "manifest.yaml")
+        runtime = "JVM" if m.runtime.kind == "jvm" else m.dependencies.python.isolation
+        cells = [
+            f"[{m.name}](./{folder.name}/HOW_TO_USE.md) (`{m.id}`)",
+            m.version,
+            m.category,
+            m.requirements.event_log.log_model.replace("_", "-"),
+            runtime,
+            m.license or "-",
+            " ".join((m.description or "-").split()),
+        ]
+        lines.append("| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
 def _list(args: argparse.Namespace) -> int:
+    if args.markdown:
+        print(catalog_markdown(args.paths or ["modules"]), end="")
+        return 0
     rows = [("ID", "VERSION", "NAME", "RUNTIME", "UI", "FOLDER")]
     for folder in _module_dirs(args.paths or ["modules"]):
         try:
@@ -398,7 +509,11 @@ def _list(args: argparse.Namespace) -> int:
 
 
 def _test(args: argparse.Namespace) -> int:
-    tests = Path(args.dir) / args.id / "tests"
+    # A folder with a manifest is used as given; anything else is a module id under --dir.
+    folder = Path(args.id)
+    if not (folder / "manifest.yaml").is_file():
+        folder = Path(args.dir) / args.id
+    tests = folder / "tests"
     if not tests.is_dir():
         print(f"error: {tests} does not exist.", file=sys.stderr)
         return 1
@@ -427,7 +542,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     lst = sub.add_parser("list", help="list modules: id, version, runtime, UI")
     lst.add_argument("paths", nargs="*", help="module folders or roots (default: modules)")
+    lst.add_argument("--markdown", action="store_true", help="print the catalogue as markdown")
     lst.set_defaults(func=_list)
+
+    scan = sub.add_parser("scan", help="static security scan; exit 1 on a blocking finding")
+    scan.add_argument("paths", nargs="*", help="module folders or roots (default: modules)")
+    scan.add_argument("--quiet", action="store_true", help="print blocking findings only")
+    scan.set_defaults(func=_scan)
 
     widget = sub.add_parser("widget", help="scaffold a TSX widget and add it to the manifest")
     widget.add_argument("module_id")
@@ -438,9 +559,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     widget.set_defaults(func=_widget)
 
     test = sub.add_parser("test", help="run a module's tests with this Python (extra args: pytest)")
-    test.add_argument("id")
+    test.add_argument("id", help="a module folder, or a module id under --dir")
     test.add_argument("--dir", default="modules", help="modules root (default: modules)")
     test.set_defaults(func=_test)
+
+    run = sub.add_parser(
+        "run", help="call one route of a module on a log file (no platform needed)"
+    )
+    run.add_argument("folder", help="the module folder")
+    run.add_argument("route", nargs="?", help="/path, path or METHOD:/path; omit to list routes")
+    run.add_argument("params", nargs="*", help="route parameters as key=value")
+    run.add_argument("--log", help="a .csv, .xes or .xes.gz file (default: the bundled sample)")
+    run.add_argument("--case", help="the case id column of a CSV or XES")
+    run.add_argument("--activity", help="the activity column")
+    run.add_argument("--timestamp", help="the timestamp column")
+    run.add_argument(
+        "--config", action="append", default=[], metavar="key=value", help="a module setting"
+    )
+    run.set_defaults(func=run_command)
 
     # Unknown options after `test <id>` go to pytest (e.g. `-q`, `-k name`).
     args, extra = parser.parse_known_args(argv)

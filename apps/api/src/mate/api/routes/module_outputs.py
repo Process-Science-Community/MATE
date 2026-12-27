@@ -14,6 +14,7 @@ filters by the board's model client-side.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException
@@ -145,7 +146,7 @@ async def get_output(
 
 class TransformRequest(BaseModel):
     log_id: str
-    transforms: list[dict[str, Any]] = Field(default_factory=list)
+    transforms: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
 
 
 @router.post("/{module_id}/{output_id}/transform", response_model=OutputEnvelope)
@@ -170,7 +171,8 @@ async def transform_output(
             user.id,
             filter_override=decode_event_filter_header(x_ff_event_filter),
         )
-        return apply_transforms(env, body.transforms)
+        # In a thread: a large table would hold up every other request.
+        return await asyncio.to_thread(apply_transforms, env, body.transforms)
     except TransformError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:

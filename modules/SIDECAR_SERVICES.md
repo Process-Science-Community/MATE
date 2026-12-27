@@ -3,7 +3,8 @@
 How to ship a module that needs a **whole server next to the platform** — a graph
 database, a search engine, a solver, anything that is its own long-running process and
 speaks TCP. The reference implementation of everything below is
-[`modules/actor_performance`](./actor_performance) (Neo4j sidecar); copy from it.
+[`modules/actor_performance`](./actor_performance) (Neo4j, profile `graph`); copy from it.
+[`modules/prom_bridge`](./prom_bridge) (ProM engine, profile `prom`) follows the same pattern.
 
 The short version: **the module never starts or manages containers.** The service is
 declared as an *optional compose profile*, the operator starts it, and the module just
@@ -142,7 +143,7 @@ sidecar container                      sidecar container (profile-gated)
      ports: !reset []
    ```
 
-4. `DEPLOY.md` — short section: enable via `.env`, secrets, RAM sizing. Module
+4. [`docs/DEPLOY.md`](../docs/DEPLOY.md) — short section: enable via `.env`, secrets, RAM sizing. Module
    `README.md` — the host-mode `docker run` one-liner.
 
 ### 3.3 Enabling it
@@ -182,7 +183,7 @@ accounts — is enforced by *how the module uses the sidecar*:
 | Added a **new module folder** (host dev, `ENV=dev`) | Usually **no** — the modules/ watchdog discovers new manifests and builds the venv live. If it doesn't show up, restart `make api` (seconds). |
 | Added a **new module folder** (docker/prod) | **Yes, api container once** (`$DC restart api`) — discovery + venv build happen at startup. First boot with new deps takes as long as the deps. |
 | Edited module **code** (dev) | No — hot reload. |
-| Edited module **manifest deps** (dev) | No — watchdog re-runs `uv sync` for that module. |
+| Edited module **manifest deps** (dev) | No — watchdog reinstalls that module's `.venv`. |
 | Edited **module config** (URI, password) | No — resolved per run/request. |
 | Added the **compose service** to docker-compose.yml | No platform restart — `docker compose up -d` creates just the new container. |
 | Changed `MATE_<SERVICE>_*` env defaults in compose | Api container recreate (`up -d` does it) — env is read at container start. |

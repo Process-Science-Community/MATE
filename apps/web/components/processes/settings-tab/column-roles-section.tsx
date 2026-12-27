@@ -112,7 +112,12 @@ export function ColumnRolesSection({ logId, log }: { logId: string; log: EventLo
   const onSave = async () => {
     if (!requiredComplete) return;
     try {
-      await remap.mutateAsync(roles as unknown as RemapColumnRoles);
+      // An empty string says "this log has no such column"; a role left out is guessed again.
+      const none = OPTIONAL.filter(({ key }) => !roles[key]);
+      await remap.mutateAsync({
+        ...(roles as unknown as RemapColumnRoles),
+        ...Object.fromEntries(none.map(({ key }) => [key, ""])),
+      });
       toast.success("Re-importing with the new column mapping");
     } catch (err) {
       toastError(`Re-map failed: ${(err as Error).message}`);
@@ -151,9 +156,9 @@ export function ColumnRolesSection({ logId, log }: { logId: string; log: EventLo
     );
   }
 
-  const picker = (key: string, placeholder = "Not set") => (
+  const picker = (key: string, label: string, placeholder = "Not set") => (
     <Select value={roles[key] ?? NONE} onValueChange={(v) => set(key, v)}>
-      <SelectTrigger className="h-8 w-full text-sm">
+      <SelectTrigger className="h-8 w-full text-sm" aria-label={label}>
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent>
@@ -193,7 +198,7 @@ export function ColumnRolesSection({ logId, log }: { logId: string; log: EventLo
                 </Label>
                 <p className="text-[11px] leading-tight text-muted-foreground">{r.hint}</p>
               </div>
-              {picker(r.key)}
+              {picker(r.key, r.label)}
             </div>
           ))}
         </div>
@@ -206,7 +211,7 @@ export function ColumnRolesSection({ logId, log }: { logId: string; log: EventLo
             {OPTIONAL.map((r) => (
               <div key={r.key} className="grid grid-cols-[140px_1fr] items-center gap-3">
                 <Label className="text-xs font-medium text-muted-foreground">{r.label}</Label>
-                {picker(r.key)}
+                {picker(r.key, r.label)}
               </div>
             ))}
           </div>

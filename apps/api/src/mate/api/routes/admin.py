@@ -47,6 +47,7 @@ from mate.api.db.session import SessionDep
 from mate.api.routes.analytics import event_to_dict
 from mate.api.schemas.common import UtcDateTime
 from mate.api.storage import db_backup
+from mate.api.storage.free_space import ensure_free_space
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -160,6 +161,7 @@ def _snapshot_db(src_path: Path) -> Path:
     consistent snapshot of committed data (WAL-aware), unlike a naive file copy.
     The caller owns the returned temp file and must delete it.
     """
+    ensure_free_space(src_path.stat().st_size, Path(tempfile.gettempdir()))
     fd, tmp_name = tempfile.mkstemp(prefix="metadata-export-", suffix=".db")
     os.close(fd)
     dst_path = Path(tmp_name)
@@ -225,6 +227,7 @@ async def export_metadata_db(user: AdminUserDep) -> FileResponse:
     ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
 
     if db_backup.is_postgres():
+        ensure_free_space(path=Path(tempfile.gettempdir()))
         fd, tmp_name = tempfile.mkstemp(prefix="metadata-export-", suffix=".dump")
         os.close(fd)
         snapshot = Path(tmp_name)
@@ -474,6 +477,9 @@ async def export_event_log_xes(
 
 # Column order for the CSV export. ``properties`` is the variable per-event dict;
 # it's flattened to a single JSON-string column so the header stays fixed.
+# A spreadsheet runs a cell that starts like this as a formula, and every account chooses
+# paths and names that end up in this file.
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 _CSV_COLUMNS = (
     "id",
     "user_id",
@@ -600,6 +606,8 @@ async def export_events_csv(
             value = d.get(col)
             if col == "properties":
                 out.append("" if value is None else json.dumps(value, default=str))
+            elif isinstance(value, str) and value[:1] in _FORMULA_START:
+                out.append(f"'{value}")
             else:
                 out.append("" if value is None else str(value))
         return out

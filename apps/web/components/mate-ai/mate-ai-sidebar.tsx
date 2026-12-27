@@ -24,8 +24,9 @@ import type { LucideIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { rawFetch } from "@/lib/api";
+import { errorFromResponse, rawFetch } from "@/lib/api";
 import { useAiConfig } from "@/lib/ai-queries";
+import { UUID_RE } from "@/lib/page-meta";
 import { useModules } from "@/lib/queries";
 import { useMateChat } from "@/lib/stores/mate-chat";
 import { useUi } from "@/lib/stores/ui";
@@ -339,9 +340,8 @@ function deriveChatContext(pathname: string | null):
   const m = pathname.match(PROCESS_RE);
   if (m) {
     const log_id = decodeURIComponent(m[1]!);
-    // Reserved sub-routes like /processes/import or /processes/new aren't real
-    // log ids – skip them so the chat doesn't try to load nonexistent state.
-    if (log_id !== "import" && log_id !== "new") {
+    // /processes/import and /processes/watched are pages, not logs.
+    if (UUID_RE.test(log_id)) {
       ctx.log_id = log_id;
       const module_id = m[2] ? decodeURIComponent(m[2]) : null;
       ctx.module_ids = module_id ? [module_id] : [];
@@ -417,7 +417,7 @@ export function MateAiSidebar() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const onNavigate = (target: NavTarget) => {
-    track(EV.AI_NAV_CLICKED, { target_id: target.id, kind: target.kind });
+    track(EV.AI_NAV_CLICKED, { kind: target.kind });
     // Keep the sidebar open across navigation (the platform layout persists, so
     // the conversation stays put) – the user can keep chatting after the jump.
     router.push(target.href);
@@ -441,19 +441,11 @@ export function MateAiSidebar() {
         return s.setShowUnavailableModules(value as boolean);
       case "show_disabled_modules":
         return s.setShowDisabledModules(value as boolean);
-      case "date_format":
-        return s.setDateFormat(value as "iso" | "us" | "eu");
-      case "timezone":
-        return s.setTimezone(value as string);
-      case "csv_delimiter":
-        return s.setCsvDelimiter(value as "," | ";" | "\t" | "|");
-      case "csv_timestamp_format":
-        return s.setCsvTimestampFormat(value as string);
     }
   };
 
   const onAction = (action: ActionTarget) => {
-    track(EV.AI_ACTION_APPLIED, { setting: action.setting, target: action.target });
+    track(EV.AI_ACTION_APPLIED, { setting: action.setting });
     if (action.target === "theme") {
       setTheme(String(action.value));
     } else if (action.target === "onboarding") {
@@ -496,8 +488,6 @@ export function MateAiSidebar() {
 
     track(EV.AI_CHAT_SENT, {
       provider: aiConfig?.selected_provider ?? null,
-      model: aiConfig?.selected_model ?? null,
-      message_chars: trimmed.length,
       turn: messages.length + 1,
       has_context: !!chatContext,
     });
@@ -532,7 +522,6 @@ export function MateAiSidebar() {
         intent: route?.intent,
         confidence: route?.confidence,
         count: targets.length,
-        target_ids: targets.map((t) => t.id),
       });
     }
     if (actions.length) {
@@ -592,15 +581,7 @@ export function MateAiSidebar() {
       const res = await rawFetch("/api/v1/ai/chat", { method: "POST", json: chatBody });
 
       if (!res.ok) {
-        let detail: string;
-        try {
-          const body = await res.json();
-          detail =
-            typeof body?.detail === "string" ? body.detail : JSON.stringify(body?.detail ?? body);
-        } catch {
-          detail = await res.text();
-        }
-        finalise(detail, true);
+        finalise((await errorFromResponse(res)).message, true);
         return;
       }
 
@@ -645,7 +626,8 @@ export function MateAiSidebar() {
   return (
     <aside
       aria-label="MATE AI assistant"
-      aria-hidden={!open}
+      // Zero width when closed: `inert` also keeps Tab out of the invisible panel.
+      inert={!open}
       className={cn(
         "flex h-full shrink-0 flex-col overflow-hidden border-l border-white/10 [border-top-color:var(--glass-refraction-top)] bg-sidebar/85 text-sidebar-foreground backdrop-blur-xl backdrop-saturate-150 transition-[width] duration-300 ease-in-out supports-[backdrop-filter]:bg-sidebar/70",
         open ? "w-[380px]" : "w-0 border-l-0",

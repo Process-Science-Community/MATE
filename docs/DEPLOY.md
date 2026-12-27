@@ -18,24 +18,28 @@ DC="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
 ssh -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST"
 ssh-copy-id -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST"   # once, to skip the password
 
-# Deploy
-make deploy                      # from laptop: push branch + redeploy + health-check
-./scripts/deploy.sh --no-push    # redeploy origin's current state, no push
-cd ~/mate && git pull && $DC up -d --build   # manual, on the VM
+# Deploy, from your laptop (details: "Updating a running deployment")
+./scripts/deploy.sh --dry-run    # every check, changes nothing
+make deploy                      # origin/main, if its CI gate is green
+./scripts/deploy.sh --rollback   # back to the version before
 
 # Run / stop / status
 $DC up -d --build        # bring up (first boot ~10 min: module deps)
 $DC ps                   # status
+scripts/monitor.sh status # everything the alerting looks at (sudo: it reads /etc/mate)
 $DC restart api          # restart one service
 $DC restart proxy        # after a Caddyfile-only change
 $DC down                 # stop (keeps volumes/data)
-$DC down -v              # stop + WIPE Keycloak users (re-imports realm next boot)
+$DC down -v              # stop + WIPE all volumes: the app database (every account's metadata) and Keycloak users
 
 # Logs
 $DC logs -f api                 # follow API
 $DC logs --tail=80 api web      # last 80 lines
 $DC logs -f proxy keycloak
+$DC logs --no-log-prefix api | grep '"level": "error"'   # one JSON object per line
 ```
+
+Docker keeps 3 files of 10 MB per container.
 
 - `NEXT_PUBLIC_*` change → needs `--build` (inlined into the client bundle).
 - Caddyfile-only change → `$DC restart proxy`.
@@ -55,7 +59,7 @@ $DC logs -f proxy keycloak
    │  VM :443  →  proxy container (Caddy)                     │
    │  terminates TLS with the VM's own Let's Encrypt cert   │
    │  and routes by path:                                     │
-   │    /api/v1/*  + /health   →  api:8000                    │
+   │    /api/v1/*, /health, /health/ready  →  api:8000        │
    │    /auth/*                →  keycloak:8080               │
    │    everything else        →  web:3000  (incl. /api/auth) │
    └────────────────────────────────────────────────────────┘
@@ -80,7 +84,7 @@ so the per-port CORS and `/etc/hosts` Keycloak hacks from the local setup are go
   `scripts/deploy.env` (copy `scripts/deploy.env.example`); `scripts/deploy.sh`
   sources that file and refuses to run without it.
 - Docker Engine + Compose v2 (≥ 2.24 for the `!reset`/`!override` merge tags) on the VM.
-- The cert files present at `$TLS_CERT_DIR/{fullchain,privkey}.pem` and readable by the Docker daemon (root) – they are, by default. Certbot auto-renews them; Caddy re-reads on restart.
+- The cert files present at `$TLS_CERT_DIR/{fullchain,privkey}.pem` and readable by the Docker daemon (root) – they are, by default. Certbot auto-renews them; a hook that `infra/install-ops.sh` installs makes Caddy read the new ones.
 
 > **Image size note:** the api image bakes a Temurin 21 JRE (~150 MB layer) for
 > JVM modules (`runtime: {kind: jvm}`, see `modules/PROTOCOL.md`). First pull
@@ -92,10 +96,15 @@ so the per-port CORS and `/etc/hosts` Keycloak hacks from the local setup are go
 
 | File | Purpose |
 | --- | --- |
-| [`docker-compose.prod.yml`](../docker-compose.prod.yml) | Prod overlay – adds the proxy, repoints URLs, drops public ports + the macOS cv4cdd mount. |
+| [`docker-compose.prod.yml`](../docker-compose.prod.yml) | Prod overlay – adds the proxy, repoints URLs, drops public ports, pins compute and memory limits. |
 | [`infra/caddy/Caddyfile`](../infra/caddy/Caddyfile) | TLS termination on `:443` + path routing. |
 | [`scripts/sync-landing.sh`](../scripts/sync-landing.sh) + [`infra/systemd/`](../infra/systemd) | Keeps the public landing page in step with `origin/main` – see [Landing page auto-sync](#landing-page-auto-sync). |
-| `.env` (you create it on the VM – see §4) | Rotated secrets + Keycloak admin creds. |
+| [`infra/bootstrap-vm.sh`](../infra/bootstrap-vm.sh) | First setup: `.env`, the production realm, backup and monitoring. |
+| [`infra/preflight.sh`](../infra/preflight.sh) | Runs before every start: refuses missing or known secrets, hands `data/` and `modules/` to the user the containers run as. |
+| [`scripts/deploy.sh`](../scripts/deploy.sh) | Deployment and rollback. |
+| [`scripts/backup.sh`](../scripts/backup.sh), [`restore.sh`](../scripts/restore.sh), [`monitor.sh`](../scripts/monitor.sh) | Backup, restore, alerts. |
+| `.env` (written by the bootstrap – see §4) | Secrets and what differs on this machine. |
+| `/etc/mate/ops.env`, `/etc/mate/restic-password` | Settings of backup and monitoring; the key of the backups. |
 
 ## 0. Smoke-test the `:443` pipe first
 
@@ -114,7 +123,8 @@ cat > /tmp/hello.Caddyfile <<'EOF'
 }
 EOF
 
-docker run --rm -p 443:443 \
+export TLS_CERT_DIR=<cert dir, same value as in .env>
+docker run --rm -p 443:443 -e TLS_CERT_DIR \
   -v /etc/letsencrypt:/etc/letsencrypt:ro \
   -v /tmp/hello.Caddyfile:/etc/caddy/Caddyfile:ro \
   caddy:2-alpine
@@ -137,50 +147,34 @@ if you clone elsewhere.)
 
 ## 2. Secrets + realm – one command
 
-`infra/bootstrap-vm.sh` does the two fiddly bits in one go (covers §4 too):
-
 ```bash
-sudo apt install -y jq        # the script needs jq
-./infra/bootstrap-vm.sh
+sudo apt install -y jq restic          # openssl and curl too, if the image lacks them
+TLS_CERT_DIR=<cert dir> MATE_ADMIN_EMAIL=<address> ./infra/bootstrap-vm.sh --no-start
 ```
 
-It (1) generates `.env` with fresh secrets, (2) patches the realm so the prod
-domain is allowed and the client secret matches `.env`, and (3) starts the
-stack (`docker compose … up -d --build`) after a free-port check – so it
-covers §4 and §5 too. Pass `--no-start` to only write config. It's idempotent
-and prints the Keycloak admin login at the end. Then jump to §6 (verify).
+It is safe to run again. It
 
-### Why this is needed / what it touches
+1. writes `.env` with fresh secrets; an existing `.env` only gets what is missing (§4),
+2. writes the **production realm** to `infra/keycloak/realm-prod/flows-funds-realm.json`
+   (gitignored): the repo's development realm without its demo account, its placeholder
+   identity provider and its localhost addresses, with the client secret from `.env`,
+3. installs the nightly backup and the monitoring ([Backup](#backup), [Monitoring](#monitoring)),
+4. starts the stack, unless `--no-start`. `--files-only` stops after step 2.
 
-Two things must line up or login fails:
+`MATE_ADMIN_EMAIL` creates the first platform admin; the one-time password is printed once at
+the end. Without it, make one in the Keycloak console: create the user, then assign the realm
+role `admin`. `PUBLIC_URL` sets another address than `https://mate.uni-muenster.de` in the
+realm (the address in `docker-compose.prod.yml` changes separately).
 
-- **Client secret** – the web app authenticates to Keycloak with a shared
-  secret. It lives in **both** `.env` (`KEYCLOAK_CLIENT_SECRET`) and the realm
-  JSON (`secret`); they must be **identical**. The script generates one value
-  and writes it to both.
-- **Redirect URI / web origin** – Keycloak only redirects back to URLs that are
-  pre-approved. The default is `localhost:3000`; the script adds
-  `https://mate.uni-muenster.de` (keeping localhost, so local dev still
-  works). Without it: "Invalid redirect_uri".
+Keycloak imports the realm **only on the first boot** (empty database). On a running instance
+change realm settings in the admin console (`KEYCLOAK_ADMIN` / `KEYCLOAK_ADMIN_PASSWORD`),
+which is reachable only [through an SSH tunnel](#keycloak-admin-console-ssh-tunnel-only).
 
-The realm imports from `infra/keycloak/realm-export/flows-funds-realm.json`
-**only on the first boot** (empty Keycloak DB). On a re-deploy the import is
-skipped – change realm settings in the admin console (login = `KEYCLOAK_ADMIN` /
-`KEYCLOAK_ADMIN_PASSWORD`) instead. The console is **not reachable from the
-internet**; open it through an SSH tunnel, see
-[Keycloak admin console](#keycloak-admin-console-ssh-tunnel-only).
-
-<details>
-<summary>Manual alternative (no script)</summary>
-
-In the `flows-funds-web` client of the realm JSON, before first boot:
-
-- `redirectUris`: add `"https://mate.uni-muenster.de/api/auth/callback/keycloak"`
-- `webOrigins`: add `"https://mate.uni-muenster.de"`
-- `attributes."post.logout.redirect.uris"`: append `##https://mate.uni-muenster.de/login##https://mate.uni-muenster.de/`
-- `rootUrl` / `baseUrl`: set to `https://mate.uni-muenster.de`
-- `secret`: replace with a fresh value and use the **same** one for `KEYCLOAK_CLIENT_SECRET` in `.env` (§4).
-</details>
+**The development realm cannot be used in production.** Its client secret and demo account
+are public. The prod overlay mounts `realm-prod/` instead, the preflight refuses the public
+secrets, and for an instance that imported the development realm long ago the
+`keycloak-config` service sets the client secret from `.env` on every start and disables the
+demo account as long as nobody has changed its password.
 
 ### University login (skip the Keycloak form)
 
@@ -313,45 +307,99 @@ How it is built and how to change it: `infra/keycloak/themes/README.md`.
 
 ## 3. cv4cdd model (optional)
 
-The base compose mounts a macOS-only path for the cv4cdd model; the prod
-overlay drops it. If you want cv4cdd on the VM, copy the model onto the host
-and add a mount under `api.volumes` in `docker-compose.prod.yml`:
+The model (~0.5 GB) is not in the repo. As an administrator, upload it as a `.tar.zst` archive on the
+settings page of **CV4CDD - Concept Drift Detection** (module page → Configure →
+*Detection model*). It is unpacked into `modules/cv4cdd/model/` on the host and
+shared by all accounts; each account selects which model it uses. No extra mount is
+needed. Without a model, disable the module.
 
-```yaml
-    volumes: !override
-      - ./data:/app/data
-      - ./modules:/app/modules
-      - /srv/flows-funds/cv4cdd_model:/srv/flows-funds/cv4cdd_model:ro
+## 4. `.env`
+
+The bootstrap (§2) writes it. Production does not start when one of them is missing (`MATE_*` have
+the default 1000), and not when a password is shorter than 12 characters or a default from this repository.
+
+| Variable | Notes |
+| --- | --- |
+| `TLS_CERT_DIR` | Directory with `fullchain.pem` and `privkey.pem`, e.g. `/etc/letsencrypt/live/<name>`. |
+| `AUTH_SECRET` | Encrypts the session cookie. A new value signs everybody out. |
+| `KEYCLOAK_CLIENT_SECRET` | Shared by the web app and Keycloak. Change it here and `$DC up -d`: `keycloak-config` tells Keycloak. |
+| `APP_DB_PASSWORD`, `KEYCLOAK_DB_PASSWORD` | Read when the database is created, see [Rotating a database password](#rotating-a-database-password). The first is part of a URL: letters and digits only. |
+| `KEYCLOAK_ADMIN_PASSWORD` | Login of the admin console (`KEYCLOAK_ADMIN`, `admin`). Read when the database is created; change it in the console first, then here. |
+| `SECRETS_ENCRYPTION_KEY` | Encrypts stored AI keys and module passwords, see [Privacy settings](#privacy-settings). Written by the bootstrap; not required to start. Keep a copy. |
+| `OPERATOR_ADDRESS`, `OPERATOR_REPRESENTATIVE`, `OPERATOR_EMAIL`, `PRIVACY_CONTACT` | Shown in the Impressum and the privacy policy. Not written by the bootstrap; administrators see a warning while they are empty. |
+| `MATE_UID`, `MATE_GID` | The user the api and web containers run as: the owner of this checkout (`id -u`, `id -g`). |
+
+The public addresses are set in `docker-compose.prod.yml`, so they don't belong in `.env`.
+
+### Rotating a database password
+
+A database keeps the password it was created with. A deployment gives it the one in `.env`, so
+changing `.env` before one is enough. Without a deployment, tell it the new one, then `.env`:
+
+```bash
+new=$(openssl rand -hex 24)
+docker exec mate-app-db psql -U mate -d mate -c "alter user mate password '$new'"
+# the other one: docker exec mate-keycloak-db psql -U keycloak -d keycloak -c "alter user keycloak password '$new'"
+sed -i '/^APP_DB_PASSWORD=/d' .env && echo "APP_DB_PASSWORD=$new" >> .env     # or KEYCLOAK_DB_PASSWORD
+$DC up -d
 ```
 
-Then set its `model_path` under **Settings → Modules → Temporal Dynamics** to
-that absolute path. Otherwise just disable the cv4cdd module in the UI.
+Between the second and the last command the platform keeps its open connections but cannot open
+new ones, so do it in one go.
 
-## 4. Create `.env` (rotated secrets)
+### Who owns the files
 
-```dotenv
-# Public origin / Auth.js
-AUTH_SECRET=<openssl rand -base64 32>
+The api and web containers are not root: they run as `MATE_UID`. Before every start the
+`preflight` service hands files in `data/` that belong to somebody else, and files in
+`modules/` that belong to root, to that user. An installation whose containers ran as root is
+converted by its first start; nothing has to be done by hand. It stops with a message when
+`modules/` belongs to a third user, because then `MATE_UID` is wrong.
 
-# Keycloak (the web client's confidential secret – must equal the realm JSON)
-KEYCLOAK_CLIENT_SECRET=<same fresh secret as in the realm JSON>
+### Privacy settings
 
-# Keycloak Postgres + admin console
-KEYCLOAK_DB_PASSWORD=<fresh>
-KEYCLOAK_ADMIN=admin
-KEYCLOAK_ADMIN_PASSWORD=<fresh – this is your admin console login>
-```
-
-The URL-derived, non-secret settings (issuer, JWKS, CORS, `NEXT_PUBLIC_API_URL`,
-`AUTH_URL`, Keycloak hostname/relative-path) are all set in
-`docker-compose.prod.yml`, so they don't belong in `.env`.
+- **An existing `.env` wins over the new defaults.** `USER_TRACKING_ONBOARDING=force` is
+  read as `on` (the API logs a warning), but `JOB_RETENTION_DAYS=0` still means "keep all
+  jobs": remove the line or set 90. After the update every account sees the tracking notice
+  once, and nothing is recorded for it before the answer.
+- **First start.** Usage events older than `USAGE_RETENTION_DAYS` are deleted, and content in
+  the remaining old events (texts, labels, typed values) is removed. This runs in the
+  background, in batches, and cannot be undone. `./scripts/deploy.sh --prepare` exports them before
+  ([Once](#once-an-installation-from-before-2026-12-27)).
+- **`SECRETS_ENCRYPTION_KEY`.** Keys stored in plain text by older versions are encrypted at
+  the first start that has it; while it is empty or the wrong one, the start logs how many keys are
+  in plain text or unreadable (`secrets.…`). Keep a copy outside the server: without it they are lost and
+  users have to enter them again. To replace it, set `NEW,OLD`, restart, then remove `OLD`.
+  Backups made before still hold the plain keys until they expire. An older MATE version
+  cannot read encrypted keys, see [Once](#once-an-installation-from-before-2026-12-27).
+- **Operator.** `/legal/imprint` and `/legal/privacy` mark empty fields, and administrators
+  see a warning. Both texts describe what the software does; have them reviewed legally.
+- **Deleted accounts** disappear from database backups when those expire
+  (`BACKUP_RETENTION_DAYS`, 60, must cover the `BACKUP_KEEP_*` values in `/etc/mate/ops.env`:
+  8 weekly backups by default). A restored backup or dump does not bring them back: every deletion
+  is also a line (time, account id) in `data/deleted-accounts.txt`, and the start deletes those
+  accounts again. Lines are kept for 90 days, so no backup may be older (`BACKUP_KEEP_MONTHLY`).
 
 ## 4a. Resource limits & multi-tenant fairness (optional)
 
-One VM is shared across all tenants. These knobs bound how much CPU/RAM one user's
+**Containers.** The prod overlay divides 15 GiB and 4 cores: api 7 GB and 3 cores, module
+sandbox 2 GB and 1 core, Keycloak 1 GB, web 768 MB, the databases 512 MB each, proxy 128 MB.
+That is 11.9 GiB; the rest is for the system, the page cache and the image build of a
+deployment. Neo4j and ProM (3 GB each) do not fit in addition: lower the api's limit when you
+turn one on. If the machine runs out of memory anyway, the kernel ends a job before a database.
+
+**Requests.** Caddy refuses larger bodies with `413`: 2 GiB for event logs and module uploads,
+32 MB for the rest of the API and MCP, 5 MB for the web app and the login.
+
+**Jobs.** One VM is shared across all tenants. These knobs bound how much CPU/RAM one user's
 heavy module mining can take and stop a runaway offload from starving others. All
-optional with safe defaults – add to `.env` only to tune. Env names are the
-uppercased field names (case-insensitive).
+optional with safe defaults. Env names are the uppercased field names
+(case-insensitive).
+
+**On the VM, `.env` changes only `WORKER_CONCURRENCY` and
+`JOB_EXECUTION_TIMEOUT_SECONDS`.** The prod overlay sets `MODULE_PROCESS_POOL_SIZE=2`,
+`MAX_OFFLOADS_PER_USER=1`, `DUCKDB_THREADS=2` and `DUCKDB_MEMORY_LIMIT=2GB` itself; edit
+`api.environment` in `docker-compose.prod.yml` to tune them. An admin can also change the
+job slots live. The `.env` form below applies to the base stack and host dev.
 
 ```dotenv
 # CPU offload (ctx.run_in_process – pm4py/networkx mining runs in its own process,
@@ -363,7 +411,7 @@ MAX_OFFLOADS_PER_USER=2       # per-tenant offload cap (default 0 = pool size, i
 # SIGKILL of the offload process, not just a flipped DB row.
 JOB_EXECUTION_TIMEOUT_SECONDS=1800   # default 1800 (30 min); lower if every job is known-fast
 
-# Parallel asyncio job slots (admin can also change this live at Settings → Jobs).
+# Parallel asyncio job slots (admin can also change this live at Settings → General → Jobs).
 WORKER_CONCURRENCY=2          # default 2
 
 # DuckDB, per query – stop one big-log query or a many-card dashboard from grabbing
@@ -377,6 +425,45 @@ single user can hold every offload slot, and cap `DUCKDB_THREADS` / `DUCKDB_MEMO
 so one query can't monopolise cores or RAM. Leaving them unset keeps single-tenant
 behaviour (no per-user throttling).
 
+These limits also cover pages that compute while the browser waits. The same question is
+computed once, accounts take turns, and one place stays free for pages when background
+jobs fill the rest. A request that gets no place within 25 seconds is answered with
+`503` and `Retry-After: 5`; its computation keeps its place, so the next try joins it.
+Imports have their own workers, and one file above 50 MB runs at a time. Parsing runs in a
+child process, which Linux ends before the API when memory runs out.
+
+### Storage and request limits
+
+On by default, also in production. Every variable is in `.env.example`; a change needs
+`$DC up -d api`.
+
+| What | Default | What the user gets |
+|---|---|---|
+| Disk space and event logs per user (`USER_STORAGE_QUOTA_BYTES`, `USER_MAX_EVENT_LOGS`) | 5 GiB, 100 logs | `507` with the numbers. Admin → Users → a user sets other limits for that account. |
+| Free space on the data volume (`STORAGE_MIN_FREE_BYTES`) | 5 GiB, at most a tenth of the volume | `507` for imports and calculations. Reading and deleting keep working. |
+| One event log upload (`MAX_UPLOAD_BYTES`) | 2 GiB | `413` |
+| Body of any other request (`MAX_REQUEST_BYTES`) | 10 MiB; module archives and module routes 50 MiB | `413` |
+| Requests per user and minute (`RATE_LIMIT_*`) | 1200 in all, 60 imports, 30 AI, 20 exports | `429` with `Retry-After` |
+| Module uploads and new API tokens per user and hour | 60 and 20 | `429` with `Retry-After` |
+| Requests without a login, per address and minute | 600 | `429` with `Retry-After` |
+
+- Limits count per account, so a class behind one university address does not share them.
+  Only requests without a valid login count per address.
+- `TRUSTED_PROXY_HOPS` says whose address that is. The prod overlay sets 1: Caddy replaces
+  `X-Forwarded-For` with the address it sees, which is the university's proxy, so all
+  requests without a login share one budget. To tell clients apart, let Caddy trust that
+  proxy (`trusted_proxies`) and set 2 in the same change. 2 without it is wrong.
+- A body limit in Caddy must be slightly above these values, or users get Caddy's bare `413`.
+- The counters live in the API process: correct for exactly one api replica.
+
+### Content Security Policy
+
+The web app sends an enforced policy with a fresh nonce per page (`apps/web/lib/csp.ts`);
+Caddy adds none to it. Scripts need the nonce, so injected markup cannot run code. Styles keep
+`'unsafe-inline'`, because the graph and chart libraries position elements with style
+attributes. A new external address that the browser should call must be added there. The
+static landing page has the report-only policy from the `Caddyfile`.
+
 ## 4b. Graph sidecar (Neo4j, optional)
 
 The `actor_performance` module (Event-Knowledge-Graph performance decomposition) needs a
@@ -389,6 +476,7 @@ NEO4J_PASSWORD=<openssl rand -hex 16>
 # Heap for the graph engine. 2G default handles small/medium logs; the BPIC17
 # paper dataset (~1.2M events) wants ~10G – size against the VM's free RAM.
 NEO4J_HEAP=4G
+NEO4J_MEMORY=6g    # the container's limit (default 3g): heap plus about 1-2 GB
 ```
 
 Facts worth knowing:
@@ -407,6 +495,73 @@ Facts worth knowing:
   settings can override them.
 - Host-mode dev without the compose stack: see `modules/actor_performance/README.md`
   for the single `docker run` command.
+
+## 4b-2. ProM engine (optional)
+
+The `prom_bridge` module runs ProM 6 plugins in a Java 8 sidecar. Optional compose
+**profile** `prom`; profiles combine (`COMPOSE_PROFILES=graph,prom`).
+
+```dotenv
+# .env
+COMPOSE_PROFILES=prom
+MATE_PROM_TOKEN=<openssl rand -hex 16>   # required in production; the api gets the same value
+MATE_PROM_MEMORY=3g                      # container limit; the JVM uses 75 % of it
+```
+
+- First `docker compose build prom` resolves ~220 MB of ProM packages from
+  github.com/promworkbench/Releases and Maven Central (needs outbound network).
+- Port 8095 is loopback-only in the base file (host-mode `make dev`) and not published
+  in prod; the api uses `http://prom:8095` (`MATE_PROM_URL`).
+- The engine holds uploaded logs and intermediate results in memory only, per user
+  session, dropped after 2 h idle (`MATE_PROM_SESSION_IDLE_MINUTES`). Nothing is
+  written to disk; results land in the per-user module cache.
+- Packages are listed in `modules/prom_bridge/server/ivy.xml`; see the module README.
+  Admins can also upload plugin jars in the panel; they are kept in the
+  `prom-extensions` volume and load on the engine restart the panel triggers.
+
+## 4b-3. Module sandbox (optional)
+
+Lets users upload their own modules. An upload is unreviewed code, so it runs in the
+`module-sandbox` container and nowhere else. All three values belong together; with one
+missing, upload stays off and earlier uploads do not load.
+
+```dotenv
+# .env
+COMPOSE_PROFILES=sandbox              # combines: graph,prom,sandbox
+MODULE_SANDBOX_DIR=/sandbox
+MODULE_UPLOAD_ENABLED=true
+MODULE_SANDBOX_MEMORY=2g              # optional, for all uploaded modules together
+MODULE_SANDBOX_MODULE_MEMORY=1g       # optional, for each of them (with its temporary files)
+MODULE_SANDBOX_MODULE_CPUS=1          # optional, for each of them; the container has 2
+```
+
+- The container has no network, a read-only root, none of the platform's environment, and
+  only `data/uploaded_modules` (read-only) and the `/sandbox` volume mounted. Each module
+  runs as its own system user and gets a new private directory in `/tmp` at every start.
+  It uses the api image, so there is nothing extra to build.
+- The api hands a module a copy of the log it is asked about, in `/sandbox`, and deletes it
+  after the call. The volume never needs a backup.
+- The api is not root, so it opens a module's folder and log copies to that module's user with
+  an access control list. The file system of `data/` and of Docker's volumes must support
+  them; ext4 and XFS do. Where they are missing (some network file systems), uploaded modules
+  do not start and say so. Docker Desktop on a Mac: set `MATE_UID=0` and `MATE_GID=0`.
+- `make sandbox-check` starts a throwaway copy of the container and tries to break out of
+  it. Run it before you turn this on and after every change to the sandbox.
+- Each module has its own share, so one that takes too much does not hold up the others.
+  Over its memory limit its worker is stopped, the call fails with that reason and the
+  module starts again; after five stops with less than a minute between them it stays off
+  until it is reloaded. Over its CPU limit it is slowed down. Keep the memory limit for one
+  module at half of the container's or less. The container's `/tmp` (1 GB) is shared: a
+  module that fills it is stopped only if its own limit is 1 GB or less.
+- What it does not do: stop an attack on the Linux kernel (keep the host patched), or hold
+  a module that hides its memory from the counting with real effort. Such a module can
+  still fill the container and stop the other uploaded modules, but not MATE itself. Withdraw
+  it and restart the container.
+- Dependencies are installed by the api, which needs outbound access to pypi.org and, for
+  the vulnerability check, api.osv.dev. Without osv.dev the report says so and the
+  installation goes on.
+- Approve, reject and withdraw under *Admin → Modules*. The process:
+  [`MODULE_REVIEW.md`](./MODULE_REVIEW.md).
 
 ## 4c. S3 storage backend (optional – keep the VM volume small)
 
@@ -448,6 +603,7 @@ $DC exec api python -m mate.api.storage.migration to_s3   # copy-only, re-runnab
 ## 5. Bring it up
 
 ```bash
+export MATE_COMMIT=$(git rev-parse HEAD)   # named in cited results; `make up` and deploy.sh do this
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 docker compose logs -f api      # first boot installs module deps – up to ~10 min (cv4cdd pulls TensorFlow)
 ```
@@ -465,12 +621,16 @@ fresh VM. Nothing here is a bug; each is an opt-in or a per-deployment secret.
 
 | # | Not live yet | What to do |
 | --- | --- | --- |
-| 1 | **Neo4j sidecar** – the `graph` profile is off | `COMPOSE_PROFILES=graph` + `NEO4J_PASSWORD` (+ `NEO4J_HEAP`) in `.env`, then `$DC up -d` (§4b). Without it `actor_performance` is installed and visible but fails on run (setup screen). It declares `consumes: []`, so no precompute → **no red jobs on import**. |
-| 2 | **cv4cdd has no model** – `default_enabled: true` + `consumes: log.imported` | Every log import starts a detect job that **hard-fails without a model** (`modules/cv4cdd/module.py`, `_do_detect`). Upload a `.tar.zst` model, pin one admin-globally (Admin → Controls), or disable the module/card. |
-| 3 | **No platform admin** – the seeded `admin@flows-funds.local` carries realm roles `[user, offline_access, uma_authorization]`, not `admin` | `/admin/*` stays closed until the `admin` realm role is assigned in the Keycloak console. |
-| 4 | **University login points at placeholders** – the realm JSON ships IdP `keycloak-oidc` with `https://idp.uni-muenster.de/REPLACE/...`, and the prod overlay defaults `KEYCLOAK_IDP_HINT: keycloak-oidc` | The first login redirects into nothing. Either set `KEYCLOAK_IDP_HINT=` (empty) in `.env` to keep Keycloak's own form, or run `configure-university-idp.sh` with real credentials (§2 – **delete the imported IdP first**, Keycloak ignores `providerId` on update and the imported type is the wrong one). |
+| 1 | **Neo4j sidecar** – the `graph` profile is off | `COMPOSE_PROFILES=graph` + `NEO4J_PASSWORD` (+ `NEO4J_HEAP`) in `.env`, then `$DC up -d` (§4b). Without it `actor_performance` is installed and visible but fails on run (setup screen). It has no precompute, so nothing fails on import. |
+| 2 | **cv4cdd has no model** – `default_enabled: true` | Modules compute when opened, so its detect job **fails the first time someone opens it** (or a card that needs it) without a model (`modules/cv4cdd/module.py`, `_do_detect`). Upload a `.tar.zst` model (§3), pin one admin-globally (Admin → Controls), or disable the module/card. |
+| 3 | **No account at all** unless you passed `MATE_ADMIN_EMAIL` to the bootstrap | Create one in the Keycloak console and assign the realm role `admin` (§2). |
+| 4 | **University login** – the production realm has no identity provider | Run `configure-university-idp.sh` with real credentials (§2). Until then Keycloak shows its own form. An instance that imported the development realm still has its placeholder provider: **delete it first**, Keycloak ignores `providerId` on update. |
 | 5 | **MCP server** – opt-in | `MCP_ENABLED=1`, `API_BASE_URL`, `MCP_OAUTH_CLIENT_ID=mate-mcp` in `.env`, then `$DC up -d api` – `restart` keeps the old env (see the MCP section). |
-| 6 | **Keycloak admin client** – user deletion doesn't remove the Keycloak account | `configure-admin-client.sh` + the four `KEYCLOAK_ADMIN_*` env vars, else that step no-ops (all Mate-side data is still purged). |
+| 6 | **Keycloak admin client** – user deletion doesn't remove the Keycloak account | `configure-admin-client.sh` + `KEYCLOAK_ADMIN_CLIENT_SECRET` in `.env`, else that step no-ops (all Mate-side data is still purged). |
+| 7 | **ProM engine** – the `prom` profile is off | `prom_bridge` is disabled by default and needs the engine (§4b-2). |
+| 8 | **Module upload** – off | Needs the sandbox (§4b-3). |
+| 9 | **Backup** – no target | `/etc/mate/ops.env`, see [Backup](#backup). The monitoring complains daily until it has one. |
+| 10 | **Alerts** – no address | `ALERT_WEBHOOK_URL` in the same file, see [Monitoring](#monitoring). |
 
 ## 6. Verify (in order – each step rules out one layer)
 
@@ -478,8 +638,10 @@ fresh VM. Nothing here is a bug; each is an opt-in or a per-deployment secret.
 # 1. Next.js reachable through the proxy
 curl -I https://mate.uni-muenster.de
 
-# 2. API reachable through the proxy (unauthenticated liveness)
-curl https://mate.uni-muenster.de/health
+# 2. API reachable through the proxy, and able to work: database, disk, job runtime and
+#    Keycloak's signing keys. It answers only ready / not_ready; the reason is in
+#    `$DC logs api | grep readiness`, for admins at /api/v1/system/readiness
+curl https://mate.uni-muenster.de/health/ready     # /health: only "the process is there"
 
 # 3. Keycloak issuer is the PUBLIC URL (not `keycloak`/localhost) – if this is
 #    wrong, the OIDC login loop breaks
@@ -489,23 +651,23 @@ curl https://mate.uni-muenster.de/auth/realms/flows-funds/.well-known/openid-con
 
 Then in a browser:
 
-4. Log in with `admin@flows-funds.local` / `flowsfunds` (Keycloak forces a
-   password reset) – exercises the full OIDC redirect chain.
-5. **Upload a log, run a job, and open Mate AI.** This confirms WebSockets
-   (live job/event updates) and SSE (AI streaming) survive *both* proxies. If
-   live updates stall but everything else works, the uni proxy likely needs
-   WebSocket/streaming passthrough enabled for this alias – that's the first
+4. Log in as the admin from §2 (`/login/start?local=1`; Keycloak forces a new
+   password) – exercises the full OIDC redirect chain.
+5. **Upload a log, run a job, and open Mate AI.** This confirms Server-Sent
+   Events (live job/event updates and AI streaming) survive *both* proxies. If
+   live updates stall but everything else works, the uni proxy likely buffers
+   `text/event-stream` for this alias – that's the first
    thing to raise with FB4 IT.
 6. **Confirm the realm-hardening one-shot ran.** The `keycloak-config` service
-   patches `sslRequired`, the session lifetimes and the `mate` login theme once
-   per deploy, then exits:
+   patches `sslRequired`, the session lifetimes, the web client's secret and the `mate`
+   login theme once per deploy, then exits:
    `$DC logs keycloak-config` → expect
    `realm 'flows-funds' hardening applied: sslRequired=EXTERNAL …`. A non-zero
    exit leaves Keycloak + app running but the realm unpatched — fix
    `KEYCLOAK_ADMIN_PASSWORD` and re-run `$DC up -d`.
 7. **Log in once in Safari, not only Chrome.** Safari enforces cookie
    size/eviction more strictly. The server-side session store (`SESSION_STORE_DIR`
-   on the web service, §5) keeps the auth cookie ~64 B so the full Keycloak token
+   on the web service, set in the prod overlay) keeps the auth cookie ~64 B so the full Keycloak token
    never chunks — without it Safari drops a chunk and loops between the app and
    `/login` (Chrome tolerates the same chunked cookie). See Troubleshooting.
 8. **Sign out, then sign in again with each button.** Neither may let you
@@ -536,34 +698,84 @@ Then in a browser:
 
 ## Updating a running deployment
 
-### One-command deploy from your laptop (recommended)
-
-With the VM clone in place and `.env` set, push-to-deploy from your machine
-**while on the FB4-DEV-VPN**:
+From your laptop, on the FB4-DEV-VPN, with [`gh`](https://cli.github.com) signed in and
+`scripts/deploy.env` filled in (a GitHub Action cannot do it: its runners are not on the VPN):
 
 ```bash
-make deploy          # or: ./scripts/deploy.sh
+git switch main && git pull
+./scripts/deploy.sh --dry-run
+./scripts/deploy.sh
 ```
 
-This pushes the current branch, then over SSH does `git reset --hard origin/<branch>`,
-rebuilds, restarts, and health-checks `https://mate.uni-muenster.de/health`.
-A cloud GitHub Action can't do this – GitHub's runners aren't on the VPN, so
-they can't reach the VM's SSH port. The deploy clone mirrors git; your secrets
-stay safe in the gitignored `.env` (untouched by the reset). Override the
-target with `DEPLOY_HOST` / `DEPLOY_DIR` / `DEPLOY_BRANCH` env vars if needed,
-and run `ssh-copy-id -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST"` once to skip
-the password prompt.
+What it deploys is `origin/main`, never your local state, and it never pushes. It refuses
+another branch, uncommitted changes, and a commit whose `CI gate` is not green. Then, on the VM:
 
-### Or manually on the VM
+1. It checks `.env` against the new version and builds the images from a separate checkout,
+   tagged with the commit, and lets the new api read its settings. The platform still runs; if
+   anything fails here, nothing has changed.
+2. It waits up to 10 minutes for running jobs (`DEPLOY_WAIT_JOBS_SECONDS`), or fails.
+   `--interrupt-jobs` does not wait: running jobs end as failed. Queued imports go on after
+   the restart in any case.
+3. It stops the api and web, dumps both databases, switches, starts and waits until the new
+   version is ready. The interruption is usually a minute or two; a first start with new
+   module dependencies takes longer.
+4. It keeps the images of this version and the one before, and the last two dumps.
+
+`--dry-run` ends after the checks and lists the migrations and jobs. If the connection breaks,
+the deployment goes on; its log is in `~/mate/.backup/deploy/`.
+
+### Rolling back
 
 ```bash
-cd mate && git pull
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+./scripts/deploy.sh --rollback
 ```
 
-- Changing `NEXT_PUBLIC_API_URL` (or any `NEXT_PUBLIC_*`) requires `--build` – it's inlined into the client bundle.
-- After editing only `infra/caddy/Caddyfile`: `docker compose -f docker-compose.yml -f docker-compose.prod.yml restart proxy`.
-- The realm JSON is **not** re-imported once the Keycloak DB exists – change realm settings in the admin console, or `docker compose down -v` to wipe the Keycloak volume and re-import (this also drops all Keycloak users).
+It goes one version back, without a build, and chooses the way for the database:
+
+| Situation | What happens to the database |
+| --- | --- |
+| The deployment ran no migration | Nothing. |
+| It ran one and the platform was in use since | The newer version undoes its migration (`alembic downgrade`). Work done since stays, except what lived in the removed columns and tables. |
+| It ran one and never became ready | The dump from before is loaded: nobody has used it since. |
+| The migration refuses to be undone, or Keycloak's image changed | It stops and says so. `--rollback --restore-dump` loads the dump: **everything entered since the deployment is lost.** |
+
+In every case it dumps the databases first. Files in `data/` are never rolled back.
+
+### Once: an installation from before 2026-12-27
+
+Its containers ran as root, its passwords were not checked, it has no off-site backup, and the
+first start of the new version **deletes data for good**: usage events older than 90 days, text
+in the remaining ones, and finished jobs older than 90 days. In this order:
+
+1. **Copy first.** Let IT take a snapshot of the machine, or copy `~/mate/data` somewhere else:
+   the first start changes the owner of every file, and there is no backup yet.
+2. **On the laptop: `./scripts/deploy.sh --prepare`.** It restarts nothing and can run again. It
+   exports the usage history to `.backup/deploy/usage-*.dump` on the VM (personal data: move it to
+   where it may be kept, or delete it; `pg_restore` reads it), says how many finished jobs would go
+   (`JOB_RETENTION_DAYS=0` keeps them) and writes what is missing or a known default into `.env`:
+   `MATE_UID`, `MATE_GID`, `SECRETS_ENCRYPTION_KEY`, new passwords, `USER_TRACKING_ONBOARDING=on`.
+   The old file is next to the export. From here until step 5 no `docker compose up` on the VM.
+3. **On the VM: fill in what it lists** in `~/mate/.env`: the `OPERATOR_*` and `PRIVACY_CONTACT`
+   values, and whatever it could not do. With the profile `graph` or `prom` also lower the api's
+   memory limit (§4a). Copy `SECRETS_ENCRYPTION_KEY` into the team's password store.
+4. On the laptop: `./scripts/deploy.sh --dry-run` names every setting that is still wrong.
+5. `./scripts/deploy.sh`. It dumps both databases before it switches and gives them their new
+   passwords. The dumps in `.backup/deploy/` hold the old usage data too; the second deployment
+   after this one removes them.
+6. On the VM: `sudo apt install -y restic && sudo ./infra/install-ops.sh`, then the
+   [backup](#backup) from its step 1, and `sudo scripts/monitor.sh test`.
+
+After a rollback saved AI keys do not work until the next upgrade, because the older version
+cannot read encrypted ones; whoever needs one before enters it again.
+
+### By hand
+
+- Changing a `NEXT_PUBLIC_*` value needs `--build`: it is inlined into the client bundle.
+- A changed `.env`: `$DC up -d`. A `restart` keeps the old environment.
+- After editing only `infra/caddy/Caddyfile`: `$DC restart proxy`.
+- Jobs get 45 seconds when the api stops; those still running then are marked as failed at the
+  next start. Look first: `$DC exec app-db psql -U mate -c "select type, started_at from jobs where status = 'running'"`.
+- The realm JSON is **not** re-imported once the Keycloak DB exists – change realm settings in the admin console, or remove only the Keycloak volume to re-import (drops all Keycloak users): `$DC rm -sf keycloak keycloak-db && docker volume rm mate_kc-data && $DC up -d`. Do **not** use `down -v` for this: it also deletes the app database.
 
 ## Landing page auto-sync
 
@@ -675,7 +887,9 @@ restricted module contexts that serve precomputed results and aggregates only
 - **Limits** (single-instance, in-process): per-user token bucket
   `MCP_RATE_LIMIT_PER_MINUTE`/`MCP_RATE_LIMIT_BURST` (120/40, 0 disables) plus
   a separate, tighter **write bucket**
-  `MCP_WRITE_RATE_LIMIT_PER_MINUTE`/`MCP_WRITE_RATE_LIMIT_BURST` (30/10);
+  `MCP_WRITE_RATE_LIMIT_PER_MINUTE`/`MCP_WRITE_RATE_LIMIT_BURST` (30/10). A burst
+  value only matters above its per-minute rate, so the defaults allow bursts of 120
+  and 30;
   `MCP_MAX_CONCURRENCY_PER_USER`/`MCP_MAX_CONCURRENCY_GLOBAL` (4/32);
   `MCP_TOOL_TIMEOUT_SECONDS` (30). **Scaling out to >1 API replica needs a
   shared store** for these and stateful sessions – not built; call it out
@@ -889,9 +1103,15 @@ delete them.
 **Rollback.** `HUB_DATASETS_ENABLED=false` in `.env` + recreate the api container (`up -d api`;
 the web reads the flag from `/api/v1/hub/status`): the hub routes and nav disappear, existing
 copies stay governed (410/egress gates keep working). A schema rollback (`alembic downgrade
-0017_rename_module_outputs`) refuses while any copy exists – delete the copies first.
+0017_rename_module_outputs`) refuses while any log row still points at a dataset, deleted copies
+included: purge the datasets, delete the copies, then set `process_logs.dataset_revision_id` to
+`NULL`. It also undoes `0019` and `0020`, so per-log module settings and module reviews are lost.
 
-## Admin user deletion (removing the Keycloak account)
+## User deletion (removing the Keycloak account)
+
+Users delete their own account under Settings → Privacy, administrators any account under
+Admin → Users. Both do the same. Published datasets and approved modules stay, without the
+link to the account.
 
 Admin → **Users** lists every account; opening one shows everything it owns and
 a **Delete user** action. Delete purges the user's DB rows (FK cascade), on-disk
@@ -910,20 +1130,18 @@ KC_SERVER=http://localhost:8080/auth ./infra/keycloak/configure-admin-client.sh
 
 It creates `flows-funds-admin` (service account, `client_credentials`, no
 browser flow, `fullScopeAllowed=false`), grants its service account **only**
-`realm-management:manage-users`, and prints the four env vars. Add them to
-`.env` (the secret is powerful — `.env` only, never git) and recreate the api
-container (`restart` does **not** re-read `.env`):
+`realm-management:manage-users`, and prints four env vars. The prod overlay already
+sets the URL, realm and client id, so only the secret goes into `.env` (it is
+powerful — `.env` only, never git). Then recreate the api container (`restart` does
+**not** re-read `.env`):
 
 ```bash
-KEYCLOAK_ADMIN_BASE_URL=http://keycloak:8080/auth
-KEYCLOAK_REALM=flows-funds
-KEYCLOAK_ADMIN_CLIENT_ID=flows-funds-admin
-KEYCLOAK_ADMIN_CLIENT_SECRET=<printed secret>
+KEYCLOAK_ADMIN_CLIENT_SECRET=<printed secret>   # in .env
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d api
 ```
 
-Notes: an admin cannot delete their own account (self-delete is refused, which
-also guarantees the realm never loses its last admin here). For a **WWU-brokered**
+Notes: Admin → Users refuses to delete your own account. An administrator can do it
+under Settings → Privacy, which reminds them to leave another administrator behind. For a **WWU-brokered**
 user, deleting the Keycloak account is clean but not a permanent ban — a later
 university login mints a **new** `sub` = a fresh empty account.
 
@@ -975,52 +1193,108 @@ put that address into the `not remote_ip` line.
 
 ## Backup
 
-**Databases (hosted instance, Postgres).** `scripts/backup-db.sh` dumps the app
-database and the Keycloak database to `~/backups` (owner-only, 14 days kept).
-Install it once as a nightly job:
+`scripts/backup.sh` takes one encrypted [restic](https://restic.net) snapshot a night: both
+PostgreSQL databases, `data/` (event logs, results, datasets, uploaded modules), files added to
+`modules/` at runtime (the cv4cdd model, Ocelescope plugins) and `.env`. Left out is what the
+platform rebuilds (`.venv`, `uv-python`, `duckdb-tmp`, …) and the web sessions.
+
+The set is from one moment: `data/` is uploaded while the platform runs, then the api is
+paused for some seconds, both databases are dumped and what changed in `data/` is uploaded.
+Jobs go on afterwards. If that takes longer than two minutes the backup fails instead of
+blocking the platform (`BACKUP_MAX_FREEZE_SECONDS`).
+
+**Setup**, once (§2 already ran the installer):
+
+1. Choose a place **off this machine** that restic can write to (SFTP, S3, REST server) and set
+   `RESTIC_REPOSITORY` in `/etc/mate/ops.env`; [`infra/ops.env.example`](../infra/ops.env.example)
+   explains every setting. The backup holds personal data, so the place has to be covered by
+   the instance's data protection documentation.
+2. Copy `/etc/mate/restic-password` into the team's password store. **Without it no backup can
+   be read.**
+3. `sudo ./infra/install-ops.sh` switches the timer on (03:17, caught up after downtime).
+4. `sudo systemctl start mate-backup && journalctl -u mate-backup -n 20` takes the first one.
+5. Remove the older `scripts/backup-db.sh` from `crontab -e`, if it is there. It covers the
+   databases only and keeps them on the same disk.
+
+**Retention:** 14 daily and 8 weekly snapshots, so nothing is older than about 8 weeks. The
+usage data has a retention of 90 days; keep backups shorter than that.
+
+**You are told** when a backup fails and when the last good one is older than 26 hours
+([Monitoring](#monitoring)). `BACKUP_PING_URL` also reports each run to a check service.
+
+With the S3 backend (§4c) the bucket holds the event logs and `data/` only a part of them: the
+bucket then needs its own versioning or copy.
+
+## Restore
 
 ```bash
-(crontab -l 2>/dev/null; echo '17 3 * * * $HOME/mate/scripts/backup-db.sh >> $HOME/backups/backup.log 2>&1') | crontab -
+sudo scripts/backup.sh list                       # snapshots
+sudo scripts/restore.sh                           # the newest
+sudo scripts/restore.sh --snapshot <id> --replace # a certain one, over existing data
 ```
 
-Restore one with
-`gunzip -c ~/backups/mate-<stamp>.sql.gz | docker exec -i mate-app-db psql -U mate mate`
-(into an empty database). The dumps hold personal data; keep them off the repo
-and copy them off the VM regularly, since a backup on the same disk does not
-survive losing the VM.
+On a **new machine**: clone the repository (§1), install Docker, restic and jq, write
+`/etc/mate/ops.env` (target) and `/etc/mate/restic-password` (from the password store), run
+`restore.sh`. It brings `.env` back too; correct `TLS_CERT_DIR` and `MATE_UID` there if they
+differ. Then `sudo ./infra/install-ops.sh`. Do not run the bootstrap before: it would invent
+new passwords.
 
-**Uploaded module sources.** Before any change to the module model
-(`docs/strategy/module-model-plan.md`, stages 3 and 4), archive the folder next
-to the database dump (sources only, the venvs are rebuilt):
+The script downloads and verifies the snapshot, loads both databases next to the live ones,
+compares every table with its dump, and only then stops the platform's use of the old ones and
+swaps. What was there stays as `data.before-restore-<time>` and as the databases `mate_old` and
+`keycloak_old`; delete the folder when you have checked the result. Without `--replace` it
+refuses an instance that holds data.
 
-```bash
-tar czf ~/backups/uploaded-modules-$(date +%F).tgz --exclude=.venv --exclude=.dist -C ~/mate/data uploaded_modules
-```
+**Accounts deleted since that backup** are deleted again at the start, with their files and their
+Keycloak account (log: `user_deletion.repeated`; a warning there names what to remove by hand).
+Only deletions after the last backup of a machine that is lost are unknown: at most a day. To
+bring an account back on purpose: `--no-start`, remove its line from
+`data/deleted-accounts.txt`, then `$DC up -d`.
 
+**Restore drill.** CI restores a backup on a clean stack for every change to these files and to
+the migrations (`scripts/ci/backup_drill.py`, `make ci-ops-docker`) and compares every row and
+every file. That does not test *your* target and password: twice a year, restore the newest
+snapshot on another machine.
 
-`./data/` (SQLite metadata + Parquet logs + module results + cached runtimes)
-is bind-mounted – back it up by copying the directory. Keycloak users live in
-the `kc-data` Docker volume; include it if you need to preserve logins.
+## Monitoring
 
-With the S3 backend active (§4c) the bucket already holds the authoritative
-copy of all user data plus an hourly `_system/metadata.db` snapshot, so the
-`data/` tarball matters mainly for module runtimes/venvs; a lost VM is
-recovered with the `db_backup restore` pre-boot step in `docs/S3_OFFLOAD.md`.
+`scripts/monitor.sh` runs every five minutes (systemd timer `mate-monitor`) and sends one line
+to `ALERT_WEBHOOK_URL` (Mattermost, Slack, Teams, Rocket.Chat, ntfy) when a problem starts,
+once a day while it lasts, and when it is over:
 
-```bash
-tar czf mate-data-$(date +%F).tgz -C ~/mate data                                   # SQLite + Parquet + results
-docker run --rm -v kc-data:/v -v "$PWD":/b alpine tar czf /b/kc-data.tgz -C /v .   # Keycloak users
-```
+| Check | Alert |
+| --- | --- |
+| Platform | `/health/ready` fails twice in a row |
+| Containers | one is not running or unhealthy |
+| Database | does not answer |
+| Jobs | 5 failed within an hour (types only, no titles) |
+| Disk | 80 % full |
+| Certificate | the one Caddy serves ends within 14 days |
+| Backup | it failed, was killed (the api is resumed then), or the last good one is older than 26 hours |
+
+Limits and addresses are in `/etc/mate/ops.env`. Try it: `sudo scripts/monitor.sh test`; the
+current state: `sudo scripts/monitor.sh status`.
+
+It cannot report that the machine itself is gone. For that, `MONITOR_PING_URL` is called after
+every run: a check service raises the alarm when the calls stop.
+
+There is no error tracker (Sentry or similar): error reports carry pieces of the data that
+caused them, and the logs hold the same information.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 | --- | --- |
+| Compose stops with `required variable … is missing a value` | It is missing in `.env` (§4); every command with the prod overlay needs it. |
+| `preflight` exits with an error and nothing starts | A secret is a public default or too short, or `modules/` belongs to another user: `$DC logs preflight` names it (§4). |
+| `password authentication failed for user "mate"` in the api log | `.env` was changed, the database was not: [Rotating a database password](#rotating-a-database-password). |
+| `/health` answers, `/health/ready` says `not_ready` | `$DC logs api \| grep readiness` names the check: `database`, `disk` (less than `READINESS_MIN_FREE_MB`, 1024), `jobs` or `signing_keys` (Keycloak). |
+| A large upload stops with `413` | Over the proxy's limit (§4a, `infra/caddy/Caddyfile`). |
 | Every API call 401s after login | `KEYCLOAK_JWKS_URL` missing the `/auth` prefix, or `KEYCLOAK_ISSUER` ≠ the issuer Keycloak actually mints (check §6 step 3). |
 | Redirect loop / "invalid redirect_uri" at login | Prod `redirectUris`/`webOrigins` not added to the realm (§2), or realm imported before the edit. |
-| Safari (not Chrome) loops between the app and `/login` after a successful login | `SESSION_STORE_DIR` unset on the web service → the full Keycloak token rides in the session cookie, chunks past 4KB, and Safari drops/evicts a chunk so `auth()` can't decode it. Set `SESSION_STORE_DIR: /app/sessions` + the `./data/web-sessions` volume (§5) so the cookie holds only an opaque id. |
+| Safari (not Chrome) loops between the app and `/login` after a successful login | `SESSION_STORE_DIR` unset on the web service → the full Keycloak token rides in the session cookie, chunks past 4KB, and Safari drops/evicts a chunk so `auth()` can't decode it. The prod overlay sets `SESSION_STORE_DIR: /app/sessions` + the `./data/web-sessions` volume; check both are there, so the cookie holds only an opaque id. |
 | Login page styled wrong / 404 on `/auth/...` assets | `KC_HTTP_RELATIVE_PATH` and the Caddy `/auth/*` route out of sync. |
-| Live jobs/AI never update, page otherwise fine | WebSocket/SSE not passed through by the uni proxy (§6 step 5). |
+| Live jobs/AI never update, page otherwise fine | SSE (`text/event-stream`) buffered by the uni proxy (§6 step 5). |
 | `tls` cert errors on proxy start | Mounted only `live/` instead of all of `/etc/letsencrypt` – the symlinks into `archive/` break. |
 | MCP client gets 401 at `/mcp` | Token missing/revoked/expired. PAT: must be `mate_pat_…` (Settings → API & MCP). OAuth: JWT lacks the `flows-funds-api` audience – the `mate-mcp` client is missing its audience mapper (re-run `configure-mcp-client.sh`). |
 | MCP endpoint 404s | `MCP_ENABLED` never reached the api container (edit `.env` then `$DC up -d api` – `restart` keeps old env), or the Caddy `/mcp` matchers are missing (`$DC up -d --force-recreate proxy`). |

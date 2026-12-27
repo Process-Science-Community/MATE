@@ -20,12 +20,14 @@ from typing import Any
 
 import psutil
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from mate.api import __version__
 from mate.api.auth import ADMIN_ROLE, AdminUserDep, CurrentUserDep
+from mate.api.build import build_commit
 from mate.api.config import get_settings
+from mate.api.db.session import SessionDep
 from mate.api.jobs.runtime import (
     MAX_WORKERS,
     MIN_WORKERS,
@@ -33,8 +35,14 @@ from mate.api.jobs.runtime import (
     save_persisted_concurrency,
 )
 from mate.api.modules import get_module_loader
+from mate.api.modules.installs import user_module_ids
+from mate.api.modules.sandbox import is_sandboxed
+from mate.api.schemas.common import ReadinessReport
+from mate.api.storage import admission
+from mate.api.storage.free_space import has_free_space
 from mate.api.system.log_buffer import LOG_RING_MAXLEN, recent_log_lines
 from mate.api.system.metrics import SystemResourcesOut, get_resource_sampler
+from mate.sdk import __version__ as sdk_version
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/system", tags=["system"])
@@ -58,11 +66,45 @@ def _dir_size_bytes(path: Path, *, max_entries: int = 100_000) -> int:
     return total
 
 
+class StorageQuotaOut(BaseModel):
+    """What the account keeps on the server and what it may keep. ``None`` = unlimited."""
+
+    used_bytes: int
+    max_bytes: int | None
+    event_logs: int
+    max_event_logs: int | None
+    # Where the bytes are.
+    log_bytes: int
+    result_bytes: int
+    upload_bytes: int
+    module_bytes: int
+    # False while the server is low on disk space: imports and calculations are refused.
+    accepting_data: bool
+    max_upload_bytes: int
+
+
+@router.get("/quota", response_model=StorageQuotaOut)
+async def storage_quota(user: CurrentUserDep) -> StorageQuotaOut:
+    """The signed-in user's storage use and limits (Settings → General, import dialog)."""
+    limits, usage = await admission.usage_of(user.id)
+    return StorageQuotaOut(
+        used_bytes=usage.total_bytes,
+        max_bytes=limits.max_bytes,
+        event_logs=usage.logs,
+        max_event_logs=limits.max_logs,
+        log_bytes=usage.log_bytes,
+        result_bytes=usage.result_bytes,
+        upload_bytes=usage.staged_bytes + usage.other_bytes,
+        module_bytes=usage.module_bytes,
+        accepting_data=has_free_space(),
+        max_upload_bytes=get_settings().max_upload_bytes,
+    )
+
+
 @router.get("/storage")
-async def storage(user: CurrentUserDep) -> dict[str, Any]:
-    """Disk usage breakdown for the platform's bind-mounted data + modules
-    directories, plus filesystem total/free so the frontend can render a
-    gauge. All values in bytes.
+async def storage(user: AdminUserDep) -> dict[str, Any]:
+    """Disk usage of the whole platform (admin only): the data and modules directories,
+    plus filesystem total/free so the frontend can render a gauge. All values in bytes.
     """
     settings = get_settings()
     data_dir = settings.data_dir.resolve()
@@ -152,6 +194,7 @@ class DiagnosticsVersionsOut(BaseModel):
     pm4py: str | None
     sqlalchemy: str | None
     fastapi: str | None
+    mate_sdk: str
     sqlite: str
 
 
@@ -174,6 +217,8 @@ class DiagnosticsLogsOut(BaseModel):
 
 class DiagnosticsOut(BaseModel):
     platform_version: str
+    # Of this build; "unknown" when neither the image nor a checkout tells.
+    commit: str
     python: str
     is_admin: bool
     system: DiagnosticsSystemOut
@@ -243,12 +288,13 @@ def _diagnostics_versions() -> DiagnosticsVersionsOut:
         pm4py=_pkg_version("pm4py"),
         sqlalchemy=_pkg_version("SQLAlchemy"),
         fastapi=_pkg_version("fastapi"),
+        mate_sdk=sdk_version,
         sqlite=sqlite3.sqlite_version,
     )
 
 
 @router.get("/diagnostics", response_model=DiagnosticsOut)
-async def diagnostics(user: CurrentUserDep) -> DiagnosticsOut:
+async def diagnostics(user: CurrentUserDep, session: SessionDep) -> DiagnosticsOut:
     """Single JSON blob for the *Copy diagnostics* button. Everything a
     support thread might ask for, in one round-trip.
 
@@ -259,8 +305,10 @@ async def diagnostics(user: CurrentUserDep) -> DiagnosticsOut:
     explanatory note instead of a hard 403, so the page still renders.
     """
     settings = get_settings()
+    is_admin = ADMIN_ROLE in user.roles
     try:
         loader = get_module_loader()
+        owned = await user_module_ids(session, user.id)
         manifests = [
             {
                 "id": m.id,
@@ -269,11 +317,12 @@ async def diagnostics(user: CurrentUserDep) -> DiagnosticsOut:
                 "isolation": m.dependencies.python.isolation,
             }
             for m in loader.manifests()
+            # An upload does not exist for those who do not have it.
+            if is_admin or m.id in owned or not is_sandboxed(loader.loaded[m.id].discovered.folder)
         ]
     except HTTPException:
         manifests = []
 
-    is_admin = ADMIN_ROLE in user.roles
     if is_admin:
         tail = recent_log_lines()
         logs = DiagnosticsLogsOut(
@@ -299,6 +348,7 @@ async def diagnostics(user: CurrentUserDep) -> DiagnosticsOut:
 
     return DiagnosticsOut(
         platform_version=__version__,
+        commit=build_commit(),
         python=sys.version,
         is_admin=is_admin,
         system=_diagnostics_system(),
@@ -307,13 +357,23 @@ async def diagnostics(user: CurrentUserDep) -> DiagnosticsOut:
             "env": settings.env,
             "log_level": settings.log_level,
             "worker_concurrency": settings.worker_concurrency,
-            "data_dir": str(settings.data_dir),
-            "modules_dir": str(settings.modules_dir),
+            # Server paths are the operator's business.
+            **(
+                {"data_dir": str(settings.data_dir), "modules_dir": str(settings.modules_dir)}
+                if is_admin
+                else {}
+            ),
         },
         modules=manifests,
         module_count=len(manifests),
         logs=logs,
     )
+
+
+@router.get("/readiness", response_model=ReadinessReport)
+async def readiness(request: Request, user: AdminUserDep) -> ReadinessReport:
+    """Which readiness check fails, and why. ``/health/ready`` only says that one does."""
+    return await request.app.state.readiness.report()
 
 
 @router.get("/resources", response_model=SystemResourcesOut)

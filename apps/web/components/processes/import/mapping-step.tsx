@@ -1,19 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { AlertTriangle, Boxes, Check, ChevronDown, Loader2 } from "lucide-react";
 
 import { BorderBeam } from "@/components/glass/border-beam";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import type { ColumnRoleQuality, LogProbeResponse } from "@/lib/api-types";
 import { cn } from "@/lib/cn";
 import { formatNumber } from "@/lib/format";
@@ -24,12 +17,15 @@ import {
   ROLE_LABELS,
   RoleCard,
 } from "@/components/processes/import/role-card";
+import { formatBytes } from "@/lib/quota-queries";
 
 export interface MappingState {
   roles: Record<string, string>;
   quality: Record<string, ColumnRoleQuality>;
   delimiter: string;
   timestampFormat: string;
+  /** Whether 03/04 is the 3rd of April. Null: the values themselves decide. */
+  dayFirst: boolean | null;
   eventElement: string;
   eventPath: string;
 }
@@ -40,6 +36,7 @@ export function initialMapping(probe: LogProbeResponse): MappingState {
     quality: { ...probe.quality },
     delimiter: probe.delimiter ?? ",",
     timestampFormat: "",
+    dayFirst: null,
     eventElement: probe.event_element ?? "",
     eventPath: probe.event_path ?? "",
   };
@@ -47,6 +44,23 @@ export function initialMapping(probe: LogProbeResponse): MappingState {
 
 export function missingRequiredRoles(mapping: MappingState): string[] {
   return REQUIRED_ROLES.filter((role) => !mapping.roles[role]);
+}
+
+/** The dates can be read two ways and only the user knows which is right. */
+export function dateOrderOpen(probe: LogProbeResponse, mapping: MappingState): boolean {
+  if (mapping.dayFirst !== null || mapping.timestampFormat) return false;
+  const column = probe.columns.find((c) => c.name === mapping.roles.timestamp);
+  return Boolean(column?.date_order_ambiguous);
+}
+
+/**
+ * The confirmed roles as the import takes them. An empty string says "this log has no such
+ * column"; a role that is left out would be guessed again.
+ */
+export function columnRolesFor(probe: LogProbeResponse, mapping: MappingState) {
+  if (!probe.needs_mapping) return undefined;
+  const none = OPTIONAL_ROLES.filter((role) => !mapping.roles[role]);
+  return { ...mapping.roles, ...Object.fromEntries(none.map((role) => [role, ""])) };
 }
 
 /** True when at least one mandatory role was guessed rather than matched. */
@@ -74,6 +88,7 @@ export function parserMappingFor(probe: LogProbeResponse, mapping: MappingState)
     resource: roles.resource || undefined,
     cost: roles.cost || undefined,
     timestamp_format: mapping.timestampFormat || undefined,
+    day_first: mapping.dayFirst ?? undefined,
   };
 
   if (probe.source_format === "csv") {
@@ -115,6 +130,7 @@ export function MappingStep({
 }) {
   const lowConfidence = hasLowConfidence(mapping);
   const missing = missingRequiredRoles(mapping);
+  const orderOpen = dateOrderOpen(probe, mapping);
   const [showOptional, setShowOptional] = useState(
     () => OPTIONAL_ROLES.some((role) => Boolean(probe.roles[role])),
   );
@@ -136,20 +152,22 @@ export function MappingStep({
       delete roles[role];
       delete quality[role];
     }
+    // Another date column may be written another way.
+    const dayFirst = role === "timestamp" ? null : mapping.dayFirst;
     // Any edit re-opens the gate: the user confirms what's on screen now.
-    onChange({ ...mapping, roles, quality });
+    onChange({ ...mapping, roles, quality, dayFirst });
   };
 
   if (!probe.needs_mapping) {
     return (
-      <ObjectCentricSummary probe={probe} confirmed={confirmed} onConfirm={onConfirm} />
+      <ObjectCentricSummary probe={probe} />
     );
   }
 
   return (
     <div className="space-y-5">
       <header className="space-y-1">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-x-2">
           <h2 className="text-base font-semibold">Check the column mapping</h2>
           <span className="text-xs text-muted-foreground">
             {missing.length === 0
@@ -163,6 +181,7 @@ export function MappingStep({
           <span className="font-medium">{probe.filename}</span> - confirm the values below look
           right.
         </p>
+        <FileNotes probe={probe} />
       </header>
 
       {lowConfidence && (
@@ -194,6 +213,14 @@ export function MappingStep({
             aiSuggested={aiSuggested?.has(role)}
             columns={probe.columns}
             onChange={setRole(role)}
+            dates={
+              role === "timestamp" && !mapping.timestampFormat
+                ? {
+                    dayFirst: mapping.dayFirst,
+                    onDayFirst: (dayFirst) => onChange({ ...mapping, dayFirst }),
+                  }
+                : undefined
+            }
           />
         ))}
       </div>
@@ -234,9 +261,41 @@ export function MappingStep({
       <ConfirmBar
         confirmed={confirmed}
         onConfirm={onConfirm}
-        disabled={missing.length > 0}
-        missing={missing}
+        open={[
+          ...missing.map((role) => ROLE_LABELS[role] ?? role),
+          ...(orderOpen ? ["the order of day and month"] : []),
+        ]}
       />
+    </div>
+  );
+}
+
+const DELIMITER_NAMES: Record<string, string> = {
+  ",": "commas",
+  ";": "semicolons",
+  "\t": "tabs",
+  "|": "vertical bars",
+};
+
+/** How the text file was read, as far as the user can judge it from the sample values. */
+function FileNotes({ probe }: { probe: LogProbeResponse }) {
+  if (probe.source_format !== "csv") return null;
+  const delimiter = DELIMITER_NAMES[probe.delimiter ?? ","];
+  const lines = probe.lines_above_header ?? 0;
+  return (
+    <div className="space-y-1 text-xs text-muted-foreground">
+      <p>
+        Read as {probe.encoding ?? "UTF-8"} text{delimiter && `, columns separated by ${delimiter}`}
+        {lines > 0 &&
+          `, without the ${lines === 1 ? "line" : `${lines} lines`} above the column names`}
+        .
+      </p>
+      {probe.encoding_guessed && (
+        <p className="text-amber-700 dark:text-amber-400">
+          The file does not say which text encoding it uses, so this is a guess. If letters like ä,
+          ö or é look wrong below, save the file as UTF-8 and upload it again.
+        </p>
+      )}
     </div>
   );
 }
@@ -259,36 +318,6 @@ function ParserSettings({
 
   return (
     <div className="grid gap-3 rounded-lg border border-border bg-surface p-3 sm:grid-cols-2">
-      {isCsv && (
-        <div className="grid gap-1.5">
-          <Label className="text-xs">Delimiter</Label>
-          <Select
-            value={mapping.delimiter}
-            onValueChange={(v) => onChange({ ...mapping, delimiter: v })}
-          >
-            <SelectTrigger className="cursor-pointer">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="," className="cursor-pointer">
-                , (comma)
-              </SelectItem>
-              <SelectItem value=";" className="cursor-pointer">
-                ; (semicolon)
-              </SelectItem>
-              <SelectItem value={"\t"} className="cursor-pointer">
-                Tab
-              </SelectItem>
-              <SelectItem value="|" className="cursor-pointer">
-                | (pipe)
-              </SelectItem>
-            </SelectContent>
-          </Select>
-          <p className="text-[11px] text-muted-foreground">
-            Detected from the file. Changing it needs a fresh upload to re-read the columns.
-          </p>
-        </div>
-      )}
       {isXml && (
         <div className="grid gap-1.5">
           <Label className="text-xs">Event element</Label>
@@ -324,14 +353,14 @@ function ParserSettings({
 function ConfirmBar({
   confirmed,
   onConfirm,
-  disabled,
-  missing,
+  open,
 }: {
   confirmed: boolean;
   onConfirm: () => void;
-  disabled: boolean;
-  missing: string[];
+  /** What still has to be decided. */
+  open: string[];
 }) {
+  const disabled = open.length > 0;
   return (
     <div
       className={cn(
@@ -349,7 +378,7 @@ function ConfirmBar({
           </>
         ) : disabled ? (
           <span className="text-muted-foreground">
-            Still missing: {missing.map((r) => ROLE_LABELS[r] ?? r).join(", ")}
+            Still missing: {open.join(", ")}
           </span>
         ) : (
           <span className="text-muted-foreground">
@@ -367,18 +396,8 @@ function ConfirmBar({
   );
 }
 
-/** OCEL logs have no roles to map – the user acknowledges what was detected. */
-function ObjectCentricSummary({
-  probe,
-  confirmed,
-  onConfirm,
-}: {
-  probe: LogProbeResponse;
-  confirmed: boolean;
-  onConfirm: () => void;
-}) {
-  const size = useMemo(() => (probe.size_bytes / 1024 / 1024).toFixed(1), [probe.size_bytes]);
-
+/** OCEL logs have no roles to map, so there is nothing to confirm either. */
+function ObjectCentricSummary({ probe }: { probe: LogProbeResponse }) {
   return (
     <div className="space-y-4">
       <header className="space-y-1">
@@ -394,12 +413,11 @@ function ObjectCentricSummary({
         <div className="min-w-0 text-sm">
           <div className="truncate font-medium">{probe.filename}</div>
           <div className="text-xs text-muted-foreground">
-            {probe.source_format.toUpperCase()} · {size} MB
+            {probe.source_format.toUpperCase()} · {formatBytes(probe.size_bytes)}
           </div>
         </div>
       </div>
 
-      <ConfirmBar confirmed={confirmed} onConfirm={onConfirm} disabled={false} missing={[]} />
     </div>
   );
 }

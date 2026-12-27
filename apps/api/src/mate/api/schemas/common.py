@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, PlainSerializer
 
@@ -34,3 +34,22 @@ UtcDateTime = Annotated[datetime, PlainSerializer(as_utc, return_type=datetime)]
 class HealthResponse(BaseModel):
     status: str = "ok"
     version: str
+
+
+class ReadyResponse(BaseModel):
+    """What an anonymous caller learns: nothing about which part is missing."""
+
+    status: Literal["ready", "not_ready"]
+
+
+class ReadinessCheck(BaseModel):
+    name: str
+    ok: bool
+    detail: str = ""
+
+
+class ReadinessReport(BaseModel):
+    """The admin view of the same check."""
+
+    ready: bool
+    checks: list[ReadinessCheck]

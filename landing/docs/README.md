@@ -1,6 +1,6 @@
 # MATE documentation site
 
-The published manual: 47 chapters in two-column pages that follow the landing page's design system, generated from markdown with zero dependencies.
+The published manual: 51 chapters in two-column pages that follow the landing page's design system, generated from markdown with zero dependencies.
 
 ```bash
 make docs                                # or: node landing/docs/build.mjs
@@ -14,7 +14,7 @@ python3 -m http.server -d landing 8081   # preview → http://localhost:8081/doc
 | `content/NN-*.md` | The source: seven numbered files, one per sidebar group, concatenated in filename order. |
 | `../../modules/*/HOW_TO_USE.md` | Also source: every module's user guide, filed by the generator as the *Module guides* group (see below). Edit the guide, not the page. |
 | `build.mjs` | The generator: parses the markdown, renders the components below, writes `site/`. |
-| `site/` | Generated output — one page per chapter, plus `search-index.json` (Ctrl+K search), `llms.txt` (the chapter list with a one-line summary each, for AI tools) and `guides.json` (a SHA-256 per module guide, so the test suite can tell a stale page from a fresh one). Never edit by hand. |
+| `site/` | Generated output — one page per chapter, plus `search-index.json` (Ctrl+K search), `llms.txt` (the chapter list with a one-line summary each, for AI tools) and `guides.json` (a SHA-256 per module guide, so the test suite can tell a stale page from a fresh one). A renamed chapter's old URL stays as a redirect page (`frontend-panels-widgets-and-datasets.html`). Never edit by hand. |
 | `index.html` | Redirect stub for the bare `/docs/` URL. The entry chapter is `site/introduction.html`. |
 
 ## Groups and chapters
@@ -22,7 +22,7 @@ python3 -m http.server -d landing 8081   # preview → http://localhost:8081/doc
 | File | Group | Chapters |
 | --- | --- | --- |
 | `content/00-getting-started.md` | Getting started | Introduction (incl. vocabulary and where-to-start) · Install and start · Your first analysis |
-| `content/10-using-mate.md` | Using MATE | Importing event logs · Working with logs · Exploring a process · Modules (incl. the bundled catalogue) · Jobs and the interface · Dashboards · MATE AI · Settings and admin |
+| `content/10-using-mate.md` | Using MATE | Importing event logs · Working with logs · Datasets · Exploring a process · Modules (incl. the bundled catalogue) · Jobs and the interface · Dashboards · MATE AI · Settings and admin |
 | `modules/*/HOW_TO_USE.md` | Module guides | One chapter per module, sorted by name · see *Module guides* below |
 | `content/20-platform.md` | Platform | Architecture and data · Jobs, modules and isolation · Security and privacy |
 | `content/30-module-development.md` | Module development | Your first module · The manifest · Handlers and the context · Logs, jobs and results · Module communication · Frontend: panels, widgets and outputs · Dependencies, isolation and runtimes · Testing and publishing |

@@ -27,11 +27,11 @@ keeps the old env).
 | `STORAGE_S3_USE_SSL` | `true` | Only meaningful when the endpoint URL carries no scheme |
 | `STORAGE_S3_VERIFY` | *(empty)* | TLS verification: empty = system CAs, `false` = disable, or a CA-bundle path (on-prem internal CA) |
 | `STORAGE_S3_PREFIX` | *(empty)* | Key prefix – several deployments can share one bucket |
-| `STORAGE_S3_QUOTA_BYTES` | `0` | Total-bucket ceiling; imports 507 once reached. `0` = no quota |
+| `STORAGE_S3_QUOTA_BYTES` | `0` | Total-bucket ceiling (counts the prefix); imports 507 once reached. `0` = no quota |
 | `LOCAL_CACHE_MAX_BYTES` | `0` | Local working-cache budget for the eviction reaper. `0` = never evict |
 | `CACHE_EVICT_DRY_RUN` | `true` | Reaper logs candidates without deleting – soak first, then set `false` |
 | `CACHE_EVICT_MIN_AGE_SECONDS` | `600` | Never evict a dir accessed within this window |
-| `JOB_RETENTION_DAYS` | `0` | Prune terminal jobs older than N days (bounds `metadata.db`). `0` = keep all |
+| `JOB_RETENTION_DAYS` | `90` | Prune terminal jobs older than N days (bounds the `jobs` table). `0` = keep all |
 
 **Is there one standard way to connect?** The S3 *wire protocol* (AWS REST +
 SigV4) is a de-facto standard, and one boto3 client covers AWS S3, Ceph RGW,
@@ -49,20 +49,21 @@ Per-user key layout mirrors the on-disk tree, fully tenant-isolated:
 {prefix}/users/{uid}/event_logs/{lid}/{events,cases,meta,original}…
 {prefix}/users/{uid}/event_logs/{lid}/ocel/{events,objects,relations,o2o}.parquet
 {prefix}/users/{uid}/module_results/{lid}/{mid}/{key}.{json,parquet,bin}
-{prefix}/_system/metadata.db                # hourly SQLite snapshot (Phase 2)
+{prefix}/datasets/{dataset_id}/r{n}/…       # published dataset revisions
+{prefix}/_system/metadata.dump              # hourly pg_dump snapshot (metadata.db on SQLite)
 {prefix}/_system/modules/{mid}.tar.gz       # uploaded-module sources (Phase 2)
 ```
 
 Synced: event-log Parquet (`events`/`cases`), OCEL Parquet (4 tables),
 `meta.json`, retained original uploads, module result caches (+ filter
-variants), the metadata-DB snapshot, uploaded-module source archives.
+variants), published dataset revisions, the metadata-DB snapshot, uploaded-module source archives.
 Watched folders additionally *read* arbitrary bucket prefixes as an import
 source. **Never synced** (local-only, rebuilt on demand): module `.venv`s,
-esbuild `.dist` bundles, `data/uv-python/` runtimes.
+uploaded modules' `.deps`, esbuild `.dist` bundles, `data/uv-python/` runtimes.
 
 ## The mirror problem this design fixes
 
-A naive `s3` mode is a **write-through mirror**: a log/output dir is written
+This section records the state before the phases below. A naive `s3` mode is a **write-through mirror**: a log/output dir is written
 locally, then uploaded; on a read-miss the whole dir is pulled back.
 
 ### Why it did not relieve the VM
@@ -131,24 +132,25 @@ reclaimed.
 
 ## Phase 2 — Close the bypass holes (the real GB-scale hogs)  ✅ implemented
 
-1. **`metadata.db` → S3 backup** (`storage/db_backup.py`). Hourly + on-shutdown
-   SQLite online-backup snapshot to `{prefix}/_system/metadata.db`, so S3 is a
-   complete restorable picture and losing the VM no longer orphans the bucket.
-   SQLite stays single-node. **Restore is operator-invoked, not automatic** —
+1. **Metadata DB → S3 backup** (`storage/db_backup.py`). Hourly + on-shutdown
+   snapshot, so S3 is a complete restorable picture and losing the VM no longer
+   orphans the bucket: `pg_dump` (custom format) to `{prefix}/_system/metadata.dump`
+   on Postgres (the compose stack), an online backup to `metadata.db` on SQLite.
+   Keycloak's database is not included. **Restore is operator-invoked, not automatic** —
    `alembic upgrade head` runs in the entrypoint before the app, so a fresh
    (empty-schema) DB already exists by lifespan; a restore there would be too
    late and racy. Recovery is a pre-boot CLI step (see *Operating* below).
-2. **Jobs retention** (`jobs/maintenance.py`). The daily sweeper
-   (`main._retention_loop`, formerly analytics-only) now also prunes terminal
-   `jobs` older than `JOB_RETENTION_DAYS` (0 = keep forever). Active jobs are
+2. **Jobs retention** (`jobs/maintenance.py`). The daily clean-up
+   (`services/retention.py`) prunes terminal `jobs` older than
+   `JOB_RETENTION_DAYS` (default 90, 0 = keep forever). Active jobs are
    never touched; `parent_job_id` is `SET NULL` so deletion order is safe.
 3. **Uploaded module archives → S3** (`storage/module_archive.py`). On install,
-   the module *source* (sans `.venv`/`.dist`/`.installed-hash`) is tar.gz'd to
+   the module *source* (sans build artifacts such as `.venv`/`.deps`/`.dist`) is tar.gz'd to
    `{prefix}/_system/modules/{mid}.tar.gz`. At boot (S3 mode) any *owned* upload
    whose dir is missing is re-materialised before the loader runs, which then
    rebuilds the venv/bundle locally. The archive is deleted on last-owner
    uninstall. Restore is scoped to the `module_installs` set and only runs while
-   module upload is enabled.
+   module upload is active (enabled **and** a sandbox is configured).
 4. **No boot-time uploaded-module GC.** An earlier sweep removed any
    `uploaded_modules/{mid}` dir with zero install rows at boot. It was removed:
    a change to install rows must never delete module sources
@@ -163,25 +165,34 @@ flows:
 
 - **Enable S3 on an existing deployment**: set `STORAGE_MODE=s3` +
   `STORAGE_S3_*` in `.env`, recreate the api (`docker compose up -d api`),
-  probe with `python -m mate.api.storage.migration check`, then push the
+  probe inside the container (`docker compose exec api …`) with `python -m mate.api.storage.migration check`, then push the
   already-imported data up once with `… migration to_s3` (copy-only,
   re-runnable). New writes sync automatically; only pre-existing data needs
-  the one-time push.
+  the one-time push. The CLI covers `users/` only: dataset revisions published
+  before the switch are not pushed (nor pulled by `to_local`); copy
+  `data/datasets/` ↔ `{prefix}/datasets/` with any S3 client.
 - **Actually reclaim disk**: set `LOCAL_CACHE_MAX_BYTES`, soak with
   `CACHE_EVICT_DRY_RUN=true` (watch `storage.eviction.*` logs), then set it
   `false`. Without a budget, S3 mode only mirrors — the VM stays big.
 - **Switch back to local**: while the env still says `s3`, run
   `… migration to_local` (pulls everything down), then set
   `STORAGE_MODE=local` and recreate.
-- **DB restore on a fresh VM** (before `alembic upgrade head`):
+- **DB restore on a fresh VM** (before the api starts for the first time, which
+  runs `alembic upgrade head`). Compose stack, with `STORAGE_*` in `.env` and both
+  `-f` files in prod:
+  ```
+  docker compose up -d app-db
+  docker compose run --rm --no-deps api python -m mate.api.storage.db_backup restore
+  ```
+  Host (SQLite, or `DATABASE_URL` set):
   ```
   STORAGE_MODE=s3 STORAGE_S3_ENDPOINT=… STORAGE_S3_BUCKET=… \
   STORAGE_S3_ACCESS_KEY=… STORAGE_S3_SECRET_KEY=… STORAGE_S3_PREFIX=… \
     uv run python -m mate.api.storage.db_backup restore
   ```
   The CLI reads exactly the same `STORAGE_*` env config as the app — no DB
-  needed to bootstrap. Restore no-ops if the local DB already exists, so it's
-  safe to run unconditionally in an entrypoint.
+  needed to bootstrap. It restores only into an empty database (no tables, or no
+  SQLite file) and exits 1 when it restored nothing.
 
 The admin **Storage insights** panel (Admin → Overview, `GET
 /api/v1/admin/insights/storage`) stays read-only: backend mode, bucket
@@ -231,8 +242,8 @@ usage/object count vs quota, per-user totals.
 - S3-authoritative + local-as-cache already makes app nodes stateless w.r.t.
   user data: any node hydrates on demand; per-node `_hydrated` is fine (S3 is
   shared truth). Free from Phase 1.
-- Keep metadata access behind SQLAlchemy async (no SQLite-specific SQL) so
-  SQLite→Postgres is a config swap when going multi-node.
+- Metadata runs on Postgres in the compose stack and on SQLite in host dev and
+  tests; keep raw SQL working on both.
 - Known remaining multi-node blockers (in-process event bus, asyncio job queue)
   are left as-is — the next epic.
 

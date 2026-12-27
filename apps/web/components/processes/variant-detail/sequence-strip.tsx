@@ -29,7 +29,7 @@ export function SequenceStrip({ logId, items }: { logId: string; items: Sequence
             href={activityHref(logId, item.raw)}
             className="inline-flex items-center gap-1 rounded border border-border/50 bg-background/80 px-2 py-1 text-xs font-medium transition-colors hover:border-border hover:bg-background"
           >
-            <span className="rounded-sm bg-muted px-1.5 py-0 text-[9px] font-semibold tabular-nums text-muted-foreground/70">
+            <span className="rounded-sm bg-muted px-1.5 py-0 text-[9px] font-semibold tabular-nums text-muted-foreground">
               {i + 1}
             </span>
             <span className="truncate underline-offset-2 hover:underline">{item.label}</span>

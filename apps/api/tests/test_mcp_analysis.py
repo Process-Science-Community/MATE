@@ -14,6 +14,7 @@ import json
 import shutil
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -30,7 +31,7 @@ from mate.api.mcp.scopes import ALL_SCOPES, SCOPE_MODULES_READ
 from mate.api.mcp.toolsets import analysis
 from mate.api.modules.cache import ResultCache
 from mate.sdk.decorators import route as sdk_route
-from mate.sdk.manifest import Manifest, OutputEntry
+from mate.sdk.manifest import EventLogRequirements, Manifest, OutputEntry, Requirements
 
 from .conftest import TEST_USER_ID
 
@@ -101,7 +102,13 @@ async def _fake_module(
 
     loader = cast(Any, get_module_loader())
     man = manifest or Manifest(id=module_id, name=module_id, version="0.0.1", category="other")
-    loader.loaded[module_id] = SimpleNamespace(id=module_id, manifest=man, instance=instance)
+    loader.loaded[module_id] = SimpleNamespace(
+        id=module_id,
+        manifest=man,
+        instance=instance,
+        discovered=SimpleNamespace(folder=Path(__file__).parent),
+        software={},
+    )
     loader._offload_meta_cache[module_id] = None
     sm = get_sessionmaker()
     if install_for is not None:
@@ -240,6 +247,118 @@ async def test_wall_output_data_blocks_raw_rows_and_serves_cache(client: AsyncCl
         assert out["output"]["data"]["rows"] == [{"a": 1}]
 
 
+class _OnDemandModule:
+    """Computes when its page asks, like `performance`: no precompute, the result is cached."""
+
+    @sdk_route.get("/kpis")
+    async def kpis(self, ctx: Any) -> Any:
+        async with ctx.event_log as log:
+            df = await log.pandas()
+        await ctx.cache.set("kpis", {"events": len(df)})
+        return {"items": df.astype(str).to_dict("records")}
+
+    @sdk_route.get("/raw")
+    async def raw(self, ctx: Any) -> Any:
+        async with ctx.event_log as log:
+            return {"items": (await log.pandas()).astype(str).to_dict("records")}
+
+    async def guidance_payload(self, ctx: Any) -> Any:
+        return await ctx.cache.get("kpis")
+
+
+async def test_an_on_demand_module_computes_and_only_its_cached_result_is_read(
+    client: AsyncClient,
+) -> None:
+    """Without this an agent cannot get e.g. the bottlenecks unless somebody opened the page
+    before. The route runs with access to the log, so its return value must not get out."""
+    from tests.test_modules_loader import _seed_sample_log
+
+    log_id = await _seed_sample_log(client)
+    await _seed_log(log_id)  # consent
+    manifest = Manifest(
+        id="mcpan_demand_mod",
+        name="On demand",
+        version="0.0.1",
+        category="other",
+        outputs=[
+            OutputEntry(id="kpis", shape="table", route="/kpis"),
+            OutputEntry(id="raw", shape="table", route="/raw"),
+        ],
+    )
+    async with _fake_module("mcpan_demand_mod", _OnDemandModule(), manifest=manifest):
+        ctx = _ctx(_principal())
+        out = await analysis.get_module_output(ctx, log_id=log_id, module_id="mcpan_demand_mod")
+        assert out["output"]["events"] > 0
+        assert set(out["output"]) == {"events"}
+
+        for output_id in ("raw", "kpis"):
+            with pytest.raises(MCPToolError) as ei:
+                await analysis.get_module_output_data(
+                    ctx, module_id="mcpan_demand_mod", output_id=output_id, log_id=log_id
+                )
+            assert ei.value.code == "conflict"
+
+
+async def test_an_output_the_precompute_leaves_out_is_computed_when_asked_for(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery only precomputes the process map; its models must still be readable."""
+    from tests.test_modules_loader import _seed_sample_log
+
+    class _Coordinator:
+        async def ensure(self, *_args: Any) -> list[Any]:
+            return [SimpleNamespace(module_id="mcpan_part_mod", status="ready")]
+
+    class _Module:
+        @sdk_route.get("/net")
+        async def net(self, ctx: Any) -> Any:
+            if (cached := await ctx.cache.get("net")) is None:
+                async with ctx.event_log as log:
+                    cached = {"items": [{"events": len(await log.pandas())}]}
+                await ctx.cache.set("net", cached)
+            return cached
+
+    monkeypatch.setattr(analysis, "get_coordinator", _Coordinator)
+    log_id = await _seed_sample_log(client)
+    await _seed_log(log_id)  # consent
+    manifest = Manifest(
+        id="mcpan_part_mod",
+        name="Partly on demand",
+        version="0.0.1",
+        category="other",
+        outputs=[OutputEntry(id="net", shape="table", route="/net")],
+    )
+    async with _fake_module("mcpan_part_mod", _Module(), manifest=manifest):
+        out = await analysis.get_module_output_data(
+            _ctx(_principal()), module_id="mcpan_part_mod", output_id="net", log_id=log_id
+        )
+    assert out["output"]["data"]["rows"][0]["events"] > 0
+
+
+async def test_an_account_that_never_opened_the_web_app_has_the_default_modules(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mate.api.db.models import User
+    from mate.api.modules import get_module_loader
+
+    user_id = "mcpan-fresh-user"
+    async with get_sessionmaker()() as session:
+        session.add(User(id=user_id, created_at=_now(), last_seen_at=_now()))
+        await session.commit()
+    await _seed_log("mcpan-fresh-log", user_id)
+    async with _fake_module("mcpan_default_mod", _CuratedModule(), install_for=None):
+        monkeypatch.setattr(get_module_loader(), "default_module_ids", {"mcpan_default_mod"})
+        ctx = _ctx(_principal(user_id))
+        listed = await analysis.list_modules(ctx, log_id="mcpan-fresh-log")
+        assert [m["module_id"] for m in listed] == ["mcpan_default_mod"]
+
+        # Removed on purpose: it does not come back.
+        async with get_sessionmaker()() as session:
+            await session.delete(await session.get(ModuleInstall, (user_id, "mcpan_default_mod")))
+            await session.commit()
+        assert await analysis.list_modules(ctx, log_id="mcpan-fresh-log") == []
+
+
 async def test_make_context_restrict_passthrough(client: AsyncClient) -> None:
     """Unit check: _make_context(..., restrict_event_log=True) yields a ctx
     whose event_log raises PermissionError on every raw accessor."""
@@ -270,7 +389,8 @@ async def test_list_modules_installed_with_availability(client: AsyncClient) -> 
         assert entry["name"] == "mcpan_list_mod"
         assert entry["enabled"] is True
         assert entry["has_guidance"] is True
-        assert entry["availability"] == {"status": "available", "reasons": []}
+        assert entry["availability"] == "available"
+        assert "reasons" not in entry
 
 
 async def test_get_process_overview_concurrent_skips_failures(client: AsyncClient) -> None:
@@ -302,6 +422,66 @@ async def test_get_module_results_canonical_public_keys_only(client: AsyncClient
         assert out["keys"] == ["kpis"]
         assert out["results"] == {"kpis": {"n": 1}}
         assert out["artifact_keys"] == ["model"]
+
+
+async def test_results_from_before_a_data_change_are_not_handed_out(client: AsyncClient) -> None:
+    """An on-demand module's results stay on disk when the log's data changes. Neither MCP
+    nor MATE AI may pass them on as current."""
+    from mate.api.routes.ai import ChatContext, _build_context_block
+    from tests.test_modules_loader import _seed_sample_log
+
+    log_id = await _seed_sample_log(client)
+    await _seed_log(log_id)  # consent
+    in_guidance: list[Any] = []
+
+    async def guidance_payload(ctx: Any) -> None:
+        in_guidance[:] = [await ctx.cache.get("fitness"), await ctx.cache.exists("fitness")]
+
+    instance = SimpleNamespace(guidance_payload=guidance_payload)
+
+    async def handed_out() -> tuple[dict[str, Any], list[str], str]:
+        out = await analysis.get_module_results(_ctx(_principal()), log_id, "mcpan_old_mod")
+        chat = await _build_context_block(
+            ChatContext(log_id=log_id, module_ids=["mcpan_old_mod"]), TEST_USER_ID
+        )
+        return out["results"], out["outdated_keys"], chat
+
+    async with _fake_module("mcpan_old_mod", instance) as loader:
+
+        async def cache() -> ResultCache:
+            ctx = await loader._make_context("mcpan_old_mod", log_id, TEST_USER_ID)
+            shutil.rmtree(ctx.workdir)
+            return ctx.cache
+
+        before = await cache()
+        await before.set("fitness", {"value": 0.91})
+        # Written by an earlier version of MATE, after the import.
+        (before.dir / "legacy.json").write_text('{"value": 0.77}')
+        results, outdated, chat = await handed_out()
+        assert set(results) == {"fitness", "legacy"} and not outdated
+        assert "0.91" in chat and "0.77" in chat
+        assert in_guidance == [{"value": 0.91}, True]
+
+        changed = await client.put(
+            f"/api/v1/event-logs/{log_id}/active-filter",
+            json={"filter": [{"field": "activity", "op": "equals", "value": "check stock"}]},
+        )
+        assert changed.status_code == 200, changed.text
+        # A run that began before the change and ends after it.
+        await before.set("late", {"value": 0.66})
+        results, outdated, chat = await handed_out()
+        assert results == {} and outdated == ["fitness", "late", "legacy"]
+        assert chat == ""
+        assert in_guidance == [None, False]
+
+        await (await cache()).set("fitness", {"value": 0.5})
+        results, outdated, _ = await handed_out()
+        assert results == {"fitness": {"value": 0.5}} and outdated == ["late", "legacy"]
+        # The old run is still going. It must neither replace nor remove the newer result.
+        await before.set("fitness", {"value": 0.91})
+        await before.delete("fitness")
+        results, _, _ = await handed_out()
+        assert results == {"fitness": {"value": 0.5}}
 
 
 async def test_get_module_results_requires_install(client: AsyncClient) -> None:
@@ -377,6 +557,68 @@ async def test_set_module_config_merges_partial_updates(client: AsyncClient) -> 
             assert row is not None and row.enabled is True and row.config_json == {"a": 1}
 
 
+async def test_wrong_arguments_say_what_is_right(client: AsyncClient) -> None:
+    """An agent has only the message. A misspelt setting was stored and reported as a
+    success, a wrong parameter named a Python function, and a module without a summary was
+    computed first and refused then."""
+    log_id = "mcpan-hint-log"
+    await _seed_log(log_id)
+    params = {"properties": {"top": {"type": "integer", "maximum": 50}}}
+    manifest = Manifest(
+        id="mcpan_hint_mod",
+        name="Hints",
+        version="0.0.1",
+        category="other",
+        config_schema={"properties": {"k": {"type": "number"}}},
+        outputs=[
+            OutputEntry(id="cached", shape="table", route="/cached-table", params_schema=params)
+        ],
+    )
+    ctx = _ctx(_principal())
+
+    async def refused(call: Any) -> str:
+        with pytest.raises(MCPToolError) as ei:
+            await call
+        assert ei.value.code == "invalid"
+        return str(ei.value)
+
+    async with _fake_module("mcpan_hint_mod", _OutputModule(), manifest=manifest):
+        mod = "mcpan_hint_mod"
+        assert "Settings: k" in await refused(
+            analysis.set_module_config(ctx, module_id=mod, config={"kk": 1})
+        )
+        assert (await analysis.set_module_config(ctx, module_id=mod, config={"k": 1}))[
+            "config"
+        ] == {"k": 1}
+        assert "get_module_output_data: cached" in await refused(
+            analysis.get_module_output(ctx, log_id=log_id, module_id=mod)
+        )
+        for wrong in ({"tpo": 3}, {"top": 999}):
+            assert "Parameters: top" in await refused(
+                analysis.get_module_output_data(
+                    ctx, module_id=mod, output_id="cached", log_id=log_id, params=wrong
+                )
+            )
+
+
+async def test_a_module_for_other_logs_says_so(client: AsyncClient) -> None:
+    """It said that opening its page would compute it, which no page can."""
+    log_id = "mcpan-model-log"
+    await _seed_log(log_id)
+    manifest = Manifest(
+        id="mcpan_ocel_mod",
+        name="Objects",
+        version="0.0.1",
+        category="other",
+        requirements=Requirements(event_log=EventLogRequirements(log_model="object_centric")),
+    )
+    async with _fake_module("mcpan_ocel_mod", _CuratedModule(), manifest=manifest):
+        with pytest.raises(MCPToolError, match="does not work on this process"):
+            await analysis.get_module_output(
+                _ctx(_principal()), log_id=log_id, module_id="mcpan_ocel_mod"
+            )
+
+
 async def test_set_module_config_scope_denied(client: AsyncClient) -> None:
     p = _principal(scopes=(SCOPE_MODULES_READ,))
     with pytest.raises(MCPToolError) as ei:
@@ -414,7 +656,7 @@ async def test_restore_default_modules_reports_restored(client: AsyncClient) -> 
 
 @pytest.mark.asyncio
 async def test_mcp_refuses_no_egress_derived_log_but_allows_delete(tmp_path: Any) -> None:
-    from mate.api.mcp.toolsets import processes
+    from mate.api.mcp.toolsets import datasets, processes
 
     from .conftest import multi_user_client
     from .hub_support import HUB_USERS, STUDENT, import_log, publish, use
@@ -427,6 +669,19 @@ async def test_mcp_refuses_no_egress_derived_log_but_allows_delete(tmp_path: Any
         closed_id = (await use(c, st, STUDENT, closed_ds["slug"])).json()["log"]["id"]
         await _seed_log(closed_id, STUDENT)  # egress consent for the principal
         ctx = _ctx(_principal(STUDENT))
+
+        # The dataset tools find both and hand out the existing copy, but never
+        # preview rows, nor statistics of the one that forbids external AI.
+        found = await datasets.search_datasets(ctx, q=open_ds["namespace"])
+        assert [d["slug"] for d in found["items"]] == [open_ds["slug"]]
+        assert "stats" in (await datasets.get_dataset(ctx, open_ds["slug"]))["revision"]
+        closed_card = await datasets.get_dataset(ctx, closed_ds["slug"])
+        assert not {"stats", "preview"} & closed_card["revision"].keys()
+        reused = await datasets.use_dataset(ctx, open_ds["slug"])
+        assert (reused["log_id"], reused["created"]) == (open_id, False)
+        private = await publish(c, st, log_id, visibility="private")
+        with pytest.raises(MCPToolError, match=r"\[not_found\]"):
+            await datasets.use_dataset(ctx, private["slug"])
 
         for call in (
             processes.get_process(ctx, closed_id),

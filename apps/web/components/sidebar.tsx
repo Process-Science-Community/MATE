@@ -30,8 +30,10 @@ import { datasetsListPath, queryKeys } from "@/lib/query-keys";
 import { api } from "@/lib/api";
 import type { DatasetPage } from "@/lib/api-types";
 import { useUi } from "@/lib/stores/ui";
+import { useSidebarPinned } from "@/lib/use-sidebar-pinned";
 import { Button } from "@/components/ui/button";
 import { MateLogo } from "@/components/mate-logo";
+import { LegalLinks } from "@/components/legal/legal-links";
 import { UserMenu } from "@/components/user-menu";
 import { useTrack } from "@/lib/analytics/hooks";
 import { EV } from "@/lib/analytics/events";
@@ -116,7 +118,7 @@ const DEV_NAV: NavItem[] = [
 ];
 
 export function Sidebar({ isAdmin = false }: { isAdmin?: boolean }) {
-  const pinned = useUi((s) => s.sidebarPinned);
+  const pinned = useSidebarPinned();
   const togglePinned = useUi((s) => s.toggleSidebarPinned);
   // Transient hover-peek: ephemeral (never persisted). In auto mode the panel
   // expands while the cursor is over it and retracts when it leaves.
@@ -191,6 +193,7 @@ export function Sidebar({ isAdmin = false }: { isAdmin?: boolean }) {
                 prefetch={true}
                 data-tour={item.href === "/processes" ? "nav-processes" : undefined}
                 aria-current={active ? "page" : undefined}
+                aria-label={item.label}
                 onMouseEnter={() => item.prefetch?.(qc)}
                 onFocus={() => item.prefetch?.(qc)}
                 className={cn(
@@ -234,8 +237,9 @@ export function Sidebar({ isAdmin = false }: { isAdmin?: boolean }) {
         <UserMenu collapsed={collapsed} />
       </div>
       {!collapsed && (
-        <div className="border-t border-sidebar-border px-4 py-2 text-[10px] uppercase tracking-wide text-sidebar-foreground/40">
-          v0.1.1
+        <div className="flex items-center justify-between border-t border-sidebar-border px-4 py-2 text-[10px] text-sidebar-foreground/60">
+          <span className="uppercase tracking-wide">v0.1.1</span>
+          <LegalLinks className="gap-2 text-[10px] text-sidebar-foreground/60" />
         </div>
       )}
       </aside>

@@ -13,10 +13,12 @@ from typing import Literal
 
 from fastapi import APIRouter
 from pydantic import BaseModel
+from sqlalchemy import select
 
 from mate.api.auth import CurrentUserDep
 from mate.api.db.models import UserSetting
 from mate.api.db.session import SessionDep
+from mate.api.db.upsert import save_user_setting
 
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
 
@@ -58,12 +60,18 @@ async def put_onboarding(
     # ``exclude_unset`` keeps fields the client didn't send from being written
     # back to their model defaults and clobbering the stored value.
     incoming = payload.model_dump(mode="json", exclude_unset=True)
-    row = await session.get(UserSetting, (user.id, ONBOARDING_KEY))
+    # A new account sends several first requests at once: whoever comes first creates the row,
+    # and each one merges into what the others have saved (locked on PostgreSQL).
+    await save_user_setting(session, user.id, ONBOARDING_KEY, {}, replace=False)
+    row = await session.scalar(
+        select(UserSetting)
+        .where(UserSetting.user_id == user.id, UserSetting.key == ONBOARDING_KEY)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     base = row.value_json if row is not None and isinstance(row.value_json, dict) else {}
     merged = {**base, **incoming}
-    if row is None:
-        session.add(UserSetting(user_id=user.id, key=ONBOARDING_KEY, value_json=merged))
-    else:
+    if row is not None:
         row.value_json = merged
     await session.commit()
     return OnboardingState.model_validate(merged)

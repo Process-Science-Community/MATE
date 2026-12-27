@@ -62,6 +62,8 @@ export interface ConformanceResults {
   kind: "conformance";
   ran: boolean;
   has_model?: boolean;
+  /** Not `ran`, but a result for other data of this log exists. */
+  stale?: boolean;
   model_name?: string;
   model_hash?: string;
   technique: Technique;

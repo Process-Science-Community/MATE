@@ -25,7 +25,7 @@ export function safeCallbackUrl(
 ): string {
   if (!raw || raw.length > MAX_LENGTH) return fallback;
   if (raw[0] !== "/" || raw[1] === "/") return fallback;
-  // eslint-disable-next-line no-control-regex -- control characters are the point
+  // Control characters are the point.
   if (/[\\\u0000-\u001f\u007f]/.test(raw)) return fallback;
   try {
     if (new URL(raw, PROBE_ORIGIN).origin !== PROBE_ORIGIN) return fallback;

@@ -1,0 +1,75 @@
+{
+  "log_id": "01a1d4b3-ef01-71be-821c-1bae32c73f34",
+  "source_format": "csv",
+  "source_filename": "original.csv",
+  "imported_at": "2026-11-13T11:38:44.438161+00:00",
+  "log_model": "case_centric",
+  "events_count": 1052,
+  "cases_count": 120,
+  "variants_count": 6,
+  "date_min": "2026-01-06T02:18:00+00:00",
+  "date_max": "2026-02-11T21:34:00+00:00",
+  "detected_schema": {
+    "csv_columns": [
+      "case_id",
+      "activity",
+      "timestamp",
+      "resource"
+    ],
+    "canonical_columns": [
+      "activity",
+      "case_id",
+      "resource",
+      "timestamp"
+    ],
+    "mapping": {
+      "case_id": "case_id",
+      "activity": "activity",
+      "timestamp": "timestamp",
+      "end_timestamp": null,
+      "resource": "resource",
+      "cost": null,
+      "delimiter": ",",
+      "timestamp_format": null,
+      "extra": {}
+    },
+    "columns": [
+      "case_id",
+      "activity",
+      "timestamp",
+      "resource"
+    ],
+    "source_columns": [
+      "case_id",
+      "activity",
+      "timestamp",
+      "resource"
+    ],
+    "row_count": 1052,
+    "rows_dropped_invalid_timestamp": 0,
+    "column_roles": {
+      "case_id": "case_id",
+      "activity": "activity",
+      "timestamp": "timestamp",
+      "resource": "resource"
+    },
+    "column_role_quality": {
+      "case_id": "exact",
+      "activity": "exact",
+      "timestamp": "exact",
+      "resource": "exact"
+    },
+    "mapping_needs_review": false
+  },
+  "mapping": {
+    "case_id": "case_id",
+    "activity": "activity",
+    "timestamp": "timestamp",
+    "end_timestamp": null,
+    "resource": "resource",
+    "cost": null,
+    "delimiter": ",",
+    "timestamp_format": null,
+    "extra": {}
+  }
+}

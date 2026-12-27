@@ -19,10 +19,25 @@ config_schema:
       type: number
       title: Threshold
       default: 0.5
+      ui:
+        scope: dataset
     mode:
       type: string
       title: Mode
       default: fast
+    window:
+      type: integer
+      title: Window (already part of the module's cache keys)
+      default: 10
+      ui:
+        scope: dataset
+        invalidates: false
+    service_token:
+      type: string
+      title: Token for an outside service
+      ui:
+        widget: password
+        scope: dataset
 
 ai_models:
   self_hosted: false

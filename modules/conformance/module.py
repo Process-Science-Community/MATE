@@ -15,8 +15,8 @@ the log's processing→ready transition.
 
 The reference model is stored per-(user, log) on disk next to the log's
 events.parquet - it is specific to one log, unlike cv4cdd's platform-shared
-`model_store`. Results are cached per (model_hash, technique) so swapping the
-model or the technique recomputes.
+`model_store`. Results are cached per (model_hash, technique); one that was computed
+before the log's data changed is not shown.
 """
 
 from __future__ import annotations
@@ -356,8 +356,8 @@ class ConformanceModule(Module):
         async with ctx.event_log as log:
             rows = await log.duckdb_fetch(
                 "SELECT COUNT(*) AS n_cases, COUNT(DISTINCT v) AS n_variants FROM ("
-                "  SELECT case_id, string_agg(activity, '>' ORDER BY timestamp) AS v"
-                "  FROM events GROUP BY case_id"
+                "  SELECT case_id, string_agg(activity, chr(31) ORDER BY timestamp, rn) AS v"
+                "  FROM (SELECT *, row_number() OVER () AS rn FROM events) GROUP BY case_id"
                 ")"
             )
         n_cases = int(rows[0][0]) if rows and rows[0][0] is not None else 0
@@ -387,7 +387,7 @@ class ConformanceModule(Module):
         if not bpmn_path.exists():
             return None
         key = _results_key(_hash_file(bpmn_path), technique)
-        if await ctx.cache.exists(key):
+        if await ctx.cache.is_current(key):
             cached = await ctx.cache.get(key)
             if isinstance(cached, dict):
                 return cached
@@ -411,6 +411,10 @@ class ConformanceModule(Module):
             "has_model": True,
             "model_name": active,
             "technique": technique,
+            # There is a result, but not for the log's current data.
+            "stale": await ctx.cache.exists(
+                _results_key(_hash_file(models_dir / active), technique)
+            ),
         }
 
     @route.get("/fitness")

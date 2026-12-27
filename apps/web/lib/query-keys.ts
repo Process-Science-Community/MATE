@@ -1,15 +1,7 @@
 /**
- * Pure, server-safe query keys + prefetch path builders.
- *
- * This module has NO `"use client"` directive and imports NO `api` / `auth` /
- * `next/headers` — so it can be shared by both the client query hooks
- * (`lib/queries.ts`, `lib/dashboard-queries.ts`) and the server-side prefetch
- * layer (`lib/prefetch.ts`). Importing the keys directly from a `"use client"`
- * module into a Server Component would turn them into client references that
- * throw when called on the server, hence this split.
- *
- * Keys live here so the SSR prefetch and the client hook share ONE source of
- * truth — a mismatch would silently break hydration (the client would refetch).
+ * Query keys + the URLs they stand for. The hooks (`lib/queries.ts`,
+ * `lib/dashboard-queries.ts`) and the prefetch layer (`lib/client-prefetch.ts`)
+ * share them: a mismatch would make the page refetch what was just prefetched.
  */
 
 import type { DatasetListParams, FilterEntry } from "@/lib/api-types";
@@ -52,6 +44,7 @@ export const queryKeys = {
     ["event-logs", logId, "variants", variantId] as const,
   variantCases: (logId: string, variantId: string, offset: number, limit: number) =>
     ["event-logs", logId, "variants", variantId, "cases", offset, limit] as const,
+  logCounts: (logId: string) => ["event-logs", logId, "counts"] as const,
   dataQuality: (logId: string) => ["event-logs", logId, "data-quality"] as const,
   activities: (logId: string) => ["event-logs", logId, "activities"] as const,
   // Nested under the `activities` prefix so existing invalidations cover them.
@@ -75,6 +68,8 @@ export const queryKeys = {
   moduleManifest: (id: string) => ["modules", id, "manifest"] as const,
   moduleGuide: (id: string) => ["modules", id, "guide"] as const,
   moduleConfig: (id: string) => ["modules", id, "config"] as const,
+  moduleDatasetConfig: (id: string, logId: string) =>
+    ["modules", id, "datasets", logId, "config"] as const,
   moduleModels: (id: string) => ["modules", id, "models"] as const,
   // Per-log module compute state. Deliberately a top-level key: `["event-logs"]`
   // is invalidated on every `job.completed`, which would refetch this for nothing.
@@ -100,8 +95,7 @@ export const dashboardKeys = {
 };
 
 // ── Prefetch path builders ───────────────────────────────────────────────────
-// One source of truth for the URLs the client hooks fetch, so `lib/prefetch.ts`
-// (server, `apiServer`) and the hooks (browser, `api`) build the identical path.
+// One source of truth for the URLs, so a prefetch and its hook build the same path.
 
 export function eventLogsListPath(params: { q?: string; status?: string } = {}): string {
   const qs = new URLSearchParams();
@@ -142,16 +136,8 @@ export function modulesListPath(logId?: string | null): string {
   return `/api/v1/modules${qs}`;
 }
 
-export function moduleManifestPath(id: string): string {
-  return `/api/v1/modules/${id}/manifest`;
-}
-
 export function moduleGuidePath(id: string): string {
   return `/api/v1/modules/${encodeURIComponent(id)}/guide`;
-}
-
-export function moduleConfigPath(id: string): string {
-  return `/api/v1/modules/${id}/config`;
 }
 
 // ── Process-detail tab defaults + list paths ─────────────────────────────────

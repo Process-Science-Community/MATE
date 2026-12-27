@@ -19,7 +19,7 @@ import { PrefixTreeCanvas } from "./canvases/PrefixTreeCanvas";
 import { ProcessTreeCanvas } from "./canvases/ProcessTreeCanvas";
 import { ProcessTreeCanvasSettings, type TreeAlgo } from "./process-tree-canvas-controls";
 import { DfgDetailsPanel } from "./dfg-details-panel";
-import { DiscoverySettingsProvider, useHeuristicsRenderSettings } from "./discovery-settings-context";
+import { DiscoverySettingsProvider, useMiningThresholds } from "./discovery-settings-context";
 
 import {
   downloadBpmn,
@@ -190,13 +190,14 @@ function DfgTab({ logId }: { logId: string }) {
 
 function PetriTab({ logId }: { logId: string }) {
   const [algo, setAlgo] = useState<PetriAlgo>("inductive");
-  const [noiseThreshold, setNoiseThreshold] = useState(0.2);
+  const { thresholds, set: setThresholds, editable, hint } = useMiningThresholds();
+  const noiseThreshold = thresholds?.noiseThreshold ?? null;
 
-  const alpha = useDiscoveryPetriAlpha(logId);
-  const alphaPlus = useDiscoveryPetriAlphaPlus(logId);
-  const inductive = useDiscoveryPetriInductive(logId);
-  const imf = useDiscoveryPetriImf(logId, noiseThreshold);
-  // Opt-in: only fetch (and thus compute) ILP once the user selects it.
+  // Asking is what mines a model, so only the selected one is asked for.
+  const alpha = useDiscoveryPetriAlpha(logId, algo === "alpha");
+  const alphaPlus = useDiscoveryPetriAlphaPlus(logId, algo === "alpha-plus");
+  const inductive = useDiscoveryPetriInductive(logId, algo === "inductive");
+  const imf = useDiscoveryPetriImf(logId, noiseThreshold, algo === "imf");
   const ilp = useDiscoveryPetriIlp(logId, algo === "ilp");
 
   const q = algo === "alpha" ? alpha
@@ -211,7 +212,9 @@ function PetriTab({ logId }: { logId: string }) {
       algo={algo}
       onAlgoChange={setAlgo}
       noiseThreshold={noiseThreshold}
-      onNoiseThresholdChange={setNoiseThreshold}
+      noiseEditable={editable}
+      noiseHint={hint}
+      onNoiseThresholdChange={(v) => setThresholds({ noiseThreshold: v })}
     />
   );
 
@@ -227,10 +230,11 @@ function PetriTab({ logId }: { logId: string }) {
 
 function ProcessTreeTab({ logId }: { logId: string }) {
   const [algo, setAlgo] = useState<TreeAlgo>("inductive");
-  const [noiseThreshold, setNoiseThreshold] = useState(0.2);
+  const { thresholds, set: setThresholds, editable, hint } = useMiningThresholds();
+  const noiseThreshold = thresholds?.noiseThreshold ?? null;
 
-  const inductive = useDiscoveryProcessTree(logId);
-  const imf = useDiscoveryProcessTreeImf(logId, noiseThreshold);
+  const inductive = useDiscoveryProcessTree(logId, algo === "inductive");
+  const imf = useDiscoveryProcessTreeImf(logId, noiseThreshold, algo === "imf");
 
   const q = algo === "imf" ? imf : inductive;
   const shown = useSticky(q.data);
@@ -240,7 +244,9 @@ function ProcessTreeTab({ logId }: { logId: string }) {
       algo={algo}
       onAlgoChange={setAlgo}
       noiseThreshold={noiseThreshold}
-      onNoiseThresholdChange={setNoiseThreshold}
+      noiseEditable={editable}
+      noiseHint={hint}
+      onNoiseThresholdChange={(v) => setThresholds({ noiseThreshold: v })}
     />
   );
 
@@ -268,20 +274,18 @@ function PrefixTreeTab({ logId }: { logId: string }) {
 }
 
 function HeuristicsTab({ logId }: { logId: string }) {
-  const [heur] = useHeuristicsRenderSettings();
+  // Dataset-scoped module config (see `useMiningThresholds`). Sent as query
+  // params so a commit changes the query key and refetches just this net.
+  const { thresholds } = useMiningThresholds();
+  const queryThresholds: HeuristicsThresholds = thresholds
+    ? {
+        dependency_threshold: thresholds.dependencyThreshold,
+        and_threshold: thresholds.andThreshold,
+        loop_two_threshold: thresholds.loopTwoThreshold,
+      }
+    : {};
 
-  // Thresholds live entirely client-side (the canvas settings popover writes
-  // them). Persisting them to the module /config on every slider drag used to
-  // cascade refetches across every discovery query (`refetchType: "all"`),
-  // which crashed the inactive ILP miner with OOM and overflowed FastAPI's
-  // encoder on deep process trees.
-  const queryThresholds: HeuristicsThresholds = {
-    dependency_threshold: heur.dependencyThreshold,
-    and_threshold: heur.andThreshold,
-    loop_two_threshold: heur.loopTwoThreshold,
-  };
-
-  const q = useDiscoveryHeuristicsNet(logId, queryThresholds);
+  const q = useDiscoveryHeuristicsNet(logId, queryThresholds, thresholds !== null);
   const shown = useSticky(q.data);
 
   if (q.isError) return <CanvasError message={(q.error as Error)?.message ?? "Unknown error"} />;

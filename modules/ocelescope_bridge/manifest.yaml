@@ -1,0 +1,68 @@
+id: ocelescope_bridge
+name: Ocelescope Bridge
+version: 0.2.2
+category: other
+description: >-
+  Adds Ocelescope plugins to MATE: each installed plugin becomes a module of
+  its own for object-centric (OCEL) logs.
+about: >-
+  Ocelescope is an extendable web framework for object-centric event logs whose
+  analyses ship as plugins. An administrator installs them here, and each one
+  appears as a MATE module with its own tile, page and settings. The plugin
+  itself runs unchanged, in its own Python environment: results show as graphs,
+  tables, charts or images, and one plugin's result can feed another's method.
+keywords: ["ocelescope", "plugin", "object-centric", "ocel", "ocpm", "bridge", "extension"]
+source:
+  - title: "Ocelescope: An Extendable Web Framework for Object-Centric Event Logs"
+    fullCitation: >-
+      Ocelescope - an extendable web framework for object-centric event logs,
+      PADS group, RWTH Aachen University / promi4s, https://www.ocelescope.org
+    url: https://www.ocelescope.org
+artifacts:
+  - name: Ocelescope (source code)
+    url: https://github.com/promi4s/ocelescope
+  - name: Ocelescope plugin template
+    url: https://github.com/promi4s/plugin-template
+license: MIT
+default_enabled: false
+# Plugins are third-party code; whether one sends data elsewhere depends on the
+# plugin, so the bridge cannot promise confidentiality for all of them.
+isConfidentialSafe: false
+
+requirements:
+  event_log:
+    log_model: object_centric
+    min_events: 1
+
+consumes: []
+provides: []
+
+dependencies:
+  python:
+    requires-python: ">=3.12"
+    packages: []
+    inherit:
+      - pandas
+      - pyarrow
+    isolation: in_process
+
+config_schema:
+  type: object
+  properties:
+    run_timeout_minutes:
+      type: integer
+      title: Run time limit (minutes)
+      # Every plugin module inherits this schema and the value saved on the bridge.
+      description: >-
+        A plugin run that takes longer is stopped. The limit on Ocelescope
+        Bridge applies to every plugin that has none of its own.
+      default: 30
+      minimum: 1
+      maximum: 720
+
+frontend:
+  panel: ./panel/index.tsx
+
+permissions:
+  - read:event_log
+  - write:module_results

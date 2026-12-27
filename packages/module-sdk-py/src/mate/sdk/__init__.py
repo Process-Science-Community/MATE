@@ -54,9 +54,9 @@ from mate.sdk.manifest import (
     WidgetKpi,
     WidgetView,
 )
-from mate.sdk.module import Module
+from mate.sdk.module import Module, SubModule
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "Artifact",
@@ -85,6 +85,7 @@ __all__ = [
     "RuntimeJvm",
     "RuntimePython",
     "Source",
+    "SubModule",
     "WidgetDrill",
     "WidgetEntry",
     "WidgetHelp",

@@ -30,6 +30,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/empty-state";
 import { rawFetch } from "@/lib/api";
+import { formatLogTime } from "@/lib/format";
 
 import { useCv4cddResults, type Cv4cddDrift } from "./queries";
 
@@ -283,14 +284,5 @@ function DriftsCard({
 // ── Utils ─────────────────────────────────────────────────────────────────────
 
 function fmtTs(iso: string): string {
-  if (!iso) return "–";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatLogTime(iso, { dateStyle: "medium", timeStyle: "short" });
 }

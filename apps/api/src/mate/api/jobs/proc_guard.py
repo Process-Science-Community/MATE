@@ -62,6 +62,14 @@ def set_pdeathsig_sigkill() -> None:
         pass
 
 
+def die_first_when_memory_runs_out() -> None:
+    """Linux only: make this process the one the kernel kills when the container is out of
+    memory. Otherwise it picks the largest, which can be the API and with it every user."""
+    if sys.platform == "linux":
+        with contextlib.suppress(OSError), open("/proc/self/oom_score_adj", "w") as fh:
+            fh.write("1000")
+
+
 def kill_own_group_and_exit(code: int = 137) -> None:
     """SIGKILL this process's whole group (reaping grandchildren), then exit.
 

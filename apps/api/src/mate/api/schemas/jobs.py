@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from mate.api.schemas.common import UtcDateTime
 
@@ -33,3 +34,13 @@ class JobDetail(BaseModel):
     created_at: UtcDateTime
     started_at: UtcDateTime | None = None
     finished_at: UtcDateTime | None = None
+
+    @field_validator("payload_json")
+    @classmethod
+    def _without_server_paths(cls, payload: dict[str, Any]) -> dict[str, Any]:
+        """Where the server keeps a file is the handler's business, not the reader's."""
+        return {
+            key: value
+            for key, value in payload.items()
+            if not (isinstance(value, str) and Path(value).is_absolute())
+        }

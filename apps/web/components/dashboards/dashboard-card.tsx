@@ -16,7 +16,12 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWidget } from "@/lib/module-widgets";
 import { CardConfigForm } from "@/components/dashboards/card-config-form";
-import { configWithoutWidgetFilter } from "@/components/dashboards/widget-filter";
+import {
+  configWithoutWidgetFilter,
+  effectiveWidgetFilterHeader,
+  readWidgetFilter,
+} from "@/components/dashboards/widget-filter";
+import { ModuleOriginSection } from "@/components/modules/module-origin";
 import { CardVizScope, configWithoutRender } from "@/components/dashboards/card-viz-scope";
 import { GenericVizBody, VizSettings } from "@/components/dashboards/generic-viz-card";
 import { WidgetHelpBody, hasHelp } from "@/components/dashboards/kit/help";
@@ -65,6 +70,7 @@ export const DashboardCard = memo(function DashboardCard({
   editing,
   schema,
   chrome = DEFAULT_CARD_CHROME,
+  name,
   description,
   help,
   drillHref,
@@ -79,6 +85,8 @@ export const DashboardCard = memo(function DashboardCard({
   editing: boolean;
   schema: WidgetConfigSchema | null | undefined;
   chrome?: CardChrome;
+  /** The card's own name from the catalog, shown until the user sets a title. */
+  name?: string;
   /** The widget/output's manifest description, surfaced via the header ⓘ.
    * Resolved from the catalog by the canvas (a placed item doesn't store it). */
   description?: string | null;
@@ -99,14 +107,20 @@ export const DashboardCard = memo(function DashboardCard({
 }) {
   const isViz = item.kind === "viz";
   const isElement = isElementKind(item.kind);
-  const title = item.title || (isViz ? "Visualization" : item.widget_id) || "Card";
-  const showHelp = hasHelp(help, description);
+  const title = item.title || name || (isViz ? "Visualization" : item.widget_id) || "Card";
+  // The module behind the card: the widget's, or that of the viz card's output.
+  const moduleId = isElement ? undefined : isViz ? item.output_ref?.module_id : item.module_id;
+  const showOrigin = Boolean(logId && moduleId);
+  const showHelp = hasHelp(help, description) || showOrigin;
   // `Optional` because a card also renders in the palette preview and in tests,
   // outside a filter provider.
-  const refetching = useDashboardFilterOptional()?.isRefetching ?? false;
+  const board = useDashboardFilterOptional();
+  const refetching = board?.isRefetching ?? false;
+  const boardFiltered =
+    !!board && (board.columnFilters.length > 0 || board.timeFilters.length > 0);
   // Only a widget card has a module view behind it to open; viz cards and
   // layout elements get a null href from the canvas, so hide the button.
-  const canDrill = !item.kind || item.kind === "widget";
+  const canDrill = isOwner && (!item.kind || item.kind === "widget");
   // Don't let a drag begin when the user interacts with header controls.
   const stopDrag = (e: React.MouseEvent | React.PointerEvent) => e.stopPropagation();
 
@@ -129,7 +143,7 @@ export const DashboardCard = memo(function DashboardCard({
           variant="ghost"
           size="icon"
           aria-label={`Remove ${item.title || "text"}`}
-          className="absolute right-1 top-1 h-5 w-5 bg-card/80 text-muted-foreground opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover/text:opacity-100"
+          className="absolute right-1 top-1 h-5 w-5 bg-card/80 text-muted-foreground opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover/text:opacity-100 [@media(hover:none)]:opacity-100"
           onMouseDown={stopDrag}
           onPointerDown={stopDrag}
           onClick={onRemove}
@@ -177,7 +191,7 @@ export const DashboardCard = memo(function DashboardCard({
               <button
                 type="button"
                 aria-label={`About ${title}`}
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                 onMouseDown={stopDrag}
                 onPointerDown={stopDrag}
               >
@@ -197,6 +211,18 @@ export const DashboardCard = memo(function DashboardCard({
                 <PopoverTitle>{title}</PopoverTitle>
               </PopoverHeader>
               <WidgetHelpBody help={help} fallback={description} />
+              {logId && moduleId && (
+                <ModuleOriginSection
+                  logId={logId}
+                  moduleId={moduleId}
+                  // Only a viz card applies its own filter to its request (`useOutputData`).
+                  filterHeader={
+                    isViz
+                      ? effectiveWidgetFilterHeader(boardFiltered, readWidgetFilter(item.config))
+                      : null
+                  }
+                />
+              )}
             </PopoverContent>
           </Popover>
         )}
@@ -210,7 +236,7 @@ export const DashboardCard = memo(function DashboardCard({
                 <Link
                   href={drillHref}
                   aria-label={`${drillLabel}: ${title}`}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                   onMouseDown={stopDrag}
                   onPointerDown={stopDrag}
                 >
@@ -306,13 +332,11 @@ export const DashboardCard = memo(function DashboardCard({
       >
         {/* Modules compute lazily: a board is an explicit request to see this data,
             so the card starts the run it needs and shows compact progress, then
-            its body mounts. The module is the widget's, or the viz card's output. */}
+            its body mounts. */}
         <CardRunGate
           logId={logId}
           // Elements are never gated: an action card is how a run gets started.
-          moduleId={
-            isElement ? undefined : isViz ? item.output_ref?.module_id : item.module_id
-          }
+          moduleId={moduleId}
           isOwner={isOwner}
         >
           {isViz ? (

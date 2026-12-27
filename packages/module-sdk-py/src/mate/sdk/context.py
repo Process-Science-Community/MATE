@@ -7,7 +7,7 @@ should depend on these Protocols, not the implementations.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -33,6 +33,12 @@ class ResultCacheProtocol(Protocol):
     async def get(self, key: str) -> Any: ...
     async def set(self, key: str, value: Any) -> None: ...
     async def exists(self, key: str) -> bool: ...
+    async def is_current(self, key: str) -> bool:
+        """The entry exists and was computed on the log's current data by the installed
+        version of the module. An import, a committed filter, an edited cell or a module
+        update makes earlier entries outdated."""
+        ...
+
     async def delete(self, key: str) -> None: ...
 
 
@@ -67,6 +73,10 @@ class CancellationProtocol(Protocol):
 
     def is_cancelled(self) -> bool: ...
     async def check_cancelled(self) -> None: ...
+
+
+async def _no_refresh() -> None:
+    return None
 
 
 class _NoopCancellation:
@@ -111,14 +121,16 @@ class EventLogAccessProtocol(Protocol):
     pattern from §5.5 is what module authors actually use::
 
         async with ctx.event_log as log:
-            df = await log.pandas()
+            df = await log.pandas(columns=["case_id", "activity", "timestamp"])
             rows = await log.duckdb_fetch("SELECT activity, count(*) FROM events GROUP BY 1")
     """
 
     async def __aenter__(self) -> EventLogAccessProtocol: ...
     async def __aexit__(self, *exc: object) -> None: ...
 
-    async def pandas(self) -> Any: ...
+    # Name the columns you need: a big log has many you do not, and they cost memory
+    # everyone shares. Names the log does not have are left out of the frame.
+    async def pandas(self, columns: Sequence[str] | None = None) -> Any: ...
     async def polars(self) -> Any: ...
     async def pm4py(self) -> Any: ...
     async def duckdb_fetch(self, sql: str, params: list | tuple | None = None) -> list[tuple]: ...
@@ -226,6 +238,12 @@ class ModuleContext:
     # never-cancelled no-op so contexts built outside a cancellable job - or by
     # an older platform that doesn't wire one in - keep working unchanged.
     cancellation: CancellationProtocol = field(default_factory=_NoopCancellation)
+    # Whether the requesting user holds the platform's admin role - for module
+    # routes that manage server-wide state (e.g. installing extensions).
+    is_admin: bool = False
+    # Re-read `Module.submodules()` and load / unload what changed. Does nothing
+    # outside the platform (tests) and in modules that run in a worker.
+    refresh_submodules: Callable[[], Awaitable[None]] = _no_refresh
 
     def is_cancelled(self) -> bool:
         """Whether the running job has been asked to stop (non-blocking)."""

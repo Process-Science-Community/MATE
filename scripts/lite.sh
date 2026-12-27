@@ -52,12 +52,14 @@ resolve_env() {
   export INTERNAL_API_URL="http://127.0.0.1:$PORT"
   export AUTH_URL="http://localhost:$WEB_PORT"
   export AUTH_SECRET="${AUTH_SECRET:-mate-lite-dev-auth-secret-local-only}"
+  export SECRETS_ENCRYPTION_KEY="${SECRETS_ENCRYPTION_KEY:-mate-lite-dev-encryption-key-local-only}"
 }
 
 ENV_KEYS="ENV DEMO_MODE DEMO_ADMIN STORAGE_MODE MCP_ENABLED DATA_DIR DATABASE_URL MODULES_DIR
 MODULES_ONLY MODULE_UPLOAD_ENABLED DEV_FORCE_THREAD DEBUGPY_PORT WORKER_CONCURRENCY MODULE_PROCESS_POOL_SIZE
 MAX_OFFLOADS_PER_USER DUCKDB_THREADS DUCKDB_MEMORY_LIMIT EVENT_LOG_CACHE_ENTRIES MALLOC_ARENA_MAX
-CORS_ORIGINS NEXT_PUBLIC_API_URL INTERNAL_API_URL AUTH_URL AUTH_SECRET"
+CORS_ORIGINS NEXT_PUBLIC_API_URL INTERNAL_API_URL AUTH_URL AUTH_SECRET
+SECRETS_ENCRYPTION_KEY"
 
 case "${1:-}" in
   -h | --help) usage; exit 0 ;;
@@ -136,6 +138,9 @@ if curl -fsS "$API/health" >/dev/null 2>&1; then
   curl -fsS -o /dev/null -X PUT -H "$AUTH_HEADER" -H "Content-Type: application/json" \
     -d '{"completed":true,"experience_level":"expert","tour_completed":true}' \
     "$API/api/v1/onboarding" || true
+  # Same for the tracking notice of the demo account: nobody evaluates local clicks.
+  curl -fsS -o /dev/null -X PUT -H "$AUTH_HEADER" -H "Content-Type: application/json" \
+    -d '{"enabled":false,"notice_acknowledged":true}' "$API/api/v1/usage/config" || true
   if [ "$logs" = "[]" ]; then
     echo "lite: seeding a sample event log (scripts/lite/sample_log.csv, 120 cases)"
     curl -fsS -o /dev/null -H "$AUTH_HEADER" \

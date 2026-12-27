@@ -1,14 +1,14 @@
 id: performance
 name: Performance
-version: 1.0.0
+version: 1.0.4
 category: foundation
 description: >-
-  Measures process speed and bottlenecks: throughput, cycle times, lead time,
-  and the 90th-percentile cycle time.
+  Measures process speed and bottlenecks: throughput, cycle times, and the
+  90th-percentile cycle time.
 about: >-
-  Find out where your process loses time: cycle-time and lead-time KPIs,
-  throughput, and the 90th-percentile outliers, plus a ranking of the activities
-  where cases spend the longest. Use it to locate bottlenecks, quantify how slow
+  Find out where your process loses time: cycle-time KPIs, throughput, and the
+  90th-percentile outliers, plus a ranking of the activities where cases spend
+  the longest. Use it to locate bottlenecks, quantify how slow
   the slowest cases really are, and overlay timing on the discovered process map
   to see exactly which hand-offs hurt.
 keywords: ["performance", "bottleneck", "cycle time", "throughput", "lead time", "slow", "kpi", "sojourn", "p90", "waiting time"]
@@ -113,16 +113,16 @@ frontend:
         - { id: events, title: Events, info: Total recorded steps across all cases. }
         - { id: variants, title: Variants, info: Distinct paths cases take. Many variants means little standardisation. }
         - { id: throughput, title: Throughput, info: Cases handled per day on average. }
-        - { id: avg_cycle, title: Avg cycle time }
-        - { id: median_cycle, title: Median cycle time, info: Half of cases finish faster than this. }
+        - { id: avg_cycle, title: Avg cycle time, info: Average from a case's first to its last event. Nights, waiting and cancelled cases are included. }
+        - { id: median_cycle, title: Median cycle time, info: Half of cases finish faster than this. Nights, waiting and cancelled cases are included. }
         - { id: p90_cycle, title: P90 cycle time, info: Only the slowest 10% take longer., default: false }
-        - { id: lead_time, title: Lead time, default: false }
+        - { id: lead_time, title: Lead time (same as avg cycle), info: Calculated exactly like Avg cycle time, so both show the same value., default: false }
       min_px_w: 280
       min_px_h: 200
       help:
         what: "Headline timing figures for the filtered log."
         read: "Cycle time is wall-clock from a case's first to last event, so it includes waiting. Compare it against processing time to see how much is queueing rather than work."
-        computed: "Medians over completed cases; cases still in flight are excluded because their duration isn't known yet."
+        computed: "Over all cases: a running or cancelled case is measured up to its last event, and nights and waiting count. Lead time is the average cycle time."
     - id: bottlenecks
       entry: ./widgets/Bottlenecks.tsx
       title: Bottlenecks
@@ -149,7 +149,7 @@ frontend:
       help:
         what: "Which activities take the longest, ranked by the time cases spend in them."
         read: "Longer bars are slower. This is time spent AT an activity, so it captures both the work and the wait before the next step."
-        computed: "Median sojourn time per activity over completed cases. Click a bar to open it in the performance module."
+        computed: "Average time from an activity's event to the next event of the same case, over all cases. Only activities far above the others are shown. Click a bar to open it in the performance module."
     - id: activity-throughput
       entry: ./widgets/ActivityThroughput.tsx
       title: Activity throughput

@@ -23,11 +23,16 @@ export function PetriCanvasSettings({
   algo,
   onAlgoChange,
   noiseThreshold,
+  noiseEditable,
+  noiseHint,
   onNoiseThresholdChange,
 }: {
   algo: PetriAlgo;
   onAlgoChange: (v: PetriAlgo) => void;
-  noiseThreshold: number;
+  /** The log's dataset setting; `null` until loaded. */
+  noiseThreshold: number | null;
+  noiseEditable: boolean;
+  noiseHint: string;
   onNoiseThresholdChange: (v: number) => void;
 }) {
   const [petri, setPetri] = usePetriSettings();
@@ -48,12 +53,14 @@ export function PetriCanvasSettings({
             { value: "alpha-plus", label: "Alpha+ Miner" },
           ]}
         />
-        {algo === "imf" && (
+        {algo === "imf" && noiseThreshold !== null && (
           // Commit-only: a re-mine per drag step would queue one miner run per pixel.
           <CanvasSettingsSlider
             label="Noise threshold"
             value={noiseThreshold}
             step={0.05}
+            hint={noiseHint}
+            disabled={!noiseEditable}
             onCommit={onNoiseThresholdChange}
           />
         )}

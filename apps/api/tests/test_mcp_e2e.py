@@ -34,7 +34,7 @@ def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-async def _seed(session_maker: Any) -> str:
+async def _seed(session_maker: Any) -> tuple[str, str]:
     async with session_maker() as session:
         consent = await session.get(UserSetting, (TEST_USER_ID, MCP_EGRESS_CONSENT_KEY))
         if consent is None:
@@ -56,8 +56,11 @@ async def _seed(session_maker: Any) -> str:
         # Empty grant == all read scopes: the negative write assertion below
         # relies on this default.
         _row, secret = await mint_token(session, TEST_USER_ID, "e2e", scopes=[])
+        _row, writer = await mint_token(
+            session, TEST_USER_ID, "e2e-write", scopes=["processes:read", "processes:write"]
+        )
         await session.commit()
-    return secret
+    return secret, writer
 
 
 def _text_payload(result: Any) -> Any:
@@ -84,7 +87,7 @@ async def test_streamable_http_end_to_end(client: AsyncClient) -> None:
 
     reset_enabled_cache()
     try:
-        secret = await _seed(get_sessionmaker())
+        secret, writer = await _seed(get_sessionmaker())
 
         from mate.api.main import create_app
         from mate.api.mcp import mcp_session_manager
@@ -107,10 +110,14 @@ async def test_streamable_http_end_to_end(client: AsyncClient) -> None:
             ),
             ClientSession(read, write) as session,
         ):
+            from mate.api.mcp.core import MCP_SERVER_VERSION
+
             init = await session.initialize()
             assert init.serverInfo.name == "Mate"
+            # Not the version of the MCP library.
+            assert init.serverInfo.version == MCP_SERVER_VERSION
 
-            # tools/list: the full v2 surface minus the admin toolset.
+            # tools/list: what this token can use.
             listed = await session.list_tools()
             tools = {t.name: t for t in listed.tools}
             expected = {
@@ -122,21 +129,13 @@ async def test_streamable_http_end_to_end(client: AsyncClient) -> None:
                 "get_module_output",
                 "get_process_overview",
                 "list_dashboards",
-                "create_dashboard",
                 "list_jobs",
                 "wait_for_job",
                 "list_watched_folders",
                 "list_api_tokens",
-                "delete_process",
             }
             assert expected <= set(tools), sorted(set(tools))
-            assert not any(name.startswith("admin_") for name in tools)
-
-            # Annotations ride the registry flags.
-            delete_ann = tools["delete_process"].annotations
-            assert delete_ann is not None
-            assert delete_ann.readOnlyHint is False
-            assert delete_ann.destructiveHint is True
+            assert all(t.annotations and t.annotations.readOnlyHint for t in tools.values())
             info_ann = tools["get_server_info"].annotations
             assert info_ann is not None and info_ann.readOnlyHint is True
 
@@ -146,15 +145,42 @@ async def test_streamable_http_end_to_end(client: AsyncClient) -> None:
             assert info["auth_type"] == "pat"
             assert "admin" not in info["toolsets"]
 
-            page = _text_payload(await session.call_tool("list_processes", {}))
+            result = await session.call_tool("list_processes", {})
+            page = _text_payload(result)
             assert any(item["id"] == E2E_LOG_ID for item in page["items"])
+            # The data arrives once, without indentation.
+            assert result.structuredContent is None
+            assert "\n" not in result.content[0].text  # type: ignore[union-attr]
 
-            # Negative: a read-only default grant may not mutate.
+            # Negative: a read-only default grant may not mutate. The tool is not in the
+            # list, and calling it all the same is refused with the reason.
             denied = await session.call_tool(
                 "delete_process", {"log_id": E2E_LOG_ID, "confirm": False}
             )
             assert denied.isError is True
             assert "[scope_missing]" in (_text_payload(denied) or "")
+
+            async with (
+                AsyncClient(
+                    transport=ASGITransport(app=app),
+                    base_url="http://testserver",
+                    headers={"Authorization": f"Bearer {writer}"},
+                    timeout=httpx.Timeout(30.0, read=300.0),
+                ) as write_http,
+                streamable_http_client("http://testserver/mcp/", http_client=write_http) as (
+                    write_read,
+                    write_write,
+                    _,
+                ),
+                ClientSession(write_read, write_write) as write_session,
+            ):
+                await write_session.initialize()
+                writable = {t.name: t for t in (await write_session.list_tools()).tools}
+                delete_ann = writable["delete_process"].annotations
+                assert delete_ann is not None
+                assert (delete_ann.readOnlyHint, delete_ann.destructiveHint) == (False, True)
+                assert not {"create_dashboard", "list_jobs"} & set(writable)
+                assert not any(name.startswith("admin_") for name in writable)
     finally:
         for key, value in prev.items():
             if value is None:

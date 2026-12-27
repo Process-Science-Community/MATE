@@ -56,6 +56,23 @@ class User(Base):
     )
 
 
+class UserQuota(Base):
+    """Storage limits an admin set for one user. ``NULL`` = the configured default
+    (``USER_STORAGE_QUOTA_BYTES``, ``USER_MAX_EVENT_LOGS``), 0 = unlimited."""
+
+    __tablename__ = "user_quotas"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    max_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    max_logs: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+    updated_by: Mapped[str | None] = mapped_column(String(36))
+
+
 class Folder(Base):
     """Hierarchical folder for organising event logs on /processes.
 
@@ -367,6 +384,60 @@ class ModuleInstall(Base):
     __table_args__ = (Index("ix_module_installs_module_id", "module_id"),)
 
 
+class ModuleReview(Base):
+    """Scan report and approval state of an uploaded module's installed version.
+
+    ``private`` -> ``requested`` -> ``approved`` | ``rejected``. Only an approved module
+    may reach anyone but its uploader; uploading a new version starts over at ``private``.
+    A new version of an *approved* module waits in ``pending_json`` instead, and the
+    approved one keeps running until an admin decides.
+    """
+
+    __tablename__ = "module_reviews"
+
+    module_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    uploader_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    status: Mapped[str] = mapped_column(String(16), default="private", nullable=False)
+    report_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    request_note: Mapped[str | None] = mapped_column(Text)
+    review_note: Mapped[str | None] = mapped_column(Text)
+    reviewer_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # `reviews.PendingVersion`.
+    pending_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+
+class ModuleFeedback(Base):
+    """What someone wrote about a module, for its uploader and the admins.
+
+    Holds exactly what the sender saw before sending, plus account and time. Never a log
+    id, a field name, a filter value or an error text.
+    """
+
+    __tablename__ = "module_feedback"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    module_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    module_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    sender_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    data_revision: Mapped[int | None] = mapped_column(Integer)
+    filter_active: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    computed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+
+    __table_args__ = (Index("ix_module_feedback_module_sender", "module_id", "sender_id"),)
+
+
 class ModuleLayout(Base):
     """Per-user, per-(log, module) widget layout."""
 
@@ -382,6 +453,31 @@ class ModuleLayout(Base):
     )
     module_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     layout_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class LogModuleConfig(Base):
+    """Per-(log, module) analysis settings - the dataset half of a module config.
+
+    Holds only the ``config_schema`` keys a manifest marks ``ui.scope: dataset``
+    (thresholds and other analysis parameters), so two logs can be mined with
+    different values. Owned by the log, not by a user: the log owner edits it and
+    every reader (e.g. a shared-dashboard viewer) computes with the same values.
+    A key absent here falls back to the owner's per-user ``ModuleConfig`` value,
+    then the manifest default (``mate.api.modules.dataset_config``).
+    """
+
+    __tablename__ = "log_module_configs"
+
+    log_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("process_logs.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    module_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    config_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=_utcnow, onupdate=_utcnow, nullable=False
     )
@@ -462,6 +558,22 @@ class SystemSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=_utcnow, onupdate=_utcnow, nullable=False
     )
+
+
+class DeletedAccount(Base):
+    """An account that was deleted (``auth/deleted_accounts.py``).
+
+    Holds nothing but the id, which no longer leads to anything here. ``files_removed`` is
+    false until the files are really gone; the daily clean-up retries them, and drops the
+    row once no sign-in from before the deletion can still be valid.
+    """
+
+    __tablename__ = "deleted_accounts"
+
+    # No FK: the row outlives the user.
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    deleted_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    files_removed: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
 
 class ControlPolicy(Base):
@@ -609,10 +721,10 @@ class AnalyticsObject(Base):
     process-related UI logs (Information Systems 124 (2024) 102386): UI
     elements, UI groups, applications, systems, users, tasks - plus platform
     resources (logs, dashboards, modules, jobs) for server-side events. The
-    ``object_id`` embeds its type as a prefix (``elem:``/``group:``/``app:``/
+    ``object_id`` embeds its type as a prefix (``ui_element:``/``ui_group:``/``app:``/
     ``system:``/``user:``/``task:``/``job:``/...) and is a stable digest so the
     same on-screen element upserts into the same row across sessions. ``attrs``
-    carries the OCEL object attributes (tag, role, label, selector, ...).
+    carries the OCEL object attributes (tag, role, name, selector, ...).
     """
 
     __tablename__ = "analytics_objects"

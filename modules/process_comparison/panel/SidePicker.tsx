@@ -118,7 +118,7 @@ export function SidePicker({
             onChange(emptySide(next));
           }}
         >
-          <SelectTrigger className="h-8 min-w-0 flex-1 text-xs">
+          <SelectTrigger className="h-8 min-w-0 flex-1 text-xs" aria-label={`Log ${letter}`}>
             <SelectValue placeholder="Pick a log" />
           </SelectTrigger>
           <SelectContent>

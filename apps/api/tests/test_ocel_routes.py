@@ -13,9 +13,10 @@ import pytest
 from httpx import AsyncClient
 
 FIXTURES = Path(__file__).parent / "fixtures"
+pytestmark = pytest.mark.usefixtures("ocel_reader")
 
 
-async def _wait_until_ready(client: AsyncClient, log_id: str, timeout: float = 10.0) -> dict:
+async def _wait_until_ready(client: AsyncClient, log_id: str, timeout: float = 5.0) -> dict:
     deadline = asyncio.get_event_loop().time() + timeout
     last: dict = {}
     while asyncio.get_event_loop().time() < deadline:

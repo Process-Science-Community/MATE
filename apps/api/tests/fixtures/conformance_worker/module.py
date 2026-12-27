@@ -50,12 +50,14 @@ class ConformanceModule(Module):
         value = kwargs.get("value") or {"n": 1}
         await ctx.cache.set("conf_key", value)
         exists_after_set = await ctx.cache.exists("conf_key")
+        current_after_set = await ctx.cache.is_current("conf_key")
         got = await ctx.cache.get("conf_key")
         await ctx.cache.delete("conf_key")
         exists_after_delete = await ctx.cache.exists("conf_key")
         return {
             "got": got,
             "exists_after_set": exists_after_set,
+            "current_after_set": current_after_set,
             "exists_after_delete": exists_after_delete,
         }
 

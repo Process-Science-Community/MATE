@@ -13,13 +13,13 @@ from pathlib import Path
 import pytest
 
 from mate.api.ingest.archive import resolve_single_member
+from mate.api.ingest.build import parse_case_centric
 from mate.api.ingest.compression import (
     decompressed,
     detect_compression,
     split_compression,
 )
 from mate.api.ingest.detect import detect_format, original_extension, sniff_format
-from mate.api.ingest.dispatch import _parse_case_centric
 
 CSV_BODY = b"case,activity,timestamp\nc1,A,2024-01-01 10:00:00\nc1,B,2024-01-01 11:00:00\n"
 
@@ -167,7 +167,7 @@ def test_sniff_compressed_ocel_flavor_from_name(tmp_path: Path) -> None:
 )
 def test_parse_case_centric_compressed_csv(tmp_path: Path, compress) -> None:  # type: ignore[no-untyped-def]
     src = _write(tmp_path, "original.csv.gz", compress(CSV_BODY))
-    rows, detected, effective = _parse_case_centric("csv", src, None, None, None)
+    rows, detected, effective = parse_case_centric("csv", src, None, None, None)
     assert len(rows) == 2
     assert detected["csv_columns"] == ["case", "activity", "timestamp"]
     assert effective is not None
@@ -177,5 +177,5 @@ def test_parse_case_centric_zip_csv(tmp_path: Path) -> None:
     src = tmp_path / "original.zip"
     with zipfile.ZipFile(src, "w") as zf:
         zf.writestr("log.csv", CSV_BODY)
-    rows, _detected, _effective = _parse_case_centric("csv", src, None, None, None)
+    rows, _detected, _effective = parse_case_centric("csv", src, None, None, None)
     assert len(rows) == 2

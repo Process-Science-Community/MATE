@@ -8,6 +8,7 @@ import { SchemaSection } from "./schema-section";
 import { QualitySection } from "./quality-section";
 import { MaintenanceSection } from "./maintenance-section";
 import { EditHistorySection } from "./edit-history-section";
+import { ModuleSettingsSection } from "./module-settings-section";
 import { PublishDatasetSection } from "./publish-dataset-section";
 import { useHubStatus } from "@/lib/hub-queries";
 
@@ -28,6 +29,7 @@ export function SettingsTab({ logId, log }: SettingsTabProps) {
   return (
     <div className="space-y-8">
       <GeneralSection logId={logId} log={log} />
+      <ModuleSettingsSection logId={logId} />
       {!objectCentric && (
         <>
           <ColumnRolesSection logId={logId} log={log} />

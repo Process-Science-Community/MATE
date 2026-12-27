@@ -57,7 +57,11 @@ export function KpiTile({
     <>
       <div className="flex items-center gap-1 text-muted-foreground">
         <span className="truncate text-[11px] uppercase tracking-wide">{label}</span>
-        {info && <InfoHint label={`What does ${label} mean?`}>{info}</InfoHint>}
+        {info && (
+          <InfoHint label={`What does ${label} mean?`} className="relative z-[1]">
+            {info}
+          </InfoHint>
+        )}
       </div>
       {/* Proportional figures, not tabular: equal-width digits make a large
           standalone number look loose. `tabular-nums` belongs in columns. */}
@@ -83,18 +87,25 @@ export function KpiTile({
   );
 
   const shell = cn(
-    "min-w-0 rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-left",
-    interactive &&
-      "cursor-pointer transition-colors hover:border-border hover:bg-muted/40 " +
-        "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+    "relative min-w-0 rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-left",
+    interactive && "transition-colors hover:border-border hover:bg-muted/40",
     className,
   );
 
-  if (!interactive) return <div className={shell}>{body}</div>;
+  // The button covers the tile instead of wrapping it: the ⓘ is a button too, and a
+  // button inside a button is invalid and unreachable for a screen reader.
   return (
-    <button type="button" onClick={onClick} className={shell}>
+    <div className={shell}>
+      {interactive && (
+        <button
+          type="button"
+          onClick={onClick}
+          aria-label={`${label}: ${value}`}
+          className="absolute inset-0 cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        />
+      )}
       {body}
-    </button>
+    </div>
   );
 }
 

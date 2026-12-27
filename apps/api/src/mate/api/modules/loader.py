@@ -9,9 +9,9 @@ Mounts each loaded module's:
     route, replaces the route body with an enqueue-and-return-job-id stub.
   - Capabilities (``manifest.provides``) on the registry.
 
-`subprocess` isolation, watchdog hot-reload, and the entry-point discovery
-for installable third-party modules are flagged as gaps in the relevant
-helpers and not wired here.
+Modules with ``isolation: subprocess`` or a ``runtime:`` block get a stub that
+proxies to their worker (``subprocess_host.py``); uploads always do, in the
+sandbox (``sandbox.py``). ``hot_reload.py`` calls ``load_one`` / ``unload_one``.
 """
 
 from __future__ import annotations
@@ -28,30 +28,39 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
-from typing import Annotated, Any, cast, get_type_hints
+from typing import Annotated, Any, NoReturn, cast, get_type_hints
 
 import structlog
-from fastapi import APIRouter, FastAPI, Header, HTTPException
+from fastapi import APIRouter, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.routing import compile_path
+from starlette.datastructures import UploadFile
+from starlette.routing import BaseRoute, compile_path
 
-from mate.api.auth import CurrentUser, CurrentUserDep
+from mate.api.auth import ADMIN_ROLE, CurrentUser, CurrentUserDep
 from mate.api.config import get_settings
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import EventLog, ModuleConfig
 from mate.api.events import EventBus
 from mate.api.hub.gate import ensure_external_ai_allowed, ensure_log_usable
 from mate.api.jobs.runtime import JobHandle, JobRuntime
+from mate.api.jobs.slots import ComputeTicket
+from mate.api.modules import config_secrets
 from mate.api.modules.availability import Availability
 from mate.api.modules.availability import evaluate as evaluate_availability
-from mate.api.modules.cache import ResultCache
+from mate.api.modules.cache import DataVersion, ResultCache, filter_variant, module_software
 from mate.api.modules.content_hash import module_content_hash
+from mate.api.modules.dataset_config import (
+    apply_dataset_config,
+    dataset_keys,
+    recorded_settings,
+)
 from mate.api.modules.discovery import DiscoveredModule, discover, keep_only, topo_sort
 from mate.api.modules.event_filters import FILTER_OPS
-from mate.api.modules.event_log_access import EventLogAccess
+from mate.api.modules.event_log_access import EventLogAccess, LogDataMissingError
 from mate.api.modules.finder import get_finder, module_namespace, reset_finder
 from mate.api.modules.guides import warn_on_guide_problems
 from mate.api.modules.installer import ModuleInstallError, venv_site_packages
@@ -59,10 +68,22 @@ from mate.api.modules.installs import user_module_ids, user_owns_module
 from mate.api.modules.job_logs import get_job_log_buffer
 from mate.api.modules.job_worker import JobWorker
 from mate.api.modules.object_centric_log_access import ObjectCentricLogAccess
+from mate.api.modules.reads import PATIENCE_S, Gone, ReadFlights, busy_error, read_key
 from mate.api.modules.registry import CapabilityRegistry
 from mate.api.modules.runtimes import runtime_for
+from mate.api.modules.sandbox import (
+    DEPS_DIR,
+    SandboxBridge,
+    install_dependencies,
+    is_sandboxed,
+    remove_leftovers,
+    sandbox_manifest,
+    uploads_active,
+)
 from mate.api.modules.subprocess_host import SubprocessBridge
-from mate.api.sharing import user_can_read_log_module
+from mate.api.sharing import user_can_access_log_module, user_can_read_log_module
+from mate.api.storage import admission
+from mate.api.storage.free_space import ensure_free_space
 from mate.api.tasks import spawn
 from mate.sdk.context import ModuleContext
 from mate.sdk.decorators import (
@@ -73,9 +94,12 @@ from mate.sdk.decorators import (
     get_route_spec,
 )
 from mate.sdk.manifest import Manifest
-from mate.sdk.module import Module
+from mate.sdk.module import Module, SubModule
+from mate.sdk.versioning import sdk_problem
 
 log = structlog.get_logger(__name__)
+
+_MAX_ID_LENGTH = 64  # of the `module_id` columns; Postgres refuses more
 
 # `(module_id, declared_topic, event_topic, user_id, event_payload)` - the hook the
 # processing coordinator installs to decide whether a job-backed `@on_event`
@@ -144,6 +168,10 @@ class LoadedModule:
     # env=dev only: short hash of the module folder, salted into the run version
     # so a code edit marks earlier results stale (processing._version).
     dev_fingerprint: str | None = None
+    # Set for a module another one brought along (`Module.submodules`); it lives
+    # in the parent's folder and shares the parent's result cache.
+    submodule: SubModule | None = None
+    parent_id: str | None = None
 
     @property
     def id(self) -> str:
@@ -152,6 +180,19 @@ class LoadedModule:
     @property
     def manifest(self) -> Manifest:
         return self.discovered.manifest
+
+    @cached_property
+    def software(self) -> dict[str, str]:
+        """The versions the module's results are computed with."""
+        python = self.manifest.dependencies.python
+        folder = self.discovered.folder
+        if is_sandboxed(folder):  # the platform's own packages, with the upload's on top
+            return module_software(folder / DEPS_DIR, python.packages, own_process=False)
+        return module_software(
+            venv_site_packages(folder),
+            python.packages,
+            own_process=python.isolation == "subprocess" or self.manifest.runtime.kind == "jvm",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -548,7 +589,12 @@ def _build_endpoint_signature(extras: list[inspect.Parameter]) -> inspect.Signat
                 annotation=annotation,
             )
         )
-    return inspect.Signature(parameters=[log_id_param, user_param, event_filter_param, *forwarded])
+    request_param = inspect.Parameter(
+        "__ff_request", kind=inspect.Parameter.KEYWORD_ONLY, annotation=Request
+    )
+    return inspect.Signature(
+        parameters=[request_param, log_id_param, user_param, event_filter_param, *forwarded]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -600,8 +646,10 @@ class ModuleLoader:
         # id -> (discovered, "Type: message") for modules whose last install or
         # import failed; cleared on a successful (re)load. Read by the dev router.
         self.load_errors: dict[str, tuple[DiscoveredModule, str]] = {}
-        self._mount_router: APIRouter | None = None
+        # The app's route objects of each mounted module, for `unload_one`.
+        self._routes: dict[str, list[BaseRoute]] = {}
         self._sub_event_tasks: list[asyncio.Task] = []
+        self.reads = ReadFlights()
         self._bridges: dict[str, SubprocessBridge] = {}
         # Let the job runtime reach a subprocess module's worker on cancel. Two
         # phases: soft (flag the worker so its next ctx RPC raises → cooperative
@@ -632,11 +680,11 @@ class ModuleLoader:
         self._id_locks_guard = asyncio.Lock()
 
     async def load_all(self) -> list[LoadedModule]:
-        # With MODULE_UPLOAD_ENABLED off, earlier uploads must not keep running:
-        # they are as unsandboxed as a new upload. Their folders and install rows
-        # stay (turning the switch back on restores them); they just don't load.
+        # Uploads load only while upload is on and there is a sandbox to run them in.
+        # Their folders and install rows stay otherwise; they just don't load.
         roots = [self.modules_dir]
-        if get_settings().module_upload_enabled:
+        if uploads_active():
+            remove_leftovers()
             roots.append(self.uploaded_modules_dir)
         elif self.uploaded_modules_dir.is_dir():
             skipped = sorted(
@@ -647,10 +695,14 @@ class ModuleLoader:
             if skipped:
                 log.warning(
                     "modules.loader.uploads_skipped",
-                    reason="MODULE_UPLOAD_ENABLED is off",
+                    reason="module upload is off or has no sandbox",
                     module_ids=skipped,
                 )
         discovered = keep_only(discover(*roots), get_settings().modules_only_ids)
+        discovered = [
+            replace(d, manifest=sandbox_manifest(d.manifest)) if is_sandboxed(d.folder) else d
+            for d in discovered
+        ]
         # Snapshot which ids are repo defaults by *root* (not manifest source):
         # an upload already present on disk at boot must not be mistaken for a
         # default just because it discovers as "filesystem".
@@ -663,61 +715,56 @@ class ModuleLoader:
             return []
 
         ordered = topo_sort(discovered)
-        finder = get_finder()
 
         for d in ordered:
             try:
-                site = await runtime_for(d.manifest).materialize(d.folder, d.manifest)
-                if site is not None:
-                    finder.register(
-                        d.manifest.id,
-                        site,
-                        inherit=d.manifest.dependencies.python.inherit,
-                    )
+                await self._load(d)
             except ModuleInstallError as exc:
                 # Expected environmental failures (missing toolchain, ABI
                 # mismatch, missing jar) skip the module with the actionable
                 # message - a stack trace here is noise, not signal.
                 log.warning("modules.loader.install_skipped", module_id=d.id, error=str(exc))
-                self.load_errors[d.id] = (d, f"{type(exc).__name__}: {exc}")
-                continue
             except Exception as exc:
-                log.exception("modules.loader.install_failed", module_id=d.id, error=str(exc))
-                self.load_errors[d.id] = (d, f"{type(exc).__name__}: {exc}")
-                continue
+                log.exception("modules.loader.load_failed", module_id=d.id, error=str(exc))
 
-            try:
-                instance = await self._instantiate(d)
-            except Exception as exc:
-                log.exception("modules.loader.import_failed", module_id=d.id, error=str(exc))
-                self.load_errors[d.id] = (d, f"{type(exc).__name__}: {exc}")
-                continue
+        for loaded in list(self.loaded.values()):
+            await self._sync_submodules(loaded)
 
+        self._warn_unprovided_precompute_subscriptions()
+
+        for loaded in self.loaded.values():
+            self._mount(loaded)
+
+        return list(self.loaded.values())
+
+    async def _load(self, d: DiscoveredModule) -> LoadedModule:
+        """Install, start and bind one module, unmounted. If any of it fails or is
+        cancelled, nothing of the module stays behind but its entry in `load_errors`."""
+        try:
+            if (problem := sdk_problem(d.manifest)) is not None:
+                raise ModuleInstallError(problem)
+            await self._materialize(d)
+            instance = await self._instantiate(d)
             loaded = LoadedModule(
                 discovered=d,
                 instance=instance,
                 sub_router=APIRouter(prefix=f"/modules/{d.id}", tags=[f"module:{d.id}"]),
                 dev_fingerprint=await _dev_fingerprint(d.folder),
             )
-            self._bind(loaded)
             self.loaded[d.id] = loaded
-            self.registry.add_module(d.id)
-            await self._seed_module_config(d.manifest)
-
-        self._warn_unprovided_precompute_subscriptions()
-
-        if self.api_app is not None:
-            self._mount_router = APIRouter(prefix="/api/v1")
-            for loaded in self.loaded.values():
-                self._mount_router.include_router(loaded.sub_router)
-            self.api_app.include_router(self._mount_router)
-            self.api_app.openapi_schema = (
-                None  # invalidate so /openapi.json picks up the new routes
-            )
-
-        return list(self.loaded.values())
+            self._bind(loaded)
+        except BaseException as exc:
+            await self.unload_one(d.id)
+            self.load_errors[d.id] = (d, f"{type(exc).__name__}: {exc}")
+            raise
+        self.load_errors.pop(d.id, None)
+        self._offload_meta_cache.pop(d.id, None)
+        self.registry.add_module(d.id)
+        await self._seed_module_config(d.manifest)
+        return loaded
 
     async def unload_all(self) -> None:
+        await self.reads.close()
         for task in self._sub_event_tasks:
             task.cancel()
         await asyncio.gather(*self._sub_event_tasks, return_exceptions=True)
@@ -739,14 +786,15 @@ class ModuleLoader:
         reset_finder()
 
     async def id_lock(self, module_id: str) -> asyncio.Lock:
-        """Lock serialising install/reload of a single module id.
+        """Lock serialising install, reload, uninstall and approval of a module id.
 
         Two concurrent uploads of the same id (especially a brand-new one) would
         otherwise race on the shared on-disk folder, the `uv venv` build, and the
         route mount - `worker_concurrency` defaults to 2 and the `JobRuntime`
-        serialises nothing. The upload handler holds this across
-        stage-validate + `load_one` + record-owner, which also closes the
-        `module_owned_by_other` -> `record_install` check/record TOCTOU.
+        serialises nothing. The upload handler holds this across ownership check +
+        `load_one` + record-owner, which also closes the `module_owned_by_other` ->
+        `record_install` check/record TOCTOU; not while it vets the upload, so
+        whoever else waits here waits for one module start at most.
 
         An `asyncio.Lock` suffices because we deploy single-process (no uvicorn
         `--workers`); more than one worker would need a filesystem/DB lock.
@@ -773,61 +821,149 @@ class ModuleLoader:
         if existing is not None:
             await self.unload_one(manifest.id)
 
+        if is_sandboxed(folder):
+            manifest = sandbox_manifest(manifest)
         d = DiscoveredModule(folder=folder, manifest=manifest)
-        try:
-            finder = get_finder()
-            site = await runtime_for(manifest).materialize(folder, manifest)
-            if site is not None:
-                finder.register(
-                    manifest.id,
-                    site,
-                    inherit=manifest.dependencies.python.inherit,
-                )
-            instance = await self._instantiate(d)
-        except Exception as exc:
-            self.load_errors[d.id] = (d, f"{type(exc).__name__}: {exc}")
-            raise
-        self.load_errors.pop(d.id, None)
-        loaded = LoadedModule(
-            discovered=d,
-            instance=instance,
-            sub_router=APIRouter(prefix=f"/modules/{d.id}", tags=[f"module:{d.id}"]),
-            dev_fingerprint=await _dev_fingerprint(folder),
-        )
-        self._bind(loaded)
-        self.loaded[d.id] = loaded
+        loaded = await self._load(d)
         # Same root rule as `load_all`: a folder under the repo defaults root
         # (e.g. one created while the API runs) is a default; uploads never are.
         if folder.resolve().is_relative_to(self.modules_dir.resolve()):
             self.default_module_ids.add(d.id)
-        self._offload_meta_cache.pop(d.id, None)
-        self.registry.add_module(d.id)
-        await self._seed_module_config(d.manifest)
-
-        if self.api_app is not None:
-            mount = APIRouter(prefix="/api/v1")
-            mount.include_router(loaded.sub_router)
-            self.api_app.include_router(mount)
-            self.api_app.openapi_schema = None
+        self._mount(loaded)
+        for child in await self._sync_submodules(loaded):
+            self._mount(child)
 
         return loaded
 
-    async def unload_one(self, module_id: str) -> bool:
-        """Unmount a module's routes / event subscribers / capabilities. The
-        FastAPI router can't actually be unbound at runtime, so the in-memory
-        routes survive until the next process restart - but the handlers are
-        gated on `self.loaded`, so calls return 404 cleanly.
+    def _mount(self, loaded: LoadedModule) -> None:
+        """Add a loaded module's routes to the app."""
+        if self.api_app is None:
+            return
+        routes = self.api_app.router.routes
+        before = len(routes)
+        self.api_app.include_router(loaded.sub_router, prefix="/api/v1")
+        self._routes[loaded.id] = routes[before:]
+        self.api_app.openapi_schema = None  # so /openapi.json picks up the new routes
+
+    def _unmount(self, module_id: str) -> None:
+        """Take a module's routes off the app: Starlette matches the first one, so a
+        leftover would answer for the next version with this one's parameters."""
+        gone = {id(route) for route in self._routes.pop(module_id, ())}
+        if self.api_app is None or not gone:
+            return
+        routes = self.api_app.router.routes
+        routes[:] = [route for route in routes if id(route) not in gone]
+        self.api_app.openapi_schema = None
+
+    async def refresh_submodules(self, module_id: str, user_id: str) -> None:
+        """`ctx.refresh_submodules`: load / unload what the module now brings along."""
+        async with await self.id_lock(module_id):
+            parent = self.loaded.get(module_id)
+            if parent is None:
+                return
+            before = set(self._children(module_id))
+            for child in await self._sync_submodules(parent):
+                self._mount(child)
+            after = set(self._children(module_id))
+        # Only the acting user's open tabs refresh at once; everyone else gets the
+        # change with their next module list.
+        for topic, ids in (
+            ("module.installed", after - before),
+            ("module.uninstalled", before - after),
+        ):
+            for mid in sorted(ids):
+                await self.bus.publish(topic, {"id": mid, "source": "default", "user_id": user_id})
+
+    def cache_owner(self, module_id: str) -> str:
+        """Whose result cache `module_id` uses: a submodule shares its parent's."""
+        return getattr(self.loaded.get(module_id), "parent_id", None) or module_id
+
+    def _children(self, module_id: str) -> list[str]:
+        # Read defensively: some tests register stub entries in `loaded`.
+        return [
+            mid for mid, lm in self.loaded.items() if getattr(lm, "parent_id", None) == module_id
+        ]
+
+    async def _sync_submodules(self, parent: LoadedModule) -> list[LoadedModule]:
+        """Make the loaded submodules of *parent* match `Module.submodules()`.
+
+        Returns the newly loaded ones, unmounted. A failure keeps the parent and
+        whatever it already brought along.
         """
+        if parent.parent_id is not None or parent.id in self._bridges:
+            return []  # a worker-backed module is a stub without `submodules`
+        try:
+            wanted = {sub.id: sub for sub in await parent.instance.submodules()}
+        except Exception:
+            log.exception("modules.submodules.failed", module_id=parent.id)
+            return []
+        for mid in self._children(parent.id):
+            if self.loaded[mid].submodule != wanted.get(mid):
+                await self.unload_one(mid)
+                self.default_module_ids.discard(mid)
+        added: list[LoadedModule] = []
+        for sub in wanted.values():
+            if sub.id in self.loaded and self.loaded[sub.id].parent_id == parent.id:
+                continue
+            if (
+                not sub.id.startswith(f"{parent.id}_")
+                or sub.id in self.loaded
+                or len(sub.id) > _MAX_ID_LENGTH
+            ):
+                log.error("modules.submodules.bad_id", module_id=parent.id, submodule=sub.id)
+                continue
+            manifest = parent.manifest.model_copy(
+                update={
+                    "id": sub.id,
+                    "name": sub.name,
+                    "version": sub.version,
+                    "description": sub.description,
+                    "about": sub.about,
+                    "keywords": list(sub.keywords),
+                    "default_enabled": True,
+                    # The parent's own: its topics, outputs and cards are not repeated.
+                    "provides": [],
+                    "outputs": [],
+                    "frontend": parent.manifest.frontend.model_copy(update={"widgets": []}),
+                }
+            )
+            loaded = LoadedModule(
+                discovered=replace(parent.discovered, manifest=manifest),
+                instance=sub.module,
+                sub_router=APIRouter(prefix=f"/modules/{sub.id}", tags=[f"module:{sub.id}"]),
+                dev_fingerprint=parent.dev_fingerprint,
+                submodule=sub,
+                parent_id=parent.id,
+            )
+            self._bind(loaded)
+            self.loaded[sub.id] = loaded
+            if parent.id in self.default_module_ids:
+                self.default_module_ids.add(sub.id)
+            self._offload_meta_cache.pop(sub.id, None)
+            self.registry.add_module(sub.id)
+            added.append(loaded)
+        return added
+
+    async def unload_one(self, module_id: str) -> bool:
+        """Unmount a module's routes / event subscribers / capabilities and stop its
+        worker. Its job handlers stay registered, but they are gated on
+        `self.loaded`, so a job that was still queued fails cleanly.
+        """
+        for child in self._children(module_id):
+            await self.unload_one(child)
+            self.default_module_ids.discard(child)
         loaded = self.loaded.pop(module_id, None)
         self._offload_meta_cache.pop(module_id, None)
-        if loaded is None:
-            return False
+        self._unmount(module_id)
+        # Before the check below: a module that failed to start has only this.
         bridge = self._bridges.pop(module_id, None)
         if bridge is not None:
             try:
                 await bridge.stop()
             except Exception:
                 log.exception("modules.subprocess.stop_failed", module_id=module_id)
+        if loaded is None:
+            return False
         # Cancel any per-module event subscriptions. We restart the lot since
         # we don't track ownership per task; phase-9 minimum.
         for task in self._sub_event_tasks:
@@ -1137,14 +1273,33 @@ class ModuleLoader:
 
     # -- internal -----------------------------------------------------------
 
+    async def _materialize(self, d: DiscoveredModule) -> None:
+        """Install what the module needs before it can start."""
+        if is_sandboxed(d.folder):
+            # Never on the platform's import path: its packages stay with its worker.
+            await install_dependencies(d.folder, d.manifest)
+            return
+        site = await runtime_for(d.manifest).materialize(d.folder, d.manifest)
+        if site is not None:
+            get_finder().register(
+                d.manifest.id, site, inherit=d.manifest.dependencies.python.inherit
+            )
+
     async def _instantiate(self, d: DiscoveredModule) -> Module:
         """Build a `Module` instance - either in-process or via a subprocess
-        bridge depending on the manifest's `isolation` setting (§5.4)."""
+        bridge depending on the manifest's `isolation` setting (§5.4). An uploaded
+        module always gets the sandbox bridge, whatever its manifest says."""
+        if is_sandboxed(d.folder):
+            sandbox = SandboxBridge(d.manifest, d.folder)
+            self._bridges[d.id] = sandbox  # first, so that a failed start is cleaned up
+            stub = await sandbox.start()
+            # No `events.py`: importing it would run uploaded code in this process.
+            return stub  # type: ignore[return-value]
         if d.manifest.dependencies.python.isolation == "subprocess":
             launch = runtime_for(d.manifest).launch_spec(d.folder, d.manifest)
             bridge = SubprocessBridge(d.manifest, d.folder, launch)
-            instance = await bridge.start()
             self._bridges[d.id] = bridge
+            instance = await bridge.start()
         else:
             instance = self._import_module_class(d)
         # Pick up any Pydantic event schemas the module ships (§5.7a). Done
@@ -1260,27 +1415,64 @@ class ModuleLoader:
     ) -> None:
         module_id = loaded.id
         router = loaded.sub_router
-        # Resolve the implementation per call (see `_live_handler`) - the route
-        # registered here outlives every reload, so it must never capture the
-        # instance it was bound against.
+        # Resolve the implementation per call (see `_live_handler`) - a job queued
+        # here can outlive a reload, so it must never capture the instance it was
+        # bound against.
         attr_name = bound_method.__name__
 
         # Forward any handler kwargs (besides `ctx`) to FastAPI as query
         # params so module routes can take typed inputs without each module
         # re-declaring the FastAPI plumbing.
         extras = _extra_handler_params(bound_method)
+        changes_log = spec.method.lower() != "get" and not spec.read_only
 
         if job_spec is None:
 
             async def _endpoint(**kwargs: Any) -> Any:
                 handler = self._require_live_handler(module_id, attr_name)
+                request: Request = kwargs.pop("__ff_request")
                 log_id = kwargs.pop("log_id", None)
                 user: CurrentUser = kwargs.pop("__ff_user")
+                await self.require_usable(module_id, user.id)
+                if log_id and changes_log:
+                    await self._require_own_log(module_id, log_id, user.id)
                 filter_override = _decode_event_filter_header(kwargs.pop("__ff_event_filter", None))
-                ctx = await self._make_context(
-                    module_id, log_id or "", user.id, filter_override=filter_override
+                shared = spec.method.lower() == "get"
+                ticket = self.runtime.compute_ticket(
+                    user.id, patience=None if shared else PATIENCE_S
                 )
-                return await self._invoke_handler(handler, ctx, **kwargs)
+                ctx = await self._make_context(
+                    module_id,
+                    log_id or "",
+                    user.id,
+                    filter_override=filter_override,
+                    is_admin=ADMIN_ROLE in user.roles,
+                    ticket=ticket,
+                )
+                # The module keeps such a file in the user's folder.
+                files = [v for v in kwargs.values() if isinstance(v, UploadFile)]
+                try:
+                    async with (
+                        admission.admit(user.id, size=sum(f.size or 0 for f in files))
+                        if files
+                        else contextlib.nullcontext()
+                    ):
+                        return await self._answer(
+                            handler,
+                            ctx,
+                            ticket,
+                            kwargs,
+                            shared=shared,
+                            gone=request.is_disconnected,
+                        )
+                except HTTPException:
+                    raise
+                except Exception as exc:
+                    # Decided by what the handler touched, not by the exception: a worker
+                    # sends back only a message.
+                    if (problem := _log_problem(ctx, loaded.manifest, exc)) is None:
+                        raise
+                    raise HTTPException(status_code=422, detail=problem) from exc
 
             _endpoint.__signature__ = _build_endpoint_signature(extras)  # type: ignore[attr-defined]
         else:
@@ -1296,6 +1488,7 @@ class ModuleLoader:
             job_type = f"module.{module_id}.{spec.path.lstrip('/').replace('/', '.') or 'root'}"
 
             async def _job_handler(handle: JobHandle) -> None:
+                ensure_free_space()
                 handler = self._live_handler(module_id, attr_name)
                 if handler is None:
                     raise RuntimeError(
@@ -1310,6 +1503,7 @@ class ModuleLoader:
                     cancellation=_JobCancellation(handle),
                     filter_override=handle.payload.get("_filter_override"),
                     job_id=handle.id,
+                    is_admin=bool(handle.payload.get("_is_admin")),
                 )
                 # Tag the ctx with its job id so a subprocess bridge can map
                 # the per-call RPC token → job id and target the soft cancel.
@@ -1326,7 +1520,10 @@ class ModuleLoader:
                         rebuilt[name] = ann.model_validate(value)
                     else:
                         rebuilt[name] = value
-                await self._invoke_handler(handler, ctx, **rebuilt)
+                try:
+                    await self._invoke_handler(handler, ctx, **rebuilt)
+                finally:
+                    self.reads.changed(handle.user_id)
 
             # Bound once per (re)bind, not lazily on first request: a reload has
             # to overwrite the previous closure (`replace=True`), or the runtime
@@ -1334,8 +1531,13 @@ class ModuleLoader:
             self.runtime.register(job_type, _job_handler, replace=True)
 
             async def _endpoint(**kwargs: Any) -> dict[str, str]:  # type: ignore[misc]
+                kwargs.pop("__ff_request")
                 ctx_log_id = kwargs.pop("log_id", None) or ""
                 user: CurrentUser = kwargs.pop("__ff_user")
+                await self.require_usable(module_id, user.id)
+                if ctx_log_id:
+                    # Every job, GET ones too: it works at the owner's expense.
+                    await self._require_own_log(module_id, ctx_log_id, user.id)
                 filter_override = _decode_event_filter_header(kwargs.pop("__ff_event_filter", None))
                 # 404 rather than queueing a job that can only fail.
                 self._require_live_handler(module_id, attr_name)
@@ -1375,6 +1577,7 @@ class ModuleLoader:
                         "log_id": ctx_log_id,
                         "_extras": serialized_extras,
                         "_filter_override": filter_override,
+                        "_is_admin": ADMIN_ROLE in user.roles,
                     },
                     priority=job_spec.priority,
                 )
@@ -1459,6 +1662,7 @@ class ModuleLoader:
         job_type = _event_job_type(module_id, topic)
 
         async def _job_handler(handle: JobHandle) -> None:
+            ensure_free_space()
             handler = self._live_handler(module_id, attr_name)
             if handler is None:
                 raise RuntimeError(
@@ -1475,7 +1679,10 @@ class ModuleLoader:
                 job_id=handle.id,
             )
             ctx._ff_job_id = handle.id  # type: ignore[attr-defined]
-            await self._invoke_handler(handler, ctx, event_payload)
+            try:
+                await self._invoke_handler(handler, ctx, event_payload)
+            finally:
+                self.reads.changed(handle.user_id)
 
         # `replace=True`: `_rebind_events` runs on every load/unload, and the
         # previous closure would otherwise keep serving this topic forever.
@@ -1528,11 +1735,9 @@ class ModuleLoader:
     def _live_handler(self, module_id: str, attr_name: str) -> Callable[..., Any] | None:
         """The *currently loaded* bound method for `module_id.attr_name`.
 
-        Routes and job handlers are registered once, but a module can be
-        reloaded underneath them (hot reload in dev, module upgrade) - and
-        FastAPI cannot unbind a route, so `load_one` mounts a second one and
-        Starlette keeps matching the first. Closing over the bound method
-        therefore pinned callers to the *original* instance forever. For a
+        A module can be reloaded (hot reload in dev, module upgrade) underneath a
+        queued job, a request in flight or an event subscription. Closing over the
+        bound method pins those to the *original* instance. For a
         subprocess module that instance is a stub over a `SubprocessBridge`
         whose worker `unload_one` has already stopped, so every call died
         writing to a dead socket - surfacing as a raw
@@ -1596,6 +1801,64 @@ class ModuleLoader:
         finally:
             shutil.rmtree(ctx.workdir, ignore_errors=True)
 
+    async def _answer(
+        self,
+        handler: Callable[..., Any],
+        ctx: ModuleContext,
+        ticket: ComputeTicket,
+        kwargs: dict[str, Any],
+        *,
+        shared: bool,
+        restricted: bool = False,
+        gone: Gone | None = None,
+    ) -> Any:
+        """Run a route's *handler* for one request (`reads.py`): a *shared* one (a GET) is
+        computed once for all who ask the same at the same time."""
+
+        ran = False
+
+        async def _run() -> Any:
+            nonlocal ran
+            ran = True
+            try:
+                return await self._invoke_handler(handler, ctx, **kwargs)
+            except LogDataMissingError as exc:
+                raise HTTPException(404, "Event log not found, or not imported yet.") from exc
+            except Exception as exc:
+                # The refusal may arrive as a worker's plain error message.
+                if ticket.refused:
+                    raise busy_error() from exc
+                raise
+            finally:
+                ticket.close()
+
+        if not shared:
+            try:
+                return await _run()
+            finally:
+                self.reads.changed(ctx.user_id)
+        key = read_key(
+            module=ctx.module_id,
+            # A reload replaces the instance; its answers may differ.
+            handler=[handler.__name__, id(getattr(handler, "__self__", handler))],
+            log=ctx.log_id,
+            results=str(getattr(ctx.cache, "dir", "")),
+            revision=getattr(ctx.cache, "revision", None),
+            filter=None if restricted else getattr(ctx.event_log, "active_filter", None),
+            config=ctx.config.value,
+            admin=ctx.is_admin,
+            restricted=restricted,
+            params=kwargs,
+        )
+        if key is None:
+            return await _run()
+        limit = float(get_settings().job_execution_timeout_seconds) or None
+        try:
+            return await self.reads.read(key, ticket, _run, limit, gone)
+        finally:
+            if not ran:  # answered by another request's handler
+                shutil.rmtree(ctx.workdir, ignore_errors=True)
+
     async def run_output_route(
         self,
         module_id: str,
@@ -1619,6 +1882,7 @@ class ModuleLoader:
         loaded = self.loaded.get(module_id)
         if loaded is None:
             raise ValueError(f"Module {module_id!r} is not loaded.")
+        await self.require_usable(module_id, user_id)
         inst = loaded.instance
         handler: Callable[..., Any] | None = None
         path_params: dict[str, Any] = {}
@@ -1642,27 +1906,67 @@ class ModuleLoader:
                 break
         if handler is None:
             raise ValueError(f"No {method.upper()} route {route!r} on module {module_id!r}.")
+        shared = method.lower() == "get"
+        ticket = self.runtime.compute_ticket(user_id, patience=None if shared else PATIENCE_S)
         ctx = await self._make_context(
             module_id,
             log_id,
             user_id,
             filter_override=filter_override,
             restrict_event_log=restrict_event_log,
+            ticket=ticket,
         )
-        return await self._invoke_handler(handler, ctx, **{**(params or {}), **path_params})
+        return await self._answer(
+            handler,
+            ctx,
+            ticket,
+            {**(params or {}), **path_params},
+            shared=shared,
+            restricted=restrict_event_log,
+        )
 
     def _uses_worker_execution(self, module_id: str) -> bool:
         """Whether *module_id* is an in-process module that opted into per-job
         worker execution (`dependencies.python.execution: worker`) - so its jobs
         run in a killable child rather than the uncancellable thread pool."""
         lm = self.loaded.get(module_id)
-        if lm is None:
+        if lm is None or is_sandboxed(lm.discovered.folder):
             return False
         py = lm.manifest.dependencies.python
         if get_settings().dev_force_thread:
             # Lite dev: keep jobs in the API process so debugger breakpoints bind.
             return False
         return py.isolation == "in_process" and getattr(py, "execution", "thread") == "worker"
+
+    async def require_usable(self, module_id: str, user_id: str) -> None:
+        """404 for an uploaded module the user has not installed.
+
+        Repository modules skip this: a viewer of a shared dashboard calls their routes
+        without owning them. An upload is unreviewed code, private until approved."""
+        loaded = self.loaded.get(module_id)
+        if (
+            loaded is not None
+            and is_sandboxed(loaded.discovered.folder)
+            and not await self._user_owns(user_id, module_id)
+        ):
+            raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
+
+    async def _require_own_log(self, module_id: str, log_id: str, user_id: str) -> None:
+        """Refuse a route that changes something about a log to everyone but its owner.
+
+        A shared dashboard lets a viewer read a module's results from the owner's folder
+        (``_make_context``), and the same context would let a handler write there."""
+        async with get_sessionmaker()() as session:
+            row = await session.get(EventLog, log_id)
+            if row is not None and row.deleted_at is None and row.user_id == user_id:
+                return
+            if await user_can_access_log_module(session, log_id, user_id, module_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail="This dashboard is shared with you for viewing. Only the owner "
+                    "of the event log can change it or start an analysis on it.",
+                )
+        raise HTTPException(status_code=404, detail="Event log not found.")
 
     async def _user_owns(self, user_id: str, module_id: str) -> bool:
         """Whether *user_id* has *module_id* installed.
@@ -1697,20 +2001,46 @@ class ModuleLoader:
         self._offload_meta_cache[module_id] = meta
         return meta
 
-    def _bind_run_in_process(self, module_id: str) -> Callable[..., Awaitable[Any]]:
+    def _bind_run_in_process(
+        self, module_id: str, ticket: ComputeTicket | None = None
+    ) -> Callable[..., Awaitable[Any]]:
         """Per-module `ctx.run_in_process`: offload that ships this module's
         import metadata so a spawned/forkserver worker can reach its functions."""
         meta = self._offload_meta(module_id)
 
         async def _run_in_process(fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+            if ticket is not None:
+                return await self.runtime.run_offloaded_for(ticket, meta, fn, *args, **kwargs)
             return await self.runtime.run_offloaded(meta, fn, *args, **kwargs)
 
         return _run_in_process
 
-    async def resolved_config(
+    async def inherited_config(
         self, session: AsyncSession, module_id: str, user_id: str
     ) -> dict[str, Any]:
-        """The config a handler sees: the user's ``ModuleConfig`` row with every
+        """What a submodule takes over from its parent: the user's per-user values there
+        for the settings both have. Empty for any other module."""
+        from mate.api.modules.cards import resolve_card_overlays
+
+        loaded = self.loaded.get(module_id)
+        parent = self.loaded.get(getattr(loaded, "parent_id", None) or "")
+        if loaded is None or parent is None:
+            return {}
+        row = await session.get(ModuleConfig, (user_id, parent.id))
+        saved = dict(row.config_json) if row is not None and row.config_json else {}
+        values, _ = await resolve_card_overlays(session, parent.manifest, saved, user_id)
+        keys = set((loaded.manifest.config_schema or {}).get("properties") or {})
+        return {k: values[k] for k in keys - dataset_keys(loaded.manifest) if k in values}
+
+    async def resolved_config(
+        self,
+        session: AsyncSession,
+        module_id: str,
+        user_id: str,
+        log: EventLog | None = None,
+    ) -> dict[str, Any]:
+        """The config a handler sees: the user's ``ModuleConfig`` row (over what a
+        submodule inherits from its parent) with every
         admin-locked settings card overlaid (plus the lock sentinels).
 
         Per-user config is always the base; each admin-locked settings card
@@ -1719,6 +2049,9 @@ class ModuleLoader:
         card additionally gets the __model_admin_locked__ sentinel so the module's
         /models route renders read-only; a locked AI card the ai sentinel so a
         module's action routes can refuse.
+
+        With ``log``, dataset-scoped keys (thresholds etc.) come from the log, not
+        the caller; the card overlays go on top, so an admin lock still wins.
         """
         from mate.api.modules.cards import (
             AI_LOCK_SENTINEL,
@@ -1728,12 +2061,14 @@ class ModuleLoader:
             resolve_card_overlays,
         )
 
-        cfg_json: dict[str, Any] = {}
+        cfg_json = await self.inherited_config(session, module_id, user_id)
         row = await session.get(ModuleConfig, (user_id, module_id))
         if row is not None and row.config_json:
-            cfg_json = dict(row.config_json)
+            cfg_json |= row.config_json
         loaded_mod = self.loaded.get(module_id)
         if loaded_mod is not None:
+            if log is not None:
+                cfg_json = await apply_dataset_config(session, loaded_mod.manifest, log, cfg_json)
             cfg_json, controlled_cards = await resolve_card_overlays(
                 session, loaded_mod.manifest, cfg_json, user_id
             )
@@ -1741,10 +2076,16 @@ class ModuleLoader:
                 cfg_json[MODEL_LOCK_SENTINEL] = True
             if controlled_cards.get(CARD_AI):
                 cfg_json[AI_LOCK_SENTINEL] = True
-        return cfg_json
+        return config_secrets.opened(loaded_mod.manifest if loaded_mod else None, cfg_json)
 
     async def _normalised_config(
-        self, session: AsyncSession, module_id: str, user_id: str, *, fresh: bool = False
+        self,
+        session: AsyncSession,
+        module_id: str,
+        user_id: str,
+        log: EventLog | None = None,
+        *,
+        fresh: bool = False,
     ) -> dict[str, Any]:
         """The resolved config without lock sentinels and without keys whose value
         equals the manifest's ``config_schema`` default.
@@ -1766,7 +2107,7 @@ class ModuleLoader:
         resolved = (
             await self.resolved_config_for_fresh_account(session, module_id, user_id)
             if fresh
-            else await self.resolved_config(session, module_id, user_id)
+            else await self.resolved_config(session, module_id, user_id, log)
         )
         return {
             k: v
@@ -1787,25 +2128,29 @@ class ModuleLoader:
         if loaded_mod is None:
             return {}
         cfg, _ = await resolve_card_overlays(session, loaded_mod.manifest, {}, user_id)
-        return cfg
+        return config_secrets.opened(loaded_mod.manifest, cfg)
 
-    async def config_fingerprint(self, session: AsyncSession, module_id: str, user_id: str) -> str:
+    async def config_fingerprint(
+        self, session: AsyncSession, module_id: str, user_id: str, log: EventLog | None
+    ) -> str:
         """sha256 of the normalised config (:meth:`_normalised_config`).
 
         Stored on a dataset revision (never the config itself - an AI card may
         hold API keys) and compared on use: a student whose config differs from
         the curator's recomputes instead of reading the seeded results.
         """
-        cfg = await self._normalised_config(session, module_id, user_id)
+        cfg = await self._normalised_config(session, module_id, user_id, log)
         return hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode()).hexdigest()
 
-    async def config_is_default(self, session: AsyncSession, module_id: str, user_id: str) -> bool:
-        """True if the user's config for ``module_id`` equals what an account that
+    async def config_is_default(
+        self, session: AsyncSession, module_id: str, user_id: str, log: EventLog | None
+    ) -> bool:
+        """True if the config ``module_id`` runs with on ``log`` equals what an account that
         never changed it gets: the manifest defaults plus any admin-locked values.
         A platform-wide pinned model is part of everyone's config, so it must not
         make the curator's settings count as non-default."""
         return await self._normalised_config(
-            session, module_id, user_id
+            session, module_id, user_id, log
         ) == await self._normalised_config(session, module_id, user_id, fresh=True)
 
     def run_version(self, module_id: str) -> str | None:
@@ -1828,22 +2173,22 @@ class ModuleLoader:
         filter_override: list[dict[str, Any]] | None = None,
         job_id: str | None = None,
         restrict_event_log: bool = False,
+        current_results_only: bool = False,
+        is_admin: bool = False,
+        ticket: ComputeTicket | None = None,
     ) -> ModuleContext:
-        # workdir is per-invocation; for v1 we use a temp dir scoped to the
-        # process. A future enhancement: clean up after the call returns
-        # (would need a context manager around the handler).
-        workdir = Path(tempfile.mkdtemp(prefix=f"ff-mod-{module_id}-"))
-
         cfg_json: dict[str, Any] = {}
         owned_ids: set[str] = set()
         active_filter: list[dict[str, Any]] | None = None
         log_model: str = "case_centric"
+        data_version: DataVersion | None = None
         # Whose data dir the bound log's Parquet is read from. Equals user_id for
         # an owned log; for a log reached through a shared dashboard it becomes
         # the owner's id so path resolution points at the owner's data. This is
         # the single sanctioned cross-account read widening - every other facet
-        # of the context (config, owned modules, cache, bus) stays scoped to the
-        # requesting user. See mate.api.sharing.user_can_read_log.
+        # of the context (per-user config, owned modules, bus) stays scoped to
+        # the requesting user; only the log's dataset-scoped config keys follow
+        # the log. See mate.api.sharing.user_can_read_log.
         storage_user_id = user_id
         try:
             sm = get_sessionmaker()
@@ -1857,26 +2202,35 @@ class ModuleLoader:
                 # sentinel so the module's /models route renders read-only. Each
                 # card resolves defensively inside resolve_card_overlays, so a
                 # single failed lookup degrades to the per-user value.
-                cfg_json = await self.resolved_config(session, module_id, user_id)
+                # The applied Events-tab filter, so a module's view of the log
+                # matches what the user committed (see EventLog.active_filter).
+                log_row = await session.get(EventLog, log_id) if log_id else None
+                log_readable = False
+                if log_row is not None:
+                    log_model = log_row.log_model
+                    data_version = DataVersion.of(log_row)
+                    if log_row.active_filter:
+                        active_filter = log_row.active_filter
+                    log_readable = log_row.user_id == user_id
+                    # Not the owner? Only a shared dashboard bound to this
+                    # log grants read; then read from the owner's dir.
+                    if not log_readable and await user_can_read_log_module(
+                        session, log_id, user_id, module_id
+                    ):
+                        storage_user_id = log_row.user_id
+                        log_readable = True
+                # Dataset-scoped keys come from a log the caller may read only.
+                cfg_json = await self.resolved_config(
+                    session, module_id, user_id, log_row if log_readable else None
+                )
                 # Modules this user has installed - scopes ctx.registry so
                 # cross-module RPC can only reach the user's own modules.
                 owned_ids = await user_module_ids(session, user_id)
-                # The applied Events-tab filter, so a module's view of the log
-                # matches what the user committed (see EventLog.active_filter).
-                if log_id:
-                    log_row = await session.get(EventLog, log_id)
-                    if log_row is not None:
-                        log_model = log_row.log_model
-                        if log_row.active_filter:
-                            active_filter = log_row.active_filter
-                        # Not the owner? Only a shared dashboard bound to this
-                        # log grants read; then read from the owner's dir.
-                        if log_row.user_id != user_id and await user_can_read_log_module(
-                            session, log_id, user_id, module_id
-                        ):
-                            storage_user_id = log_row.user_id
         except Exception:
             cfg_json = {}
+
+        running = self.loaded.get(module_id)
+        settings = recorded_settings(running.manifest, cfg_json) if running is not None else None
 
         # Dataset takedown + egress gate. Outside the try above on purpose: that
         # block swallows every exception, and a withdrawn dataset must stop module
@@ -1885,15 +2239,13 @@ class ModuleLoader:
         if log_id:
             async with get_sessionmaker()() as gate_session:
                 gate_row = await gate_session.get(EventLog, log_id)
-                # Only for a log the caller may read (own, or granted by a share -
-                # storage_user_id moved to the owner). A foreign log falls through
-                # to the ordinary not-found path, so a 410 never discloses that
-                # someone else's withdrawn copy exists.
-                if (
-                    gate_row is not None
-                    and gate_row.dataset_revision_id is not None
-                    and (gate_row.user_id == user_id or storage_user_id == gate_row.user_id)
-                ):
+                # Own, or granted by a share (storage_user_id moved to the owner). A
+                # foreign log answers like one that does not exist, whatever the
+                # handler does with it: its filter and settings are in the context
+                # too, and a 410 would disclose that a withdrawn copy exists.
+                if gate_row is None or gate_row.user_id not in (user_id, storage_user_id):
+                    raise HTTPException(status_code=404, detail="Event log not found.")
+                if gate_row.dataset_revision_id is not None:
                     await ensure_log_usable(gate_session, gate_row)
                     gate_mod = self.loaded.get(module_id)
                     ai = gate_mod.manifest.ai_models if gate_mod is not None else None
@@ -1901,6 +2253,11 @@ class ModuleLoader:
                         # A module with an AI card sends the log's data to an
                         # external provider - refuse it on a no-egress dataset.
                         await ensure_external_ai_allowed(gate_session, gate_row)
+
+        # workdir is per-invocation; for v1 we use a temp dir scoped to the
+        # process. A future enhancement: clean up after the call returns
+        # (would need a context manager around the handler).
+        workdir = Path(tempfile.mkdtemp(prefix=f"ff-mod-{module_id}-"))
 
         # A dashboard's ephemeral filter *replaces* the committed Events-tab
         # filter for this one request - the dashboard scopes its own dataset
@@ -1915,10 +2272,7 @@ class ModuleLoader:
         cache_variant: str | None = None
         if filter_override is not None:
             active_filter = filter_override
-            digest = hashlib.sha1(
-                json.dumps(filter_override, sort_keys=True, default=str).encode()
-            ).hexdigest()
-            cache_variant = digest[:16]
+            cache_variant = filter_variant(filter_override)
 
         # The sanctioned cross-log accessor (ctx.open_event_log). Modules that
         # compare logs need a *second* EventLogAccess; minting it here keeps the
@@ -1953,7 +2307,7 @@ class ModuleLoader:
                     "open_event_log only serves case-centric logs."
                 )
             applied = (other.active_filter or None) if filters is None else (filters or None)
-            return EventLogAccess(other_log_id, user_id, applied)
+            return EventLogAccess(other_log_id, user_id, applied, ticket=ticket)
 
         # Object-centric (OCEL) logs bind `object_log` and leave `event_log`
         # unbound; case-centric logs do the opposite. A module only ever runs
@@ -1964,15 +2318,16 @@ class ModuleLoader:
         # cache (its own precomputed outputs) but every raw event-log accessor
         # raises, so a guidance_payload() cannot exfiltrate XES/parquet rows into
         # an LLM prompt - no matter what it tries to read. object_log is denied the
-        # same way for object-centric logs.
+        # same way for object-centric logs. Results from before a data change do not
+        # exist for them.
         if restrict_event_log:
             event_log_access: Any = _RestrictedEventLog()
             object_log_access: Any = None
         elif object_centric:
             event_log_access = _UnboundEventLog()
-            object_log_access = ObjectCentricLogAccess(log_id, storage_user_id)
+            object_log_access = ObjectCentricLogAccess(log_id, storage_user_id, ticket=ticket)
         elif log_id:
-            event_log_access = EventLogAccess(log_id, storage_user_id, active_filter)
+            event_log_access = EventLogAccess(log_id, storage_user_id, active_filter, ticket=ticket)
             object_log_access = None
         else:
             event_log_access = _UnboundEventLog()
@@ -1992,13 +2347,24 @@ class ModuleLoader:
                 # viewer's own id instead pointed at an always-empty directory, so
                 # every card on a shared dashboard read as uncomputed for anyone
                 # but the owner.
-                ResultCache(log_id, module_id, storage_user_id, variant=cache_variant)
+                ResultCache(
+                    log_id,
+                    self.cache_owner(module_id),
+                    storage_user_id,
+                    variant=cache_variant,
+                    data_version=data_version,
+                    current_only=current_results_only or restrict_event_log,
+                    module_version=self.run_version(self.cache_owner(module_id)),
+                    settings=settings,
+                    software=running.software if running is not None else None,
+                )
                 if log_id
                 else _UnboundCache()
             ),
             config=_ModuleConfigAdapter(cfg_json),
             progress=progress or _NoopProgress(),
             cancellation=cancellation or _NOOP_CANCELLATION,  # type: ignore[arg-type]
+            is_admin=is_admin,
             logger=_BusForwardingLogger(  # type: ignore[arg-type]
                 log.bind(module_id=module_id, log_id=log_id, user_id=user_id),
                 self.bus,
@@ -2007,31 +2373,63 @@ class ModuleLoader:
                 job_id,
             ),
             workdir=workdir,
-            run_in_process=self._bind_run_in_process(module_id),  # type: ignore[arg-type]
+            run_in_process=self._bind_run_in_process(module_id, ticket),  # type: ignore[arg-type]
             open_event_log=_open_event_log,  # type: ignore[arg-type]
+            refresh_submodules=lambda: self.refresh_submodules(module_id, user_id),
         )
 
 
+def _log_problem(ctx: ModuleContext, manifest: Manifest, exc: Exception) -> str | None:
+    """Why a handler that failed had no usable log: none was named, or one of the other
+    kind. ``None`` when the log is not the reason."""
+    # `ctx.object_log` is None then, so there is nothing that could remember the access.
+    no_objects = (
+        manifest.requirements.event_log.log_model == "object_centric"
+        and ctx.object_log is None
+        and "NoneType" in str(exc)
+    )
+    if not ctx.log_id:
+        unbound = (ctx.event_log, ctx.cache)
+        if no_objects or any(getattr(part, "touched", False) for part in unbound):
+            return "This route needs a log: add ?log_id=<id>."
+        return None
+    if getattr(ctx.event_log, "touched", False):
+        return f"{manifest.name} needs a case-centric log. This one is object-centric."
+    if no_objects:
+        return f"{manifest.name} needs an object-centric log. This one is case-centric."
+    return None
+
+
 class _UnboundEventLog:
-    """Placeholder used when a route handler isn't scoped to a specific log."""
+    """Placeholder used when a route handler isn't scoped to a specific log. Remembers
+    that the handler asked for one (``_log_problem``)."""
+
+    touched = False
+
+    def _refuse(self) -> NoReturn:
+        self.touched = True
+        raise RuntimeError("This handler isn't scoped to a log_id.")
 
     async def __aenter__(self):
-        raise RuntimeError("This handler isn't scoped to a log_id.")
+        self._refuse()
 
     async def __aexit__(self, *exc):
         return None
 
-    async def pandas(self):  # type: ignore[no-untyped-def]
-        raise RuntimeError("This handler isn't scoped to a log_id.")
+    async def pandas(self, *_, **__):  # type: ignore[no-untyped-def]
+        self._refuse()
 
     async def polars(self):
-        raise RuntimeError("This handler isn't scoped to a log_id.")
+        self._refuse()
 
     async def pm4py(self):
-        raise RuntimeError("This handler isn't scoped to a log_id.")
+        self._refuse()
 
     async def duckdb_fetch(self, *_, **__):
-        raise RuntimeError("This handler isn't scoped to a log_id.")
+        self._refuse()
+
+    async def materialize_parquet(self):
+        self._refuse()
 
 
 class _RestrictedEventLog:
@@ -2053,7 +2451,7 @@ class _RestrictedEventLog:
     async def __aexit__(self, *exc):  # type: ignore[no-untyped-def]
         return None
 
-    async def pandas(self):  # type: ignore[no-untyped-def]
+    async def pandas(self, *_, **__):  # type: ignore[no-untyped-def]
         raise PermissionError(self._MSG)
 
     async def polars(self):  # type: ignore[no-untyped-def]
@@ -2088,13 +2486,19 @@ class _RestrictedEventLog:
 
 
 class _UnboundCache:
+    touched = False
+
     async def get(self, *_):
         return None
 
     async def set(self, *_):
+        self.touched = True
         raise RuntimeError("This handler isn't scoped to a log_id.")
 
     async def exists(self, *_):
+        return False
+
+    async def is_current(self, *_):
         return False
 
     async def delete(self, *_):

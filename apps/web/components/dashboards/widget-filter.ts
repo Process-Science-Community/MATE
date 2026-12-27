@@ -56,24 +56,6 @@ export function hasWidgetFilter(f: WidgetFilter): boolean {
   return f.columnFilters.length > 0 || f.timeFilters.length > 0;
 }
 
-/** Write a card's per-widget filter back into a new `config` blob. An empty
- * filter drops the reserved key entirely, so a cleared card round-trips clean. */
-export function writeWidgetFilter(
-  config: Record<string, unknown> | undefined | null,
-  filter: WidgetFilter,
-): Record<string, unknown> {
-  const next = { ...(config ?? {}) };
-  if (hasWidgetFilter(filter)) {
-    next[WIDGET_FILTER_CONFIG_KEY] = {
-      columnFilters: filter.columnFilters,
-      timeFilters: filter.timeFilters,
-    };
-  } else {
-    delete next[WIDGET_FILTER_CONFIG_KEY];
-  }
-  return next;
-}
-
 /** A `config` blob with the reserved widget-filter key stripped — so the value
  * passed on to a viz/widget as its options never leaks the internal key. */
 export function configWithoutWidgetFilter(

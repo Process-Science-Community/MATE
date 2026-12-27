@@ -29,6 +29,8 @@ from mate.api.ingest.dispatch import IMPORT_JOB_TYPE
 from mate.api.ingest.source import SourceFile, list_source, stage_source
 from mate.api.ingest.storage import log_paths
 from mate.api.jobs.runtime import JobRuntime
+from mate.api.storage import admission
+from mate.api.storage.free_space import StorageRefusedError
 from mate.api.uuid7 import uuid7_str
 
 log = structlog.get_logger(__name__)
@@ -114,6 +116,7 @@ async def scan_watch(
         return result
 
     result.found = len(files)
+    refused: str | None = None
 
     # Load the existing ledger for this watch once.
     ledger_rows = (
@@ -140,11 +143,15 @@ async def scan_watch(
             result.failed += 1
             _record_failure(watch, sf, existing, error=str(exc)[:500], session=session)
             log.warning("watch.import_failed", watch_id=watch.id, file=sf.name, error=str(exc))
+            if isinstance(exc, StorageRefusedError):
+                # The other files would be refused as well; the next scan tries again.
+                refused = str(exc)
+                break
 
     # Only clear the error state if listing itself succeeded.
     if watch.status == "error":
         watch.status = "active"
-    watch.last_error = None
+    watch.last_error = refused
     watch.last_scanned_at = _utcnow()
     await session.commit()
     log.info(
@@ -170,42 +177,49 @@ async def _import_one(
     coarse_format = detect_format(sf.name)
     log_id = uuid7_str()
     paths = log_paths(log_id, watch.user_id)
-    paths.ensure()
+    async with admission.admit(watch.user_id, size=sf.size, new_logs=1, path=paths.root) as grant:
+        try:
+            paths.ensure()
 
-    ext = original_extension(sf.name, coarse_format)
-    original_path = paths.original_for(ext)
-    await asyncio.to_thread(stage_source, watch.source_path, sf.name, original_path)
+            ext = original_extension(sf.name, coarse_format)
+            original_path = paths.original_for(ext)
+            await asyncio.to_thread(stage_source, watch.source_path, sf.name, original_path)
+            await grant.grow(original_path.stat().st_size)  # the listing may be old or lack a size
 
-    source_format, ocel_flavor = await asyncio.to_thread(
-        sniff_format, original_path, coarse_format, filename=sf.name
-    )
+            source_format, ocel_flavor = await asyncio.to_thread(
+                sniff_format, original_path, coarse_format, filename=sf.name
+            )
 
-    display_name = _display_name(sf.name)
-    session.add(
-        EventLog(
-            id=log_id,
-            user_id=watch.user_id,
-            name=display_name,
-            source_format=source_format,
-            source_filename=Path(sf.name).name,
-            status="importing",
-            folder_id=watch.dest_folder_id,
-            created_at=_utcnow(),
-        )
-    )
+            display_name = _display_name(sf.name)
+            session.add(
+                EventLog(
+                    id=log_id,
+                    user_id=watch.user_id,
+                    name=display_name,
+                    source_format=source_format,
+                    source_filename=Path(sf.name).name,
+                    status="importing",
+                    folder_id=watch.dest_folder_id,
+                    created_at=_utcnow(),
+                )
+            )
 
-    mapping = _mapping_for(watch.default_mapping, source_format)
-    _upsert_ledger(
-        watch,
-        sf,
-        existing,
-        log_id=log_id,
-        status="imported",
-        error=None,
-        session=session,
-    )
-    # Persist the EventLog row + ledger upsert before the worker starts.
-    await session.commit()
+            mapping = _mapping_for(watch.default_mapping, source_format)
+            _upsert_ledger(
+                watch,
+                sf,
+                existing,
+                log_id=log_id,
+                status="imported",
+                error=None,
+                session=session,
+            )
+            # Persist the EventLog row + ledger upsert before the worker starts.
+            await session.commit()
+        except Exception:
+            # The next scan tries again under a new id, so nothing may stay behind.
+            await asyncio.to_thread(paths.remove)
+            raise
 
     await runtime.submit(
         type_=IMPORT_JOB_TYPE,

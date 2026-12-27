@@ -14,7 +14,7 @@ import {
   type LiveJob,
 } from "@/lib/stores/jobs";
 import { useCancelJob } from "@/lib/queries";
-import { useUi } from "@/lib/stores/ui";
+import { useSidebarPinned } from "@/lib/use-sidebar-pinned";
 
 export function JobsDock() {
   const active = useJobsStore(useShallow(selectActiveJobs));
@@ -22,7 +22,7 @@ export function JobsDock() {
   const setOpen = useJobsStore((s) => s.setDrawerOpen);
   // Follow the sidebar's persistent layout footprint, not its hover-peek:
   // auto mode keeps a w-14 rail (peek overlays content), pinned takes w-56.
-  const collapsed = !useUi((s) => s.sidebarPinned);
+  const collapsed = !useSidebarPinned();
   const [hover, setHover] = useState(false);
   const cancel = useCancelJob();
 
@@ -52,7 +52,7 @@ export function JobsDock() {
       className={cn(
         // Offset past the sidebar so the dock floats over the content area and
         // never overlaps the sidebar's footer controls (theme / jobs / profile).
-        "pointer-events-auto fixed bottom-4 z-40 max-w-md transition-all duration-150 ease-out",
+        "pointer-events-auto fixed bottom-4 z-40 max-w-[min(28rem,calc(100vw-5.5rem))] transition-all duration-150 ease-out",
         collapsed ? "left-[4.5rem]" : "left-[15rem]",
         active.length > 0 ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0",
       )}
@@ -90,11 +90,11 @@ function Pill({
     <button
       type="button"
       onClick={onClick}
-      className="flex max-w-md cursor-pointer items-center gap-3 rounded-full border border-white/10 [border-top-color:var(--glass-refraction-top)] bg-card/80 px-4 py-2 text-sm shadow-lg backdrop-blur-xl backdrop-saturate-150 transition-shadow hover:shadow-xl supports-[backdrop-filter]:bg-card/70"
+      className="flex max-w-full cursor-pointer items-center gap-3 rounded-full border border-white/10 [border-top-color:var(--glass-refraction-top)] bg-card/80 px-4 py-2 text-sm shadow-lg backdrop-blur-xl backdrop-saturate-150 transition-shadow hover:shadow-xl supports-[backdrop-filter]:bg-card/70"
       aria-label="Open jobs drawer"
     >
       <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
-      <span className="font-medium tabular-nums">
+      <span className="shrink-0 font-medium tabular-nums">
         {count} {count === 1 ? "job" : "jobs"}
       </span>
       {foreground && (
@@ -128,7 +128,7 @@ function ExpandedStack({
       onKeyDown={(e) => {
         if (e.key === "Enter") onClick();
       }}
-      className="flex w-[360px] cursor-pointer flex-col gap-2 rounded-xl border border-white/10 [border-top-color:var(--glass-refraction-top)] bg-card/80 p-2 shadow-xl backdrop-blur-xl backdrop-saturate-150 supports-[backdrop-filter]:bg-card/70"
+      className="flex w-[360px] max-w-full cursor-pointer flex-col gap-2 rounded-xl border border-white/10 [border-top-color:var(--glass-refraction-top)] bg-card/80 p-2 shadow-xl backdrop-blur-xl backdrop-saturate-150 supports-[backdrop-filter]:bg-card/70"
       aria-label="Open jobs drawer"
     >
       {jobs.map((j) => {

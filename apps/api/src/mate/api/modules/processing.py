@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from mate.api.db.models import EventLog, HubDatasetRevision, Job, LogModuleRun, ModuleConfig
 from mate.api.events import EventBus
 from mate.api.hub.gate import ensure_log_usable
+from mate.api.jobs.runtime import INTERRUPTED
 from mate.api.modules.cache import ResultCache
 from mate.api.modules.defaults import get_precompute_overrides, resolve_precompute_mode
 from mate.api.modules.installs import user_module_ids
@@ -63,8 +64,6 @@ _JOB_TO_RUN_STATUS = {"completed": "ready", "failed": "failed", "cancelled": "ca
 # Cell edits arrive in bursts; refresh the working set once they stop.
 REFRESH_DELAY_S = 30.0
 
-# The message `JobRuntime._reconcile_orphan_running` stamps on a job a crash killed.
-_WORKER_LOST = "Worker terminated before job completed."
 _ERROR_MAX = 2000
 
 
@@ -490,7 +489,7 @@ class ModuleProcessingCoordinator:
             if old_job_id:
                 await self._loader.runtime.cancel(old_job_id)
             await asyncio.to_thread(
-                ResultCache(log_id, module_id, user_id).clear, keep_reserved=True
+                self._cache(user_id, log_id, module_id).clear, keep_reserved=True
             )
             job_id = await self._loader.submit_precompute(
                 module_id,
@@ -534,11 +533,11 @@ class ModuleProcessingCoordinator:
             if _derive(read.prereq_rows.get(dep), read.revision, self._version(dep)) != "ready":
                 return False
         async with self._sessionmaker() as session:
-            fp = await self._loader.config_fingerprint(session, module_id, user_id)
+            fp = await self._loader.config_fingerprint(session, module_id, user_id, read.log_row)
         if seed.get("config_hash") != fp:
             return False
         keys = [str(k) for k in (seed.get("keys") or [])]
-        cache_dir = ResultCache(log_id, module_id, user_id).dir
+        cache_dir = self._cache(user_id, log_id, module_id).dir
         # S3 mode: the reaper may have evicted the copied results; pull them back
         # rather than recompute (no-op locally).
         from mate.api.storage import sync as storage_sync
@@ -608,6 +607,22 @@ class ModuleProcessingCoordinator:
             if state.status == "unavailable":
                 break  # nothing after an unavailable module can run
         return states
+
+    def _cache(self, user_id: str, log_id: str, module_id: str) -> ResultCache:
+        return ResultCache(log_id, self._loader.cache_owner(module_id), user_id)
+
+    async def invalidate(self, user_id: str, log_id: str, module_id: str) -> None:
+        """Drop `module_id`'s results for a log after its dataset settings changed.
+
+        Results are not keyed by config, so a changed threshold would otherwise
+        keep serving the old output. Empties the cache and, when the module has a
+        precompute run for the log, re-runs it (cancelling one in flight).
+        """
+        await asyncio.to_thread(self._cache(user_id, log_id, module_id).clear, keep_reserved=True)
+        async with self._sessionmaker() as session:
+            has_run = await session.get(LogModuleRun, (log_id, module_id)) is not None
+        if has_run:
+            await self._ensure_one(user_id, log_id, module_id, restart=True)
 
     async def dispatch(
         self,
@@ -1017,7 +1032,7 @@ class ModuleProcessingCoordinator:
             if job.status in _IN_FLIGHT:
                 parent = await session.get(Job, job.parent_job_id) if job.parent_job_id else None
                 return parent is not None and parent.type == "event_log.import"
-            if job.status == "failed" and (job.error or "") == _WORKER_LOST:
+            if job.status == "failed" and job.error == INTERRUPTED:
                 return False
             parent_job_id = job.parent_job_id
         await self._settle(job_id, user_id, log_id, module_id, parent_job_id)

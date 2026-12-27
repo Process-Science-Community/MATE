@@ -21,8 +21,9 @@ timestamps) through pandas / duckdb / polars / pm4py, ``ctx.cache`` is a dict
 (``RecordingProgress.calls``, ``RecordingBus.events``), ``ctx.registry`` knows no other
 module and ``ctx.run_in_process`` runs the function in a thread.
 
-pandas, pyarrow and duckdb come from the platform's ``inherit`` set, not from mate-sdk,
-so they are imported lazily; polars and pm4py only when a handler asks for them.
+pandas, pyarrow and duckdb come from the platform's ``inherit`` set or from the
+``mate-sdk[test]`` extra, not from the base install, so they are imported lazily; polars
+and pm4py only when a handler asks for them.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ import io
 import sys
 import tempfile
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -71,7 +72,8 @@ def _need(name: str) -> Any:
     except ModuleNotFoundError as exc:
         raise RuntimeError(
             f"mate.sdk.testing needs `{name}`, which the platform provides but mate-sdk "
-            "does not install - run inside the platform workspace (`uv run ...`)."
+            'does not install by default - run `pip install "mate-sdk[test]"` (inside the '
+            "platform workspace, `uv run ...` has it)."
         ) from exc
 
 
@@ -84,7 +86,7 @@ class SampleLog:
 
 
 def sample_log(rows: int | None = None) -> SampleLog:
-    """The bundled sample log: 10 cases, 43 events, ``case_id/activity/timestamp/resource``.
+    """The bundled sample log: 10 cases, 44 events, ``case_id/activity/timestamp/resource``.
 
     ``rows=N`` tiles it to exactly N events; each copy gets fresh case ids and is
     shifted one week later.
@@ -109,6 +111,10 @@ def sample_log(rows: int | None = None) -> SampleLog:
     frame["activity"] = frame["activity"].astype(str)
     frame["timestamp"] = frame["timestamp"].dt.tz_localize(None)
     frame = frame.sort_values(["case_id", "timestamp"], kind="mergesort").reset_index(drop=True)
+    return register_frame(frame)
+
+
+def register_frame(frame: Any) -> SampleLog:
     log = SampleLog(id=str(uuid.uuid4()), frame=frame)
     _LOGS[log.id] = log
     return log
@@ -130,8 +136,9 @@ class FakeEventLog:
     async def __aexit__(self, *exc: object) -> None:
         return None
 
-    async def pandas(self) -> Any:
-        return _need("pandas").read_parquet(self.events_path)
+    async def pandas(self, columns: Sequence[str] | None = None) -> Any:
+        frame = _need("pandas").read_parquet(self.events_path)
+        return frame if columns is None else frame[[c for c in columns if c in frame.columns]]
 
     async def polars(self) -> Any:
         return _need("polars").read_parquet(self.events_path)
@@ -160,18 +167,24 @@ class FakeEventLog:
 
 @dataclass
 class MemoryCache:
-    """``ResultCacheProtocol`` in a dict (``data``)."""
+    """``ResultCacheProtocol`` in a dict (``data``). Put a key into ``outdated`` to test
+    what happens after the log's data changed."""
 
     data: dict[str, Any] = field(default_factory=dict)
+    outdated: set[str] = field(default_factory=set)
 
     async def get(self, key: str) -> Any:
         return self.data.get(key)
 
     async def set(self, key: str, value: Any) -> None:
         self.data[key] = value
+        self.outdated.discard(key)
 
     async def exists(self, key: str) -> bool:
         return key in self.data
+
+    async def is_current(self, key: str) -> bool:
+        return key in self.data and key not in self.outdated
 
     async def delete(self, key: str) -> None:
         self.data.pop(key, None)

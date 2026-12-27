@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import Dashboard, DashboardShare
-from mate.api.mcp.core import MCPContext, authz, cap, confirm_preview, guarded
+from mate.api.mcp.core import MCPContext, authz, confirm_preview, guarded
 from mate.api.mcp.errors import CODE_INVALID, from_http_exception, tool_error
 from mate.api.mcp.pagination import clamp_limit, decode_cursor, page_envelope
 from mate.api.mcp.registry import mcp_tool
@@ -117,16 +117,14 @@ async def _share_count(session: AsyncSession, dashboard_id: str) -> int:
 # ── read tools ───────────────────────────────────────────────────────────────
 
 
-@mcp_tool(toolset="dashboards", idempotent=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_READ, idempotent=True)
 async def list_dashboards(
     ctx: MCPContext, cursor: str | None = None, limit: int | None = None
 ) -> dict[str, Any]:
-    """List the dashboards you own, in the UI's board order.
+    """List the dashboards you own.
 
-    Each item carries id, name, description, event_log_id (the bound process,
-    if any), log_model and card_count. Use an id with ``get_dashboard`` for
-    the full board. ``cursor``/``limit`` paginate (pass back ``next_cursor``);
-    boards shared *with* you are listed by ``list_shared_with_me`` instead.
+    Boards shared with you are in ``list_shared_with_me``. ``next_cursor`` goes into
+    ``cursor`` for the next page.
     """
     p = await authz(ctx, SCOPE_DASHBOARDS_READ)
     offset = decode_cursor(cursor)
@@ -161,14 +159,11 @@ async def list_dashboards(
     return await guarded(p, "list_dashboards", {}, _impl())
 
 
-@mcp_tool(toolset="dashboards", idempotent=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_READ, idempotent=True)
 async def get_dashboard(ctx: MCPContext, dashboard_id: str) -> dict[str, Any]:
-    """Full detail of one dashboard: card placements (``items``) + canvas
-    ``settings`` (filters, presets, chrome).
+    """One dashboard with its cards (``items``) and canvas ``settings``.
 
-    Works for boards you own AND boards shared with you (directly or via a
-    team); ``is_owner: false`` marks a shared, read-only board - mutating
-    tools will 404 on it.
+    Also for boards shared with you: ``is_owner: false`` means read-only.
     """
     p = await authz(ctx, SCOPE_DASHBOARDS_READ)
 
@@ -176,12 +171,12 @@ async def get_dashboard(ctx: MCPContext, dashboard_id: str) -> dict[str, Any]:
         sm = get_sessionmaker()
         async with sm() as session:
             row = await _ensure_accessible(session, dashboard_id, p.user.id)
-            return cap(_detail_dict(row, is_owner=row.user_id == p.user.id))
+            return _detail_dict(row, is_owner=row.user_id == p.user.id)
 
     return await guarded(p, "get_dashboard", {"dashboard_id": dashboard_id}, _impl())
 
 
-@mcp_tool(toolset="dashboards", idempotent=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_READ, idempotent=True)
 async def list_shared_with_me(ctx: MCPContext) -> list[dict[str, Any]]:
     """Dashboards other users shared with you (directly or via one of your
     teams), each with an ``owner_label``. Read them with ``get_dashboard``."""
@@ -196,15 +191,10 @@ async def list_shared_with_me(ctx: MCPContext) -> list[dict[str, Any]]:
     return await guarded(p, "list_shared_with_me", {}, _impl())
 
 
-@mcp_tool(toolset="dashboards", idempotent=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_READ, idempotent=True)
 async def get_dashboard_card_catalog(ctx: MCPContext) -> dict[str, Any]:
-    """The cards you can place on a dashboard (from the modules you own).
-
-    Each entry gives the ``module_id`` + ``widget_id`` pair to reference in a
-    board item, its title/description, default and minimum sizes, the per-card
-    ``config_schema`` (options for the item's ``config``) and ``log_models``
-    (which board data model the card supports). Compose ``items`` for
-    create_dashboard / update_dashboard from these.
+    """The cards you can place on a dashboard: ``module_id`` + ``widget_id``, sizes, the
+    ``config_schema`` of the card and the ``log_models`` it supports.
     """
     p = await authz(ctx, SCOPE_DASHBOARDS_READ)
 
@@ -212,12 +202,12 @@ async def get_dashboard_card_catalog(ctx: MCPContext) -> dict[str, Any]:
         sm = get_sessionmaker()
         async with sm() as session:
             cards = await list_module_cards(session, p.user)
-        return cap({"cards": [c.model_dump(mode="json") for c in cards], "count": len(cards)})
+        return {"cards": [c.model_dump(mode="json") for c in cards], "count": len(cards)}
 
     return await guarded(p, "get_dashboard_card_catalog", {}, _impl())
 
 
-@mcp_tool(toolset="dashboards", idempotent=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_READ, idempotent=True)
 async def list_dashboard_shares(ctx: MCPContext, dashboard_id: str) -> list[dict[str, Any]]:
     """Active shares on a dashboard you own (who can read it). Owner-only.
 
@@ -246,13 +236,10 @@ async def list_dashboard_shares(ctx: MCPContext, dashboard_id: str) -> list[dict
     return await guarded(p, "list_dashboard_shares", {"dashboard_id": dashboard_id}, _impl())
 
 
-@mcp_tool(toolset="dashboards", idempotent=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_READ, idempotent=True)
 async def get_share_targets(ctx: MCPContext) -> list[dict[str, Any]]:
-    """Who you may share a dashboard with: your teams and their co-members.
-
-    Empty when you belong to no team - sharing is team-scoped, so join a team
-    (admin-managed) before sharing. Use an entry's ``kind`` + ``id`` as
-    ``target_user_id`` / ``target_team_id`` in share_dashboard.
+    """Who you may share a dashboard with: your teams and their members. Empty without a
+    team. ``kind`` + ``id`` become ``target_user_id`` / ``target_team_id``.
     """
     p = await authz(ctx, SCOPE_DASHBOARDS_READ)
 
@@ -265,14 +252,10 @@ async def get_share_targets(ctx: MCPContext) -> list[dict[str, Any]]:
     return await guarded(p, "get_share_targets", {}, _impl())
 
 
-@mcp_tool(toolset="dashboards", idempotent=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_READ, idempotent=True)
 async def export_dashboard(ctx: MCPContext, dashboard_id: str) -> dict[str, Any]:
-    """Portable, id-free snapshot of a dashboard you own (owner-only, like the
-    download endpoint).
-
-    The snapshot intentionally drops the bound ``event_log_id`` - logs are
-    per-user; re-create the board (optionally rebinding a log) by passing the
-    snapshot to import_dashboard.
+    """A snapshot of a dashboard you own, for import_dashboard. Does not name the bound
+    event log.
     """
     p = await authz(ctx, SCOPE_DASHBOARDS_READ)
 
@@ -287,7 +270,7 @@ async def export_dashboard(ctx: MCPContext, dashboard_id: str) -> dict[str, Any]
                 items=dashboard_items(row),
                 settings=dashboard_settings(row),
             )
-        return cap(snapshot.model_dump(mode="json"))
+        return snapshot.model_dump(mode="json")
 
     return await guarded(p, "export_dashboard", {"dashboard_id": dashboard_id}, _impl())
 
@@ -295,7 +278,7 @@ async def export_dashboard(ctx: MCPContext, dashboard_id: str) -> dict[str, Any]
 # ── write tools ──────────────────────────────────────────────────────────────
 
 
-@mcp_tool(toolset="dashboards", write=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_WRITE, write=True)
 async def create_dashboard(
     ctx: MCPContext,
     name: str,
@@ -305,25 +288,15 @@ async def create_dashboard(
     items: list[dict[str, Any]] | None = None,
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Create a dashboard: a saved grid of module cards bound to one event log.
+    """Create a dashboard: a grid of module cards bound to one event log.
 
-    ``log_model`` (case_centric|object_centric) is fixed at creation; a bound
-    ``event_log_id`` must be one of your logs with the same model (omit it for
-    an unbound board). ``items`` is the list of card placements:
-    ``{"i": "<unique placement id>", "module_id": "...", "widget_id": "...",
-    "title"?: str, "x": 0-11, "y": 0-400, "w": 1-12, "h": 1-48, "config": {}}``
-    - the board is a fixed 12-column grid. Discover valid module_id/widget_id
-    pairs, sizes and each card's ``config`` schema via
-    get_dashboard_card_catalog. ``settings`` holds the board-level canvas
-    preferences and filters:
-    ``{"chrome": {"border": bool}, "presets": [{"id", "name", "filters":
-    [...]}], "active_preset_id"?, "column_filters"?: [...], "time_filters"?:
-    [...]}``. Both default to empty.
-
-    Legacy boards: passing the old ``settings.granularity``
-    (free|fine|medium|low) makes the server read ``items`` as that many
-    columns and rescale them onto the 12-column grid once. It is never
-    returned, so a coerced board is never rescaled twice.
+    ``event_log_id`` must be one of your logs with the same ``log_model``
+    (case_centric|object_centric, fixed at creation); omit it for an unbound board.
+    ``items``: ``{"i": "<unique id>", "module_id", "widget_id", "title"?, "x": 0-11,
+    "y": 0-400, "w": 1-12, "h": 1-48, "config": {}}`` on 12 columns; ids, sizes and
+    config from get_dashboard_card_catalog. ``settings``: ``{"chrome": {"border":
+    bool}, "presets": [{"id", "name", "filters"}], "active_preset_id"?,
+    "column_filters"?, "time_filters"?}``.
     """
     p = await authz(ctx, SCOPE_DASHBOARDS_WRITE, write=True)
     data: dict[str, Any] = {"name": name, "log_model": log_model}
@@ -357,7 +330,7 @@ async def create_dashboard(
     return await guarded(p, "create_dashboard", {"name": name}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="dashboards", write=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_WRITE, write=True)
 async def update_dashboard(
     ctx: MCPContext,
     dashboard_id: str,
@@ -367,12 +340,10 @@ async def update_dashboard(
     items: list[dict[str, Any]] | None = None,
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Update a dashboard you own; omitted fields are left unchanged.
+    """Update a dashboard you own; omitted fields stay.
 
-    ``items``/``settings`` use the same shapes as create_dashboard and each
-    REPLACES its blob wholesale (read the board first, modify, write back) -
-    the untouched sibling is preserved. Rebinding ``event_log_id`` revalidates
-    ownership + log_model. The board's log_model itself is fixed at creation.
+    ``items`` and ``settings`` (shapes: create_dashboard) are each replaced as a
+    whole: read the board, change it, write it back.
     """
     p = await authz(ctx, SCOPE_DASHBOARDS_WRITE, write=True)
     provided = {
@@ -404,16 +375,16 @@ async def update_dashboard(
     )
 
 
-@mcp_tool(toolset="dashboards", write=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_WRITE, write=True)
 async def import_dashboard(ctx: MCPContext, snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Re-create a dashboard from an export_dashboard snapshot (a new board id
-    is minted; nothing is overwritten).
-
-    ``snapshot`` is the exported dict (``name``/``description``/``log_model``/
-    ``items``/``settings``); an optional ``event_log_id`` may be added to bind
-    one of YOUR logs on import (ownership + log_model validated).
+    """Create a new dashboard from an export_dashboard ``snapshot``. Add ``event_log_id``
+    to it to bind one of your logs.
     """
     p = await authz(ctx, SCOPE_DASHBOARDS_WRITE, write=True)
+    if "items" not in snapshot:
+        raise tool_error(
+            CODE_INVALID, "This is no dashboard snapshot: 'items' is missing. See export_dashboard."
+        )
     payload = _validated(DashboardImport, snapshot, "dashboard snapshot")
 
     async def _impl() -> dict[str, Any]:
@@ -436,19 +407,16 @@ async def import_dashboard(ctx: MCPContext, snapshot: dict[str, Any]) -> dict[st
     return await guarded(p, "import_dashboard", {}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="dashboards", write=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_WRITE, write=True)
 async def share_dashboard(
     ctx: MCPContext,
     dashboard_id: str,
     target_user_id: str | None = None,
     target_team_id: str | None = None,
 ) -> dict[str, Any]:
-    """Grant READ access to a dashboard you own. Exactly one target: a teammate
-    (``target_user_id``) or a whole team you belong to (``target_team_id``).
-
-    Recipients can view the board (and its cards' data) but never edit it.
-    Candidates come from get_share_targets; sharing outside your teams is
-    refused and re-sharing to the same target is a [conflict].
+    """Give read access to a dashboard you own, to exactly one target: a teammate
+    (``target_user_id``) or one of your teams (``target_team_id``), from
+    get_share_targets. They see the cards' data and cannot edit.
     """
     p = await authz(ctx, SCOPE_DASHBOARDS_WRITE, write=True)
     payload = _validated(
@@ -472,7 +440,7 @@ async def share_dashboard(
     )
 
 
-@mcp_tool(toolset="dashboards", write=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_WRITE, write=True)
 async def revoke_dashboard_share(
     ctx: MCPContext, dashboard_id: str, share_id: str
 ) -> dict[str, Any]:
@@ -502,15 +470,13 @@ async def revoke_dashboard_share(
     )
 
 
-@mcp_tool(toolset="dashboards", write=True, destructive=True)
+@mcp_tool(toolset="dashboards", scope=SCOPE_DASHBOARDS_WRITE, write=True, destructive=True)
 async def delete_dashboard(
     ctx: MCPContext, dashboard_id: str, confirm: bool = False
 ) -> dict[str, Any]:
-    """Delete a dashboard you own. Dry-runs without ``confirm``.
+    """Delete a dashboard you own, and its shares; the event log stays.
 
-    The preview reports the board's name, card count and how many active
-    shares would be revoked - deletion cascades every share, so recipients
-    lose access immediately. The bound event log itself is never touched.
+    Without ``confirm`` it only shows what would be deleted.
     """
     p = await authz(ctx, SCOPE_DASHBOARDS_WRITE, write=True)
 

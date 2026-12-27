@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Backup, storage and limits - MATE Docs</title>
-<meta name="description" content="Three stores hold state: the metadata database, the filesystem (or the bucket), and the Keycloak volume.">
+<meta name="description" content="Three stores hold state: the metadata database, the filesystem (or the bucket), and the Keycloak database.">
 <link rel="icon" href="../../assets/mate-icon-black.svg" type="image/svg+xml">
 <script>document.documentElement.classList.add('js');(function(){try{var s=localStorage.getItem('pmmate-theme');if(s==='dark'||(!s&&window.matchMedia('(prefers-color-scheme: dark)').matches)){document.documentElement.setAttribute('data-theme','dark');}}catch(e){}})();</script>
 <style>
@@ -832,6 +832,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <a data-toc href="#backup-scope">Backup scope</a>
         <a data-toc href="#restoring-a-backup">Restoring a backup</a>
         <a data-toc href="#s3-mode">S3 mode</a>
+        <a data-toc href="#request-limits">Request limits</a>
         <a data-toc href="#resource-limits-on-a-shared-host">Resource limits on a shared host</a>
     </div>
   </div>
@@ -864,6 +865,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
     <details class="side-group" data-group="Module guides" open>
       <summary><span>Module guides</span><svg class="caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></summary>
       <ul>
+        <li><a class="side-link" href="guide-activity-summary.html">Activity summary</a></li>
         <li><a class="side-link" href="guide-actor-performance.html">Actor Performance</a></li>
         <li><a class="side-link" href="guide-agentsimulator.html">AgentSimulator</a></li>
         <li><a class="side-link" href="guide-complexity.html">Complexity</a></li>
@@ -876,11 +878,13 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <li><a class="side-link" href="guide-discovery.html">Discovery</a></li>
         <li><a class="side-link" href="guide-log-evolution.html">Log Evolution</a></li>
         <li><a class="side-link" href="guide-ocel-discovery.html">Object-Centric Discovery</a></li>
+        <li><a class="side-link" href="guide-ocelescope-bridge.html">Ocelescope Bridge</a></li>
         <li><a class="side-link" href="guide-pcomp.html">Pcomp</a></li>
         <li><a class="side-link" href="guide-performance.html">Performance</a></li>
         <li><a class="side-link" href="guide-performance-java.html">Performance Metrics (Java)</a></li>
         <li><a class="side-link" href="guide-performance-over-time.html">Performance Over Time</a></li>
         <li><a class="side-link" href="guide-process-comparison.html">Process Comparison</a></li>
+        <li><a class="side-link" href="guide-prom-bridge.html">ProM Bridge</a></li>
         <li><a class="side-link" href="guide-temporal-mapper.html">Temporal Mapper</a></li>
       </ul>
     </details>
@@ -918,7 +922,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <li><a class="side-link" href="deployment.html">Deployment</a></li>
         <li><a class="side-link" href="configuration.html">Configuration</a></li>
         <li><a class="side-link" href="backup-and-storage.html" aria-current="page">Backup, storage and limits</a></li>
-        <li><ul class="side-sub"><li><a data-toc href="#backup-scope">Backup scope</a></li><li><a data-toc href="#restoring-a-backup">Restoring a backup</a></li><li><a data-toc href="#s3-mode">S3 mode</a></li><li><a data-toc href="#resource-limits-on-a-shared-host">Resource limits on a shared host</a></li></ul></li>
+        <li><ul class="side-sub"><li><a data-toc href="#backup-scope">Backup scope</a></li><li><a data-toc href="#restoring-a-backup">Restoring a backup</a></li><li><a data-toc href="#s3-mode">S3 mode</a></li><li><a data-toc href="#request-limits">Request limits</a></li><li><a data-toc href="#resource-limits-on-a-shared-host">Resource limits on a shared host</a></li></ul></li>
         <li><a class="side-link" href="troubleshooting.html">Troubleshooting</a></li>
       </ul>
     </details>
@@ -943,35 +947,33 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
     </nav>
     <div class="doc-head">
       <h1 class="doc-title" id="_top">Backup, storage and limits</h1>
-      <p class="doc-lead">Three stores hold state: the metadata database, the filesystem (or the bucket), and the Keycloak volume.</p>
+      <p class="doc-lead">Three stores hold state: the metadata database, the filesystem (or the bucket), and the Keycloak database.</p>
     </div>
     <div class="prose">
 <h2 id="backup-scope">Backup scope<a class="h-anchor" href="#backup-scope" aria-label="Link to this section">#</a></h2>
-<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Asset</th><th>Where</th><th>Why it matters</th></tr></thead><tbody><tr><td>Metadata</td><td>Postgres (<code>app-db</code>)</td><td>Users, logs, jobs, settings, dashboards, shares, tokens.</td></tr><tr><td>Event data and results</td><td><code>data/</code> or the S3 bucket</td><td>Parquet logs, module results, retained originals.</td></tr><tr><td>Keycloak</td><td>the <code>kc-data</code> volume</td><td>Accounts, realm settings, roles, IdP configuration.</td></tr><tr><td>Module sources</td><td><code>modules/</code>, <code>data/uploaded_modules/</code></td><td>Bundled and user-installed modules.</td></tr><tr><td>Environment</td><td><code>.env</code>, <code>scripts/deploy.env</code></td><td>Secrets and deployment configuration — keep them in a secret manager.</td></tr></tbody></table></div></div>
-<figure class="codeblock" data-lang="bash">
-  <figcaption class="cb-head"><span class="cb-title">Backup, in four commands</span></figcaption>
-  <pre><code>cd ~/mate
-docker compose exec -T app-db pg_dump -U mate -Fc mate &gt; mate-db-$(date +%F).dump
-tar czf mate-data-$(date +%F).tgz data
-docker run --rm -v kc-data:/v -v &quot;$PWD&quot;:/b alpine tar czf /b/kc-data-$(date +%F).tgz -C /v .
-cp .env mate-env-$(date +%F).bak        # encrypt this</code></pre>
-</figure>
+<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Asset</th><th>Where</th><th>Why it matters</th></tr></thead><tbody><tr><td>Metadata</td><td>Postgres (<code>app-db</code>)</td><td>Users, logs, jobs, settings, dashboards, shares, tokens.</td></tr><tr><td>Event data and results</td><td><code>data/</code> or the S3 bucket</td><td>Parquet logs, module results, retained originals, published datasets.</td></tr><tr><td>Keycloak</td><td>Postgres (<code>keycloak-db</code>)</td><td>Accounts, realm settings, roles, IdP configuration.</td></tr><tr><td>Module sources</td><td><code>modules/</code>, <code>data/uploaded_modules/</code></td><td>Bundled and user-installed modules, plus files added at runtime (the CV4CDD model, Ocelescope plugins).</td></tr><tr><td>Environment</td><td><code>.env</code>, <code>scripts/deploy.env</code></td><td>Secrets and deployment configuration — keep them in a secret manager.</td></tr></tbody></table></div></div>
+<p><code>scripts/backup.sh</code> puts all of it into one encrypted snapshot a night, at a place off the machine: any <a href="https://restic.net">restic</a> repository (SFTP, S3, REST server). The API is paused for some seconds while the databases are dumped, so rows and files belong to the same moment.</p>
+<ol class="steps">
+    <li class="step"><span class="step-num" aria-hidden="true">1</span><div class="step-body"><p>Set <code>RESTIC_REPOSITORY</code> and <code>ALERT_WEBHOOK_URL</code> in <code>/etc/mate/ops.env</code>.</p></div></li>
+    <li class="step"><span class="step-num" aria-hidden="true">2</span><div class="step-body"><p>Store a copy of <code>/etc/mate/restic-password</code> elsewhere. Without it no backup can be read.</p></div></li>
+    <li class="step"><span class="step-num" aria-hidden="true">3</span><div class="step-body"><p>Run <code>sudo ./infra/install-ops.sh</code>, then take the first backup: <code>sudo systemctl start mate-backup</code>.</p></div></li>
+  </ol>
+<p>It keeps 14 daily and 8 weekly snapshots. <code>scripts/monitor.sh</code> checks every five minutes and reports a failed or overdue backup, a platform that is not ready, failed jobs, a disk above 80 % and a certificate that is about to end. <code>sudo scripts/monitor.sh status</code> shows the current state.</p>
 <p>In S3 mode the bucket already holds the authoritative event data; the platform also writes an hourly metadata snapshot to <code>_system/metadata.dump</code> (or <code>metadata.db</code> on SQLite deployments) and archives uploaded module sources to <code>_system/modules/</code>.</p>
 <h2 id="restoring-a-backup">Restoring a backup<a class="h-anchor" href="#restoring-a-backup" aria-label="Link to this section">#</a></h2>
 <ol class="steps">
-    <li class="step"><span class="step-num" aria-hidden="true">1</span><div class="step-body"><p><strong>Stop the stack</strong> so nothing writes during the restore: <code>docker compose down</code>.</p></div></li>
-    <li class="step"><span class="step-num" aria-hidden="true">2</span><div class="step-body"><p><strong>Restore the files</strong>: <code>tar xzf mate-data-&lt;date&gt;.tgz</code> into the repository root.</p></div></li>
-    <li class="step"><span class="step-num" aria-hidden="true">3</span><div class="step-body"><p><strong>Restore identities</strong>: unpack the <code>kc-data</code> archive into the volume.</p></div></li>
-    <li class="step"><span class="step-num" aria-hidden="true">4</span><div class="step-body"><p><strong>Restore metadata into an empty database, before the API starts</strong>:</p><figure class="codeblock" data-lang="bash">
-  <figcaption class="cb-head"><span class="cb-title">Terminal</span></figcaption>
-  <pre><code>docker compose up -d app-db
-docker compose run --rm api python -m mate.api.storage.db_backup restore</code></pre>
-</figure></div></li>
-    <li class="step"><span class="step-num" aria-hidden="true">5</span><div class="step-body"><p><strong>Start the stack</strong>, then verify: sign in, open a process, run one module, check the storage gauge.</p></div></li>
+    <li class="step"><span class="step-num" aria-hidden="true">1</span><div class="step-body"><p><strong>On a new machine</strong>, clone the repository, install Docker, restic and jq, and put <code>ops.env</code> and <code>restic-password</code> back into <code>/etc/mate/</code>.</p></div></li>
+    <li class="step"><span class="step-num" aria-hidden="true">2</span><div class="step-body"><p><strong>Restore</strong>: <code>sudo scripts/restore.sh</code> takes the newest snapshot, <code>--snapshot &lt;id&gt;</code> another one (<code>sudo scripts/backup.sh list</code>). It compares every table with its dump before it replaces anything. An instance that holds data needs <code>--replace</code>; its former state stays as <code>data.before-restore-&lt;time&gt;</code> and in the databases <code>mate_old</code> and <code>keycloak_old</code>. Accounts deleted since that backup are deleted again when the platform starts.</p></div></li>
+    <li class="step"><span class="step-num" aria-hidden="true">3</span><div class="step-body"><p><strong>Verify</strong>: sign in, open a process, run one module, check the storage gauge.</p></div></li>
   </ol>
-<p><code>db_backup restore</code> refuses to write into a database that already has tables — deliberately, because restoring over a live schema produces an inconsistent platform that is harder to diagnose than an empty one. From S3, the same command restores on a fresh VM <em>before</em> the first boot, after which logs hydrate on demand as users open them.</p>
+<p>In S3 mode, a lost machine can also take its metadata from the bucket, before the first start:</p>
+<figure class="codeblock" data-lang="bash">
+  <figcaption class="cb-head"><span class="cb-title">Terminal</span></figcaption>
+  <pre><code>docker compose run --rm --no-deps api python -m mate.api.storage.db_backup restore</code></pre>
+</figure>
+<p><code>db_backup restore</code> reads only from the bucket and refuses to write into a database that already has tables — deliberately, because restoring over a live schema produces an inconsistent platform that is harder to diagnose than an empty one. On a fresh VM, run it <em>before</em> the first boot, after which logs hydrate on demand as users open them.</p>
 <h2 id="s3-mode">S3 mode<a class="h-anchor" href="#s3-mode" aria-label="Link to this section">#</a></h2>
-<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Aspect</th><th>Behaviour</th></tr></thead><tbody><tr><td>Authoritative store</td><td>The bucket holds event logs, module results, the metadata snapshot, and uploaded module sources.</td></tr><tr><td>Local disk</td><td>A working cache. <code>LOCAL_CACHE_MAX_BYTES</code> bounds it; the reaper trims least-recently-used directories to 90 % of the budget.</td></tr><tr><td>Safety</td><td>A directory is deleted locally only after its bucket prefix is confirmed non-empty, and never while a job holds a lease on it.</td></tr><tr><td>Never synced</td><td>Staging, module virtual environments and bundles, cached interpreters — all reproducible.</td></tr></tbody></table></div></div>
+<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Aspect</th><th>Behaviour</th></tr></thead><tbody><tr><td>Authoritative store</td><td>The bucket holds event logs, module results, published datasets, the metadata snapshot, and uploaded module sources.</td></tr><tr><td>Local disk</td><td>A working cache. <code>LOCAL_CACHE_MAX_BYTES</code> bounds it; the reaper trims least-recently-used directories to 90 % of the budget.</td></tr><tr><td>Safety</td><td>A directory is deleted locally only after its bucket prefix is confirmed non-empty, and never while a job holds a lease on it.</td></tr><tr><td>Never synced</td><td>Staging, module virtual environments and bundles, cached interpreters — all reproducible.</td></tr></tbody></table></div></div>
 <figure class="codeblock" data-lang="bash">
   <figcaption class="cb-head"><span class="cb-title">Switching an existing deployment to S3</span></figcaption>
   <pre><code><span class="t-note"># 1. set STORAGE_MODE=s3 plus the STORAGE_S3_* variables, then recreate the API</span>
@@ -981,11 +983,13 @@ docker compose exec api python -m mate.api.storage.migration to_s3     # copy-on
 <span class="t-note"># 2. set LOCAL_CACHE_MAX_BYTES, run with CACHE_EVICT_DRY_RUN=true, then enable deletes</span>
 <span class="t-note"># to go back: run `to_local` while the mode still says s3, then flip the mode</span></code></pre>
 </figure>
-<p>Both migration directions are copy-only: they never delete the source.</p>
+<p>Both migration directions are copy-only: they never delete the source. They cover <code>data/users/</code>; copy datasets published before the switch (<code>data/datasets/</code>) to the bucket's <code>datasets/</code> prefix yourself.</p>
+<h2 id="request-limits">Request limits<a class="h-anchor" href="#request-limits" aria-label="Link to this section">#</a></h2>
+<p>Every account may send 1200 requests a minute, of which 60 imports, 30 AI requests and 20 exports, plus 60 module uploads and 20 new API tokens an hour. Twice the minute's number may come at once. Requests without a login count per address (600 a minute). Whoever is over the limit gets <code>429</code> with <code>Retry-After</code>. The variables start with <code>RATE_LIMIT_</code> in <code>.env.example</code>. Behind a proxy, set <code>TRUSTED_PROXY_HOPS</code> to the number of proxies that write <code>X-Forwarded-For</code>; the production overlay does this for the bundled one.</p>
 <h2 id="resource-limits-on-a-shared-host">Resource limits on a shared host<a class="h-anchor" href="#resource-limits-on-a-shared-host" aria-label="Link to this section">#</a></h2>
 <p>By default the platform behaves as if it owned the machine. On a shared VM, bound it:</p>
-<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Setting</th><th>Suggested</th></tr></thead><tbody><tr><td><code>WORKER_CONCURRENCY</code></td><td>2–3</td></tr><tr><td><code>MODULE_PROCESS_POOL_SIZE</code></td><td>2–4</td></tr><tr><td><code>MAX_OFFLOADS_PER_USER</code></td><td>At least one below the pool size, so no account can hold every slot</td></tr><tr><td><code>DUCKDB_THREADS</code> / <code>DUCKDB_MEMORY_LIMIT</code></td><td>Half the cores, half the RAM</td></tr><tr><td>Container memory limits</td><td>The shipped overlay: <code>api</code> 8 GB, <code>web</code> 768 MB, Keycloak 1 GB, databases 512 MB, proxy 128 MB</td></tr></tbody></table></div></div>
-<p>Capacity rules of thumb: RAM = 2 GB baseline + the largest expected module working set + 1 GB headroom; disk = total log size × 3 for caches and working copies, plus 20 %; and keep <code>MAX_OFFLOADS_PER_USER</code> × expected users below <code>MODULE_PROCESS_POOL_SIZE</code>, or the cap never bites.</p>
+<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Setting</th><th>Suggested</th></tr></thead><tbody><tr><td><code>WORKER_CONCURRENCY</code></td><td>2–3</td></tr><tr><td><code>MODULE_PROCESS_POOL_SIZE</code></td><td>2–4</td></tr><tr><td><code>MAX_OFFLOADS_PER_USER</code></td><td>At least one below the pool size, so no account can hold every slot</td></tr><tr><td><code>DUCKDB_THREADS</code> / <code>DUCKDB_MEMORY_LIMIT</code></td><td>Half the cores, half the RAM</td></tr><tr><td>Container memory limits</td><td>The shipped overlay: <code>api</code> 7 GB, module sandbox 2 GB, <code>web</code> 768 MB, Keycloak 1 GB, databases 512 MB each, proxy 128 MB</td></tr></tbody></table></div></div>
+<p>Capacity rules of thumb: RAM = 2 GB baseline + the largest expected module working set + 1 GB headroom; disk = total log size × 3 for caches and working copies, plus 20 %; and keep <code>MAX_OFFLOADS_PER_USER</code> below <code>MODULE_PROCESS_POOL_SIZE</code>, or the cap never bites.</p>
     </div>
   <nav class="pager" aria-label="Pagination">
     <a class="prev" href="configuration.html" rel="prev"><span class="dir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg> Previous</span><b>Configuration</b></a>

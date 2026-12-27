@@ -31,7 +31,7 @@ Start it with **Run permutation test**.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| **Distribution size** | 1000 | How many random permutations make up the reference distribution. The field is set up for 100 to 20000 in steps of 100; typed values are not checked. More permutations give a more precise p-value and take longer. |
+| **Distribution size** | 1000 | How many random permutations make up the reference distribution. From 100 to 20000; a typed value outside is corrected to the nearest limit. More permutations give a more precise p-value and take longer. |
 | **Seed** | 42 | Seeds the random sampling (0 or higher). The same seed on the same logs repeats a run; another seed shows how far the p-value moves with the sampling. |
 | **Weighted time cost** | On | Divides the time part of the trace distance by the number of time bins, so that control flow and time count equally. On the logs MATE imports, which have no service times, it only rescales the distances by a constant factor and leaves the p-value unchanged. |
 
@@ -41,7 +41,7 @@ Start it with **Run bootstrap test**.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| **Bootstrap dist size** | 1000 | How many resampled distances make up the reference distribution. The field is set up for 100 to 20000 in steps of 100. More resamples give a more stable p-value and take longer. |
+| **Bootstrap dist size** | 1000 | How many resampled distances make up the reference distribution. From 100 to 20000. More resamples give a more stable p-value and take longer. |
 | **Resample size (0.1 – 1.0)** | 1.0 | The size of each resample as a share of the baseline's cases, in steps of 0.1. At 1.0 a resample has as many cases as the baseline. |
 | **Seed** | 42 | As for the permutation test. |
 
@@ -62,7 +62,7 @@ Below it the card lists the settings the run used: Distribution size, Seed and W
 
 A small p-value means the distance between the two logs is larger than nearly every distance the test produces by chance, so the difference is unlikely to be random. A large p-value only says that no difference was detected; it does not prove the logs are the same. The two tests build different reference distributions, so their p-values are not interchangeable.
 
-The card shows the run you started in this visit. The result of the latest run of each test against each second log is stored, and running the same test against the same log again replaces it, but the page does not show earlier results when you reopen it.
+The card shows the run you started in this visit. The result of the latest run of each test against each second log is stored until one of the two logs changes, and running the same test against the same log again replaces it, but the page does not show earlier results when you reopen it.
 
 ### Permutation Test
 
@@ -74,7 +74,7 @@ The panel calls it the P-P-UP test for control-flow similarity: it asks whether 
 
 ## Tips and limits
 
-- Start with the defaults. If the p-value lands near a threshold such as 0.05, raise the size of the distribution and run again for a firmer value. A p-value of 0.0000 means that none of the sampled distances reached the observed one.
+- Start with the defaults. If the p-value lands near a threshold such as 0.05, raise the size of the distribution and run again for a firmer value. When none of the sampled distances reached the observed one, the card shows a bound instead of a value, for example `p < 0.001` with 1000 samples: a larger distribution is needed to say more.
 - Only activities and their order count. Other columns, such as the resource, are not used, and neither is any timing. To compare speed, open Performance for each log.
 - A significant result is not necessarily an important one: with large logs a small difference gets a tiny p-value, and with small logs a real difference can be missed. Use Process Comparison to see what differs and by how much.
 - Both tests first compute the distance between every pair of distinct traces, so run time and memory grow with the square of the number of distinct traces, more than with the number of events. The sampling then grows with the distribution size.

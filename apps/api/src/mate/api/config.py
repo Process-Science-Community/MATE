@@ -7,7 +7,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, model_validator
+import structlog
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +23,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        hide_input_in_errors=True,  # it can be a secret, and errors end up in logs
     )
 
     data_dir: Path = Field(default=Path("data"), description="Bind-mounted persistent data root.")
@@ -67,19 +69,27 @@ class Settings(BaseSettings):
         description="DEBUGPY_WORKERS - worker subprocesses listen for debugpy on a free port.",
     )
 
-    # Behaviour-tracking policy & onboarding default. Read by the frontend via
-    # GET /api/v1/usage/config (surfaced as `onboarding_mode`):
-    #   force - tracking is ON for every user; the onboarding privacy step and
-    #           the Settings → Privacy tab are hidden, and users cannot opt out.
-    #   on    - tracking is enabled by default during onboarding (opt-out flow).
-    #   off   - tracking is disabled by default during onboarding (opt-in flow).
-    user_tracking_onboarding: Literal["force", "on", "off"] = Field(
-        default="force",
-        description="USER_TRACKING_ONBOARDING - tracking default/policy (force|on|off).",
+    # Usage tracking: what the one-time notice preselects. Every account is shown the
+    # notice (services/usage_config.py), nothing is recorded before it is answered, and
+    # everyone can switch tracking off at any time in Settings → Privacy.
+    #   on  - recorded unless the user declines.
+    #   off - recorded only if the user agrees.
+    # There is no mode without an opt-out. `force`, which used to be one, is read as `on`.
+    user_tracking_onboarding: Literal["on", "off"] = Field(
+        default="on",
+        description="USER_TRACKING_ONBOARDING - preselection of the tracking notice (on|off).",
     )
-    # Per-user exemption from usage tracking, overriding the policy above (even
-    # `force`): no client, request, job or MCP event is ever recorded for an
-    # exempt account, and GET /usage/config reports `enabled: false` so the
+    # Usage events older than this are deleted, for every account (services/
+    # usage_retention.py). A user can choose a shorter time, never a longer one.
+    usage_retention_days: int = Field(
+        default=90,
+        ge=1,
+        le=3650,
+        description="USAGE_RETENTION_DAYS - delete usage events older than N days.",
+    )
+    # Per-user exemption from usage tracking: the account is not asked, and no
+    # client, request, job or MCP event is ever recorded for it. GET
+    # /usage/config reports `enabled: false` and `tracking_exempt`, so the
     # browser does not capture either. An account is exempt when it holds one of
     # these Keycloak realm roles, or its username / Keycloak id is listed below.
     # Used for the anonymous conference-reviewer accounts
@@ -95,6 +105,31 @@ class Settings(BaseSettings):
         "(comma-separated).",
     )
 
+    # Who runs this instance: shown in the Impressum and the privacy policy (public pages).
+    # MATE ships no address, person, phone or email. The pages say what is missing, and
+    # admins see a warning, until these are filled in. In an address, ``\n`` starts a line.
+    operator_name: str = Field(
+        default="European Research Center for Information Systems (ERCIS), University of Münster",
+        description="OPERATOR_NAME - operator and data controller.",
+    )
+    operator_address: str = Field(default="", description="OPERATOR_ADDRESS - postal address.")
+    operator_representative: str = Field(
+        default="", description="OPERATOR_REPRESENTATIVE - who represents the operator."
+    )
+    operator_email: str = Field(default="", description="OPERATOR_EMAIL - contact address.")
+    operator_phone: str = Field(default="", description="OPERATOR_PHONE - contact phone.")
+    privacy_contact: str = Field(
+        default="", description="PRIVACY_CONTACT - data protection officer and how to reach them."
+    )
+    privacy_authority: str = Field(
+        default="Landesbeauftragte für Datenschutz und Informationsfreiheit Nordrhein-Westfalen",
+        description="PRIVACY_AUTHORITY - supervisory authority for complaints.",
+    )
+    # Only told to users; the backups themselves are made outside of MATE (docs/DEPLOY.md).
+    backup_retention_days: int = Field(
+        default=60, ge=0, description="BACKUP_RETENTION_DAYS - how long server backups are kept."
+    )
+
     # Sample content seeded into listed accounts at API start (see
     # services/sample_content.py): a JSON manifest naming the accounts, the
     # sample logs (paths relative to the manifest) and a starter dashboard.
@@ -106,17 +141,21 @@ class Settings(BaseSettings):
         description="SAMPLE_CONTENT_MANIFEST - path to a sample-content manifest seeded at start.",
     )
 
-    # In-platform module upload (POST /modules/install). Off by default: an
-    # uploaded module runs inside the API process (or a subprocess that inherits
-    # its full environment) and can read every account's data and the server's
-    # secrets - there is no sandbox yet. Modules ship to a hosted instance through
-    # a reviewed pull request into modules/; authors run unpublished modules
-    # locally in lite mode (docs/DEV_LITE.md), which turns this on for itself.
-    # See docs/strategy/hub-roadmap.md for the sandbox plan that would let
-    # community modules run on a hosted instance again.
+    # In-platform module upload (POST /modules/install). An uploaded module is
+    # scanned and then always runs in the sandbox (modules/sandbox.py), private to
+    # the uploader until an admin approves it. Off by default: a hosted instance
+    # needs the sandbox container first (MODULE_SANDBOX_DIR, compose profile
+    # "sandbox", docs/DEPLOY.md). Lite mode turns it on for itself.
     module_upload_enabled: bool = Field(
         default=False,
         description="MODULE_UPLOAD_ENABLED - allow uploading module archives in the UI/API.",
+    )
+    # Directory shared with the sandbox container. Empty: uploaded modules run as a
+    # plain child process with a cleaned environment, which protects nothing from
+    # hostile code and is therefore refused unless ENV=dev.
+    module_sandbox_dir: Path | None = Field(
+        default=None,
+        description="MODULE_SANDBOX_DIR - directory shared with the module-sandbox container.",
     )
 
     # Dataset hub (published event logs, copy-on-use; mate.api.hub). Off hides
@@ -129,8 +168,7 @@ class Settings(BaseSettings):
 
     # Realm roles kept inside their own account (default `reviewer`, the role
     # infra/keycloak/create-reviewer-accounts.sh grants). Holders cannot use the
-    # features that reach beyond it: uploading a module (its code runs inside
-    # the API process and can read every account's data), a watched folder on a
+    # features that reach beyond it: uploading a module, a watched folder on a
     # custom host / bucket path (it can point at any directory, other accounts'
     # data included), and minting API tokens (checked against MATE only, so they
     # would outlive a disabled Keycloak account). Comma-separated; empty = none.
@@ -242,6 +280,78 @@ class Settings(BaseSettings):
         description="INGEST_MAX_ARCHIVE_ENTRIES - entries an uploaded archive may hold.",
     )
 
+    # --- Storage limits (mate/api/storage/admission.py, free_space.py) ---------
+    # What one account may keep: event logs, module results, staged uploads and
+    # uploaded modules, measured on disk. An admin can set other limits for a user
+    # (Admin → Users). 0 = unlimited.
+    user_storage_quota_bytes: int = Field(
+        default=5 * 1024**3,
+        ge=0,
+        description="USER_STORAGE_QUOTA_BYTES - disk space per user (0 = unlimited).",
+    )
+    user_max_event_logs: int = Field(
+        default=100,
+        ge=0,
+        description="USER_MAX_EVENT_LOGS - event logs per user (0 = unlimited).",
+    )
+    # Below this much free space on the data volume, imports and calculations are
+    # refused; reading and deleting keep working. Never more than a tenth of the
+    # volume. 0 switches the check off.
+    storage_min_free_bytes: int = Field(
+        default=5 * 1024**3,
+        ge=0,
+        description="STORAGE_MIN_FREE_BYTES - free-space floor on the data volume (0 = off).",
+    )
+    # Largest single event log upload the API accepts. Keep the reverse proxy's
+    # limit slightly above it, so that the user sees the API's message.
+    max_upload_bytes: int = Field(
+        default=2 * 1024**3,
+        ge=1024**2,
+        description="MAX_UPLOAD_BYTES - largest event log upload.",
+    )
+
+    # --- Request limits (mate/api/rate_limit.py, middleware/request_guard.py) ---
+    # Per account, in requests per minute; twice as many may come at once. Sized
+    # for people working in the UI, a class behind one address included. 0 = off.
+    rate_limit_per_minute: int = Field(
+        default=1200,
+        ge=0,
+        description="RATE_LIMIT_PER_MINUTE - all requests of one user (0 = no limits by hour either).",
+    )
+    rate_limit_imports_per_minute: int = Field(
+        default=60, ge=0, description="RATE_LIMIT_IMPORTS_PER_MINUTE - uploads, copies, re-imports."
+    )
+    rate_limit_ai_per_minute: int = Field(
+        default=30, ge=0, description="RATE_LIMIT_AI_PER_MINUTE - AI chat and guidance requests."
+    )
+    rate_limit_exports_per_minute: int = Field(
+        default=20, ge=0, description="RATE_LIMIT_EXPORTS_PER_MINUTE - file exports."
+    )
+    # Per client address, only for requests without a valid login.
+    rate_limit_anonymous_per_minute: int = Field(
+        default=600,
+        ge=0,
+        description="RATE_LIMIT_ANONYMOUS_PER_MINUTE - requests without a login, per address.",
+    )
+    # How many reverse proxies in front of the API append to X-Forwarded-For. 0 =
+    # ignore the header and use the connection's address. Too high a number lets a
+    # client choose its own address.
+    trusted_proxy_hops: int = Field(
+        default=0, ge=0, le=10, description="TRUSTED_PROXY_HOPS - proxies in front of the API."
+    )
+    max_streams_per_user: int = Field(
+        default=60, ge=1, description="MAX_STREAMS_PER_USER - open live connections (SSE)."
+    )
+    max_uploads_per_user: int = Field(
+        default=6, ge=1, description="MAX_UPLOADS_PER_USER - large uploads at the same time."
+    )
+    # Largest request body outside of the upload routes.
+    max_request_bytes: int = Field(
+        default=10 * 1024**2,
+        ge=1024**2,
+        description="MAX_REQUEST_BYTES - request body limit, except event log and module uploads.",
+    )
+
     # --- Storage backend (see docs/S3_OFFLOAD.md) --------------------------
     # Where event logs + module outputs are durably stored. ``local`` (default)
     # keeps everything under ``data_dir``; ``s3`` makes an S3-compatible bucket
@@ -306,13 +416,22 @@ class Settings(BaseSettings):
     # How often the reaper wakes.
     cache_evict_interval_seconds: int = Field(default=60, ge=5, le=3600)
 
-    # Jobs-table retention (see S3_OFFLOAD.md). Terminal jobs older than this many
-    # days are pruned by the daily retention sweeper - bounds metadata.db growth on
-    # a busy deployment. `0` keeps every job forever (the pre-retention behaviour).
+    # Jobs-table retention. A finished job names its log and its error, so it is a
+    # personal trail like the usage log and is deleted after the same time by default.
+    # `0` keeps every job forever.
     job_retention_days: int = Field(
-        default=0,
+        default=90,
         ge=0,
         description="JOB_RETENTION_DAYS - prune terminal jobs older than N days (0=keep forever).",
+    )
+
+    # Readiness (`GET /health/ready`): below this much free space on the data volume
+    # the API reports "not ready". Imports and result caches fail when it is full, and
+    # SQLite and DuckDB can lose a write.
+    readiness_min_free_mb: int = Field(
+        default=1024,
+        ge=0,
+        description="READINESS_MIN_FREE_MB - free space the data volume needs to count as ready.",
     )
 
     # Live system-resource sampler (Admin → System). A background task samples
@@ -321,6 +440,15 @@ class Settings(BaseSettings):
     # Cheap enough to run always-on; not persisted.
     metrics_sample_interval_seconds: float = Field(default=2.0, ge=0.5, le=30)
     metrics_history_samples: int = Field(default=90, ge=10, le=600)
+
+    # Encrypts the AI provider keys users save (secret_box.py). Any random string of 32
+    # characters or more, e.g. `openssl rand -base64 32`. Several, comma-separated, while
+    # one is being replaced: the first encrypts, all decrypt. Losing it loses the saved
+    # keys (users enter them again), nothing else. Empty: no new key can be saved.
+    secrets_encryption_key: SecretStr = Field(
+        default=SecretStr(""),
+        description="SECRETS_ENCRYPTION_KEY - encrypts stored AI provider keys.",
+    )
 
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:3000"],
@@ -393,7 +521,7 @@ class Settings(BaseSettings):
     )
 
     # MCP server (Model Context Protocol). When enabled the API mounts a
-    # read-only MCP endpoint at ``/mcp`` (streamable HTTP) so external MCP
+    # MCP endpoint at ``/mcp`` (streamable HTTP) so external MCP
     # clients (Claude Desktop, claude.ai, customer agents) can consume a user's
     # process-mining outputs. Authenticated by a per-user API token (PAT) minted
     # at Settings → API tokens. Default OFF - turning it on opens a network
@@ -401,7 +529,7 @@ class Settings(BaseSettings):
     # opt-in (consistent with the local-first default).
     mcp_enabled: bool = Field(
         default=False,
-        description="MCP_ENABLED - mount the read-only MCP server at /mcp.",
+        description="MCP_ENABLED - mount the MCP server at /mcp.",
     )
     # Public base URL of this API (e.g. https://mate.example.com), used only to
     # advertise the MCP endpoint URL in the UI. Empty falls back to deriving it
@@ -458,6 +586,34 @@ class Settings(BaseSettings):
     def tracking_exempt_users(self) -> frozenset[str]:
         return _csv_set(self.user_tracking_exempt_users)
 
+    @field_validator("user_tracking_onboarding", mode="before")
+    @classmethod
+    def _no_forced_tracking(cls, value: object) -> object:
+        """Keep an old ``force`` in a deployment's .env from stopping the boot."""
+        if isinstance(value, str) and value.strip().lower() == "force":
+            structlog.get_logger(__name__).warning(
+                "config.forced_tracking_removed",
+                hint="USER_TRACKING_ONBOARDING=force is read as 'on'; set it to on or off.",
+            )
+            return "on"
+        return value
+
+    @field_validator("secrets_encryption_key")
+    @classmethod
+    def _long_enough_to_protect(cls, value: SecretStr) -> SecretStr:
+        keys = [k.strip() for k in value.get_secret_value().split(",") if k.strip()]
+        if any(len(k) < 32 for k in keys):
+            raise ValueError(
+                "SECRETS_ENCRYPTION_KEY needs at least 32 characters (openssl rand -base64 32)"
+            )
+        return value
+
+    @field_validator("module_sandbox_dir", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        """Compose passes an unset variable as an empty string, and ``Path("")`` is ``.``."""
+        return value or None
+
     @property
     def sandboxed_role_set(self) -> frozenset[str]:
         return _csv_set(self.sandboxed_roles)
@@ -497,7 +653,7 @@ class Settings(BaseSettings):
 
         Kept separate from ``modules_dir`` (the git-tracked repo defaults) so an
         upload can never overwrite or sit next to a default's code. Discovery
-        scans both roots; a default and an upload sharing an id is a hard error.
+        scans both roots; of a default and an upload sharing an id, the default wins.
         """
         return self.data_dir / "uploaded_modules"
 
@@ -508,7 +664,7 @@ class Settings(BaseSettings):
         The wizard uploads once, probes the staged file for its columns, and
         only creates the log once the user confirms the mapping - so an
         abandoned wizard leaves bytes here. Never user-visible; swept by TTL
-        (``_staging_sweep`` in ``main.py``).
+        (``services/retention.py``).
         """
         return self.data_dir / "staging"
 

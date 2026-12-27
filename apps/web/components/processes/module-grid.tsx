@@ -9,6 +9,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { DotPattern } from "@/components/glass/dot-pattern";
 import { ModuleCard } from "@/components/processes/module-card";
 import { useModules } from "@/lib/queries";
@@ -39,6 +40,15 @@ function CardEmpty(props: React.ComponentProps<typeof EmptyState>) {
       </CardContent>
     </Card>
   );
+}
+
+/** Whether a module matches what was typed: name, description or manifest keywords. */
+export function matchesModule(
+  m: { name: string; description: string | null; keywords: string[] },
+  query: string,
+): boolean {
+  const text = [m.name, m.description ?? "", ...m.keywords].join(" ").toLowerCase();
+  return text.includes(query.trim().toLowerCase());
 }
 
 // Module search. Rendered by the process detail view inside the tab row
@@ -86,7 +96,7 @@ export function ModuleGrid({
   query: string;
   onQueryChange: (value: string) => void;
 }) {
-  const { data: modules, isLoading, isError } = useModules(logId);
+  const { data: modules, isLoading, isError, error, refetch } = useModules(logId);
   const confidentialOnly = useUi((s) => s.confidentialOnly);
   const showUnavailable = useUi((s) => s.showUnavailableModules);
   const showDisabled = useUi((s) => s.showDisabledModules);
@@ -105,7 +115,7 @@ export function ModuleGrid({
     const out = new Map<string, ModuleSummary[]>();
     for (const c of CATEGORIES) out.set(c.id, []);
     for (const m of modules ?? []) {
-      if (q && !`${m.name} ${m.description ?? ""}`.toLowerCase().includes(q)) continue;
+      if (!matchesModule(m, query)) continue;
       if (confidentialOnly && !m.is_confidential_safe) continue;
       if (!showDisabled && m.enabled === false) continue;
       if (
@@ -123,7 +133,7 @@ export function ModuleGrid({
       bucket.sort((a, b) => Number(openable(b)) - Number(openable(a)));
     }
     return out;
-  }, [modules, confidentialOnly, showUnavailable, showDisabled, q]);
+  }, [modules, confidentialOnly, showUnavailable, showDisabled, query]);
 
   const visibleCount = useMemo(
     () => [...grouped.values()].reduce((n, bucket) => n + bucket.length, 0),
@@ -165,11 +175,7 @@ export function ModuleGrid({
 
   if (isError) {
     return (
-      <EmptyState
-        icon={FileBox}
-        title="Couldn't load modules"
-        description="The module loader is offline or failed to start. Check the API logs."
-      />
+      <ErrorState error={error} what="the modules" onRetry={() => void refetch()} back={null} />
     );
   }
 
@@ -177,13 +183,13 @@ export function ModuleGrid({
     return (
       <EmptyState
         icon={FileBox}
-        title="No modules installed"
-        description="v1 ships with no modules. Install one to enable analytics on this process."
+        title="No modules in your workspace"
+        description="Modules are the analyses you run on a process. Add the ones you need from the catalogue."
         primaryAction={
           <Button asChild className="cursor-pointer gap-2">
-            <Link href="/modules/import">
+            <Link href="/modules">
               <Plus className="h-4 w-4" />
-              Import module
+              Add modules
             </Link>
           </Button>
         }
@@ -207,8 +213,8 @@ export function ModuleGrid({
             q
               ? "No installed module matches your search. Try a different term or clear the filter."
               : confidentialOnly
-                ? "Confidential mode is on and none of your installed modules are marked safe for it. Turn off confidential mode or import a confidential-safe module."
-                : "All of your installed modules are disabled or incompatible with this process, and your view settings hide them. Import another module or adjust your installed modules."
+                ? "Confidential mode is on and none of your installed modules are marked safe for it. Turn off confidential mode, or add a module that is."
+                : "All of your installed modules are disabled or incompatible with this process, and your view settings hide them. Choose which modules you use, or change the view settings."
           }
           primaryAction={
             q ? (
@@ -218,9 +224,9 @@ export function ModuleGrid({
               </Button>
             ) : (
               <Button asChild className="cursor-pointer gap-2">
-                <Link href="/modules/import">
+                <Link href="/modules">
                   <Plus className="h-4 w-4" />
-                  Import module
+                  Choose modules
                 </Link>
               </Button>
             )
@@ -237,7 +243,7 @@ export function ModuleGrid({
                   <h2 className="text-xs font-semibold uppercase tracking-wider text-foreground/70">
                     {c.label}
                   </h2>
-                  <span className="text-[10px] text-muted-foreground/60">({bucket.length})</span>
+                  <span className="text-[10px] text-muted-foreground">({bucket.length})</span>
                 </div>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                   {bucket.map((m, i) => (

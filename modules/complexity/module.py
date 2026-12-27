@@ -20,36 +20,20 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from pathlib import Path
+import os
+from collections.abc import Callable
 from typing import Any
 
 from mate.sdk import Module, ModuleContext, job, on_event, route
 
 from .complexity_core import compute_basic_metrics
-from .enriched_core import compute_enriched_metrics, is_enriched_supported
+from .enriched_core import compute_enriched_metrics, is_enriched_supported, log_columns
 
 # ── Cache helpers (mirrors performance / discovery pattern) ──────────────────
 
 
-def _cache_is_fresh(ctx: ModuleContext, key: str) -> bool:
-    cache_root = Path(ctx.cache.dir) if hasattr(ctx.cache, "dir") else None  # type: ignore[attr-defined]
-    if cache_root is None:
-        return False
-    candidate = cache_root / f"{key}.json"
-    if not candidate.exists():
-        return False
-    try:
-        events_path = ctx.event_log.events_path  # type: ignore[attr-defined]
-    except AttributeError:
-        return False
-    try:
-        return candidate.stat().st_mtime >= events_path.stat().st_mtime
-    except FileNotFoundError:
-        return False
-
-
 async def _cached_or_compute(ctx: ModuleContext, key: str, compute: Any) -> dict[str, Any]:
-    if _cache_is_fresh(ctx, key):
+    if await ctx.cache.is_current(key):
         cached = await ctx.cache.get(key)
         if cached is not None:
             return cached
@@ -81,6 +65,63 @@ def _exponential_k(ctx: ModuleContext) -> float:
         return 1.0
 
 
+# Up to this many events a thread of the API is quicker than a process of its own. Above it
+# the computation, pure Python for seconds, would slow every other request down.
+_THREAD_MAX_EVENTS = 50_000
+
+
+async def _run(ctx: ModuleContext, worker: Any, columns: list[str], *args: Any) -> dict[str, Any]:
+    """``worker(log, columns, *args)``, where ``log`` is a frame or the path of a Parquet file."""
+    async with ctx.event_log as log:
+        rows = await log.duckdb_fetch("SELECT COUNT(*) FROM events")
+        if rows[0][0] <= _THREAD_MAX_EVENTS:
+            return await asyncio.to_thread(
+                worker, await log.pandas(columns=columns), columns, *args
+            )
+        path, is_temp = await log.materialize_parquet()
+    try:
+        return await ctx.run_in_process(worker, path, columns, *args)
+    finally:
+        if is_temp:
+            await asyncio.to_thread(os.remove, path)
+
+
+def _frame(log: Any, columns: list[str]) -> Any:
+    if not isinstance(log, str):
+        return log
+    import pandas as pd
+    import pyarrow.parquet as pq
+
+    present = pq.read_schema(log).names
+    return pd.read_parquet(log, columns=[c for c in columns if c in present])
+
+
+def _metrics_worker(
+    log: Any,
+    columns: list[str],
+    schema: dict[str, Any] | None,
+    k: float,
+    report: Callable[[float, str], None] = lambda _fraction, _message: None,
+) -> dict[str, Any]:
+    df = _frame(log, columns)
+    enriched_supported = is_enriched_supported(schema)
+    basic_span = 0.7 if enriched_supported else 1.0
+    basic = compute_basic_metrics(
+        df, exponential_k=k, progress=lambda f, m: report(f * basic_span, m)
+    )
+    enriched = None
+    if enriched_supported:
+        report(0.75, "Computing enriched entropies")
+        enriched = compute_enriched_metrics(df, exponential_k=k, basic_metrics=basic)
+    return {
+        "kind": "complexity_metrics",
+        "basic": basic,
+        "enriched": enriched,
+        "enriched_supported": enriched_supported,
+        "exponential_k": k,
+    }
+
+
 # ── Module ───────────────────────────────────────────────────────────────────
 
 
@@ -103,7 +144,13 @@ class ComplexityModule(Module):
 
     @route.get("/metrics")
     async def metrics(self, ctx: ModuleContext) -> dict[str, Any]:
-        return await _cached_or_compute(ctx, "metrics", lambda: self._compute(ctx))
+        async def _compute() -> dict[str, Any]:
+            schema = _read_detected_schema(ctx)
+            return await _run(
+                ctx, _metrics_worker, log_columns(schema), schema, _exponential_k(ctx)
+            )
+
+        return await _cached_or_compute(ctx, "metrics", _compute)
 
     @route.get("/enriched-available")
     async def enriched_available(self, ctx: ModuleContext) -> dict[str, bool]:
@@ -114,24 +161,21 @@ class ComplexityModule(Module):
     @job(progress=True, title="Complexity - precompute")
     async def precompute(self, ctx: ModuleContext, payload: dict[str, Any]) -> None:
         await ctx.progress.update(0.0, "Loading log")
-        result = await self._compute(ctx)
+        result = await self._precompute(ctx)
         await ctx.progress.update(0.95, "Caching")
         await ctx.cache.set("metrics", result)
         await ctx.progress.update(1.0, "Done")
 
-    async def _compute(self, ctx: ModuleContext) -> dict[str, Any]:
+    async def _precompute(self, ctx: ModuleContext) -> dict[str, Any]:
         schema = _read_detected_schema(ctx)
-        enriched_supported = bool(is_enriched_supported(schema))
-        k = _exponential_k(ctx)
-
+        columns = log_columns(schema)
         async with ctx.event_log as log:
-            df = await log.pandas()
+            df = await log.pandas(columns=columns)
 
         # Forward the compute thread's coarse per-stage ticks to the job's
         # progress stream (scaled into [0.05, 0.9]) so a slow log shows live
         # stages instead of an apparently stalled bar.
         loop = asyncio.get_running_loop()
-        basic_span = 0.7 if enriched_supported else 1.0
 
         def report(fraction: float, message: str) -> None:
             with contextlib.suppress(RuntimeError):
@@ -140,22 +184,6 @@ class ComplexityModule(Module):
                     loop,
                 )
 
-        def _run() -> dict[str, Any]:
-            basic = compute_basic_metrics(
-                df,
-                exponential_k=k,
-                progress=lambda f, m: report(f * basic_span, m),
-            )
-            enriched = None
-            if enriched_supported:
-                report(0.75, "Computing enriched entropies")
-                enriched = compute_enriched_metrics(df, exponential_k=k, basic_metrics=basic)
-            return {
-                "kind": "complexity_metrics",
-                "basic": basic,
-                "enriched": enriched,
-                "enriched_supported": enriched_supported,
-                "exponential_k": k,
-            }
-
-        return await asyncio.to_thread(_run)
+        return await asyncio.to_thread(
+            _metrics_worker, df, columns, schema, _exponential_k(ctx), report
+        )

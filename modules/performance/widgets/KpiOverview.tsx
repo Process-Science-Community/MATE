@@ -59,13 +59,13 @@ const FIGURES: {
     id: "avg_cycle",
     label: "Avg cycle",
     value: (s) => formatDuration(s.avg_cycle_time_s),
-    info: "Average time a case takes from its first to its last recorded event.",
+    info: "Average time a case takes from its first to its last recorded event. Nights, waiting and cancelled cases are included.",
   },
   {
     id: "median_cycle",
     label: "Median cycle",
     value: (s) => formatDuration(s.median_cycle_time_s),
-    info: "Half of all cases finish within this time — barely affected by rare, very slow cases.",
+    info: "Half of all cases finish within this time — barely affected by rare, very slow cases. Nights, waiting and cancelled cases are included.",
   },
   {
     id: "p90_cycle",
@@ -75,9 +75,9 @@ const FIGURES: {
   },
   {
     id: "lead_time",
-    label: "Lead time",
+    label: "Lead time (same as avg cycle)",
     value: (s) => formatDuration(s.lead_time_s),
-    info: "End-to-end time a case spends in the process (first to last event), including waiting between steps.",
+    info: "Calculated exactly like Avg cycle: first to last event of a case, averaged. Both tiles show the same value.",
   },
 ];
 

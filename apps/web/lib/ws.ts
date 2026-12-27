@@ -22,7 +22,7 @@
  * backoff (capped at 8s) so a transient blip never breaks the pipeline.
  */
 
-import { logoutToLogin, rawFetch } from "@/lib/api";
+import { logoutToLogin, parseRetryAfter, rawFetch } from "@/lib/api";
 import type { BusEnvelope } from "@/lib/api-types";
 
 type Listener<T> = (env: BusEnvelope<T>) => void;
@@ -32,6 +32,9 @@ interface Subscription {
 }
 
 const BACKOFF_MS = [250, 500, 1000, 2000, 4000, 8000];
+/** A stream that lived this long was a working one; only then does the backoff start over.
+ *  A server that accepts and drops at once must not be asked four times a second. */
+const HEALTHY_MS = 5000;
 
 /** Pull the `data:` payload out of one SSE frame; `null` for comment-only
  * frames (`: ping` keep-alives) and for events that carry no data lines. */
@@ -57,10 +60,12 @@ function subscribeSse<T>(
   let closed = false;
   let controller: AbortController | null = null;
 
-  const reconnect = () => {
+  const reconnect = (askedToWaitS: number | null = null) => {
     if (closed) return;
-    const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+    const backoff = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
     attempt += 1;
+    // Spread out, so a restarted server does not get every open tab in the same instant.
+    const delay = Math.max(backoff, (askedToWaitS ?? 0) * 1000) * (1 + Math.random() / 2);
     setTimeout(() => void open(), delay);
   };
 
@@ -92,10 +97,10 @@ function subscribeSse<T>(
     }
     if (opts.stopOn?.includes(res.status)) return;
     if (!res.ok || !res.body) {
-      reconnect();
+      reconnect(parseRetryAfter(res.headers.get("Retry-After")));
       return;
     }
-    attempt = 0; // connected – reset backoff
+    const openedAt = Date.now();
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -121,6 +126,7 @@ function subscribeSse<T>(
     } catch {
       // Aborted (close) or a mid-stream blip – fall through to reconnect.
     }
+    if (Date.now() - openedAt > HEALTHY_MS) attempt = 0;
     reconnect();
   };
 

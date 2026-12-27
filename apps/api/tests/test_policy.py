@@ -405,7 +405,9 @@ async def test_admin_controls_catalog(admin_client: AsyncClient) -> None:
     resp = await admin_client.get("/api/v1/admin/controls/items?scope=setting")
     assert resp.status_code == 200
     keys = {it["key"] for it in resp.json()["items"]}
-    assert {"ai.config", "analytics.config", "worker_concurrency"} <= keys
+    assert {"ai.config", "worker_concurrency"} <= keys
+    # No admin can switch a user's tracking on (or lock their opt-out).
+    assert "analytics.config" not in keys
 
 
 # --------------------------------------------------------------------------
@@ -497,7 +499,7 @@ async def test_model_card_lock_sets_sentinel(
 
     loader = get_module_loader()
     async with get_sessionmaker()() as session:
-        assert await loader.config_is_default(session, _MID, TEST_USER_ID)
+        assert await loader.config_is_default(session, _MID, TEST_USER_ID, None)
     # A real per-user change still counts. Unlock the config card first: the
     # control rows are shared by every test on this database.
     await _unlock_card(c, "config")
@@ -507,7 +509,7 @@ async def test_model_card_lock_sets_sentinel(
     )
     assert put.status_code == 200, put.text
     async with get_sessionmaker()() as session:
-        assert not await loader.config_is_default(session, _MID, TEST_USER_ID)
+        assert not await loader.config_is_default(session, _MID, TEST_USER_ID, None)
 
 
 @pytest.mark.asyncio

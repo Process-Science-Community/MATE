@@ -55,6 +55,12 @@ export interface ProbeColumn {
   /** Fraction of sampled rows carrying a non-empty value (0–1). */
   coverage: number;
   samples: string[];
+  /** Set if the column holds dates: the first one as the import will read it (UTC). */
+  first_date?: string | null;
+  /** The values do not tell whether 03/04 is in March or in April. */
+  date_order_ambiguous?: boolean;
+  /** False if every date is at midnight. */
+  has_time?: boolean;
 }
 
 /** Result of staging an upload: the bytes are on the server (referenced by
@@ -78,6 +84,11 @@ export interface LogProbeResponse {
   delimiter: string | null;
   event_element: string | null;
   event_path: string | null;
+  /** Text encoding of a CSV file, and whether that had to be guessed. */
+  encoding?: string | null;
+  encoding_guessed?: boolean;
+  /** Lines above the header that are left out (a report title, "sep=;"). */
+  lines_above_header?: number;
 }
 
 /** One file inside an uploaded archive. */
@@ -268,6 +279,11 @@ export interface ModuleSummary {
   provides: string[];
   consumes: string[];
   has_frontend: boolean;
+  /** Uploaded here instead of shipped with the platform: runs in the sandbox and has a
+   *  review (`GET /modules/{id}/review`). */
+  is_uploaded: boolean;
+  /** An account uploaded it, so feedback has an author to reach. */
+  has_author: boolean;
   /** The module ships a `HOW_TO_USE.md` (compulsory for new modules); the topbar
    *  offers it as the "How to use" panel. False only for a module installed
    *  before the rule. `GET /modules/{id}/guide` serves the markdown. */
@@ -277,6 +293,13 @@ export interface ModuleSummary {
   supports_log_filter: boolean;
   enabled: boolean;
   is_confidential_safe: boolean;
+  /** Search terms from the manifest, not shown. */
+  keywords: string[];
+  /** Cannot work without `resource`: it is about the people or machines behind the events. */
+  evaluates_resources: boolean;
+  /** Has settings that apply per event log (`ui.scope: "dataset"` fields),
+   *  edited on the log's Settings tab. */
+  has_dataset_settings?: boolean;
   availability: { status: "available" | "unavailable" | "degraded"; reasons: string[] } | null;
   /** Modules that must have computed for a log before this one's panel can show
    *  data — itself when it precomputes, plus what it needs first, in dependency
@@ -409,17 +432,6 @@ export interface CellPatchResult {
   row: EventRow;
   row_index: number;
   new_row_index: number;
-  header: EventsHeader;
-}
-
-export interface BulkFillBody {
-  row_indices: number[];
-  field: string;
-  value: unknown;
-}
-
-export interface BulkFillResult {
-  updated: number;
   header: EventsHeader;
 }
 
@@ -729,6 +741,8 @@ export interface ControlItem {
   admin_value: unknown | null;
   /** True when any secret (ai.config key) is stored in the admin value. */
   secret_set: boolean;
+  /** Card scope: the secrets its shared value holds (`ai.api_key` or a property name). */
+  secrets_set: string[];
   /** Config card's JSON-schema so the editor can render inputs. */
   config_schema: Record<string, unknown> | null;
   // ── card scope only ──
@@ -896,8 +910,123 @@ export interface AdminModuleRow {
   /** Earliest source="upload" owner – best-effort "who uploaded this". */
   uploaded_by: AdminModuleOwner | null;
   owners: AdminModuleOwner[];
+  /** Approval state of an uploaded module; null for a bundled one. */
+  review_status: ModuleReviewStatus | null;
   /** Null when the module has no import-time precompute – nothing to switch. */
   precompute: AdminModulePrecompute | null;
+  /** A new version of an approved module that waits for a decision. */
+  pending_version: string | null;
+  /** Why the module is on disk but not running. */
+  load_error: string | null;
+  feedback_count: number;
+}
+
+/** `GET /modules/catalog`: a module the user can add. */
+export interface CatalogModule {
+  id: string;
+  name: string;
+  version: string;
+  category: string;
+  description: string | null;
+  keywords: string[];
+  /** Reviewed upload in the sandbox; false for one that ships with the platform. */
+  is_uploaded: boolean;
+  is_recommended: boolean;
+  reviewed_at: string | null;
+  is_confidential_safe: boolean;
+  evaluates_resources: boolean;
+}
+
+/** `GET /event-logs/{log}/modules/{module}/origin`: where the stored results come from. */
+export interface ModuleOrigin {
+  module_id: string;
+  module_name: string;
+  /** Installed now; `computed.module_version` is the one that computed. */
+  module_version: string;
+  sources: ManifestSource[];
+  /** Null for someone who sees the log through a shared dashboard. */
+  log_name: string | null;
+  data_revision: number;
+  dataset: { slug: string; title: string; revision: number } | null;
+  filter_active: boolean;
+  filter: FilterEntry[] | null;
+  /** False: the results are from another state of the log, its filter was not recorded. */
+  filter_recorded: boolean;
+  /** Null: nothing is stored. A null field inside: not recorded. */
+  computed: {
+    data_revision: number | null;
+    module_version: string | null;
+    first_at: string | null;
+    last_at: string | null;
+  } | null;
+}
+
+/** The part of `GET …/origin/method` the export dialog shows; the download holds all of it. */
+export interface ResultMethod {
+  text: string;
+}
+
+/** Body of `POST /modules/{id}/feedback`; the server refuses any other field. */
+export interface ModuleFeedbackBody {
+  text: string;
+  module_version: string;
+  data_revision: number | null;
+  filter_active: boolean;
+  computed_at: string | null;
+}
+
+/** What the uploader reads. */
+export interface AuthorFeedback {
+  text: string;
+  module_version: string;
+  filter_active: boolean;
+  day: string;
+}
+
+export interface AdminFeedback extends ModuleFeedbackBody {
+  id: string;
+  sender: string;
+  created_at: string;
+}
+
+export type ModuleReviewStatus = "private" | "requested" | "approved" | "rejected";
+
+export interface ModuleReviewFinding {
+  severity: "block" | "review";
+  rule: string;
+  message: string;
+  file: string;
+  line: number;
+}
+
+/** Scan report and approval state of an uploaded module (`/modules/{id}/review`). */
+export interface ModuleReviewReport {
+  findings: ModuleReviewFinding[];
+  packages: { name: string; version: string }[];
+  notes: string[];
+  routes: string[];
+}
+
+export interface ModuleReview {
+  module_id: string;
+  version: string;
+  content_hash: string;
+  status: ModuleReviewStatus;
+  report: ModuleReviewReport;
+  request_note: string | null;
+  review_note: string | null;
+  uploaded_at: string;
+  reviewed_at: string | null;
+  is_uploader: boolean;
+  /** A new version of an approved module; null for anyone but its uploader and admins. */
+  pending: {
+    version: string;
+    content_hash: string;
+    report: ModuleReviewReport;
+    uploaded_at: string;
+    status: "requested" | "rejected";
+    review_note: string | null;
+  } | null;
 }
 
 /** Whether a module also computes in the background right after every import. */
@@ -1248,4 +1377,61 @@ export interface DatasetListParams {
   sort?: DatasetSort;
   limit?: number;
   offset?: number;
+}
+
+// ── Account and legal pages (routes/account.py, routes/legal.py) ─────────────
+
+/** GET /account/summary – what deleting the account would do. */
+export interface AccountSummary {
+  event_logs: number;
+  dashboards: number;
+  running_jobs: number;
+  api_tokens: number;
+  /** These two stay, without the link to the person. */
+  published_datasets: number;
+  approved_modules: number;
+  /** MATE may delete the account at the sign-in service too. */
+  sign_in_account_removed: boolean;
+  is_admin: boolean;
+  /** False for shared reviewer accounts. */
+  can_delete: boolean;
+}
+
+/** DELETE /account */
+export interface DeleteAccountResponse {
+  deleted: boolean;
+  sign_in_account_removed: boolean;
+  /** Some files are still there; the server retries every day. */
+  files_pending: boolean;
+}
+
+/** GET /legal – public, for the Impressum and the privacy policy. */
+export interface LegalInfo {
+  operator: {
+    name: string;
+    address: string[];
+    representative: string;
+    email: string;
+    phone: string;
+    privacy_contact: string;
+    privacy_authority: string;
+  };
+  /** Settings that are still empty, as environment variable names. */
+  missing: string[];
+  usage_retention_days: number;
+  job_retention_days: number;
+  feedback_retention_days: number;
+  backup_retention_days: number;
+  tracking_preselected: boolean;
+  object_storage: boolean;
+  datasets: boolean;
+  module_upload: boolean;
+}
+
+/** GET /admin/privacy-status */
+export interface PrivacyStatus {
+  missing_operator_fields: string[];
+  encryption_key_missing: boolean;
+  clean_up_at: string | null;
+  clean_up_failed: string[];
 }

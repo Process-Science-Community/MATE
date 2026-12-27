@@ -5,7 +5,7 @@ Covers the admin surface added for module administration:
 - non-admins are rejected;
 - a bundled module is always default and can't be un-defaulted;
 - force-install / force-uninstall of a module for an individual user;
-- declaring an *uploaded* (non-bundled) module a default eager-seeds every user.
+- approving an *uploaded* (non-bundled) module makes it a default and seeds every user.
 """
 
 from __future__ import annotations
@@ -136,10 +136,16 @@ async def test_declare_uploaded_module_default_seeds_all_users(admin_client: Asy
     await _ensure_user(OTHER_USER_ID)
     assert await _install_row_source(OTHER_USER_ID, "extra_mod") is None
 
+    review = (await admin_client.get("/api/v1/admin/modules/extra_mod/review")).json()
+    resp = await admin_client.put(
+        "/api/v1/admin/modules/extra_mod/review",
+        json={"approve": True, "content_hash": review["content_hash"]},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["is_default"] is False  # approving only makes it available
     resp = await admin_client.put(
         "/api/v1/admin/modules/extra_mod/default", json={"is_default": True}
     )
-    assert resp.status_code == 200, resp.text
     row = resp.json()
     assert row["is_bundled"] is False
     assert row["is_default"] is True

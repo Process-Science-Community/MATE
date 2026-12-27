@@ -1,15 +1,29 @@
 # Mate Extensibility Strategy: Polyglot Modules, ProM Integration, and an Authenticated MCP Server
 
-**Status:** Lead-architect forward plan. Planning only — no code.
+**Status:** Forward plan from June 2026, kept as a design record. Large parts are built; the table below is the state on 2026-12-26 and wins over "today" and "no code" in the text.
 **Scope:** Three architecture threads, adversarially reviewed, integrated into one actionable plan.
 **Audience:** Mate (FandFPMIF) engineering team.
 
 This document supersedes the three standalone design docs as the *coordinating* plan. The standalone docs remain the detailed references:
-- `docs/design/polyglot-module-architecture.md`
-- `docs/design/prom-integration-module.md`
-- `docs/architecture/mcp-server-design.md`
+- [`docs/design/polyglot-module-architecture.md`](../design/polyglot-module-architecture.md)
+- [`docs/design/prom-integration-module.md`](../design/prom-integration-module.md)
+- [`docs/architecture/mcp-server-design.md`](../architecture/mcp-server-design.md)
 
-All file paths below are under `/Users/t_zimm11/Code/mate/FandFPMIF/` unless noted. Where a claim is load-bearing it is grounded to a Mate file/line or a research URL.
+All file paths below are relative to the repository root. Line numbers refer to the code of June 2026 (then `FandFPMIF`) and no longer match. Where a claim is load-bearing it is grounded to a Mate file/line or a research URL.
+
+### State on 2026-12-26
+
+| Roadmap item (§7) | State | Where / difference to the plan |
+|---|---|---|
+| T1.P0 wire contract, conformance | Done | `modules/PROTOCOL.md`, `test_worker_conformance.py`, `test_worker_protocol_golden.py` |
+| T1.P1 `runtime` block, launch dispatch | Done | Top-level `runtime:` (not under `dependencies`), `modules/runtimes/` |
+| T1.P2 build dispatch, reference SDK | Done differently | JVM instead of Node (`packages/module-sdk-jvm`, `modules/performance_java`). The jar is built by the author, the server builds nothing. Node and R are reserved and rejected |
+| T1.P3 hardening, `ctx` gaps, Parquet results | Partly | Hardening exists for **uploaded** modules only: the `module-sandbox` container (no network, no secrets, own system user, rlimits) instead of T1 on the host. Open: config redaction for repository workers, `object_log`, `open_event_log`, `bus.subscribe`, tabular cache values other than a Python pickle |
+| T1.P4 ProM as JVM worker | Not built | |
+| T2 ProM (P0-P3) | Replaced | `modules/prom_bridge` is a generic bridge to a ProM 6 engine with adapters, the shape §4.1 advised against. Runs and cancel are per session (user and log). Decision mining is left out (native `lp_solve`); no auto-update |
+| T3.P0-P2 MCP transport, auth, static tools | Done | `apps/api/src/mate/api/mcp/`, [`docs/MCP.md`](../MCP.md). Tokens share the API's audience; there is no MCP-specific one |
+| T3.P3 dynamic module tools, in-app assistant | Not built | Generic tools (`get_module_output`, `get_module_output_data`) cover all modules; the tool list is static. The assistant still uses `ai_nav.py` and `routes/ai.py` |
+| Deferred items | Still deferred | Docker API / microVM tiers, Arrow Flight, open DCR, token exchange, OCEL wire RPCs |
 
 ---
 
@@ -327,7 +341,7 @@ The `_UserScopedRegistry` (`loader.py:324-363`) + live `/openapi.json` (`loader.
 - **Worker-SDK fan-out is the dominant Thread-1 cost** (review item #4), not a convenience. Each language SDK re-implements line framing, id-spaced RPC with `fail_all_pending`, the `Cancelled`-as-BaseException sentinel (no clean Go/Java/Node analog), the `ready` descriptor, and an Arrow/Parquet reader matching Mate's column renames. **Ship exactly one reference SDK (Node) in v1**; the conformance harness (P0) is itself a substantial deliverable, not a footnote.
 - **ProM is a long-lived stateful JVM** — budget OOM/restart cycling as the normal operational case (§4.3).
 - **MCP is greenfield** — budget the full net-new surface (§5.4).
-- **Implementation trap (flag loudly):** the repo root `apps/`/`packages/` is the **old `flows_funds` namespace**; the `mate`-namespaced tree lives under `FandFPMIF/`. All three threads target `FandFPMIF`. It is easy to edit the wrong file.
+- **Implementation trap (obsolete: this repository has only the `mate` tree):** the repo root `apps/`/`packages/` is the **old `flows_funds` namespace**; the `mate`-namespaced tree lives under `FandFPMIF/`. All three threads target `FandFPMIF`. It is easy to edit the wrong file.
 
 ---
 
@@ -385,6 +399,8 @@ T2/T3 Docker/microVM sandbox tiers; Arrow Flight; open DCR; Keycloak token-excha
 ## 8. Open questions for the maintainer
 
 These need a human call before or during P0:
+
+*State 2026-12-26: 1 is answered (real: uploads, sandboxed), 4 is answered (JVM). For 2, uploads get neither the AI keys nor the API environment. 3 and 5-8 are open; nothing in the repository records a decision.*
 
 1. **Untrusted modules — real or hypothetical?** The entire T1/T2/T3 sandbox apparatus, config redaction, and gVisor/Kata tiering is speculative until a third-party module catalog exists. Is one planned? If not, we ship T0 only and keep config redaction as the sole untrusted-tier control. (Drives §3.5 scope.)
 

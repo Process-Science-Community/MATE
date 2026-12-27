@@ -48,7 +48,8 @@ def _module_zip(
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(
             f"{module_id}/manifest.yaml",
-            f"id: {module_id}\nname: {module_id}\nversion: 0.0.1\ncategory: foundation\n"
+            f"id: {module_id}\nname: {module_id}\nversion: 0.0.1\n"
+            "sdk: '>=0.3,<1.0'\ncategory: foundation\n"
             "requirements:\n  event_log:\n    required_columns: [case_id, activity, timestamp]\n"
             "    min_events: 1\n    min_cases: 1\n"
             "provides: []\nconsumes: []\n"
@@ -181,6 +182,37 @@ async def test_list_modules_auto_seeds_defaults(
 
     # The seeded row is tagged source="default" (not "upload").
     assert await _install_row_source(TEST_USER_ID, "sample_mod") == "default"
+
+
+@pytest.mark.asyncio
+async def test_parallel_first_requests_of_a_new_user_all_succeed(
+    client_with_sample_mod_fresh: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first page view asks for the module list several times at once. The request that
+    comes second must not fail because the other one already recorded the defaults."""
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.routes import modules as routes
+
+    await _reset_user_modules()
+    real_seed = routes.seed_default_modules
+    overtaken = False
+
+    async def seed_after_a_faster_request(session, user_id, module_ids):
+        nonlocal overtaken
+        if not overtaken:
+            overtaken = True
+            async with get_sessionmaker()() as other:
+                await routes._reconcile_default_modules(other, user_id, set(module_ids))
+                await other.commit()
+        await real_seed(session, user_id, module_ids)
+
+    monkeypatch.setattr(routes, "seed_default_modules", seed_after_a_faster_request)
+    resp = await client_with_sample_mod_fresh.get("/api/v1/modules")
+
+    assert overtaken
+    assert resp.status_code == 200, resp.text
+    assert "sample_mod" in [m["id"] for m in resp.json()]
+    assert await _seeded_record() == ["sample_mod"]
 
 
 @pytest.mark.asyncio

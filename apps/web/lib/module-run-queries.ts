@@ -23,12 +23,23 @@ import { queryKeys } from "@/lib/query-keys";
 
 const IN_FLIGHT = new Set<ModuleRunState["status"]>(["queued", "running"]);
 
-/** The bus is lossy (a full subscriber queue drops its oldest event), so while a
- *  run is in flight we also poll, and a missed `module_run.updated` self-heals. */
-const POLL_MS = 2500;
+/** The bus is lossy: a full subscriber queue drops its oldest event, and a run that
+ *  takes a moment is over before a page that was just opened listens. So while a run is
+ *  in flight we also poll, soon at first and then ever less often. */
+const FIRST_POLL_MS = 500;
+const POLL_MS = 10_000;
 
-const anyInFlight = (states: ModuleRunState[] | undefined) =>
-  !!states?.some((s) => IN_FLIGHT.has(s.status));
+const inFlightSince = new WeakMap<object, number>();
+
+function pollInterval(query: { state: { data?: ModuleRunState[] } }): number | false {
+  if (!query.state.data?.some((s) => IN_FLIGHT.has(s.status))) {
+    inFlightSince.delete(query);
+    return false;
+  }
+  const since = inFlightSince.get(query) ?? Date.now();
+  inFlightSince.set(query, since);
+  return Math.min(POLL_MS, Math.max(FIRST_POLL_MS, Date.now() - since));
+}
 
 /** Where every precompute-capable module stands for one log. Read-only: it never
  *  starts anything (see `useModuleRunGate` for that). */
@@ -39,7 +50,7 @@ export function useModuleRuns(logId: string | null | undefined) {
       queryFn: () => api<ModuleRunState[]>(`/api/v1/event-logs/${logId}/module-runs`),
       enabled: !!logId,
       staleTime: 10_000,
-      refetchInterval: (q) => (anyInFlight(q.state.data) ? POLL_MS : false),
+      refetchInterval: pollInterval,
     },
     getAppQueryClient(),
   );
@@ -102,7 +113,7 @@ const ensureRun = (logId: string, moduleId: string, force: boolean) =>
  * it live. The request is an idempotent POST used as a query: it re-asks on every
  * open, which is exactly what notices that the data moved on since the last visit
  * and recomputes a stale result. SSE (`module_run.updated`, via the invalidation in
- * `jobs-provider.tsx`) and a light poll while a run is in flight keep it current.
+ * `jobs-provider.tsx`) and a poll while a run is in flight keep it current.
  *
  * `enabled=false` (a module with no precompute) makes it inert.
  */
@@ -113,7 +124,7 @@ export function useModuleRunGate(logId: string, moduleId: string, enabled: boole
       queryFn: () => ensureRun(logId, moduleId, false),
       enabled,
       staleTime: 0,
-      refetchInterval: (q) => (anyInFlight(q.state.data) ? POLL_MS : false),
+      refetchInterval: pollInterval,
     },
     getAppQueryClient(),
   );

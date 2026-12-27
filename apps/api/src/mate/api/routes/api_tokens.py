@@ -20,6 +20,7 @@ from mate.api.auth.dependencies import ensure_not_sandboxed
 from mate.api.config import get_settings
 from mate.api.db.models import ApiToken, UserSetting
 from mate.api.db.session import SessionDep
+from mate.api.db.upsert import save_user_setting
 from mate.api.mcp.consent import MCP_EGRESS_CONSENT_KEY
 from mate.api.mcp.governance import get_mint_policy, may_mint, mcp_read_only
 from mate.api.mcp.scopes import PAT_GRANTABLE_SCOPES, SCOPE_DESCRIPTIONS, sanitize_scopes
@@ -158,13 +159,7 @@ async def get_consent(session: SessionDep, user: CurrentUserDep) -> ConsentState
 async def set_consent(
     body: ConsentUpdate, session: SessionDep, user: CurrentUserDep
 ) -> ConsentState:
-    row = await session.get(UserSetting, (user.id, MCP_EGRESS_CONSENT_KEY))
-    if row is None:
-        session.add(
-            UserSetting(user_id=user.id, key=MCP_EGRESS_CONSENT_KEY, value_json=body.consented)
-        )
-    else:
-        row.value_json = body.consented
+    await save_user_setting(session, user.id, MCP_EGRESS_CONSENT_KEY, body.consented)
     await session.commit()
     return ConsentState(
         required=get_settings().mcp_require_egress_consent, consented=body.consented

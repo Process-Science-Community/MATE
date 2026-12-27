@@ -1,9 +1,8 @@
 """Put the repo root on ``sys.path`` so ``modules.cv4cdd`` resolves.
 
-Only ``cv4cdd_core`` is imported here - it needs numpy / pandas / pm4py / PIL,
-all of which the platform venv already has. ``module.py`` is deliberately not
-imported: it pulls in ``mate.sdk`` and (via a run) TensorFlow, which lives in
-the module's own venv.
+The tests need numpy / pandas / pm4py / PIL and ``mate.sdk``, all of which the platform
+venv already has. TensorFlow lives in the module's own venv; ``module.py`` imports it only
+when a detection runs, and no test here runs one.
 """
 
 from __future__ import annotations

@@ -6,11 +6,21 @@ product
 
 ## Users
 
-Process analysts, researchers, and students (university context, WWU-brokered login) working with event logs. They are technical, task-focused users running analysis workflows: import an event log, discover and inspect process models, compose dashboards from module widgets, monitor long-running jobs. Sessions are long and repeated; the UI is a daily tool, not a showcase.
+In this order of priority:
+
+1. **Students and lecturers** in process mining courses: a published log, a task, ready-made methods. Many have never used such a tool.
+2. **Researchers** who apply methods from papers to their own logs, and those who publish their own method as a module.
+3. **Analysts in a partner organisation** (pilot): they come with a question about their process, not with the name of an algorithm.
+
+All of them run analysis workflows: import an event log, discover and inspect process models, compose dashboards from module widgets, monitor long-running jobs. Sessions are long and repeated; the UI is a daily tool, not a showcase.
 
 ## Product Purpose
 
-Mate is a locally-hosted, modular process mining platform (FastAPI + Next.js, SQLite/DuckDB/Parquet, no cloud). Modules are the extension mechanism: discovery, performance, drift detection etc. all ship as sandboxed modules exposing jobs, events, and dashboard widgets. Success = analysts get from raw event log to trustworthy insight quickly, with every user's workspace fully isolated.
+**Methods from papers become tools that others apply to their own event logs.** MATE is open-source software that anyone can host, and one hosted instance run by ERCIS, University of Münster. Every analysis is a module with its own jobs, events, settings and dashboard widgets; bundled modules use the same SDK as everyone else's.
+
+Success: a user gets from a raw event log to a result they can explain and cite, without help and with every workspace isolated. Proposed measures: [`docs/strategy/hub-roadmap.md`](./docs/strategy/hub-roadmap.md#how-we-would-know-that-it-works-proposal).
+
+What MATE is not: [`README.md`](./README.md#what-mate-is-not).
 
 ## Brand Personality
 

@@ -22,7 +22,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
-from sqlalchemy import update
+from fastapi import HTTPException
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.db.models import EventEdit, EventLog
@@ -32,6 +33,7 @@ from mate.api.modules.processing import get_coordinator
 from mate.api.schemas.common import utc_isoformat
 from mate.api.schemas.event_log_data import ColumnSpec, EventsHeader
 from mate.api.storage import sync as storage_sync
+from mate.api.storage.free_space import ensure_free_space
 
 _locks: dict[str, asyncio.Lock] = {}
 _locks_guard = asyncio.Lock()
@@ -39,13 +41,26 @@ _locks_guard = asyncio.Lock()
 _RESORT_FIELDS = frozenset({"case_id", "activity", "timestamp"})
 
 
-async def _lock_for(log_id: str) -> asyncio.Lock:
+async def log_write_lock(log_id: str) -> asyncio.Lock:
+    """Held by whoever replaces a log's data: an edit, or an import that takes over."""
     async with _locks_guard:
         lock = _locks.get(log_id)
         if lock is None:
             lock = asyncio.Lock()
             _locks[log_id] = lock
         return lock
+
+
+async def _ensure_ready(log_id: str, session: AsyncSession) -> None:
+    """Asked under the lock: while the edit waited, a re-import may have begun or
+    the log may be gone, and the edit would bring the old rows back."""
+    found = await session.scalar(
+        select(EventLog.id).where(
+            EventLog.id == log_id, EventLog.status == "ready", EventLog.deleted_at.is_(None)
+        )
+    )
+    if found is None:
+        raise HTTPException(409, "The log is being imported again. Edit it when that is done.")
 
 
 @dataclass
@@ -68,8 +83,9 @@ def coerce_value(field: str, value: Any, specs: list[ColumnSpec]) -> Any:
     """Validate + cast an incoming JSON value to the column's expected type.
     Raises `ValueError` with a user-facing message on bad input.
     """
-    if value is None:
-        if field in {"case_id", "activity", "timestamp"}:
+    required = field in {"case_id", "activity", "timestamp"}
+    if value is None or (required and not str(value).strip()):
+        if required:
             raise ValueError(f"{field} cannot be empty.")
         return None
 
@@ -123,8 +139,9 @@ async def apply_cell_edit(
     audit + header counters. Returns the resulting row + new index.
     """
     coerced = coerce_value(field, raw_value, specs)
-    lock = await _lock_for(log_id)
+    lock = await log_write_lock(log_id)
     async with lock:
+        await _ensure_ready(log_id, session)
         outcome = await asyncio.to_thread(
             _rewrite_with_edits, log_id, user_id, [(row_index, field, coerced)]
         )
@@ -143,8 +160,9 @@ async def apply_bulk_fill(
 ) -> BulkFillOutcome:
     coerced = coerce_value(field, raw_value, specs)
     edits = [(idx, field, coerced) for idx in row_indices]
-    lock = await _lock_for(log_id)
+    lock = await log_write_lock(log_id)
     async with lock:
+        await _ensure_ready(log_id, session)
         outcome = await asyncio.to_thread(_rewrite_with_edits, log_id, user_id, edits)
         await _persist_after_write(log_id, outcome, session, user_id)
     return BulkFillOutcome(
@@ -166,6 +184,7 @@ def _rewrite_with_edits(
     if not paths.events.exists():
         raise FileNotFoundError(f"events.parquet missing for log {log_id!r}.")
 
+    ensure_free_space(paths.events.stat().st_size)
     df = pd.read_parquet(paths.events)
     if df.empty:
         raise ValueError("Cannot edit an empty events table.")
@@ -230,6 +249,22 @@ def _rewrite_with_edits(
     )
 
 
+# In `detected_schema` of a duplicate, whose edit history stays with its source. An import
+# writes the schema anew, together with the unedited rows.
+EDITED_BEFORE_COPY = "edited_before_copy"
+
+
+async def cells_edited(session: AsyncSession, row: EventLog) -> bool:
+    """Whether the rows differ from the imported file. `last_edited_at` does not say it:
+    a committed filter moves it too."""
+    if (row.detected_schema or {}).get(EDITED_BEFORE_COPY):
+        return True
+    query = select(EventEdit.id).where(EventEdit.log_id == row.id).limit(1)
+    if row.imported_at is not None:
+        query = query.where(EventEdit.edited_at >= row.imported_at)
+    return await session.scalar(query) is not None
+
+
 async def _persist_after_write(
     log_id: str,
     outcome: CellEditOutcome,
@@ -288,7 +323,7 @@ def _align_to_column(series: pd.Series, value: Any) -> Any:
         if col_tz is not None:
             ts = ts.tz_localize(col_tz) if ts.tzinfo is None else ts.tz_convert(col_tz)
         elif ts.tzinfo is not None:
-            ts = ts.tz_localize(None)
+            ts = ts.tz_convert("UTC").tz_localize(None)  # naive columns are in UTC
         return ts
     return value
 

@@ -16,27 +16,22 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 
+from .conftest import TEST_USER_ID
+from .usage_helpers import accept_notice, purge_usage
+
 
 def _batch(anon: str) -> dict[str, Any]:
     common = {
-        "selector": 'main>form#f>input[data-testid="name"]',
-        "target": {
-            "tag": "input",
-            "id": None,
-            "testid": "name",
-            "role": None,
-            "label": "Name",
-            "text": None,
-            "type": "text",
-        },
-        "ui_groups": [{"kind": "form", "id": "f", "label": "Create"}],
+        "selector": "main>form>input:nth-of-type(1)",
+        "target": {"tag": "input", "type": "text", "name": "import-log", "label": "MyKeyword"},
+        "ui_groups": [{"kind": "form"}],
     }
     return {
         "session": {
             "id": "ocel-s1",
             "anon_user_id": anon,
             "started_at": datetime.now(UTC).isoformat(),
-            "ua_class": "chromium-mac",
+            "ua_class": "desktop",
         },
         "events": [
             {
@@ -63,7 +58,7 @@ def _batch(anon: str) -> dict[str, Any]:
 
 
 async def _seed_log(client: AsyncClient) -> None:
-    cfg = (await client.get("/api/v1/usage/config")).json()
+    cfg = await accept_notice(client)
     resp = await client.post("/api/v1/usage/sync", json=_batch(cfg["anon_user_id_seed"]))
     assert resp.status_code == 202
 
@@ -88,13 +83,12 @@ async def test_ocel_json_structure(client: AsyncClient) -> None:
         assert "target" in quals
         assert "application" in quals
 
-    # The committed input value must survive as an event attribute.
-    input_events = [
-        ev
-        for ev in events
-        if any(a["name"] == "input_value" and a["value"] == "MyKeyword" for a in ev["attributes"])
-    ]
-    assert len(input_events) == 1
+    # The input itself is in the log; what was typed never is.
+    assert {ev["type"] for ev in events} == {
+        'click input "import-log"',
+        'change field input "import-log"',
+    }
+    assert "MyKeyword" not in resp.text
 
 
 @pytest.mark.asyncio
@@ -123,12 +117,25 @@ async def test_ocel_export_empty_is_404(client: AsyncClient) -> None:
     assert resp.status_code == 404
 
 
+@pytest.mark.asyncio
+async def test_ocel_export_of_too_many_events_is_refused(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pm4py holds the whole log in the API's memory: a full table would end the process."""
+    from mate.api.services import analytics_ocel
+
+    await _seed_log(client)
+    monkeypatch.setattr(analytics_ocel, "MAX_OCEL_EVENTS", 1)
+    resp = await client.get("/api/v1/usage/export?format=ocel-json")
+    assert resp.status_code == 413
+    assert "NDJSON" in resp.json()["detail"]
+    assert (await client.get("/api/v1/usage/export")).status_code == 200
+
+
 @pytest.fixture(autouse=True)
 async def _reset_state() -> AsyncIterator[None]:
     # Purge before AND after: other suites emit server events for the same
     # shared test user, and the export assertions here are exact-count.
-    from .test_analytics_objects import _purge_analytics_state
-
-    await _purge_analytics_state()
+    await purge_usage(TEST_USER_ID)
     yield
-    await _purge_analytics_state()
+    await purge_usage(TEST_USER_ID)

@@ -4,25 +4,36 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
 
-export type OnboardingMode = "force" | "on" | "off";
-
 export interface AnalyticsConfig {
   enabled: boolean;
-  retention_days: number | null;
+  /** The account has not answered the tracking notice yet; nothing is recorded before. */
+  notice_required: boolean;
+  /** What the notice preselects (USER_TRACKING_ONBOARDING). */
+  onboarding_mode: "on" | "off";
+  /** An admin took this account out of tracking. */
+  tracking_exempt: boolean;
+  retention_days: number;
+  max_retention_days: number;
   capture_clicks: boolean;
   capture_perf: boolean;
   capture_errors: boolean;
-  // UI-log capture kinds (Abb & Rehse model): committed input values,
-  // keyboard combos, and sampled pointer traces / scroll depth.
+  /** That a field was changed, never what is in it. */
   capture_inputs: boolean;
   capture_keyboard: boolean;
   capture_pointer: boolean;
-  opted_in_at: string | null;
   anon_user_id_seed: string;
-  // Server-side policy from USER_TRACKING_ONBOARDING; read-only on the client.
-  // `force` hides the privacy step/tab and keeps tracking on for everyone.
-  onboarding_mode: OnboardingMode;
 }
+
+/** A change; what is left out stays as it is. */
+export type AnalyticsConfigChange = Partial<
+  Omit<
+    AnalyticsConfig,
+    "notice_required" | "onboarding_mode" | "tracking_exempt" | "max_retention_days" | "anon_user_id_seed"
+  >
+> & {
+  /** Answers the notice together with `enabled`. */
+  notice_acknowledged?: boolean;
+};
 
 export interface AnalyticsTypeCount {
   event_type: string;
@@ -50,26 +61,42 @@ const KEYS = {
   summary: ["analytics", "summary"] as const,
 };
 
-export function useAnalyticsConfig() {
+export function useAnalyticsConfig({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery<AnalyticsConfig>({
     queryKey: KEYS.config,
     queryFn: () => api<AnalyticsConfig>("/api/v1/usage/config"),
     staleTime: 30_000,
+    enabled,
   });
 }
 
 export function useUpdateAnalyticsConfig() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: AnalyticsConfig) =>
-      api<AnalyticsConfig>("/api/v1/usage/config", {
-        method: "PUT",
-        json: payload,
-      }),
-    onSuccess: (data) => {
-      qc.setQueryData(KEYS.config, data);
-      qc.invalidateQueries({ queryKey: KEYS.summary });
+    mutationFn: (change: AnalyticsConfigChange) =>
+      api<AnalyticsConfig>("/api/v1/usage/config", { method: "PUT", json: change }),
+    // Optimistic, so switching off stops the recording in this browser at once
+    // (`AnalyticsProvider` follows this query). Switching on waits for the server, and an
+    // answer to the notice too: the dialog must not close before the choice is stored.
+    onMutate: async (change) => {
+      await qc.cancelQueries({ queryKey: KEYS.config });
+      const prev = qc.getQueryData<AnalyticsConfig>(KEYS.config);
+      const { notice_acknowledged: _answer, enabled, ...rest } = change;
+      if (prev) {
+        qc.setQueryData<AnalyticsConfig>(KEYS.config, {
+          ...prev,
+          ...rest,
+          enabled: enabled === false ? false : prev.enabled,
+        });
+      }
+      return { prev };
     },
+    onError: (_err, change, ctx) => {
+      // A failed opt-out keeps this browser silent all the same.
+      if (ctx?.prev && change.enabled !== false) qc.setQueryData(KEYS.config, ctx.prev);
+    },
+    onSuccess: (data) => qc.setQueryData(KEYS.config, data),
+    onSettled: () => qc.invalidateQueries({ queryKey: KEYS.summary }),
   });
 }
 

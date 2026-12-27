@@ -21,11 +21,11 @@ import { PanelSkeleton } from "@/components/skeletons";
 import { ModuleRuntimeWarmup } from "@/components/module-runtime-warmup";
 import { CardPalette } from "@/components/dashboards/card-palette";
 import { CardInspector } from "@/components/dashboards/card-inspector";
-import { type AddStarter } from "@/components/dashboards/dashboard-canvas";
 import { ModuleLayoutPage, PANEL_TAB } from "@/components/module-layout/module-layout-page";
 import { PageParamsProvider } from "@/lib/module-layout/page-params";
 import { useEventLogs, useModules } from "@/lib/queries";
 import { useCardCatalog } from "@/lib/dashboard-queries";
+import { beginAdd, type AddStarterRef } from "@/lib/dashboards/add-starter";
 import {
   MANIFEST_QUERY_KEYS,
   useDevStatus,
@@ -92,7 +92,7 @@ export default function StudioPage() {
   const [draft, setDraft] = useState<ModuleLayout>(EMPTY_LAYOUT);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState("");
-  const startAddRef = useRef<AddStarter | null>(null);
+  const [startAddRef] = useState<AddStarterRef>(() => ({ current: null }));
 
   const saved = layoutQuery.data ?? EMPTY_LAYOUT;
   // Hydrate once: a background refetch (focus, reload) must not drop unsaved edits.
@@ -247,7 +247,7 @@ export default function StudioPage() {
           <div className="ml-2 flex items-center gap-1.5">
             <span className="text-xs text-muted-foreground">Log</span>
             <Select value={logId} onValueChange={setLogId}>
-              <SelectTrigger className="h-8 w-48 text-xs">
+              <SelectTrigger className="h-8 w-48 text-xs" aria-label="Event log">
                 <SelectValue placeholder="Select event log" />
               </SelectTrigger>
               <SelectContent>
@@ -345,7 +345,7 @@ export default function StudioPage() {
           {activeTab !== PANEL_TAB && !tooNarrow && (
             <div className="absolute inset-y-0 left-0 z-20 w-64">
               <CardPalette
-                onStartAdd={(req, e) => startAddRef.current?.(req, e)}
+                onStartAdd={(req, e) => beginAdd(startAddRef, req, e)}
                 logModel={logModel}
                 moduleId={moduleId}
               />

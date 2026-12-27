@@ -269,6 +269,21 @@ export function AiSettingsEditor({
     }
   };
 
+  // At once, like deleting anywhere else: a key somebody wants gone should not wait for Save.
+  const onRemoveKey = async (provider: AiProvider) => {
+    try {
+      await saveDraft({
+        ...draft,
+        [provider]: { ...draft[provider], api_key: null },
+        remove_keys: [provider],
+      });
+      setModels((m) => ({ ...m, [provider]: [] }));
+      toast.success("Key deleted");
+    } catch (e) {
+      toastError(`Could not delete the key: ${(e as Error).message}`);
+    }
+  };
+
   const onFetch = async (provider: AiProvider) => {
     setBusyProvider(provider);
     try {
@@ -278,13 +293,7 @@ export function AiSettingsEditor({
       setModels((m) => ({ ...m, [provider]: res.models }));
       toast.success(`Fetched ${res.models.length} model${res.models.length === 1 ? "" : "s"}`);
     } catch (e) {
-      const msg =
-        e instanceof ApiError
-          ? typeof e.detail === "object" && e.detail !== null
-            ? JSON.stringify(e.detail)
-            : String(e.detail)
-          : (e as Error).message;
-      toastError(`Could not fetch models: ${msg}`);
+      toastError(`Could not fetch models: ${(e as Error).message}`);
     } finally {
       setBusyProvider(null);
     }
@@ -342,6 +351,8 @@ export function AiSettingsEditor({
             storedKeySet={providerKeySet(stored, selected)}
             onChange={(patch) => setProviderField(selected, patch)}
             onFetch={() => onFetch(selected)}
+            onRemoveKey={() => onRemoveKey(selected)}
+            saving={saving}
             busy={busyProvider === selected}
             models={models[selected]}
             pricing={pricing}
@@ -509,6 +520,8 @@ function ProviderConfigCard({
   storedKeySet,
   onChange,
   onFetch,
+  onRemoveKey,
+  saving,
   busy,
   models,
   pricing,
@@ -519,6 +532,8 @@ function ProviderConfigCard({
   storedKeySet: boolean;
   onChange: (patch: Partial<ProviderConfig>) => void;
   onFetch: () => void;
+  onRemoveKey: () => void;
+  saving: boolean;
   busy: boolean;
   models: ModelInfo[];
   pricing: PricingCatalog | undefined;
@@ -564,6 +579,18 @@ function ProviderConfigCard({
                 {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               </button>
             </div>
+            {storedKeySet && !disabled && (
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-auto cursor-pointer p-0 text-xs text-muted-foreground"
+                disabled={saving}
+                onClick={onRemoveKey}
+              >
+                Delete stored key
+              </Button>
+            )}
           </div>
 
           {meta.needsBaseUrl && (
@@ -651,7 +678,7 @@ function ModelSelectCard({
           onValueChange={(v) => onChange(v === "__none" ? null : v)}
           disabled={disabled}
         >
-          <SelectTrigger className="text-xs">
+          <SelectTrigger className="text-xs" aria-label="Default model">
             <SelectValue placeholder="Choose a model" />
           </SelectTrigger>
           <SelectContent>
@@ -717,7 +744,7 @@ function ClassifierModelCard({
           onValueChange={(v) => onChange(v === "__default" ? null : v)}
           disabled={disabled}
         >
-          <SelectTrigger className="text-xs">
+          <SelectTrigger className="text-xs" aria-label="Model for the intent check">
             <SelectValue placeholder="Same as default model" />
           </SelectTrigger>
           <SelectContent>
@@ -790,8 +817,9 @@ function ProcessDataCard({
           <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              When enabled, process statistics (e.g. case, event and variant counts)
-              are sent to the configured AI provider to answer data questions. Only turn
+              When enabled, process statistics (e.g. case, event and variant counts),
+              activity names and module results are sent to the configured AI provider to
+              answer data questions. Only turn
               this on if sharing this potentially sensitive data with that provider is
               acceptable.
             </span>
@@ -840,7 +868,7 @@ function SystemPromptCard({
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-base">System prompt</CardTitle>
           <div className="flex items-center gap-2">
             <input

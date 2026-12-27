@@ -416,13 +416,13 @@ async def test_use_is_idempotent_and_add_another_copy() -> None:
 async def test_use_refused_over_storage_quota(monkeypatch: pytest.MonkeyPatch) -> None:
     """S3 quota: "use" writes ~Parquet size per student, so it obeys the same 507
     as an upload; an existing copy is still handed back."""
-    from mate.api.hub import service
+    from mate.api.storage import quota
 
     async with multi_user_client(HUB_USERS) as (c, state):
         log_id = await import_log(c, state)
         ds = await publish(c, state, log_id)
         first = await use(c, state, STUDENT, ds["slug"])
-        monkeypatch.setattr(service, "over_quota_sync", lambda: True)
+        monkeypatch.setattr(quota, "over_quota_sync", lambda: True)
         assert (await use(c, state, STUDENT, ds["slug"])).status_code == 200
         r = await use(c, state, STUDENT, ds["slug"], new_copy=True)
         assert r.status_code == 507, r.text

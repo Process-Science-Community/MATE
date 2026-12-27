@@ -29,6 +29,13 @@ subprojects {
         options.encoding = "UTF-8"
     }
 
+    // The same sources give the same bytes: modules/performance_java/dist holds a committed
+    // jar, and its hash is part of the module's version check.
+    tasks.withType<AbstractArchiveTask>().configureEach {
+        isPreserveFileTimestamps = false
+        isReproducibleFileOrder = true
+    }
+
     tasks.withType<ShadowJar>().configureEach {
         relocate("com.fasterxml.jackson", "mate.sdk.internal.jackson")
         mergeServiceFiles()

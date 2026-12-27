@@ -15,7 +15,7 @@
 // runtime-external `@/` paths.
 
 import { useState, type ReactNode } from "react";
-import { Frame, Loader2, Minus, Plus, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
+import { Frame, ImageDown, Loader2, Minus, Plus, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/cn";
@@ -71,6 +71,8 @@ export interface CanvasControlClusterProps extends CanvasSettingsSlotProps, Canv
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFit: () => void;
+  /** Saves the whole graph as an image. Omit where there is nothing to draw it from. */
+  onDownloadImage?: () => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
   /** Rare canvas-specific buttons appended after settings + reset (still left
@@ -79,7 +81,7 @@ export interface CanvasControlClusterProps extends CanvasSettingsSlotProps, Canv
 }
 
 /**
- * The one canvas control cluster: `[−] [+] [fit] [settings] [reset] [fullscreen]`
+ * The one canvas control cluster: `[−] [+] [fit] [settings] [reset] [image] [fullscreen]`
  * in a single top-right pill. Order and styling are fixed on purpose – uniform
  * across React-Flow canvases, bpmn-js viewers and anything added later.
  * Fullscreen is pinned to the far right so it sits in the same spot on every
@@ -89,6 +91,7 @@ export function CanvasControlCluster({
   onZoomIn,
   onZoomOut,
   onFit,
+  onDownloadImage,
   isFullscreen,
   onToggleFullscreen,
   settings,
@@ -149,6 +152,18 @@ export function CanvasControlCluster({
           />
         ) : null}
         {extra}
+        {onDownloadImage ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 cursor-pointer"
+            onClick={onDownloadImage}
+            aria-label="Download as image"
+            title="Download as image (PNG)"
+          >
+            <ImageDown className="h-3.5 w-3.5" />
+          </Button>
+        ) : null}
         {/* Always last: fullscreen is the rightmost control on every canvas. */}
         <CanvasFullscreenButton isFullscreen={isFullscreen} onToggle={onToggleFullscreen} />
       </div>
@@ -303,7 +318,7 @@ export function CanvasSettingsSection({
   return (
     <div className="space-y-3">
       {first ? null : <Separator />}
-      <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+      <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
         {title}
       </div>
       <div className="space-y-4">{children}</div>
@@ -359,7 +374,7 @@ export function CanvasSettingsSelect<T extends string>({
   return (
     <CanvasSettingsRow label={label} hint={hint}>
       <Select value={value} onValueChange={(v) => onChange(v as T)} disabled={disabled}>
-        <SelectTrigger className={cn("h-7 text-xs", className)}>
+        <SelectTrigger className={cn("h-7 text-xs", className)} aria-label={label}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -390,7 +405,12 @@ export function CanvasSettingsSwitch({
 }) {
   return (
     <CanvasSettingsRow label={label} hint={hint}>
-      <Switch checked={checked} onCheckedChange={onChange} disabled={disabled} />
+      <Switch
+        checked={checked}
+        onCheckedChange={onChange}
+        disabled={disabled}
+        aria-label={label}
+      />
     </CanvasSettingsRow>
   );
 }
@@ -411,7 +431,11 @@ export function CanvasSettingsSegmented<T extends string>({
 }) {
   return (
     <CanvasSettingsRow label={label} hint={hint}>
-      <div className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5">
+      <div
+        role="group"
+        aria-label={label}
+        className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
+      >
         {options.map((o) => {
           const active = o.value === value;
           return (
@@ -456,6 +480,7 @@ export function CanvasSettingsSlider({
   format,
   badge,
   hint,
+  disabled,
 }: {
   label: string;
   value: number;
@@ -468,6 +493,7 @@ export function CanvasSettingsSlider({
   format?: (v: number) => string;
   badge?: ReactNode;
   hint?: string;
+  disabled?: boolean;
 }) {
   const safe = Number.isFinite(value) ? value : min;
   // Local mirror so the handle tracks the pointer even when the parent only
@@ -490,10 +516,13 @@ export function CanvasSettingsSlider({
         </div>
       </div>
       <Slider
+        aria-label={label}
+        formatValue={format}
         value={[shown]}
         min={min}
         max={max}
         step={step}
+        disabled={disabled}
         onValueChange={(v) => {
           const next = v[0] ?? min;
           setDragging(true);
@@ -564,6 +593,7 @@ export function CanvasSettingsSearch({
             if (e.key === "Enter") submit();
           }}
           placeholder={placeholder}
+          aria-label={label}
           className="h-7 w-36 rounded-md border bg-background px-2 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
         />
         <Button

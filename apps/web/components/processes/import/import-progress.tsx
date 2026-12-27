@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Check, Circle, Loader2, Minus, X } from "lucide-react";
 
+import { ImportNotes } from "@/components/processes/import-notes";
 import { CountUp } from "@/components/count-up";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -38,7 +39,8 @@ export function ImportProgress({
 
   return (
     <div className="space-y-5">
-      <header className="space-y-1">
+      {/* Announced: the import finishes on its own, with nothing in focus. */}
+      <header className="space-y-1" role={error ? "alert" : "status"}>
         <h2 className="text-base font-semibold">
           {ready ? "Import complete" : error ? "Import failed" : "Importing"}
         </h2>
@@ -58,6 +60,7 @@ export function ImportProgress({
       </ol>
 
       {ready && log && <ReadySummary log={log} />}
+      {ready && log && <ImportNotes log={log} />}
 
       <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-4">
         {error ? (

@@ -1,4 +1,4 @@
-"""Tests for the CI planner (scripts/ci/plan.py). Run: `make ci-plan-test`.
+"""Tests for the CI planner (scripts/ci/plan.py) and what the runner reports.
 
 The planner decides which checks a PR skips, so it is guarded like product code:
 each rule has a case here, unknown input must widen to the full suite, and the
@@ -21,11 +21,15 @@ from plan import (
     API_DECLARED_INPUTS,
     API_NARROW_INPUTS,
     BRIDGE_HOST_PATHS,
+    IMAGE_INPUTS,
     LANES,
+    OPS_INPUTS,
     REPO,
     _match,
     plan_for,
+    summary_markdown,
 )
+from run_lanes import failures_in
 
 MODS = ["discovery", "conformance", "pcomp"]
 
@@ -35,13 +39,50 @@ def lanes(*files: str) -> set[str]:
 
 
 def test_docs_only_runs_nothing() -> None:
-    assert lanes("docs/DEPLOY.md", "README.md", "papers/x.pdf", "landing/index.html") == set()
+    assert lanes("docs/DEPLOY.md", "README.md", "CITATION.cff", "landing/assets/shot.png") == set()
+    # The landing page's module counts are checked against the manifests.
+    assert lanes("landing/index.html") == {"static"}
+    assert lanes("data/demo/users/demo-user/event_logs/x/events.parquet") == set()
 
 
 def test_unknown_path_forces_full() -> None:
     p = plan_for(["some/new/thing.toml"], MODS)
     assert p.full and set(p.lanes) == set(LANES) and set(p.modules) == set(MODS)
     assert p.unknown == ["some/new/thing.toml"]
+
+
+def test_data_outside_the_demo_folder_is_still_unknown() -> None:
+    assert plan_for(["data/demo.csv"], MODS).full
+
+
+def test_the_readable_plan_stays_short_and_says_what_it_leaves_out() -> None:
+    p = plan_for([f"new/{i:03}.bin" for i in range(400)], MODS)
+    text = summary_markdown(p)
+    assert len(text) < 2000
+    assert "Unknown paths (400" in text and "+395 more" in text and "new/000.bin" in text
+    assert len(p.to_json()["unknown_paths"]) == 400  # type: ignore[arg-type]
+
+
+def test_a_failed_lane_is_reported_by_what_failed() -> None:
+    log = """..F.
+ERROR    asyncio:base_events.py:1 a captured log line
+FAILED apps/api/tests/test_a.py::test_b[x y] - assert 1 == 2
+ERROR apps/api/tests/test_c.py
+F401 unused
+  --> apps/api/src/mate/api/x.py:3:8
+components/a.tsx(3,5): error TS2322: no
+::error file=apps/api/src/y.py::pyright errors rose 1 -> 2
+1 failed in 3s
+"""
+    assert failures_in(log) == [
+        "FAILED apps/api/tests/test_a.py::test_b[x y] - assert 1 == 2",
+        "ERROR apps/api/tests/test_c.py",
+        "F401 unused",
+        "apps/api/src/mate/api/x.py:3:8",
+        "components/a.tsx(3,5): error TS2322: no",
+        "apps/api/src/y.py::pyright errors rose 1 -> 2",
+    ]
+    assert failures_in("something\nmake: *** [ci-web] Error 1\n")[-1].startswith("make: ***")
 
 
 @pytest.mark.parametrize(
@@ -53,6 +94,10 @@ def test_ci_contract_forces_full(path: str) -> None:
 
 def test_api_change_runs_static_and_api_only() -> None:
     assert lanes("apps/api/src/mate/api/routes/admin.py") == {"static", "api"}
+
+
+def test_usage_vocabulary_is_checked_against_the_browsers() -> None:
+    assert lanes("apps/api/src/mate/api/services/usage_vocabulary.json") == {"static", "api", "web"}
 
 
 def test_sdk_change_runs_every_module_suite() -> None:
@@ -98,10 +143,43 @@ def test_python_outside_owners_gets_lint() -> None:
     assert lanes("landing/docs/gen-endpoints.py") == {"static"}
 
 
-def test_ops_inputs_run_api() -> None:
-    assert lanes("docker-compose.yml") == {"api"}
-    assert lanes(".env.example") == {"api"}
-    assert lanes("infra/keycloak/realm.json") == {"api"}
+def test_ops_files_run_the_ops_checks_and_the_api_tests_that_read_them() -> None:
+    assert lanes("docker-compose.yml") == {"api", "ops"}
+    assert lanes(".env.example") == {"api", "ops"}
+    assert lanes("infra/keycloak/realm.json") == {"api", "ops"}
+    assert lanes("scripts/backup.sh") == {"api", "ops"}
+
+
+def test_a_migration_runs_the_restore_drill() -> None:
+    assert lanes("apps/api/alembic/versions/0099_x.py") == {"static", "api", "ops"}
+
+
+@pytest.mark.parametrize(
+    ("path", "images"),
+    [
+        ("apps/api/Dockerfile", {"api"}),
+        ("uv.lock", {"api"}),
+        ("apps/api/src/mate/api/modules/sandbox.py", {"api"}),
+        ("apps/web/Dockerfile", {"web"}),
+        ("pnpm-lock.yaml", {"web"}),
+        ("infra/web-bundler/package-lock.json", {"web"}),
+        ("infra/keycloak/Dockerfile", {"keycloak"}),
+        (".dockerignore", {"api", "web", "keycloak"}),
+        ("Makefile", {"api", "web", "keycloak"}),
+        ("apps/api/src/mate/api/main.py", set()),
+        ("apps/web/app/page.tsx", set()),
+        ("docker-compose.yml", set()),
+    ],
+)
+def test_an_image_is_built_only_when_its_inputs_change(path: str, images: set[str]) -> None:
+    plan = plan_for([path], MODS)
+    assert plan.images == images and ("images" in plan.lanes) == bool(images)
+
+
+def test_image_and_ops_inputs_exist() -> None:
+    for pat in {*OPS_INPUTS, *(p for inputs in IMAGE_INPUTS.values() for p in inputs)}:
+        base = pat[:-3] if pat.endswith("/**") else pat
+        assert list(REPO.glob(base)), f"stale input: {pat}"
 
 
 def test_jvm_sdk_runs_jvm_only() -> None:

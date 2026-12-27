@@ -1,7 +1,6 @@
 packages:
   - "apps/web"
   - "packages/module-sdk-ts"
-  - "packages/shared-types"
 
 # pnpm 11 refuses to run install scripts unless they're explicitly approved
 # here. Both packages need their postinstall to function:
@@ -16,3 +15,10 @@ allowBuilds:
   # esbuild needs its postinstall to fetch the platform binary used by
   # apps/web/scripts/bundle-modules.mjs.
   esbuild: true
+
+# Security floors for packages that only arrive through others. `next` pins
+# postcss 8.4.31 exactly; the rest are the first releases without a known
+# critical/high advisory. Drop an entry once its parent asks for at least that.
+overrides:
+  "next>postcss": "^8.5.18"
+  sharp: "^0.35.5"

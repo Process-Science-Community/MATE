@@ -44,7 +44,7 @@ owns its own `PageContainer`.
 ### Full-bleed views
 
 A few views are deliberately full-bleed app canvases, not padded documents (e.g.
-the dashboard editor in [`dashboard-view.tsx`](components/dashboards/dashboard-view.tsx),
+the dashboard editor in [`dashboard-view-impl.tsx`](components/dashboards/dashboard-view-impl.tsx),
 which is `flex h-full flex-col` with its own toolbar). These don't use
 `PageContainer`, but their toolbar/skeleton still use the standard horizontal
 gutter (`px-4 sm:px-6 lg:px-8`) so the left edge matches everything else.

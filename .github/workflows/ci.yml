@@ -1,7 +1,7 @@
 # CI for Mate. Design, rules and measurements: docs/ci/README.md.
 #
 #   plan  -> decides which lanes this change can affect (scripts/ci/plan.py)
-#   lanes -> static | api | modules | web | jvm, each one `make ci-<lane>` (same as local)
+#   lanes -> static | api + postgres | modules | web | jvm | ops | images, each `make ci-<lane>` (same as local)
 #   gate  -> "CI gate", the single check to mark required in branch protection
 #
 # PRs run the selected lanes. Pushes to main, the weekly schedule and manual runs
@@ -43,6 +43,9 @@ jobs:
       run_modules: ${{ steps.plan.outputs.run_modules }}
       run_web: ${{ steps.plan.outputs.run_web }}
       run_jvm: ${{ steps.plan.outputs.run_jvm }}
+      run_ops: ${{ steps.plan.outputs.run_ops }}
+      run_images: ${{ steps.plan.outputs.run_images }}
+      images: ${{ steps.plan.outputs.images }}
       modules_json: ${{ steps.plan.outputs.modules_json }}
       api_targets: ${{ steps.plan.outputs.api_targets }}
     steps:
@@ -75,13 +78,20 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@v6
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --extra dev --frozen
-      - run: make ci-static
+      # HEAD^1 is what this commit is merged onto (PR test merge) or follows (main): the
+      # base the module version rule compares with.
+      - env:
+          # The weekly run looks for advisories published since uv.lock last changed.
+          AUDIT: ${{ github.event_name == 'schedule' && '--always' || '' }}
+        run: make ci-static BASE=HEAD^1 AUDIT="$AUDIT"
 
   api:
     needs: plan
@@ -101,6 +111,23 @@ jobs:
           API_TARGETS: ${{ needs.plan.outputs.api_targets }}
         run: make ci-api ${API_TARGETS:+API_TESTS="$API_TARGETS"}
 
+  # The whole API suite again on production's database. SQLite accepts things PostgreSQL
+  # does not, and it cannot show a lost update between two transactions.
+  postgres:
+    needs: plan
+    if: needs.plan.outputs.run_api == 'true' && needs.plan.outputs.api_targets == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --extra dev --frozen
+      - run: make ci-postgres
+
   modules:
     needs: plan
     if: needs.plan.outputs.run_modules == 'true'
@@ -114,8 +141,10 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --extra dev --frozen
-      # All selected module suites in one job: together they take about a minute,
-      # less than the setup a per-module matrix would repeat.
+      # A suite with a runtime of its own (ocelescope_bridge) installs it here instead of
+      # skipping: GitHub sets CI=true, see its tests/conftest.py.
+      # All selected module suites in one job: together they take about a minute, plus
+      # about 90 s with ocelescope_bridge; a per-module matrix would repeat the setup for each.
       - env:
           MODULES_JSON: ${{ needs.plan.outputs.modules_json }}
         run: make ci-modules MODULES_TO_TEST="$(python3 -c 'import json,os; print(" ".join(json.loads(os.environ["MODULES_JSON"])))')"
@@ -166,12 +195,48 @@ jobs:
       - run: uv sync --extra dev --frozen
       - run: make ci-jvm JDK17_HOME="$JAVA_HOME_17_X64"
 
+  # Compose files, proxy configuration, deploy script, and a backup restored on a clean stack.
+  ops:
+    needs: plan
+    if: needs.plan.outputs.run_ops == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --extra dev --frozen
+      # The distribution's version, which is what the VM has.
+      - run: sudo apt-get update -q && sudo apt-get install -yq restic
+      - run: make ci-ops
+      - run: make ci-ops-docker
+
+  images:
+    needs: plan
+    if: needs.plan.outputs.run_images == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --extra dev --frozen
+      - env:
+          IMAGES: ${{ needs.plan.outputs.images }}
+        run: make ci-images IMAGES="$IMAGES"
+
   gate:
     # The one required check. Passes only if the plan ran and every lane the plan
     # selected succeeded; a lane the plan skipped is fine, a lane that was selected
     # but skipped/cancelled is not.
     name: CI gate
-    needs: [plan, static, api, modules, web, jvm]
+    needs: [plan, static, api, postgres, modules, web, jvm, ops, images]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -186,8 +251,11 @@ jobs:
           if plan["result"] != "success":
               print(f"::error::plan job {plan['result']}"); sys.exit(1)
           out, bad = plan["outputs"], []
-          for lane in ("static", "api", "modules", "web", "jvm"):
-              selected = out.get(f"run_{lane}") == "true"
+          for lane in ("static", "api", "postgres", "modules", "web", "jvm", "ops", "images"):
+              if lane == "postgres":  # same condition as the job
+                  selected = out.get("run_api") == "true" and not out.get("api_targets")
+              else:
+                  selected = out.get(f"run_{lane}") == "true"
               result = needs[lane]["result"]
               print(f"{lane:8} selected={selected!s:5} result={result}")
               if selected and result != "success":

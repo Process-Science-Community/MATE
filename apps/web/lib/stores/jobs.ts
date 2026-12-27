@@ -262,13 +262,6 @@ export const selectActiveJobs = (s: State): LiveJob[] => {
   return out.sort((a, b) => (b.created_at < a.created_at ? -1 : 1));
 };
 
-export const selectFinishedJobs = (s: State): LiveJob[] => {
-  if (s.finishedHidden) return [];
-  const out: LiveJob[] = [];
-  for (const j of s.byId.values()) if (FINISHED.has(j.status)) out.push(j);
-  return out.sort((a, b) => (a.finished_at ?? a.created_at) > (b.finished_at ?? b.created_at) ? -1 : 1);
-};
-
 export const selectCounts = (s: State) => {
   let running = 0;
   let queued = 0;

@@ -30,7 +30,7 @@ import structlog
 
 from mate.api.config import get_settings
 from mate.api.ingest.storage import LogPaths, log_paths
-from mate.api.modules.cache import ResultCache
+from mate.api.modules.cache import STAMP_SUFFIX, ResultCache
 from mate.api.path_segments import safe_segment
 from mate.api.storage import sync as storage_sync
 from mate.api.uuid7 import uuid7_str
@@ -145,6 +145,8 @@ def copy_into_user(rev_dir: Path, user_id: str, new_log_id: str, module_ids: Ite
         target = ResultCache(new_log_id, module_id, user_id).dir
         for f in result_files(revision_results(rev_dir, module_id)):
             shutil.copyfile(f, target / f.name)
+            # A copy starts at data revision 0, and the results belong to exactly that.
+            (target / f"{f.stem}{STAMP_SUFFIX}").write_text("0")
 
 
 def remove_user_copy(user_id: str, log_id: str) -> None:

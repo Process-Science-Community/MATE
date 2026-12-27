@@ -12,10 +12,12 @@ import contextlib
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from mate.api.auth import jwks
 from mate.api.auth.dependencies import CurrentUser
 from mate.api.auth.tokens import TOKEN_PREFIX, mint_token, verify_token, verify_token_row
 from mate.api.db.engine import get_sessionmaker
@@ -29,6 +31,7 @@ from mate.api.mcp.scopes import (
     SCOPE_PROCESSES_READ,
 )
 
+from . import auth_support
 from .conftest import TEST_USER_ID
 
 USER_B_ID = "00000000-0000-7000-8000-0000000000b2"
@@ -317,6 +320,28 @@ async def test_mcp_endpoint_requires_bearer() -> None:
         assert bad.status_code == 401
 
 
+async def test_an_mcp_client_keeps_its_sign_in_while_keycloak_is_away(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fetch() -> dict[str, Any]:
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(jwks, "_fetch_jwks", fetch)
+    jwks.reset_cache_for_tests()
+    try:
+        async with _mcp_enabled_app() as c:
+            answer = await c.post(
+                "/mcp/",
+                headers=auth_support.bearer("someone"),
+                json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            )
+    finally:
+        jwks.reset_cache_for_tests()
+    assert answer.status_code == 503
+    assert answer.headers["retry-after"] == "10"
+    assert "www-authenticate" not in answer.headers
+
+
 async def test_oauth_protected_resource_metadata() -> None:
     async with _mcp_enabled_app() as c:
         resp = await c.get("/.well-known/oauth-protected-resource")
@@ -351,7 +376,7 @@ def test_duplicate_tool_name_fails_at_registration() -> None:
         return None
 
     with pytest.raises(ValueError, match="Duplicate MCP tool name 'get_module_output'"):
-        mcp_tool(toolset="analysis")(get_module_output)
+        mcp_tool(toolset="analysis", scope=None)(get_module_output)
 
 
 # ── Admin governance gating ─────────────────────────────────────────────────

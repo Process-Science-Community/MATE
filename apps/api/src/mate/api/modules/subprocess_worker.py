@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 import traceback
+import typing
 from pathlib import Path
 from typing import Any
 
@@ -197,6 +198,53 @@ def _find_module_class(mod):
     raise RuntimeError(f"No Module subclass in {mod.__name__}")
 
 
+_PARAM_TYPES: dict[Any, str] = {str: "str", int: "int", float: "float", bool: "bool"}
+
+
+def _handler_params(bound: Any) -> list[tuple[inspect.Parameter, Any]]:
+    """A handler's named parameters after ``ctx`` with their resolved annotation."""
+    params = list(inspect.signature(bound).parameters.values())[1:]
+    try:
+        hints = typing.get_type_hints(getattr(bound, "__func__", bound))
+    except Exception:
+        hints = {}
+    named = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    return [(p, hints.get(p.name, p.annotation)) for p in params if p.kind in named]
+
+
+def _is_model(annotation: Any) -> bool:
+    return inspect.isclass(annotation) and hasattr(annotation, "model_validate")
+
+
+def _describe_params(bound: Any) -> list[dict[str, Any]]:
+    """The route parameters the host asks HTTP callers for (PROTOCOL.md §4)."""
+    out: list[dict[str, Any]] = []
+    for param, annotation in _handler_params(bound):
+        options = [a for a in typing.get_args(annotation) if a is not type(None)]
+        base = options[0] if len(options) == 1 and not _is_model(annotation) else annotation
+        origin = typing.get_origin(base) or base
+        body = _is_model(base) or origin in (dict, list)
+        default = None if param.default is inspect.Parameter.empty else param.default
+        try:
+            json.dumps(default)
+        except (TypeError, ValueError):
+            default = None
+        kind = "body" if body else _PARAM_TYPES.get(origin, "str")
+        out.append({"name": param.name, "type": kind, "default": default})
+    return out
+
+
+def _hydrate_models(bound: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Turn JSON bodies back into the Pydantic models the handler declares."""
+    out = dict(kwargs)
+    for param, annotation in _handler_params(bound):
+        value = out.get(param.name)
+        model = next((a for a in (annotation, *typing.get_args(annotation)) if _is_model(a)), None)
+        if model is not None and isinstance(value, dict):
+            out[param.name] = model.model_validate(value)
+    return out
+
+
 def _collect_handlers(instance) -> list[dict[str, Any]]:
     """Walk the instance for route/event/job-decorated methods."""
     from mate.sdk.decorators import get_event_sub, get_job_spec, get_route_spec
@@ -215,6 +263,8 @@ def _collect_handlers(instance) -> list[dict[str, Any]]:
                 "method": route_spec.method,
                 "path": route_spec.path,
                 "name": route_spec.name,
+                "read_only": route_spec.read_only,
+                "params": _describe_params(getattr(instance, attr_name)),
             }
         if event_sub is not None:
             entry["on_event"] = {"topic": event_sub.topic}
@@ -249,7 +299,11 @@ class _ProxyContext:
         self.log_id: str = ctx_meta.get("log_id", "")
         self.module_id: str = ctx_meta.get("module_id", "")
         self.workdir = Path(ctx_meta.get("workdir", "/tmp"))
-        self.event_log = _EventLogProxy(conn, token, ctx_meta)
+        self.event_log = (
+            _ExportedEventLog(conn, token, ctx_meta)
+            if ctx_meta.get("sandbox")
+            else _EventLogProxy(conn, token, ctx_meta)
+        )
         self.bus = _BusProxy(conn, token)
         self.registry = _RegistryProxy(conn, token, ctx_meta.get("capabilities"))
         self.cache = _CacheProxy(conn, token, ctx_meta)
@@ -318,11 +372,20 @@ class _EventLogProxy:
             "ctx.event_log.materialize", {"ctx_token": self._token}
         )
 
-    async def pandas(self):
+    async def pandas(self, columns: list[str] | None = None):
         import pandas as pd
 
         path = await self._materialize()
-        return await asyncio.to_thread(pd.read_parquet, path)
+
+        def _read():
+            if columns is None:
+                return pd.read_parquet(path)
+            import pyarrow.parquet as pq
+
+            present = set(pq.read_schema(path).names)
+            return pd.read_parquet(path, columns=[c for c in columns if c in present])
+
+        return await asyncio.to_thread(_read)
 
     async def polars(self):
         import polars as pl
@@ -348,6 +411,44 @@ class _EventLogProxy:
             return pmu.format_dataframe(df)
 
         return await asyncio.to_thread(_convert)
+
+
+class _ExportedEventLog(_EventLogProxy):
+    """``ctx.event_log`` inside the module sandbox.
+
+    The host hands over one read-only copy of the (filter-applied) log and never runs
+    SQL for a sandboxed module, so every accessor works on that copy in this process.
+    """
+
+    _export: dict[str, str] | None = None
+
+    async def _files(self) -> dict[str, str]:
+        files = self._export
+        if files is None:
+            files = await self._conn.send_request(
+                "ctx.event_log.export", {"ctx_token": self._token}
+            )
+            self._export = files
+        return files
+
+    async def _materialize(self) -> str:
+        return (await self._files())["events"]
+
+    async def duckdb_fetch(
+        self, sql: str, params: list[Any] | tuple[Any, ...] | None = None
+    ) -> list[tuple[Any, ...]]:
+        files = await self._files()
+
+        def _query() -> list[tuple[Any, ...]]:
+            import duckdb
+
+            with duckdb.connect(":memory:") as con:
+                for view, path in files.items():
+                    quoted = path.replace("'", "''")
+                    con.execute(f"CREATE VIEW {view} AS SELECT * FROM read_parquet('{quoted}')")
+                return con.execute(sql, list(params or [])).fetchall()
+
+        return await asyncio.to_thread(_query)
 
 
 class _BusProxy:
@@ -407,6 +508,14 @@ class _CacheProxy:
         return _cache_unenvelope(env)
 
     async def set(self, key: str, value: Any) -> None:
+        if self._meta.get("sandbox"):
+            try:
+                json.dumps(value)
+            except (TypeError, ValueError) as exc:
+                raise TypeError(
+                    "An uploaded module can only cache JSON values (dicts, lists, numbers, "
+                    f"text). Convert {type(value).__name__} first, e.g. df.to_dict('records')."
+                ) from exc
         envelope = _cache_envelope(value, self._meta.get("workdir", "/tmp"))
         await self._conn.send_request(
             "ctx.cache.set", {"ctx_token": self._token, "key": key, "value": envelope}
@@ -416,6 +525,13 @@ class _CacheProxy:
         return bool(
             await self._conn.send_request(
                 "ctx.cache.exists", {"ctx_token": self._token, "key": key}
+            )
+        )
+
+    async def is_current(self, key: str) -> bool:
+        return bool(
+            await self._conn.send_request(
+                "ctx.cache.is_current", {"ctx_token": self._token, "key": key}
             )
         )
 
@@ -519,6 +635,17 @@ class _LoggerProxy:
         self._log("error", event, exc_info=True, **kw)
 
 
+def _json_default(value: Any) -> Any:
+    """What a handler may return besides plain JSON: models, dates, numpy scalars/arrays."""
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    if hasattr(value, "tolist"):
+        return value.tolist()
+    raise TypeError(f"{type(value).__name__} is not JSON serializable")
+
+
 class WireConnection:
     """Bidirectional line-delimited JSON-RPC over a stream pair."""
 
@@ -566,7 +693,7 @@ class WireConnection:
         return await fut
 
     async def _write(self, msg: dict[str, Any]) -> None:
-        line = json.dumps(msg).encode("utf-8") + b"\n"
+        line = json.dumps(msg, default=_json_default).encode("utf-8") + b"\n"
         async with self._write_lock:
             self._writer.write(line)
             await self._writer.drain()
@@ -681,6 +808,7 @@ async def _amain(socket_path: str, module_folder: str) -> int:
         args = params.get("args", []) or []
         kwargs = params.get("kwargs", {}) or {}
         bound = getattr(instance, attr)
+        kwargs = _hydrate_models(bound, kwargs)
         ctx = _ProxyContext(conn, ctx_token, ctx_meta)
         if inspect.iscoroutinefunction(bound):
             return await bound(ctx, *args, **kwargs)
@@ -736,6 +864,9 @@ def main() -> None:
     site_packages = sys.argv[3] if len(sys.argv) == 4 else None
     # Die with the platform: no worker may outlive a hard API death as an orphan.
     _install_parent_death_guard()
+    if sys.platform == "linux":  # as in proc_guard.die_first_when_memory_runs_out
+        with contextlib.suppress(OSError), open("/proc/self/oom_score_adj", "w") as fh:
+            fh.write("1000")
     if site_packages and os.path.isdir(site_packages):
         sys.path.insert(0, site_packages)
     # Make the module folder importable for relative `from .x import y`.

@@ -1,6 +1,6 @@
 id: complexity_over_time
 name: Complexity Over Time
-version: 1.0.0
+version: 1.0.3
 category: advanced
 description: >-
   Tracks how your process complexity changes over time. It splits the log into
@@ -54,6 +54,8 @@ dependencies:
       - pandas
       - duckdb
     isolation: in_process
+    # Precompute runs in a killable child process so Cancel/shutdown stop it.
+    execution: worker
 
 frontend:
   panel: ./panel/index.tsx
@@ -125,6 +127,7 @@ config_schema:
       step: 0.1
       default: 1.0
       ui:
+        scope: dataset
         widget: number
         affects: compute
     default_slices:
@@ -135,6 +138,7 @@ config_schema:
       maximum: 2000
       default: 50
       ui:
+        scope: dataset
         widget: number
         affects: compute
     min_cases_per_slice:
@@ -145,5 +149,6 @@ config_schema:
       maximum: 1000
       default: 1
       ui:
+        scope: dataset
         widget: number
         affects: compute

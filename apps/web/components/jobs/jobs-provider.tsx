@@ -8,6 +8,7 @@ import { toastError } from "@/lib/toast";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
+import { plainReason } from "@/lib/format";
 import { subscribeBus } from "@/lib/ws";
 import { useJobsStore } from "@/lib/stores/jobs";
 import { useUi } from "@/lib/stores/ui";
@@ -21,8 +22,7 @@ const isPrecomputeJob = (type: string) => /^module\..+\.event\./.test(type);
 /**
  * True when a module page or dashboard card is open on this very run: its gate
  * already shows the outcome (a failure with Retry, a cancel with Run) right where the
- * user is looking, so a toast repeating it - a failure's would never even dismiss -
- * is just noise. Reads the gate queries' live observers in the app cache.
+ * user is looking, so a toast repeating it is just noise. Reads the gate queries' live observers in the app cache.
  */
 const gateShowsJob = (qc: QueryClient, jobId: string): boolean =>
   qc
@@ -67,8 +67,20 @@ export function JobsProvider() {
 
   useEffect(() => {
     const sub = subscribeBus<Record<string, unknown>>(
-      ["job.*", "log.imported", "log.ready", "module_run.updated"],
+      [
+        "job.*",
+        "log.imported",
+        "log.ready",
+        "module_run.updated",
+        "module.installed",
+        "module.uninstalled",
+      ],
       (env) => {
+        if (env.topic.startsWith("module.")) {
+          // An upload finished, or an admin released or withdrew a module.
+          void qc.invalidateQueries({ queryKey: ["modules"] });
+          return;
+        }
         const id = (env.payload.id as string | undefined) ?? "";
         // Read before `apply`: a cancelled job is deleted from the store by it, and
         // `job.completed` / `job.cancelled` carry no title of their own.
@@ -147,14 +159,22 @@ export function JobsProvider() {
           return;
         }
 
+        if (env.topic === "job.failed" || env.topic === "job.cancelled") {
+          // An import that did not finish: its log is no longer "importing".
+          qc.invalidateQueries({ queryKey: queryKeys.eventLogs() });
+        }
         if (env.topic === "job.failed") {
+          // A failed import leaves its log row `failed`, with the reason on it.
+          qc.invalidateQueries({ queryKey: queryKeys.eventLogs() });
           // Only for failures nobody is looking at (an eager run at import, another
           // page) - an open module page already shows it inline, with a Retry.
           if (gateShowsJob(qc, id)) return;
           const error = (env.payload.error as string | undefined) ?? "";
           toastError(`Failed - ${title}`, {
-            description: error || undefined,
-            duration: Number.POSITIVE_INFINITY,
+            description: plainReason(error) || undefined,
+            // Long enough to read, but it must not sit on a page's buttons for good:
+            // the jobs drawer keeps the failure and its reason.
+            duration: 15_000,
             action: {
               label: "Details",
               onClick: () => useJobsStore.getState().setDrawerOpen(true),
@@ -164,6 +184,7 @@ export function JobsProvider() {
         }
 
         if (env.topic === "job.cancelled") {
+          qc.invalidateQueries({ queryKey: queryKeys.eventLogs() });
           // The user pressed Cancel on the gate that is showing this run: it already
           // says so (and offers Run), so no toast on top of it.
           if (!muted && !gateShowsJob(qc, id)) toast.warning(`Cancelled - ${title}`);

@@ -82,12 +82,14 @@ public final class ConformanceWorker {
         Object value = args.kwarg("value") == null ? Map.of("n", 1) : args.kwarg("value");
         ctx.cache().setJson("conf_key", value);
         boolean existsAfterSet = ctx.cache().exists("conf_key");
+        boolean currentAfterSet = ctx.cache().isCurrent("conf_key");
         Object got = ctx.cache().getJson("conf_key").orElse(null);
         ctx.cache().delete("conf_key");
         boolean existsAfterDelete = ctx.cache().exists("conf_key");
         Map<String, Object> out = new HashMap<>();
         out.put("got", got);
         out.put("exists_after_set", existsAfterSet);
+        out.put("current_after_set", currentAfterSet);
         out.put("exists_after_delete", existsAfterDelete);
         return out;
     }

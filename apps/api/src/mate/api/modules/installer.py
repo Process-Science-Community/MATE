@@ -24,6 +24,7 @@ venv exists; choosing in-process vs. subprocess is the loader's call.
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,7 @@ import structlog
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import Version
 
+from mate.sdk import __version__ as SDK_VERSION  # noqa: N812
 from mate.sdk.manifest import Manifest
 
 log = structlog.get_logger(__name__)
@@ -82,7 +84,7 @@ def _venv_site_packages(folder: Path) -> Path:
 venv_site_packages = _venv_site_packages
 
 
-def _host_satisfies(requires_python: str | None) -> tuple[bool, str]:
+def host_satisfies(requires_python: str | None) -> tuple[bool, str]:
     """Whether the running interpreter satisfies *requires_python*.
 
     Returns ``(ok, host_version)``. An empty/None spec is always satisfied. A
@@ -108,10 +110,21 @@ def _sdk_project_root() -> Path:
     return Path(mate.sdk.__file__).resolve().parents[3]
 
 
+def _sdk_install_command(venv_dir: Path) -> list[str]:
+    return ["uv", "pip", "install", "--python", str(venv_dir), str(_sdk_project_root())]
+
+
+# First line of a `pyproject.toml` the platform wrote. Such a file follows the manifest; one
+# without the line is the author's and is never touched.
+_GENERATED = (
+    "# Written by MATE from manifest.yaml. Remove this line to maintain the file yourself.\n"
+)
+
+
 def _synthesise_pyproject(
     folder: Path, manifest: Manifest, *, requires_python: str, packages: list[str]
 ) -> None:
-    """Create a minimal pyproject if the author didn't supply one.
+    """Write a minimal pyproject from the manifest if the author didn't supply one.
 
     *requires_python* and *packages* are resolved per isolation mode by the
     caller (in_process pins to the host interpreter and installs only the
@@ -120,10 +133,15 @@ def _synthesise_pyproject(
     inherit from across a process boundary).
     """
     target = folder / "pyproject.toml"
-    if target.exists():
+    if target.exists() and not (own := target.read_text(encoding="utf-8")).startswith(_GENERATED):
+        # The install reads this file, not the manifest: say so instead of installing the old set.
+        if missing := [p for p in packages if p not in own]:
+            log.warning(
+                "modules.installer.pyproject_differs", module_id=manifest.id, missing=missing
+            )
         return
     deps = "\n".join(f'    "{p}",' for p in packages)
-    content = f"""[build-system]
+    content = f"""{_GENERATED}[build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
@@ -134,6 +152,9 @@ requires-python = "{requires_python}"
 dependencies = [
 {deps}
 ]
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 bypass-selection = true
@@ -150,6 +171,10 @@ async def _run(cmd: list[str]) -> tuple[int, str]:
     out, _ = await proc.communicate()
     text = out.decode("utf-8", errors="replace") if out else ""
     return proc.returncode or 0, text
+
+
+# Public alias: the sandbox installs its own way but runs the same tool.
+run_command = _run
 
 
 async def install_module(folder: Path, manifest: Manifest, *, force: bool = False) -> Path | None:
@@ -176,7 +201,7 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
     host_tag = f"{sys.version_info.major}.{sys.version_info.minor}"
     if py.isolation == "in_process":
         try:
-            ok, host = _host_satisfies(py.requires_python)
+            ok, host = host_satisfies(py.requires_python)
         except InvalidSpecifier as exc:
             raise ModuleInstallError(
                 f"Module {manifest.id!r} has a malformed "
@@ -198,6 +223,13 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
         python_arg = py.requires_python or ">=3.12"
         synth_requires = py.requires_python or ">=3.12"
         synth_packages = list(py.packages) + list(py.inherit)
+        # `ctx.event_log.pandas()` reads the log from a Parquet file the platform hands over.
+        # That is the platform's doing, so its reader is not the author's to know and list.
+        names = {
+            re.split(r"[^A-Za-z0-9._-]", p.strip(), maxsplit=1)[0].lower() for p in synth_packages
+        }
+        if names & {"pandas", "pm4py"} and "pyarrow" not in names:
+            synth_packages.append("pyarrow>=17")
 
     expected = manifest.dependencies_hash()
     if py.isolation == "in_process":
@@ -221,6 +253,14 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
         # skips the module). Rebuild instead of skipping into a broken worker.
         sdk_ok = not is_subprocess or (site / "mate" / "sdk").exists()
         if site.exists() and venv_python.exists() and version_ok and sdk_ok:
+            if is_subprocess and not (site / f"mate_sdk-{SDK_VERSION}.dist-info").exists():
+                # Only the SDK moved on. The worker must run the version the manifest's
+                # `sdk` range was checked against. On failure the old copy still works.
+                rc, out = await _run(_sdk_install_command(venv_dir))
+                if rc != 0:
+                    log.warning(
+                        "modules.installer.sdk_update_failed", module_id=manifest.id, output=out
+                    )
             log.debug("modules.installer.skip_unchanged", module_id=manifest.id)
             return site
 
@@ -258,9 +298,7 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
         # platform across the process/ABI boundary - install them natively into
         # the worker venv (the SDK requires-python is >=3.12, so it installs on
         # any selected interpreter).
-        rc, out = await _run(
-            ["uv", "pip", "install", "--python", str(venv_dir), str(_sdk_project_root())]
-        )
+        rc, out = await _run(_sdk_install_command(venv_dir))
         if rc != 0:
             log.error("modules.installer.sdk_install_failed", module_id=manifest.id, output=out)
             return None
@@ -282,7 +320,7 @@ def remove_module_artifacts(folder: Path) -> None:
     """Wipe `.venv/`, `.dist/`, `.installed-hash`, `node_modules/`. The
     manifest and `module.py` are kept - only build artefacts go.
     """
-    for name in (".venv", ".dist", "node_modules", ".installed-hash"):
+    for name in (".venv", ".deps", ".dist", "node_modules", ".installed-hash"):
         target = folder / name
         if target.is_dir():
             shutil.rmtree(target, ignore_errors=True)

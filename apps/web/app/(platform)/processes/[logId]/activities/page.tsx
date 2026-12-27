@@ -5,8 +5,10 @@ import { useParams, useSearchParams } from "next/navigation";
 import { Gauge, Inbox, Split } from "lucide-react";
 
 import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ActiveFilterBanner } from "@/components/processes/active-filter-banner";
 import { PageContainer } from "@/components/page";
 import { useActivityCases, useActivityDetail, useEventLog, useModules } from "@/lib/queries";
 import { displayActivity, getActivityRenameMap } from "@/lib/activity-rename";
@@ -26,7 +28,7 @@ export default function ActivityDetailPage() {
   const name = useSearchParams().get("name");
 
   const { data: log } = useEventLog(logId);
-  const { data: detail, isLoading, isError, error } = useActivityDetail(logId, name);
+  const { data: detail, isLoading, isError, error, refetch } = useActivityDetail(logId, name);
   const { data: cases } = useActivityCases(logId, name);
   const { data: modules } = useModules(logId);
 
@@ -51,16 +53,14 @@ export default function ActivityDetailPage() {
 
   if (isError || !detail) {
     return (
-      <EmptyState
-        icon={Inbox}
-        title="Activity not found"
-        description={(error as Error)?.message ?? "It may have been renamed by an edit."}
-        primaryAction={
-          <Button asChild variant="outline">
-            <Link href={`/processes/${logId}?tab=activities`}>Open activities</Link>
-          </Button>
-        }
-      />
+      <PageContainer>
+        <ErrorState
+          error={error}
+          what="this activity"
+          onRetry={() => void refetch()}
+          back={{ href: `/processes/${logId}?tab=activities`, label: "All activities" }}
+        />
+      </PageContainer>
     );
   }
 
@@ -71,6 +71,7 @@ export default function ActivityDetailPage() {
 
   return (
     <PageContainer className="space-y-8">
+      {log && <ActiveFilterBanner log={log} />}
       <header className="space-y-3">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-lg font-semibold">{label}</h1>

@@ -1,7 +1,6 @@
 """Per-account tracking exemption (services/tracking_exemption.py).
 
-``USER_TRACKING_ONBOARDING=force`` (the repo default) records everyone. An
-account with an exempt realm role (default ``reviewer``), one listed in
+An account with an exempt realm role (default ``reviewer``), one listed in
 ``USER_TRACKING_EXEMPT_USERS``, or one carrying the persisted flag is never
 recorded. That holds for every recorder: client ingest, the request
 middleware's batched writer, and server events such as job outcomes.
@@ -9,78 +8,24 @@ middleware's batched writer, and server events such as job outcomes.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncIterator, Iterator
-from datetime import UTC, datetime
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 from .conftest import TEST_USER_ID
+from .usage_helpers import accept_notice, batch, purge_usage, stored_events
 
 REVIEWER_ID = "00000000-0000-7000-8000-0000000000r1"
 REVIEWER_USERNAME = "reviewer1"
 
 
-def _batch(anon_user_id: str, event_name: str) -> dict[str, object]:
-    now = datetime.now(UTC).isoformat()
-    return {
-        "session": {"id": f"exempt-{event_name}", "anon_user_id": anon_user_id, "started_at": now},
-        "events": [
-            {
-                "event_type": "click",
-                "event_name": event_name,
-                "occurred_at": now,
-                "path": "/x",
-                "properties": {"kind": "click"},
-            }
-        ],
-    }
-
-
 async def _events_for(user_id: str) -> int:
-    from sqlalchemy import func, select
-
-    from mate.api.db.engine import get_sessionmaker
-    from mate.api.db.models import AnalyticsEvent
-
-    async with get_sessionmaker()() as session:
-        return int(
-            await session.scalar(
-                select(func.count())
-                .select_from(AnalyticsEvent)
-                .where(AnalyticsEvent.user_id == user_id)
-            )
-            or 0
-        )
-
-
-async def _purge(user_ids: tuple[str, ...]) -> None:
-    from sqlalchemy import delete
-
-    from mate.api.db.engine import get_sessionmaker
-    from mate.api.db.models import (
-        AnalyticsEvent,
-        AnalyticsObject,
-        AnalyticsObjectRelation,
-        AnalyticsSession,
-        UserSetting,
-    )
-    from mate.api.routes.analytics import ANALYTICS_CONFIG_KEY, _consent_cache
-    from mate.api.services.tracking_exemption import TRACKING_EXEMPT_KEY
-
-    _consent_cache.clear()
-    async with get_sessionmaker()() as session:
-        for model in (AnalyticsEvent, AnalyticsObject, AnalyticsObjectRelation, AnalyticsSession):
-            await session.execute(delete(model).where(model.user_id.in_(user_ids)))
-        await session.execute(
-            delete(UserSetting).where(
-                UserSetting.user_id.in_(user_ids),
-                UserSetting.key.in_([ANALYTICS_CONFIG_KEY, TRACKING_EXEMPT_KEY]),
-            )
-        )
-        await session.commit()
+    return len(await stored_events(user_id))
 
 
 def _set_env(name: str, value: str | None) -> None:
@@ -147,28 +92,25 @@ async def reviewer_client(client: AsyncClient) -> AsyncIterator[AsyncClient]:
 
 
 @pytest.fixture(autouse=True)
-async def _clean() -> AsyncIterator[None]:
-    await _purge((TEST_USER_ID, REVIEWER_ID))
+async def _clean(client: AsyncClient) -> AsyncIterator[None]:
+    await purge_usage(TEST_USER_ID, REVIEWER_ID)
     yield
-    await _purge((TEST_USER_ID, REVIEWER_ID))
+    await purge_usage(TEST_USER_ID, REVIEWER_ID)
 
 
 @pytest.mark.asyncio
-async def test_reviewer_role_disables_client_tracking_under_force(
+async def test_reviewer_role_is_never_asked_or_tracked(
     reviewer_client: AsyncClient,
 ) -> None:
     cfg = (await reviewer_client.get("/api/v1/usage/config")).json()
-    assert cfg["onboarding_mode"] == "force"
     assert cfg["enabled"] is False
+    assert cfg["notice_required"] is False
     assert cfg["tracking_exempt"] is True
 
-    # The onboarding flow PUTs enabled=true under force; it must not stick.
-    put = await reviewer_client.put("/api/v1/usage/config", json={**cfg, "enabled": True})
-    assert put.json()["enabled"] is False
+    # Agreeing anyway must not switch it on.
+    assert (await accept_notice(reviewer_client))["enabled"] is False
 
-    resp = await reviewer_client.post(
-        "/api/v1/usage/sync", json=_batch(cfg["anon_user_id_seed"], "reviewer.click")
-    )
+    resp = await reviewer_client.post("/api/v1/usage/sync", json=batch(cfg["anon_user_id_seed"]))
     assert resp.status_code == 204
     assert await _events_for(REVIEWER_ID) == 0
 
@@ -177,8 +119,7 @@ async def test_reviewer_role_disables_client_tracking_under_force(
 async def test_reviewer_server_events_not_recorded(reviewer_client: AsyncClient) -> None:
     from mate.api.db.engine import get_sessionmaker
     from mate.api.middleware.usage import UsageTrackingMiddleware
-    from mate.api.routes.analytics import record_server_event
-    from mate.api.services.usage_recorder import flush_pending_for_tests
+    from mate.api.services.usage_recorder import flush_pending_for_tests, record_server_event
 
     # A job outcome / MCP audit event (only the user id is known there)...
     async with get_sessionmaker()() as session:
@@ -199,14 +140,12 @@ async def test_reviewer_server_events_not_recorded(reviewer_client: AsyncClient)
 @pytest.mark.asyncio
 async def test_regular_user_still_tracked(client: AsyncClient) -> None:
     from mate.api.db.engine import get_sessionmaker
-    from mate.api.routes.analytics import record_server_event
+    from mate.api.services.usage_recorder import record_server_event
 
-    cfg = (await client.get("/api/v1/usage/config")).json()
+    cfg = await accept_notice(client)
     assert cfg["enabled"] is True
     assert cfg["tracking_exempt"] is False
-    resp = await client.post(
-        "/api/v1/usage/sync", json=_batch(cfg["anon_user_id_seed"], "regular.click")
-    )
+    resp = await client.post("/api/v1/usage/sync", json=batch(cfg["anon_user_id_seed"]))
     assert resp.status_code == 202
     async with get_sessionmaker()() as session:
         await record_server_event(session, user_id=TEST_USER_ID, event_name="job.completed")
@@ -217,16 +156,16 @@ async def test_regular_user_still_tracked(client: AsyncClient) -> None:
 @pytest.mark.asyncio
 async def test_username_allowlist(client: AsyncClient, env: dict[str, str | None]) -> None:
     from mate.api.db.engine import get_sessionmaker
-    from mate.api.routes.analytics import cached_config
+    from mate.api.services.usage_config import effective_config
 
     # The shared test user (username "test") has no exempt role.
+    await accept_notice(client)
     async with get_sessionmaker()() as session:
-        assert (await cached_config(session, TEST_USER_ID)).enabled is True
+        assert (await effective_config(session, TEST_USER_ID)).enabled is True
 
     env["USER_TRACKING_EXEMPT_USERS"] = "someone-else, test"
-    await _purge((TEST_USER_ID,))
     async with get_sessionmaker()() as session:
-        cfg = await cached_config(session, TEST_USER_ID)
+        cfg = await effective_config(session, TEST_USER_ID)
     assert cfg.enabled is False
     assert cfg.tracking_exempt is True
 
@@ -254,6 +193,31 @@ async def test_role_flag_follows_role_but_manifest_flag_sticks(client: AsyncClie
         await sync_role_exemption(session, TEST_USER_ID, ("user",))
         await session.commit()
         assert await is_tracking_exempt(session, TEST_USER_ID)
+
+
+@pytest.mark.asyncio
+async def test_first_requests_of_a_reviewer_in_parallel(client: AsyncClient) -> None:
+    """The first page sends several requests, and each of them records what the role means."""
+    from mate.api.auth.dependencies import CurrentUser, _jit_sync_user
+    from mate.api.auth.sandbox_flag import user_is_sandboxed
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import User
+    from mate.api.services.tracking_exemption import is_tracking_exempt
+
+    reviewer = CurrentUser(str(uuid4()), None, "reviewer-9", None, ("reviewer",))
+
+    async with get_sessionmaker()() as session:
+        session.add(User(id=reviewer.id, preferred_username="reviewer-9"))
+        await session.commit()
+
+    async def request() -> None:
+        async with get_sessionmaker()() as session:
+            await _jit_sync_user(session, reviewer)
+
+    await asyncio.gather(*(request() for _ in range(8)))
+    async with get_sessionmaker()() as session:
+        assert await is_tracking_exempt(session, reviewer.id)
+        assert await user_is_sandboxed(session, reviewer.id)
 
 
 @pytest.mark.asyncio

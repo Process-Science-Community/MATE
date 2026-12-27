@@ -8,6 +8,7 @@ build/
 dist/
 
 # Tooling caches
+.ci-logs/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -64,9 +65,11 @@ data/module-uploads/
 data/sample-content/
 data/uv-python/
 data/.multi_user_migrated
-data/metadata.db
-data/metadata.db-wal
-data/metadata.db-shm
+data/metadata*.db
+data/metadata*.db-wal
+data/metadata*.db-shm
+data/demo/metadata.db-wal
+data/demo/metadata.db-shm
 data/*.bak
 # Lite dev mode runtime tree (scripts/lite.sh; wipe with `make reset`)
 data/lite/
@@ -80,8 +83,6 @@ apps/api/data/
 .env.local
 apps/web/.env.local
 
-# Generated TypeScript types
-packages/shared-types/generated/
 tasks.md
 
 # IDE / OS (the shared debugger configs for lite dev mode are committed)
@@ -100,3 +101,8 @@ scripts/deploy.env
 
 # Claude Code worktrees (nested checkouts, never commit)
 .claude/worktrees/
+
+# Written on a server by the backup, restore and deploy scripts
+/.backup/
+/.env.from-backup-*
+/data.before-restore-*/

@@ -29,6 +29,7 @@ import {
   type AdminUserDetail,
   useAdminUserDetail,
   useDeleteUser,
+  useSetStorageLimit,
 } from "@/lib/users-queries";
 
 function fmtBytes(n: number | null): string {
@@ -145,6 +146,8 @@ function UserDetail({ d }: { d: AdminUserDetail }) {
         <Stat label="Analytics events" value={d.analytics_events} />
       </div>
 
+      <StorageLimitCard d={d} />
+
       {/* Resource lists */}
       <div className="grid gap-4 lg:grid-cols-2">
         <ListCard
@@ -226,6 +229,87 @@ function UserDetail({ d }: { d: AdminUserDetail }) {
 
       <DangerZone d={d} lastOwned={lastOwned} />
     </div>
+  );
+}
+
+const GB = 1024 ** 3;
+
+/** "" = the default, 0 = no limit; undefined = not a valid number. */
+function parseLimit(text: string, unit: number): number | null | undefined {
+  if (text.trim() === "") return null;
+  const n = Number(text.replace(",", "."));
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * unit) : undefined;
+}
+
+function StorageLimitCard({ d }: { d: AdminUserDetail }) {
+  const save = useSetStorageLimit(d.id);
+  const { custom_max_bytes, custom_max_logs, max_bytes, max_logs } = d.storage_limit;
+  const [gb, setGb] = useState(custom_max_bytes === null ? "" : String(custom_max_bytes / GB));
+  const [logs, setLogs] = useState(custom_max_logs === null ? "" : String(custom_max_logs));
+  const bytes = parseLimit(gb, GB);
+  const count = parseLimit(logs, 1);
+  const valid = bytes !== undefined && count !== undefined;
+  const changed = bytes !== custom_max_bytes || count !== custom_max_logs;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-sm">Storage limit</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (bytes === undefined || count === undefined) return;
+            save.mutate(
+              { max_bytes: bytes, max_logs: count },
+              {
+                onSuccess: () => toast.success("Storage limit saved"),
+                onError: (err) => toastError(`Could not save the limit: ${err.message}`),
+              },
+            );
+          }}
+        >
+          <p className="text-xs text-muted-foreground">
+            In force: {max_bytes === null ? "no size limit" : fmtBytes(max_bytes)},{" "}
+            {max_logs === null ? "any number of event logs" : `${max_logs} event logs`}. Uses{" "}
+            {fmtBytes(d.storage_bytes)} now. Lowering a limit deletes nothing, it only stops new
+            data.
+          </p>
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="limit-gb">Size in GB</Label>
+              <Input
+                id="limit-gb"
+                inputMode="decimal"
+                value={gb}
+                placeholder="Default"
+                onChange={(e) => setGb(e.target.value)}
+                className="w-32"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="limit-logs">Event logs</Label>
+              <Input
+                id="limit-logs"
+                inputMode="numeric"
+                value={logs}
+                placeholder="Default"
+                onChange={(e) => setLogs(e.target.value)}
+                className="w-32"
+              />
+            </div>
+            <Button type="submit" size="sm" disabled={!valid || !changed || save.isPending}>
+              Save
+            </Button>
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            {valid ? "Empty = the default, 0 = no limit." : "Enter a number of 0 or more."}
+          </p>
+        </form>
+      </CardContent>
+    </Card>
   );
 }
 

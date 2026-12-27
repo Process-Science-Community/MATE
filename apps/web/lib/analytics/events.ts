@@ -6,7 +6,6 @@
 export const EV = {
   // Page / navigation
   PAGE_VIEW: "page_view",
-  PAGE_LEAVE: "page_leave",
 
   // Auto-captured clicks
   CLICK: "click",
@@ -40,17 +39,12 @@ export const EV = {
   // An archive with several logs: how many it held vs how many were picked.
   PROCESS_IMPORT_ARCHIVE_PICKED: "process_import_archive_picked",
   PROCESS_IMPORT_FINISHED: "process_import_finished",
-  PROCESS_OPENED: "process_opened",
-  PROCESS_DELETED: "process_deleted",
   PROCESS_EDIT_SAVED: "process_edit_saved",
 
   // Modules
-  MODULE_OPENED: "module_opened",
-  MODULE_PANEL_TAB_CHANGED: "module_panel_tab_changed",
 
   // AI
   AI_CHAT_SENT: "ai_chat_sent",
-  AI_GUIDANCE_REQUESTED: "ai_guidance_requested",
   AI_NAV_SUGGESTED: "ai_nav_suggested",
   AI_NAV_CLICKED: "ai_nav_clicked",
   AI_ACTION_SUGGESTED: "ai_action_suggested",

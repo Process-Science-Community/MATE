@@ -23,6 +23,7 @@ export interface ModuleAbout {
   /** Named links (max 20) — code repo, dataset, demo, released model. */
   artifacts?: ManifestArtifact[] | null;
   license?: string | null;
+  evaluatesResources?: boolean;
   version?: string | null;
 }
 
@@ -43,7 +44,7 @@ export interface ResolvePageCtx {
 
 // Anything that looks like a UUID (log / dashboard id). Module ids are slugs
 // (e.g. "cv4cdd"), so they are matched positionally instead.
-const UUID_RE = /^[0-9a-f-]{8,}$/i;
+export const UUID_RE = /^[0-9a-f-]{8,}$/i;
 
 const STATIC: Record<string, PageMeta> = {
   "/processes": {
@@ -70,7 +71,7 @@ const STATIC: Record<string, PageMeta> = {
   },
   "/modules": {
     title: "Modules",
-    description: "Enable or disable modules, or open one to configure it.",
+    description: "Enable, disable and configure your modules, or add more.",
   },
   "/modules/import": {
     title: "Install a module",

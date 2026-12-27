@@ -4,6 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from httpx import AsyncClient
 
@@ -228,7 +229,7 @@ async def test_json_probe_endpoint(client: AsyncClient) -> None:
 async def test_unsupported_format_415(client: AsyncClient) -> None:
     resp = await client.post(
         "/api/v1/event-logs",
-        files={"file": ("notes.txt", b"hello", "text/plain")},
+        files={"file": ("notes.docx", b"hello", "application/octet-stream")},
     )
     assert resp.status_code == 415
 
@@ -258,9 +259,8 @@ async def test_list_and_delete(client: AsyncClient) -> None:
 def test_to_datetime_robust_mixed_precision() -> None:
     """pandas >=2 infers one format from the first value - a column mixing
     whole-second and fractional-second stamps must NOT NaT the rest."""
-    import pandas as pd
 
-    from mate.api.ingest.parquet_coerce import to_datetime_robust
+    from mate.sdk.ingest.parquet_coerce import to_datetime_robust
 
     series = pd.Series(
         [
@@ -307,3 +307,155 @@ async def test_csv_mixed_timestamp_precision_keeps_all_rows(client: AsyncClient)
     assert detail["cases_count"] == 2
     schema = detail.get("detected_schema") or {}
     assert schema.get("rows_dropped_invalid_timestamp") == 0
+
+
+async def _import(client: AsyncClient, name: str, text: str) -> tuple[dict, pd.DataFrame]:
+    """The log's record and the events every module reads."""
+    from mate.api.ingest.storage import log_paths
+
+    from .conftest import TEST_USER_ID
+
+    resp = await client.post("/api/v1/event-logs", files={"file": (name, text.encode())})
+    assert resp.status_code == 202, resp.text
+    log_id = resp.json()["log_id"]
+    detail = await _wait_until_ready(client, log_id)
+    return detail, pd.read_parquet(log_paths(log_id, TEST_USER_ID).events)
+
+
+@pytest.mark.asyncio
+async def test_csv_with_local_times_across_a_clock_change(client: AsyncClient) -> None:
+    """Two offsets in one column: pandas refuses them unless it reads them as UTC."""
+    detail, events = await _import(
+        client,
+        "berlin.csv",
+        "case_id,activity,start_timestamp,timestamp\n"
+        "1,a,2026-03-29T01:00:00+01:00,2026-03-29T01:30:00+01:00\n"
+        "1,b,2026-03-29T03:00:00+02:00,2026-03-29T03:30:00+02:00\n",
+    )
+    assert detail["events_count"] == 2
+    assert events["timestamp"].astype(str).tolist() == [
+        "2026-03-29 00:30:00",
+        "2026-03-29 01:30:00",
+    ]
+    # pm4py computes with a start column when there is one, so it must not stay text.
+    assert events["start_timestamp"].astype(str).tolist() == [
+        "2026-03-29 00:00:00",
+        "2026-03-29 01:00:00",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_csv_events_without_a_case_or_an_activity(client: AsyncClient) -> None:
+    """The first belong nowhere and are counted, the second stay under a name of their own."""
+    detail, events = await _import(
+        client,
+        "gaps.csv",
+        "case_id,activity,timestamp\n"
+        "1,a,2026-01-01T10:00:00\n"
+        "1,,2026-01-01T11:00:00\n"
+        ",b,2026-01-01T12:00:00\n"
+        "1,c,never\n",
+    )
+    assert events["activity"].tolist() == ["a", "(no activity)"]
+    assert set(events["case_id"]) == {"1"}
+    schema = detail["detected_schema"]
+    assert schema["rows_dropped_missing_case"] == 1
+    assert schema["events_without_activity"] == 1
+    assert schema["rows_dropped_invalid_timestamp"] == 1
+
+
+@pytest.mark.asyncio
+async def test_xes_with_unnamed_events_and_traces(client: AsyncClient) -> None:
+    def trace(name: str, activity: str) -> str:
+        return (
+            f'<trace>{name}<event>{activity}<date key="time:timestamp" '
+            'value="2026-01-01T10:00:00Z"/></event></trace>'
+        )
+
+    named = '<string key="concept:name" value="a"/>'
+    _, events = await _import(
+        client,
+        "gaps.xes",
+        f"<log>{trace(named, '')}{trace('', named)}{trace('', named)}</log>",
+    )
+    assert dict(zip(events["case_id"], events["activity"], strict=True)) == {
+        "a": "(no activity)",
+        "trace_2": "a",
+        "trace_3": "a",
+    }
+
+
+@pytest.mark.parametrize(
+    ("dates", "days"),
+    [
+        (["03.04.2026 08:00", "25.04.2026 08:00"], ["2026-04-03", "2026-04-25"]),
+        (["03.04.2026", "05.04.2026"], ["2026-04-03", "2026-04-05"]),
+        (["3/4/2026", "25/4/2026"], ["2026-04-03", "2026-04-25"]),
+        (["3/4/2026", "4/25/2026"], ["2026-03-04", "2026-04-25"]),
+        (["2026-04-03", "2026-04-25"], ["2026-04-03", "2026-04-25"]),
+    ],
+)
+def test_one_column_has_one_order_of_day_and_month(dates: list[str], days: list[str]) -> None:
+    """pandas decides per row: 25.04. is April, 03.04. next to it became March."""
+    from mate.sdk.ingest.parquet_coerce import to_datetime_robust
+
+    parsed = to_datetime_robust(pd.Series(dates), utc=True)
+    assert parsed.dt.strftime("%Y-%m-%d").tolist() == days
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "content_type"),
+    [
+        ("sample_log.csv", "text/csv"),
+        ("costs.csv", "text/csv"),
+        ("sample.xes", "application/xml"),
+    ],
+)
+async def test_run_loads_a_log_like_the_import_job(
+    client: AsyncClient, tmp_path: Path, name: str, content_type: str
+) -> None:
+    """`mate-module run` and the platform import share one normalisation: the frame a module
+    gets locally has the columns, dtypes and rows that events.parquet holds."""
+
+    from mate.api.ingest.storage import log_paths
+    from mate.sdk import testing
+    from mate.sdk.run import load_log
+
+    from .conftest import TEST_USER_ID
+
+    if name == "costs.csv":  # one unreadable cost must not turn the column into text
+        source = tmp_path / name
+        source.write_text(
+            "case_id,activity,timestamp,end_timestamp,cost\n"
+            "1,a,2026-01-01T10:00:00,2026-01-01T10:30:00,12.5\n"
+            "1,b,2026-01-01T11:00:00,,n/a\n"
+        )
+    elif name.endswith(".csv"):
+        source = Path(testing.__file__).parent / "data" / name
+    else:
+        source = FIXTURES / name
+    resp = await client.post(
+        "/api/v1/event-logs", files={"file": (name, source.read_bytes(), content_type)}
+    )
+    assert resp.status_code == 202, resp.text
+    await _wait_until_ready(client, resp.json()["log_id"])
+
+    imported = pd.read_parquet(log_paths(resp.json()["log_id"], TEST_USER_ID).events)
+    local, _ = load_log(source, {})
+    pd.testing.assert_frame_equal(local, imported)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_import_marks_the_log_failed_with_the_reason(client: AsyncClient) -> None:
+    """The log used to stay `importing` for good: only the job knew it had failed."""
+    broken = (FIXTURES / "sample.xes").read_bytes()[:-200]
+    resp = await client.post(
+        "/api/v1/event-logs",
+        files={"file": ("broken.xes", broken, "application/xml")},
+        data={"name": "Broken"},
+    )
+    assert resp.status_code == 202, resp.text
+
+    with pytest.raises(AssertionError, match=r"Import failed: ."):
+        await _wait_until_ready(client, resp.json()["log_id"])

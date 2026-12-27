@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 from pathlib import Path
 
 import pytest
@@ -154,6 +156,13 @@ async def test_patch_event_resorts_on_timestamp_change(client: AsyncClient) -> N
     # header date_max moved forward
     assert body["header"]["date_max"].startswith("2030-")
 
+    # The column is in UTC, so an offset is converted and not cut off.
+    moved = await client.patch(
+        f"/api/v1/event-logs/{log_id}/events/2",
+        json={"field": "timestamp", "value": "2030-07-01T10:00:00+02:00"},
+    )
+    assert moved.json()["row"]["timestamp"].startswith("2030-07-01T08:00:00")
+
 
 @pytest.mark.asyncio
 async def test_patch_event_changing_activity_recomputes_variants(client: AsyncClient) -> None:
@@ -187,6 +196,11 @@ async def test_patch_event_validation_errors(client: AsyncClient) -> None:
         json={"field": "case_id", "value": None},
     )
     assert bad.status_code == 422
+    blank = await client.patch(
+        f"/api/v1/event-logs/{log_id}/events/0",
+        json={"field": "activity", "value": "  "},
+    )
+    assert blank.status_code == 422
 
     # bad datetime
     bad2 = await client.patch(
@@ -284,6 +298,36 @@ async def test_variant_detail_and_cases(client: AsyncClient) -> None:
     assert cases["total"] == 2
     case_ids = {r["case_id"] for r in cases["rows"]}
     assert case_ids == {"case-1", "case-3"}
+
+
+@pytest.mark.asyncio
+async def test_figures_agree_under_an_applied_filter(client: AsyncClient) -> None:
+    """Counts, variants and shares are those of the filtered log, not of the whole one."""
+    log_id = await _seed_log(client)
+    base = f"/api/v1/event-logs/{log_id}"
+    whole = (await client.get(f"{base}/counts")).json()
+    assert (whole["cases_count"], whole["events_count"]) == (3, 9)
+
+    keep = [{"field": "case_id", "op": "in", "value": ["case-1", "case-2"]}]
+    assert (await client.put(f"{base}/active-filter", json={"filter": keep})).status_code == 200
+
+    counts = (await client.get(f"{base}/counts")).json()
+    variants = (await client.get(f"{base}/variants")).json()
+    quality = (await client.get(f"{base}/data-quality")).json()
+    assert counts["cases_count"] == 2
+    assert counts["events_count"] == quality["total_events"] < 9
+    assert counts["variants_count"] == variants["total"]
+    assert counts["date_max"] <= whole["date_max"]
+    assert sum(v["case_pct"] for v in variants["rows"]) == pytest.approx(1)
+    detail = (await client.get(f"{base}/variants/{variants['rows'][0]['variant_id']}")).json()
+    assert detail["case_pct"] == pytest.approx(0.5)
+
+    # The filter of a module page replaces the applied one, also here.
+    one = base64.b64encode(
+        json.dumps({"filter": [{"field": "case_id", "op": "equals", "value": "case-3"}]}).encode()
+    ).decode()
+    narrowed = await client.get(f"{base}/counts", headers={"X-FF-Event-Filter": one})
+    assert narrowed.json()["cases_count"] == 1
 
 
 # ── data quality ─────────────────────────────────────────────────────────────
@@ -511,3 +555,16 @@ async def test_patch_log_description_and_overrides(client: AsyncClient) -> None:
     events = (await client.get(f"/api/v1/event-logs/{log_id}/events")).json()
     by_name = {c["name"]: c for c in events["columns"]}
     assert by_name["resource"]["label"] == "Operator"
+
+
+@pytest.mark.asyncio
+async def test_a_filter_body_without_a_filter_clears_nothing(client: AsyncClient) -> None:
+    """`filters` instead of `filter` used to answer 200 and show the whole log again."""
+    log_id = await _seed_log(client)
+    url = f"/api/v1/event-logs/{log_id}/active-filter"
+    entry = {"field": "case_id", "op": "equals", "value": "case-2"}
+    assert (await client.put(url, json={"filter": [entry]})).status_code == 200
+    assert (await client.put(url, json={"filters": []})).status_code == 422
+    detail = (await client.get(f"/api/v1/event-logs/{log_id}")).json()
+    assert [f["value"] for f in detail["active_filter"]] == ["case-2"]
+    assert (await client.put(url, json={"filter": []})).status_code == 200

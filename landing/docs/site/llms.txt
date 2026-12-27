@@ -1,12 +1,12 @@
 # MATE Documentation
 
-> MATE is a self-hosted platform for process mining: it turns event logs into process models, performance figures, conformance results, and drift reports, and it treats every analysis as an installable module.
+> MATE is an open-source platform for process mining. It turns methods from papers into tools that you apply to your own event log: process models, performance figures, conformance results, drift reports. Every analysis…
 
 MATE is a self-hosted, modular process-mining platform. This file indexes the published manual: every chapter in reading order, grouped as in the site navigation. Links are relative to this file, which is served next to the chapter pages.
 
 ## Getting started
 
-- [Introduction](introduction.html): MATE is a self-hosted platform for process mining: it turns event logs into process models, performance figures, conformance results, and drift reports, and it treats every analysis as an installable module.
+- [Introduction](introduction.html): MATE is an open-source platform for process mining. It turns methods from papers into tools that you apply to your own event log: process models, performance figures, conformance results, drift reports. Every analysis…
 - [Install and start](install-and-start.html): From a clean host to a logged-in workspace. The whole stack is one compose file.
 - [Your first analysis](your-first-analysis.html): One log from import to dashboard: import it, monitor the jobs, open a module, and build a board.
 
@@ -16,7 +16,7 @@ MATE is a self-hosted, modular process-mining platform. This file indexes the pu
 - [Working with logs](working-with-logs.html): Filtering, editing, and organising logs after the first import.
 - [Datasets](datasets.html): A dataset is a published, read-only event log in the catalog at Datasets (/datasets). Admins publish them; everyone uses them the same way.
 - [Exploring a process](exploring-a-process.html): The process page is the workspace for one log. Its tabs are URL-backed, so any view — a filtered event list, a variant, an activity — is a shareable link.
-- [Modules](modules.html): Modules are the platform's capabilities. The Modules page manages which ones your account has.
+- [Modules](modules.html): Modules are the platform's capabilities. The Module Settings page in the sidebar manages which ones your account has.
 - [Jobs and the interface](jobs-and-the-interface.html): Every long operation is a job, and the interface reports them consistently.
 - [Dashboards](dashboards.html): A dashboard is a canvas of cards from any module, scoped by one filter bar and shareable read-only.
 - [MATE AI](mate-ai.html): The assistant runs in a right-hand panel: context-aware, restricted by a data wall, and configured per account.
@@ -24,6 +24,7 @@ MATE is a self-hosted, modular process-mining platform. This file indexes the pu
 
 ## Module guides
 
+- [Activity summary](guide-activity-summary.html): Activity summary counts how often each activity occurs in your event log and in how many cases.
 - [Actor Performance](guide-actor-performance.html): Actor Performance explains why work waits between two steps of a case. For every step and its next step it classifies how the work moved between people: the same actor carried on, the same actor did something else in…
 - [AgentSimulator](guide-agentsimulator.html): AgentSimulator learns from your log how the people and systems in your process work: who does which activity, when they work, how long it takes and who hands work to whom. It then generates synthetic logs of the proce…
 - [Complexity](guide-complexity.html): Complexity puts numbers on how tangled your process is. It scores the log with entropy, size, variation and Pentland measures and lists them in two tables, so you can compare processes or process versions and see how…
@@ -36,11 +37,13 @@ MATE is a self-hosted, modular process-mining platform. This file indexes the pu
 - [Discovery](guide-discovery.html): Discovery mines your event log into process models. It shows how cases actually run as a directly-follows graph (DFG), a Petri net, a process tree, a prefix tree, a heuristics net and a BPMN diagram, so you can see th…
 - [Log Evolution](guide-log-evolution.html): Log Evolution shows how your log grows and shifts over time. You get case arrivals against completions, work in progress, the changing mix of activities and a dotted chart of the events, so you can spot backlogs, seas…
 - [Object-Centric Discovery](guide-ocel-discovery.html): Object-Centric Discovery shows how a process runs when several kinds of objects, such as orders, items and invoices, take part in the same events. You get the object types, their directly-follows graphs, an object-cen…
+- [Ocelescope Bridge](guide-ocelescope-bridge.html): Ocelescope Bridge runs Ocelescope plugins on your object-centric log. Ocelescope is a web framework for object-centric event logs whose analyses ship as plugins, for example object-centric discovery, conformance check…
 - [Pcomp](guide-pcomp.html): Pcomp tests whether two event logs differ by more than chance. You pick a second log, run a permutation test or a bootstrap test, and get a p-value for the difference between the traces of the two logs.
-- [Performance](guide-performance.html): Performance shows how fast your process runs and where cases lose time. You get throughput, cycle-time and lead-time figures, a histogram of how long cases take, and a table of the activities where cases spend unusual…
+- [Performance](guide-performance.html): Performance shows how fast your process runs and where cases lose time. You get throughput and cycle-time figures, a histogram of how long cases take, and a table of the activities where cases spend unusually long.
 - [Performance Metrics (Java)](guide-performance-java.html): Performance Metrics (Java) shows where your process spends its time. You get the headline timing figures, a ranking of the activities by the time cases stay in them, and a ranking of the hand-offs between two activiti…
 - [Performance Over Time](guide-performance-over-time.html): Performance Over Time shows whether your process is getting faster or slower. It cuts the log into time slices, calculates the Performance module's KPIs on each slice and plots the metrics you choose as a trend, with…
 - [Process Comparison](guide-process-comparison.html): Process Comparison puts two views of event logs side by side and shows what differs: headline figures, similarity scores, an overlaid process map and diagram, the variants and the activities. Each side is a log plus i…
+- [ProM Bridge](guide-prom-bridge.html): ProM Bridge runs ProM 6 plugins on your event log. ProM is the long-standing process mining toolkit with hundreds of plugins: miners, conformance checkers, social network analyses, model conversions. You pick a plugin…
 - [Temporal Mapper](guide-temporal-mapper.html): Temporal Mapper groups calendar periods (days, weeks, months or years) whose activity patterns look alike into states, then shows how the process moves between those states over time. Use it to see which patterns recu…
 
 ## Platform
@@ -55,7 +58,7 @@ MATE is a self-hosted, modular process-mining platform. This file indexes the pu
 - [The manifest](the-manifest.html): manifest.yaml is the registration, the contract, and the documentation of a module. The SDK validates it locally; the loader validates it again at startup.
 - [Handlers and the context](handlers-and-the-context.html): module.py holds one Module subclass with three kinds of handler, all receiving an injected ModuleContext.
 - [Logs, jobs and results](logs-jobs-and-results.html): Reading the log, declaring long-running work, and storing results.
-- [Module communication](module-communication.html): Modules never import each other. They communicate through two declared mechanisms and order themselves through one reserved topic.
+- [Module communication](module-communication.html): Modules never import each other. They communicate through the event bus and order themselves through one reserved topic. A second mechanism, the capability registry, is specified but has no callable capabilities yet.
 - [Frontend: panels, widgets and outputs](frontend-panels-widgets-and-outputs.html): A module page is either a layout.json card grid built in the Studio, or a TSX panel. TSX (panels and widgets) is TypeScript regardless of the backend language; the platform bundles it with esbuild into .dist/ at start…
 - [Dependencies, isolation and runtimes](dependencies-isolation-and-runtimes.html): Where a module's code runs, and which libraries it can import.
 - [Testing and publishing](testing-and-publishing.html): Module tests are ordinary pytest in modules/<id>/tests/; make new writes a first one. mate.sdk.testing builds a fake ModuleContext over a small sample log, so a handler runs without the platform.
@@ -69,7 +72,7 @@ MATE is a self-hosted, modular process-mining platform. This file indexes the pu
 
 - [Deployment](deployment.html): Two deployments are supported: a local stack on one machine, and a production deployment behind a proxy with TLS. Both use the same compose file plus an overlay.
 - [Configuration](configuration.html): Every knob a running platform reads. The deployment variables — URLs, identity, storage, MCP, tracking — are documented with inline commentary in .env.example; the job and compute knobs below are read from the environ…
-- [Backup, storage and limits](backup-and-storage.html): Three stores hold state: the metadata database, the filesystem (or the bucket), and the Keycloak volume.
+- [Backup, storage and limits](backup-and-storage.html): Three stores hold state: the metadata database, the filesystem (or the bucket), and the Keycloak database.
 - [Troubleshooting](troubleshooting.html): Symptoms by area, with the cause that most often explains them.
 
 ## Project

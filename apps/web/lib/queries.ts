@@ -20,8 +20,6 @@ import type {
   ActivitiesPage,
   ActivityCasesPage,
   ActivityDetail,
-  BulkFillBody,
-  BulkFillResult,
   CellPatch,
   CellPatchResult,
   ColumnValuesPage,
@@ -30,12 +28,14 @@ import type {
   EventLogCreateResponse,
   EventLogDetail,
   EventLogSummary,
+  EventsHeader,
   EventLogUpdatePayload,
   EventsPage,
   FilterEntry,
   FolderSummary,
   JobDetail,
   LogProbeResponse,
+  CatalogModule,
   ModuleSummary,
   OcelEventsPage,
   OcelObjectsPage,
@@ -50,10 +50,7 @@ import type {
   VariantsPage,
 } from "@/lib/api-types";
 
-// `queryKeys`, the list-param types, and prefetch path builders live in the
-// pure, server-safe `lib/query-keys.ts` so `lib/prefetch.ts` (RSC) can share
-// them without importing this `"use client"` module. Re-exported here for the
-// existing `@/lib/queries` importers (jobs-provider, watched-queries, tabs).
+// Re-exported for the `@/lib/queries` importers; defined in `lib/query-keys.ts`.
 export { queryKeys };
 export type { OcelListParams, EventsListParams, VariantsListParams };
 
@@ -91,7 +88,7 @@ export function useEventLog(id: string | null) {
       // The poll is only a safety net – the SSE bus (jobs-provider.tsx) already
       // invalidates the ["event-logs"] prefix on log.ready / job.completed, so
       // a relaxed cadence costs nothing when the stream is healthy.
-      return data.status === "importing" || data.status === "processing" ? 2500 : false;
+      return data.status === "importing" || data.status === "processing" ? 5000 : false;
     },
   });
 }
@@ -233,75 +230,6 @@ export function useImportEventLog() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.eventLogs() });
-    },
-  });
-}
-
-export interface XmlProbeField {
-  name: string;
-  coverage: number;
-  samples: string[];
-}
-
-export interface XmlProbeResponse {
-  // "ocel": object-centric – auto-routed server-side, skip the wizard.
-  format_hint: "generic" | "xes" | "ocel";
-  event_element: string | null;
-  events_sampled: number;
-  fields: XmlProbeField[];
-  auto_mapping: {
-    event_element: string;
-    case_id: string;
-    activity: string;
-    timestamp: string;
-    end_timestamp?: string | null;
-    resource?: string | null;
-    cost?: string | null;
-    timestamp_format?: string | null;
-    extra?: Record<string, string>;
-  } | null;
-}
-
-export function useProbeXml() {
-  return useMutation({
-    mutationFn: async (file: File) => {
-      const fd = new FormData();
-      fd.append("file", file);
-      return api<XmlProbeResponse>("/api/v1/event-logs/probe-xml", {
-        method: "POST",
-        body: fd,
-      });
-    },
-  });
-}
-
-export interface JsonProbeResponse {
-  format_hint: "generic" | "ocel";
-  event_path: string | null;
-  events_sampled: number;
-  fields: XmlProbeField[];
-  auto_mapping: {
-    event_path?: string | null;
-    case_id: string;
-    activity: string;
-    timestamp: string;
-    end_timestamp?: string | null;
-    resource?: string | null;
-    cost?: string | null;
-    timestamp_format?: string | null;
-    extra?: Record<string, string>;
-  } | null;
-}
-
-export function useProbeJson() {
-  return useMutation({
-    mutationFn: async (file: File) => {
-      const fd = new FormData();
-      fd.append("file", file);
-      return api<JsonProbeResponse>("/api/v1/event-logs/probe-json", {
-        method: "POST",
-        body: fd,
-      });
     },
   });
 }
@@ -559,17 +487,6 @@ export function useRemapEventLog(logId: string) {
   });
 }
 
-export function useJobsList(params: { status?: string; type?: string; limit?: number } = {}) {
-  const qs = new URLSearchParams();
-  if (params.status) qs.set("status", params.status);
-  if (params.type) qs.set("type", params.type);
-  if (params.limit) qs.set("limit", String(params.limit));
-  return useQuery({
-    queryKey: queryKeys.jobs(Object.fromEntries(qs)),
-    queryFn: () => api<JobDetail[]>(`/api/v1/jobs${qs.toString() ? `?${qs}` : ""}`),
-  });
-}
-
 export function useJob(id: string | null) {
   return useQuery({
     queryKey: id ? queryKeys.job(id) : ["jobs", "noop"],
@@ -617,7 +534,28 @@ export function useModuleConfig(moduleId: string) {
         /** Per-card lock state: { config?, ai?, model? } for each card the
          *  module exposes. Each card is disabled independently from this. */
         controlled_cards?: Record<string, boolean>;
+        /** Stored secrets by name (`ai.api_key` or a property); never their values. */
+        secrets_set?: string[];
       }>(`/api/v1/modules/${moduleId}/config`),
+  });
+}
+
+/** Modules the user does not have and can add. Three parts in the key: two is a module
+ *  list (`queryKeys.modules`), which other mutations rewrite. */
+const MODULE_CATALOG_KEY = ["modules", "catalog", "available"] as const;
+
+export function useModuleCatalog() {
+  return useQuery({
+    queryKey: MODULE_CATALOG_KEY,
+    queryFn: () => api<CatalogModule[]>("/api/v1/modules/catalog"),
+  });
+}
+
+export function useAddModule() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<void>(`/api/v1/modules/${id}/add`, { method: "POST" }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["modules"] }),
   });
 }
 
@@ -720,8 +658,68 @@ export function useUpdateModuleConfig() {
         method: "PUT",
         json: { config: input.config, enabled: input.enabled },
       }),
-    onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: queryKeys.moduleConfig(vars.id) });
+    // Every module's: a submodule's config includes what it inherits from its parent.
+    onSuccess: () =>
+      qc.invalidateQueries({
+        predicate: ({ queryKey: [scope, , part, ...rest] }) =>
+          scope === "modules" && part === "config" && rest.length === 0,
+      }),
+  });
+}
+
+/** A log's dataset-scoped module settings (`ui.scope: "dataset"` keys). */
+export interface DatasetModuleConfig {
+  /** What the module computes with for this log. Keys missing here use the schema default. */
+  config: Record<string, unknown>;
+  /** The log owner's per-user values — what applies without an override. */
+  defaults: Record<string, unknown>;
+  /** Values stored on the log itself. */
+  overrides: Record<string, unknown>;
+  /** Only the log owner may edit. */
+  editable: boolean;
+  /** The module's settings card is admin-locked. */
+  locked: boolean;
+}
+
+export function useDatasetModuleConfig(moduleId: string, logId: string | null | undefined) {
+  return useQuery({
+    queryKey: queryKeys.moduleDatasetConfig(moduleId, logId ?? ""),
+    queryFn: () =>
+      api<DatasetModuleConfig>(`/api/v1/modules/${moduleId}/datasets/${logId}/config`),
+    enabled: !!logId,
+    // Module panels save the same settings through their own QueryClient.
+    staleTime: 0,
+  });
+}
+
+/** Save the changed keys of a log's settings; an empty value (`null`/`undefined`)
+ *  resets the key to the owner's default, omitted keys stay as they are. The server
+ *  drops the module's cached results for that log, so its queries on the log
+ *  are invalidated too. */
+export function useUpdateDatasetModuleConfig() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { moduleId: string; logId: string; changes: Record<string, unknown> }) =>
+      api<DatasetModuleConfig>(
+        `/api/v1/modules/${input.moduleId}/datasets/${input.logId}/config`,
+        {
+          method: "PUT",
+          json: {
+            // JSON drops `undefined`, which the server would read as "unchanged".
+            overrides: Object.fromEntries(
+              Object.entries(input.changes).map(([k, v]) => [k, v ?? null]),
+            ),
+          },
+        },
+      ),
+    onSuccess: (data, vars) => {
+      qc.setQueryData(queryKeys.moduleDatasetConfig(vars.moduleId, vars.logId), data);
+      qc.invalidateQueries({
+        predicate: (q) =>
+          q.queryKey.includes(vars.moduleId) &&
+          q.queryKey.includes(vars.logId) &&
+          !(q.queryKey[2] === "datasets"),
+      });
     },
   });
 }
@@ -742,6 +740,8 @@ export interface ModuleModelsResponse {
   /** Admin locked this module's model card (pinned one shared model
    *  platform-wide); the per-user picker is then read-only. */
   locked?: boolean;
+  /** Only administrators add and delete models: every account shares them. */
+  can_manage?: boolean;
 }
 
 /** List the platform-wide models installed for a module (e.g. cv4cdd). */
@@ -855,24 +855,6 @@ export function usePatchEventRow(logId: string) {
   });
 }
 
-export function useBulkFillEventRows(logId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: BulkFillBody) =>
-      api<BulkFillResult>(`/api/v1/event-logs/${logId}/events/bulk-fill`, {
-        method: "POST",
-        json: body,
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["event-logs", logId, "events"] });
-      qc.invalidateQueries({ queryKey: queryKeys.eventLog(logId) });
-      qc.invalidateQueries({ queryKey: ["event-logs", logId, "variants"] });
-      qc.invalidateQueries({ queryKey: queryKeys.dataQuality(logId) });
-      qc.invalidateQueries({ queryKey: ["event-logs", logId, "edits"] });
-    },
-  });
-}
-
 /** Distinct values + counts for one column – backs the filter checklist. */
 export function useColumnValues(
   logId: string,
@@ -896,6 +878,18 @@ export function useColumnValues(
 
 /** Commit the Events-tab filter as the applied dataset filter, re-running all
  * modules. Pass `[]` to clear it (Restore). */
+/** Cases, events, variants and period as the tabs and modules see them. Differs from the log
+ * row only while a filter is applied, so it is asked for only then. */
+export function useLogCounts(log: EventLogDetail | undefined): EventsHeader | undefined {
+  const filtered = log?.status === "ready" && !!log.active_filter?.length;
+  const { data } = useQuery({
+    queryKey: [...queryKeys.logCounts(log?.id ?? ""), log?.active_filter, log?.last_edited_at],
+    queryFn: () => api<EventsHeader>(`/api/v1/event-logs/${log?.id}/counts`),
+    enabled: filtered,
+  });
+  return filtered ? data : undefined;
+}
+
 export function useApplyActiveFilter(logId: string) {
   const qc = useQueryClient();
   return useMutation({
@@ -925,6 +919,23 @@ export function useVariants(logId: string, params: VariantsListParams) {
     placeholderData: (prev) => prev,
     staleTime: 30_000,
   });
+}
+
+const VARIANTS_EXPORT_PAGE = 200; // the most the API hands out at once
+
+/** Every variant the current filters match, in the current order (for a download). */
+export async function fetchAllVariants(
+  logId: string,
+  params: VariantsListParams,
+): Promise<VariantsPage["rows"]> {
+  const rows: VariantsPage["rows"] = [];
+  for (;;) {
+    const page = await api<VariantsPage>(
+      variantsPath(logId, { ...params, offset: rows.length, limit: VARIANTS_EXPORT_PAGE }),
+    );
+    rows.push(...page.rows);
+    if (page.rows.length === 0 || rows.length >= page.total) return rows;
+  }
 }
 
 export function useVariant(logId: string, variantId: string | null) {

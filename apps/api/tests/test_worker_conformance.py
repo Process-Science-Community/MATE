@@ -111,6 +111,9 @@ class _StubEventLog:
     async def pandas(self) -> pd.DataFrame:
         return self.df
 
+    async def write_parquet(self, target: Path) -> None:
+        self.df.to_parquet(target)
+
 
 class _StubCache:
     def __init__(self, workdir: Path) -> None:
@@ -126,6 +129,8 @@ class _StubCache:
 
     async def exists(self, key: str) -> bool:
         return key in self.store
+
+    is_current = exists
 
     async def delete(self, key: str) -> None:
         self.store.pop(key, None)
@@ -307,6 +312,7 @@ async def test_cache_roundtrip(bridge, ctx) -> None:
     result = await b.call_handler("cache_roundtrip", ctx, (), {"value": value})
     assert result["got"] == value
     assert result["exists_after_set"] is True
+    assert result["current_after_set"] is True
     assert result["exists_after_delete"] is False
     assert "conf_key" not in ctx.cache.store
 
@@ -364,7 +370,7 @@ async def test_duckdb_fetch_rows(bridge, ctx) -> None:
 
 
 @pytest.mark.asyncio
-async def test_real_event_log_serves_every_rpc_of_a_context(bridge, tmp_path) -> None:
+async def test_real_event_log_serves_every_rpc_of_a_context(bridge, tmp_path, runtime) -> None:
     """The host answers each `ctx.event_log` RPC inside its own `async with` on
     the context's one *real* `EventLogAccess` (ctx_rpc). Every later RPC on that
     context must still be served, in sequence and overlapping. The stub event
@@ -394,6 +400,13 @@ async def test_real_event_log_serves_every_rpc_of_a_context(bridge, tmp_path) ->
         assert await b.call_handler("duckdb", ctx, (), {}) == [[1, "two"]]
     overlapping = await asyncio.gather(*(b.call_handler("duckdb", ctx, (), {}) for _ in range(3)))
     assert overlapping == [[[1, "two"]]] * 3
+
+    # `event_log.pandas()` in the worker reads a file the host wrote from the same log.
+    handed_over = await b.call_handler("materialize_info", ctx, (), {})
+    if runtime == "python":
+        assert handed_over == {"rows": 1}
+    else:
+        assert handed_over["size"] > 0
 
 
 @pytest.mark.asyncio

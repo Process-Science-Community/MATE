@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/cn";
 import type { FilterEntry } from "@/lib/api-types";
-import { toNaiveUtcString } from "@/lib/format";
+import { formatLogTime, toNaiveUtcString } from "@/lib/format";
 import type { TimeBounds } from "@/lib/dashboard-queries";
 
 // The bounds arrive as UTC ISO *with* offset, so `Date.parse` yields the true
@@ -18,7 +18,7 @@ import type { TimeBounds } from "@/lib/dashboard-queries";
 // up with the data.
 
 function fmt(ms: number): string {
-  return new Date(ms).toLocaleString(undefined, {
+  return formatLogTime(ms, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -161,6 +161,8 @@ export function DashboardTimeRange({
         step={step}
         value={value}
         onValueChange={(v) => setValue([v[0], v[1]] as [number, number])}
+        thumbLabels={["Start of the time range", "End of the time range"]}
+        formatValue={fmt}
         className="flex-1"
       />
       <span className="shrink-0 tabular-nums text-xs text-muted-foreground">{fmt(end)}</span>

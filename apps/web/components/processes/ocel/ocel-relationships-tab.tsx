@@ -43,7 +43,7 @@ export function OcelRelationshipsTab({ logId }: { logId: string }) {
             setOffset(0);
           }}
         >
-          <SelectTrigger className="h-9 w-[200px]">
+          <SelectTrigger className="h-9 w-[200px]" aria-label="Object type">
             <SelectValue placeholder="All object types" />
           </SelectTrigger>
           <SelectContent>
@@ -62,7 +62,7 @@ export function OcelRelationshipsTab({ logId }: { logId: string }) {
             setOffset(0);
           }}
         >
-          <SelectTrigger className="h-9 w-[240px]">
+          <SelectTrigger className="h-9 w-[240px]" aria-label="Activity">
             <SelectValue placeholder="All activities" />
           </SelectTrigger>
           <SelectContent>

@@ -7,6 +7,7 @@ import { setLogScopedFilter } from "@/lib/api";
 import { encodeFilterHeader } from "@/components/dashboards/widget-filter";
 import { DashboardFilterBar } from "@/components/dashboards/dashboard-filter-bar";
 import { DashboardTimeRange } from "@/components/dashboards/dashboard-time-range";
+import { useEventLog } from "@/lib/queries";
 import { useEventColumns, useTimeBounds } from "@/lib/dashboard-queries";
 import { useLogFilter, useLogFilterStore } from "@/lib/stores/log-filter";
 
@@ -61,13 +62,21 @@ export function LogFilterProvider({
     () => new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } }),
   );
 
+  // The header replaces the filter applied to the log, so that one goes along: the bar narrows
+  // what the page shows, it does not bring back rows the user filtered out.
+  const { data: log } = useEventLog(logId);
+  const applied = log?.active_filter;
+
   // Time entries first, then columns — same order the dashboard serializes.
   // Held empty when disabled so the effect below pushes a null header: the
   // log's stored filter stays in the store (a filter-capable module restores
   // it) but never rides onto an opted-out module's requests.
   const combined = useMemo(
-    () => (enabled ? [...filter.timeFilters, ...filter.columnFilters] : []),
-    [enabled, filter.timeFilters, filter.columnFilters],
+    () => {
+      const own = enabled ? [...filter.timeFilters, ...filter.columnFilters] : [];
+      return own.length > 0 ? [...(applied ?? []), ...own] : [];
+    },
+    [enabled, applied, filter.timeFilters, filter.columnFilters],
   );
 
   // Push the active log's filter onto the ambient header (read lazily at fetch
@@ -117,6 +126,7 @@ export function LogFilterProvider({
               logId={logId}
               columns={columns!}
               filters={filter.columnFilters}
+              logFiltered={!!applied?.length}
               onChange={(next) => setColumnFilters(logId, next)}
             />
           )}

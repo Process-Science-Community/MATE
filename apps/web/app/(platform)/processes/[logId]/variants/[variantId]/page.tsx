@@ -4,8 +4,9 @@ import dynamic from "next/dynamic";
 import { useParams } from "next/navigation";
 import { Inbox } from "lucide-react";
 
-import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { Badge } from "@/components/ui/badge";
+import { ActiveFilterBanner } from "@/components/processes/active-filter-banner";
 import { PageContainer } from "@/components/page";
 import { ChartCardSkeleton } from "@/components/skeletons";
 import { useEventLog, useVariant, useVariantCases } from "@/lib/queries";
@@ -32,7 +33,7 @@ export default function VariantDetailPage() {
   const { logId, variantId } = params;
 
   const { data: log } = useEventLog(logId);
-  const { data: variant, isLoading, isError, error } = useVariant(logId, variantId);
+  const { data: variant, isLoading, isError, error, refetch } = useVariant(logId, variantId);
   const { data: cases } = useVariantCases(logId, variantId);
 
   if (isLoading) {
@@ -41,16 +42,20 @@ export default function VariantDetailPage() {
 
   if (isError || !variant) {
     return (
-      <EmptyState
-        icon={Inbox}
-        title="Variant not found"
-        description={(error as Error)?.message ?? "It may have been removed by an edit."}
-      />
+      <PageContainer>
+        <ErrorState
+          error={error}
+          what="this variant"
+          onRetry={() => void refetch()}
+          back={{ href: `/processes/${logId}?tab=variants`, label: "All variants" }}
+        />
+      </PageContainer>
     );
   }
 
   return (
     <PageContainer className="space-y-8">
+      {log && <ActiveFilterBanner log={log} />}
       <header className="space-y-3">
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-sm font-medium text-muted-foreground">#{variant.rank}</span>

@@ -19,6 +19,7 @@ BPMN of ``_sample_log`` so its task labels match the log exactly.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import shutil
@@ -26,6 +27,8 @@ import tempfile
 from pathlib import Path
 
 import pandas as pd
+import pytest
+from fastapi import HTTPException, UploadFile
 from modules.conformance.conformance import _conformance_worker, _precision_token_worker
 from modules.conformance.module import ConformanceModule
 
@@ -103,8 +106,13 @@ def test_injected_deviation_is_localised() -> None:
     assert out["kpis"]["perc_fit_traces"] < 100.0
     # The unknown activity is reported as present in the log but not the model.
     assert "hack" in out["label_report"]["in_log_not_model"]
-    # At least one activity carries a non-zero deviation count.
-    assert any(a["deviations"] > 0 for a in out["per_activity"])
+    # Token replay passes over "hack" with a fitness of 1. It is a deviation all the same,
+    # and the case does not conform: 2 of the 5 variants do not follow the model.
+    hack = next(a for a in out["per_activity"] if a["activity"] == "hack")
+    assert (hack["log_moves"], hack["matched"]) == (hack["cases_affected"], False)
+    assert hack["deviations"] > 0
+    n = len(deviant)
+    assert out["kpis"]["perc_fit_traces"] == round(100 * (n - 2) / n, 2)
 
 
 def test_label_mismatch_is_flagged() -> None:
@@ -241,6 +249,7 @@ class _FakeCache:
     def __init__(self) -> None:
         self._store: dict[str, object] = {}
         self.set_calls: dict[str, int] = {}
+        self.outdated: set[str] = set()
 
     async def get(self, key: str) -> object:
         return self._store.get(key)
@@ -248,9 +257,13 @@ class _FakeCache:
     async def set(self, key: str, value: object) -> None:
         self._store[key] = value
         self.set_calls[key] = self.set_calls.get(key, 0) + 1
+        self.outdated.discard(key)
 
     async def exists(self, key: str) -> bool:
         return key in self._store
+
+    async def is_current(self, key: str) -> bool:
+        return key in self._store and key not in self.outdated
 
     async def delete(self, key: str) -> None:
         self._store.pop(key, None)
@@ -346,6 +359,38 @@ def test_run_then_results_served_from_cache(tmp_path: Path) -> None:
     assert results["kpis"]["log_fitness"] == 1.0
     # results() only reads the cache → no extra compute.
     assert ctx.run_calls == 2
+
+
+def test_result_of_other_data_is_not_served(tmp_path: Path) -> None:
+    module = ConformanceModule()
+    ctx = _ctx_with_model(tmp_path, _sample_log(_CLEAN_VARIANTS), {"technique": "token_replay"})
+    before = asyncio.run(module.results(ctx))  # type: ignore[arg-type]
+    assert (before["ran"], before["stale"]) == (False, False)
+    asyncio.run(module.run(ctx))  # type: ignore[arg-type]
+
+    ctx.cache.outdated |= set(ctx.cache._store)
+    after = asyncio.run(module.results(ctx))  # type: ignore[arg-type]
+    assert (after["ran"], after["stale"]) == (False, True)
+    assert asyncio.run(module.compute_fitness(ctx)) is None  # type: ignore[arg-type]
+
+    asyncio.run(module.run(ctx))  # type: ignore[arg-type]
+    assert asyncio.run(module.results(ctx))["ran"] is True  # type: ignore[arg-type]
+
+
+def test_a_model_that_reads_server_files_is_refused_and_not_kept(tmp_path: Path) -> None:
+    """Without the check, the file's content comes back as the name of a task."""
+    (tmp_path / "secret.dtd").write_text('<!ENTITY leak "TOPSECRET">')
+    dtd = f'<!ENTITY % x SYSTEM "{(tmp_path / "secret.dtd").as_uri()}"> %x;'
+    model = _FIXTURE.read_text()
+    model = model[model.index("?>") + 2 :].replace('name="', 'name="&leak;', 1)
+    ctx = _FakeCtx(_sample_log(_CLEAN_VARIANTS), tmp_path, {})
+    for declared in ("utf-8", "none"):  # pm4py ignores a false encoding and reads on
+        head = f'<?xml version="1.0" encoding="{declared}"?><!DOCTYPE definitions [{dtd}]>'
+        upload = UploadFile(io.BytesIO((head + model).encode()), filename="m.bpmn")
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(ConformanceModule().upload_model(ctx, upload))  # type: ignore[arg-type]
+        assert refused.value.status_code == 422
+    assert not list((tmp_path / "conformance_models").glob("*.bpmn"))
 
 
 def test_results_without_model_reports_no_model(tmp_path: Path) -> None:

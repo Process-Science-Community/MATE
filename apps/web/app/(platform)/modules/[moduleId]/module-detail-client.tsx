@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { FileBox, Lock, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -19,7 +20,9 @@ import {
   ModuleConfigForm,
   type ConfigSchema,
 } from "@/components/modules/module-config-form";
-import { ModuleAboutInfo } from "@/components/modules/module-about";
+import { ModuleReviewCard } from "@/components/modules/module-review";
+import { ModuleAboutInfo, ResourceNotice } from "@/components/modules/module-about";
+import { splitByScope } from "@/components/schema-form/types";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -51,6 +54,7 @@ import type { AiProvider } from "@/lib/ai-queries";
 import {
   useModuleConfig,
   useModuleManifest,
+  useModules,
   useRecreateModuleIndex,
   useUninstallModule,
   useUpdateModuleConfig,
@@ -98,6 +102,8 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
   const { data: cfg } = useModuleConfig(moduleId);
   const { data: manifest, isLoading: manifestLoading, isError: manifestError } =
     useModuleManifest(moduleId);
+  const { data: modules } = useModules(null);
+  const summary = modules?.find((s) => s.id === moduleId);
   const uninstall = useUninstallModule();
   const update = useUpdateModuleConfig();
   const recreateIndex = useRecreateModuleIndex(moduleId);
@@ -114,8 +120,14 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
   const allLocked = cfg?.controlled_by_admin ?? false;
 
   const schema = (manifest?.config_schema as ConfigSchema | undefined) ?? null;
-  const properties = schema?.properties ?? {};
-  const hasSchema = Object.keys(properties).length > 0;
+  const hasSchema = Object.keys(schema?.properties ?? {}).length > 0;
+  // `ui.scope: "dataset"` fields are set per event log (its Settings tab); the
+  // value here is only the default for logs that set none.
+  const scoped = splitByScope(schema);
+  const userProperties = scoped.user.properties ?? {};
+  const datasetProperties = scoped.dataset.properties ?? {};
+  const hasUserFields = Object.keys(userProperties).length > 0;
+  const hasDatasetFields = Object.keys(datasetProperties).length > 0;
 
   const aiManifest: AiModelsManifest | null = manifest?.ai_models ?? null;
   const hasAiModels = Boolean(aiManifest && (aiManifest.llm || aiManifest.embedding));
@@ -136,15 +148,12 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [aiDraft, setAiDraft] = useState<AiConfigDraft>(EMPTY_AI_DRAFT);
   const [moduleAiDraft, setModuleAiDraft] = useState<ModuleAiDraft>(EMPTY_MODULE_AI_DRAFT);
-  const [savedApiKey, setSavedApiKey] = useState<string>("");
   useEffect(() => {
     if (cfg !== undefined) {
       const c = cfg.config ?? {};
       setDraft(c);
       setAiDraft(readAiDraft(c));
-      const mAi = readModuleAiDraft(c);
-      setModuleAiDraft(mAi);
-      setSavedApiKey(mAi.api_key);
+      setModuleAiDraft(readModuleAiDraft(c));
     }
   }, [cfg]);
 
@@ -161,6 +170,7 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
         license: (manifest.license as string | null) ?? null,
         provides: (manifest.provides as string[]) ?? [],
         consumes: (manifest.consumes as string[]) ?? [],
+        evaluatesResources: summary?.evaluates_resources ?? false,
       }
     : null;
 
@@ -209,7 +219,6 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
         enabled,
       });
       toast.success("Configuration saved");
-      if (selfHosted) setSavedApiKey(moduleAiDraft.api_key);
     } catch (e) {
       toastError(
         e instanceof ApiError && e.status === 403
@@ -254,6 +263,11 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
         icon={FileBox}
         title={`Module "${moduleId}" not found`}
         description="It may have been uninstalled or failed to load."
+        primaryAction={
+          <Button asChild variant="outline">
+            <Link href="/modules">All modules</Link>
+          </Button>
+        }
       />
     );
   }
@@ -290,6 +304,7 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
                 artifacts={m.artifacts}
                 license={m.license}
                 version={m.version}
+                evaluatesResources={m.evaluatesResources}
               />
             </CardTitle>
             <div className="flex items-center gap-2 shrink-0">
@@ -313,10 +328,13 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
         </CardHeader>
         <CardContent className="space-y-4 text-sm">
           {m.description && <p className="text-muted-foreground">{m.description}</p>}
+          {m.evaluatesResources && <ResourceNotice />}
           <Section label="Provides" items={m.provides.length ? m.provides : ["–"]} />
           <Section label="Consumes" items={m.consumes.length ? m.consumes : ["–"]} />
         </CardContent>
       </Card>
+
+      <ModuleReviewCard moduleId={moduleId} />
 
       {hasAiModels && aiManifest && (
         <Card>
@@ -329,7 +347,7 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
             ) : selfHosted ? (
               <ModuleOpenAiCard
                 moduleId={moduleId}
-                savedApiKey={savedApiKey}
+                keySet={!!cfg?.secrets_set?.includes("ai.api_key")}
                 llmSlot={aiManifest.llm}
                 embeddingSlot={aiManifest.embedding}
                 value={moduleAiDraft}
@@ -450,10 +468,31 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
               <Skeleton className="h-24 w-full" />
             ) : (
               <>
-                {hasSchema && (
+                {hasUserFields && (
                   <div className={configLocked ? "opacity-60" : undefined}>
                     <ModuleConfigForm
-                      properties={properties}
+                      secretsSet={cfg?.secrets_set}
+                      properties={userProperties}
+                      values={draft}
+                      onChange={(key, val) => setDraft((d) => ({ ...d, [key]: val }))}
+                      disabled={configLocked}
+                    />
+                  </div>
+                )}
+                {hasDatasetFields && (
+                  <div className={configLocked ? "space-y-3 opacity-60" : "space-y-3"}>
+                    {hasUserFields && <Separator />}
+                    <div>
+                      <h3 className="text-sm font-medium">Dataset defaults</h3>
+                      <p className="text-xs text-muted-foreground">
+                        Analysis settings that apply per event log. These values are used for
+                        every log that doesn&apos;t override them in its Settings tab; changing
+                        one recomputes those logs.
+                      </p>
+                    </div>
+                    <ModuleConfigForm
+                      secretsSet={cfg?.secrets_set}
+                      properties={datasetProperties}
                       values={draft}
                       onChange={(key, val) => setDraft((d) => ({ ...d, [key]: val }))}
                       disabled={configLocked}
@@ -499,9 +538,9 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <p className="text-muted-foreground">
-            Removes the module from your account. Default modules can be brought
-            back with <span className="font-medium text-foreground">Restore defaults</span>;
-            custom uploads are deleted from disk once no one else has them installed.
+            Removes the module from your account. You can add it again under
+            Modules. Only an upload that was never approved is deleted from the server once
+            nobody has it.
           </p>
           <AlertDialog>
             <AlertDialogTrigger asChild>

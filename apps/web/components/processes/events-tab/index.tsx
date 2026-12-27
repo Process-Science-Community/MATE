@@ -206,11 +206,10 @@ export function EventsTab({ logId, log }: { logId: string; log: EventLogDetail }
         </div>
       </div>
 
-      {hasApplied && (
-        <div className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm text-muted-foreground">
-          An applied filter is active across all modules and analytics
-          {isDirty ? " - you have unapplied changes." : "."}
-        </div>
+      {isDirty && (
+        <p className="text-sm text-muted-foreground">
+          Only this table is filtered so far. Press Apply to use the filter in all tabs and modules.
+        </p>
       )}
 
       {missingRows > 0 && !missingOnly && (
@@ -267,7 +266,7 @@ export function EventsTab({ logId, log }: { logId: string; log: EventLogDetail }
               setPage(0);
             }}
           >
-            <SelectTrigger className="h-8 w-[80px]">
+            <SelectTrigger className="h-8 w-[80px]" aria-label="Rows per page">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

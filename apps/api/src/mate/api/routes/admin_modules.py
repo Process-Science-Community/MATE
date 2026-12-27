@@ -8,23 +8,30 @@ Keycloak ``admin`` realm role (``AdminUserDep``).
 Surfaces:
 - who owns which module (and, best-effort, who first uploaded it),
 - declaring a module a platform default (eager-seeded to all users),
-- force-installing a module onto a user, and force-uninstalling it.
+- force-installing a module onto a user, and force-uninstalling it,
+- reviewing an uploaded module and new versions of an approved one: scan report and
+  source, approve or reject. Approved means available in the catalogue; making it a
+  default is the separate step above,
+- reading and deleting the feedback about a module.
 """
 
 from __future__ import annotations
 
+import filecmp
 from collections import defaultdict
 from datetime import datetime
-from typing import Literal
+from pathlib import Path
+from typing import Literal, NamedTuple
 
+import structlog
 from fastapi import APIRouter, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from mate.api.auth import AdminUserDep
-from mate.api.db.models import ModuleInstall, User
+from mate.api.db.models import ModuleInstall, ModuleReview, User
 from mate.api.db.session import SessionDep
-from mate.api.modules import get_module_loader
+from mate.api.modules import ModuleLoader, get_module_loader
 from mate.api.modules.defaults import (
     get_admin_default_ids,
     get_excluded_default_ids,
@@ -33,9 +40,28 @@ from mate.api.modules.defaults import (
     set_excluded_default_ids,
     set_precompute_override,
 )
+from mate.api.modules.feedback import AdminFeedback, delete_feedback, feedback_counts, for_admins
+from mate.api.modules.install_jobs import approve_staged
 from mate.api.modules.installs import record_install, user_owns_module
 from mate.api.modules.processing import get_coordinator
-from mate.api.modules.uninstall import uninstall_for_user
+from mate.api.modules.reviews import (
+    PendingVersion,
+    ReviewPayload,
+    ReviewStatus,
+    decide,
+    drop_pending_dirs,
+    pending_dir,
+    pending_version,
+    reject_pending,
+    require_review,
+    review_payload,
+    review_status,
+)
+from mate.api.modules.sandbox import is_sandboxed
+from mate.api.modules.uninstall import tear_down_if_unowned, uninstall_for_user
+from mate.sdk.scan import module_files
+
+log = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/admin/modules", tags=["admin"])
 
@@ -83,8 +109,36 @@ class AdminModuleRow(BaseModel):
     # uploaded byte-identical code (content-addressed sharing).
     uploaded_by: AdminModuleOwner | None = None
     owners: list[AdminModuleOwner]
+    # Approval state of an uploaded module; null for a bundled one. Only an approved
+    # upload can become a default or be installed for someone else.
+    review_status: ReviewStatus | None = None
+    # A new version of an approved module that waits for a decision.
+    pending_version: str | None = None
+    # Why the module is on disk but not running.
+    load_error: str | None = None
+    feedback_count: int = 0
     # Null when the module has no import-time precompute - nothing to switch.
     precompute: AdminPrecompute | None = None
+
+
+class ReviewDecisionBody(BaseModel):
+    approve: bool
+    # The version the admin read. A newer upload in between is a 409.
+    content_hash: str
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class ModuleSourceFile(BaseModel):
+    path: str
+    size: int
+    # Only for a waiting version: against the one that runs now.
+    change: Literal["new", "changed", "unchanged"] | None = None
+
+
+class ModuleSourceText(BaseModel):
+    # Null for a file that is not text.
+    text: str | None
+    truncated: bool = False
 
 
 class SetDefaultBody(BaseModel):
@@ -113,6 +167,27 @@ def _owner(inst: ModuleInstall, u: User) -> AdminModuleOwner:
     )
 
 
+class _RowExtra(NamedTuple):
+    pending_version: str | None = None
+    load_error: str | None = None
+    feedback_count: int = 0
+
+
+async def _row_extras(session: SessionDep) -> dict[str, _RowExtra]:
+    counts = await feedback_counts(session)
+    pending: dict[str, str] = {}
+    rows = await session.scalars(select(ModuleReview))
+    for row in rows:
+        waiting = pending_version(row)
+        if waiting is not None and waiting.status == "requested":
+            pending[row.module_id] = waiting.version
+    errors = {mid: error for mid, (_, error) in get_module_loader().load_errors.items()}
+    return {
+        mid: _RowExtra(pending.get(mid), errors.get(mid), counts.get(mid, 0))
+        for mid in counts.keys() | pending.keys() | errors.keys()
+    }
+
+
 def _make_row(
     module_id: str,
     manifest: object | None,
@@ -121,6 +196,8 @@ def _make_row(
     admin_ids: set[str],
     excluded_ids: set[str],
     precompute: dict[str, str | bool] | None = None,
+    review_status: ReviewStatus | None = None,
+    extra: _RowExtra = _RowExtra(),  # noqa: B008 - immutable
 ) -> AdminModuleRow:
     uploaded = [o for o in owners if o.source == "upload"]
     uploaded_by = min(uploaded, key=lambda o: o.installed_at) if uploaded else None
@@ -139,7 +216,40 @@ def _make_row(
         uploaded_by=uploaded_by,
         owners=owners,
         precompute=AdminPrecompute.model_validate(precompute) if precompute else None,
+        review_status=review_status,
+        pending_version=extra.pending_version,
+        load_error=extra.load_error,
+        feedback_count=extra.feedback_count,
     )
+
+
+def _uploaded_folder(module_id: str) -> Path | None:
+    """The folder of a loaded upload; ``None`` for a bundled or unloaded module."""
+    loaded = get_module_loader().loaded.get(module_id)
+    folder = getattr(getattr(loaded, "discovered", None), "folder", None)
+    return folder if isinstance(folder, Path) and is_sandboxed(folder) else None
+
+
+async def _status_of(session: SessionDep, module_id: str) -> ReviewStatus | None:
+    if _uploaded_folder(module_id) is None:
+        return None
+    return await review_status(session, module_id)
+
+
+async def _require_approved(session: SessionDep, module_id: str) -> None:
+    if await _status_of(session, module_id) not in (None, "approved"):
+        raise HTTPException(
+            status_code=409,
+            detail="This module was uploaded and is not approved yet. Review it first.",
+        )
+
+
+async def _tear_down_if_unowned(session: SessionDep, module_id: str) -> None:
+    """Everyone may have uninstalled a default, which kept its files; without the default
+    it would stay loaded with nobody able to remove it."""
+    loader = get_module_loader()
+    protected = loader.default_module_ids | await get_admin_default_ids(session)
+    await tear_down_if_unowned(session, loader, module_id, protected_ids=protected)
 
 
 async def _precompute_info(session: SessionDep) -> dict[str, dict[str, str | bool]]:
@@ -177,6 +287,8 @@ async def _single_row(session: SessionDep, module_id: str) -> AdminModuleRow:
         admin_ids,
         excluded_ids,
         precompute,
+        await _status_of(session, module_id),
+        (await _row_extras(session)).get(module_id, _RowExtra()),
     )
 
 
@@ -206,11 +318,14 @@ async def list_admin_modules(session: SessionDep, user: AdminUserDep) -> list[Ad
         owners_by_mod[inst.module_id].append(_owner(inst, u))
 
     precompute = await _precompute_info(session)
-    all_ids = set(owners_by_mod) | set(loaded)
+    extras = await _row_extras(session)
+    all_ids = set(owners_by_mod) | set(loaded) | set(loader.load_errors)
     out: list[AdminModuleRow] = []
     for mid in sorted(all_ids):
         loaded_mod = loaded.get(mid)
         manifest = loaded_mod.manifest if loaded_mod else None
+        if manifest is None and mid in loader.load_errors:
+            manifest = loader.load_errors[mid][0].manifest
         out.append(
             _make_row(
                 mid,
@@ -220,6 +335,8 @@ async def list_admin_modules(session: SessionDep, user: AdminUserDep) -> list[Ad
                 admin_ids,
                 excluded_ids,
                 precompute.get(mid),
+                await _status_of(session, mid),
+                extras.get(mid, _RowExtra()),
             )
         )
     return out
@@ -236,28 +353,29 @@ async def set_module_default(
     it off just stops mandating it - users who already have it keep it.
     """
     loader = get_module_loader()
-    if module_id not in loader.loaded:
-        raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
-
     is_bundled = module_id in loader.default_module_ids
-    admin_ids = await get_admin_default_ids(session)
+    async with await loader.id_lock(module_id):  # a new version may be going in
+        if module_id not in loader.loaded:
+            raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
+        admin_ids = await get_admin_default_ids(session)
+        if body.is_default:
+            await _require_approved(session, module_id)
+            if not is_bundled and module_id not in admin_ids:
+                await set_admin_default_ids(session, admin_ids | {module_id})
+                await mandate_default_for_all_users(session, module_id)
+                await session.commit()
+        else:
+            if is_bundled:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Bundled modules are always default and cannot be un-defaulted.",
+                )
+            if module_id in admin_ids:
+                await set_admin_default_ids(session, admin_ids - {module_id})
+                await session.commit()
+                await _tear_down_if_unowned(session, module_id)
 
-    if body.is_default:
-        if not is_bundled and module_id not in admin_ids:
-            await set_admin_default_ids(session, admin_ids | {module_id})
-            await mandate_default_for_all_users(session, module_id)
-            await session.commit()
-    else:
-        if is_bundled:
-            raise HTTPException(
-                status_code=400,
-                detail="Bundled modules are always default and cannot be un-defaulted.",
-            )
-        if module_id in admin_ids:
-            await set_admin_default_ids(session, admin_ids - {module_id})
-            await session.commit()
-
-    return await _single_row(session, module_id)
+        return await _single_row(session, module_id)
 
 
 @router.put("/{module_id}/withhold", response_model=AdminModuleRow)
@@ -331,15 +449,18 @@ async def force_install(
     module_id: str, body: ForceInstallBody, session: SessionDep, user: AdminUserDep
 ) -> AdminModuleRow:
     """Force-install a loaded module onto a specific user (code is shared and
-    already loaded, so this only adds an ownership row)."""
+    already loaded, so this only adds an ownership row). An upload that is not approved
+    can only go to the admin's own account, to try it before deciding."""
     loader = get_module_loader()
-    if module_id not in loader.loaded:
-        raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
     if await session.get(User, body.user_id) is None:
         raise HTTPException(status_code=404, detail="User not found.")
-
-    await record_install(session, body.user_id, module_id, source="admin")
-    await session.commit()
+    async with await loader.id_lock(module_id):  # a new version may be going in
+        if module_id not in loader.loaded:
+            raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
+        if body.user_id != user.id:
+            await _require_approved(session, module_id)
+        await record_install(session, body.user_id, module_id, source="admin")
+        await session.commit()
     await loader.bus.publish(
         "module.installed", {"id": module_id, "source": "admin", "user_id": body.user_id}
     )
@@ -358,3 +479,165 @@ async def force_uninstall(
     admin_ids = await get_admin_default_ids(session)
     protected = loader.default_module_ids | admin_ids
     await uninstall_for_user(session, loader, user_id, module_id, protected_ids=protected)
+
+
+# ---------------------------------------------------------------------------
+# Review of uploaded modules
+# ---------------------------------------------------------------------------
+
+_MAX_SOURCE_BYTES = 512 * 1024
+
+
+@router.get("/{module_id}/review", response_model=ReviewPayload)
+async def get_review(module_id: str, session: SessionDep, user: AdminUserDep) -> ReviewPayload:
+    return review_payload(await require_review(session, module_id), user.id, admin=True)
+
+
+@router.put("/{module_id}/review", response_model=AdminModuleRow)
+async def decide_review(
+    module_id: str, body: ReviewDecisionBody, session: SessionDep, user: AdminUserDep
+) -> AdminModuleRow:
+    """Approve an uploaded module so that every account can add it, reject it, or withdraw
+    an approval (reject an approved one): everyone but the uploader loses it.
+
+    With the content hash of a waiting version the decision is about that one: approving
+    swaps it in for everyone who has the module, rejecting leaves the approved version."""
+    loader = get_module_loader()
+    async with await loader.id_lock(module_id):  # a new version may be going in
+        folder = _uploaded_folder(module_id)
+        if folder is None:
+            raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not an upload.")
+        review = await require_review(session, module_id)
+        pending = pending_version(review)
+        if (
+            pending is not None
+            and pending.status == "requested"
+            and pending.content_hash == body.content_hash
+        ):
+            await _decide_pending(session, loader, review, pending, body, user.id)
+            return await _single_row(session, module_id)
+        before = {o.user_id for o in await _owners_for(session, module_id)}
+        await decide(
+            review,
+            session=session,
+            folder=folder,
+            approve=body.approve,
+            content_hash=body.content_hash,
+            note=body.note,
+            reviewer_id=user.id,
+        )
+        await session.commit()
+        if not body.approve:
+            drop_pending_dirs(module_id)
+        after = {o.user_id for o in await _owners_for(session, module_id)}
+        await _tear_down_if_unowned(session, module_id)
+    bus = loader.bus
+    for user_id in after - before:
+        await bus.publish(
+            "module.installed", {"id": module_id, "source": "admin", "user_id": user_id}
+        )
+    for user_id in before - after:
+        await bus.publish("module.uninstalled", {"id": module_id, "user_id": user_id})
+    return await _single_row(session, module_id)
+
+
+async def _decide_pending(
+    session: SessionDep,
+    loader: ModuleLoader,
+    review: ModuleReview,
+    pending: PendingVersion,
+    body: ReviewDecisionBody,
+    reviewer_id: str,
+) -> None:
+    module_id = review.module_id
+    if not body.approve:
+        reject_pending(review, pending, note=body.note)
+        await session.commit()
+        drop_pending_dirs(module_id)
+        return
+    # `approve_staged` writes in its own session: end this one's read first.
+    await session.rollback()
+    try:
+        await approve_staged(loader, module_id, pending, note=body.note, reviewer_id=reviewer_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.exception("modules.review.swap_failed", module_id=module_id)
+        raise HTTPException(
+            status_code=409,
+            detail=f"Version {pending.version} did not start. The approved version is "
+            f"running again. {exc}",
+        ) from exc
+    await session.rollback()  # read what the other session wrote
+
+
+def _files_in(folder: Path) -> dict[str, Path]:
+    return {p.relative_to(folder).as_posix(): p for p in module_files(folder) if not p.is_symlink()}
+
+
+async def _source_files(session: SessionDep, module_id: str, pending: bool) -> dict[str, Path]:
+    folder = _uploaded_folder(module_id)
+    if folder is None:
+        raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not an upload.")
+    if pending:
+        waiting = pending_version(await require_review(session, module_id))
+        if waiting is None or waiting.status != "requested":
+            raise HTTPException(status_code=404, detail="No version of this module is waiting.")
+        folder = pending_dir(module_id, waiting.content_hash)
+    return _files_in(folder)
+
+
+def _change(new: Path, running: Path | None) -> Literal["new", "changed", "unchanged"]:
+    if running is None:
+        return "new"
+    return "unchanged" if filecmp.cmp(new, running, shallow=False) else "changed"
+
+
+@router.get("/{module_id}/source", response_model=list[ModuleSourceFile])
+async def list_source(
+    module_id: str, session: SessionDep, user: AdminUserDep, pending: bool = False
+) -> list[ModuleSourceFile]:
+    """The files of an uploaded module as they run here, or of the version that waits."""
+    files = await _source_files(session, module_id, pending)
+    running = await _source_files(session, module_id, False) if pending else {}
+    return [
+        ModuleSourceFile(
+            path=k,
+            size=files[k].stat().st_size,
+            change=_change(files[k], running.get(k)) if pending else None,
+        )
+        for k in sorted(files)
+    ]
+
+
+@router.get("/{module_id}/source/{path:path}", response_model=ModuleSourceText)
+async def read_source(
+    module_id: str, path: str, session: SessionDep, user: AdminUserDep, pending: bool = False
+) -> ModuleSourceText:
+    # Looked up in the listing, so no path outside the module can be named.
+    file = (await _source_files(session, module_id, pending)).get(path)
+    if file is None:
+        raise HTTPException(status_code=404, detail="No such file in this module.")
+    with file.open("rb") as handle:
+        data = handle.read(_MAX_SOURCE_BYTES + 1)
+    truncated = len(data) > _MAX_SOURCE_BYTES
+    if b"\0" in data:
+        return ModuleSourceText(text=None)
+    text = data[:_MAX_SOURCE_BYTES].decode("utf-8", errors="replace")
+    return ModuleSourceText(text=text, truncated=truncated)
+
+
+@router.get("/{module_id}/feedback", response_model=list[AdminFeedback])
+async def list_feedback(
+    module_id: str, session: SessionDep, user: AdminUserDep
+) -> list[AdminFeedback]:
+    return await for_admins(session, module_id)
+
+
+@router.delete("/{module_id}/feedback/{feedback_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_feedback(
+    module_id: str, feedback_id: str, session: SessionDep, user: AdminUserDep
+) -> None:
+    if not await delete_feedback(session, module_id, feedback_id):
+        raise HTTPException(status_code=404, detail="No such feedback.")
+    await session.commit()

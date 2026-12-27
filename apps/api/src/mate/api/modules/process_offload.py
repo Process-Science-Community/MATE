@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import os
+import pickle
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -75,6 +76,15 @@ def invoke(
     return obj(*args, **(kwargs or {}))
 
 
+def _picklable(exc: BaseException) -> BaseException:
+    """*exc*, or its text if the host could not rebuild it (lxml's syntax errors)."""
+    try:
+        pickle.loads(pickle.dumps(exc))
+        return exc
+    except Exception:
+        return RuntimeError(str(exc) or type(exc).__name__)
+
+
 def offload_child_main(conn: Any, spec: dict[str, Any], death_conn: Any | None = None) -> None:
     """Entry point for one killable per-call offload process (§8.3).
 
@@ -102,9 +112,13 @@ def offload_child_main(conn: Any, spec: dict[str, Any], death_conn: Any | None =
     # Install *after* setsid so the guard's group-kill targets this child's own
     # group, never the API's. Best-effort: a guard failure must not break offload.
     try:
-        from mate.api.jobs.proc_guard import install_parent_death_guard
+        from mate.api.jobs.proc_guard import (
+            die_first_when_memory_runs_out,
+            install_parent_death_guard,
+        )
 
         install_parent_death_guard(death_conn)
+        die_first_when_memory_runs_out()
     except Exception:
         pass
     try:
@@ -118,11 +132,17 @@ def offload_child_main(conn: Any, spec: dict[str, Any], death_conn: Any | None =
                 spec["kwargs"],
             )
         else:
-            fn = spec["fn"]
-            result = fn(*spec["args"], **(spec["kwargs"] or {}))
+            fn, args = spec["fn"], spec["args"]
+            if spec.get("reports_progress"):
+
+                def report(*progress: Any) -> None:
+                    conn.send(("progress", progress))
+
+                args = (*args, report)
+            result = fn(*args, **(spec["kwargs"] or {}))
         payload: tuple[bool, Any] = (True, result)
     except BaseException as exc:
-        payload = (False, exc)
+        payload = (False, _picklable(exc))
     try:
         conn.send(payload)
     except Exception:

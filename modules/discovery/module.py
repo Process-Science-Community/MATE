@@ -1,12 +1,12 @@
 """Discovery - DFG, Petri nets (Alpha / Inductive), Process Tree, Heuristics Net.
 
-Each route runs the relevant pm4py discovery algorithm against the log's
-events.parquet, serialises the output to a JSON shape consumed by the
-xyflow canvases on the frontend, and caches under
+Each route computes one model, serialises it to a JSON shape consumed by the
+xyflow canvases on the frontend, and caches it under
 ``data/module_results/{log_id}/discovery/{key}.json``.
 
-A `precompute` handler subscribed to ``log.imported`` runs all five
-algorithms once per import so the frontend hits cache on first paint.
+The `precompute` handler only counts the directly-follows graph, the view the page
+opens with. Every other model is mined by pm4py when its view is opened: on a log with
+many activities the Alpha miner alone can run for longer than anyone waits.
 """
 
 from __future__ import annotations
@@ -15,7 +15,10 @@ import asyncio
 import hashlib
 import json
 import os
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Any, Literal
+from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
 from fastapi.responses import Response
@@ -23,6 +26,7 @@ from pydantic import BaseModel, Field
 
 from mate.sdk import Module, ModuleContext, job, on_event, route
 
+from .dfg_sql import compute_dfg
 from .layout.model import LAYOUT_VERSION
 from .serializers import (
     serialize_bpmn,
@@ -72,6 +76,27 @@ def _heuristics_thresholds(
         from_cfg = config.get(f"heuristics_{k}", None) if config is not None else None
         out[k] = float(from_cfg if from_cfg is not None else default)
     return out
+
+
+def _imf_noise(config: Any, explicit: float | None = None) -> float:
+    """The IMf noise threshold: explicit query-param > the log's setting > default."""
+    if explicit is not None:
+        return float(explicit)
+    value = config.get("imf_noise_threshold", None) if config is not None else None
+    return float(value) if value is not None else 0.2
+
+
+def _inductive_keys(noise_threshold: float) -> dict[str, str]:
+    """Cache key per kind of `_inductive_worker` result. Without a threshold the
+    Infrequent variant is the plain Inductive miner."""
+    if noise_threshold <= 0:
+        return {
+            "process_tree": "process_tree",
+            "petri_net": "petri_net_inductive",
+            "bpmn": "bpmn_inductive",
+        }
+    kinds = ("process_tree", "petri_net", "bpmn")
+    return {kind: f"{kind}_imf__{noise_threshold:.3f}" for kind in kinds}
 
 
 def _heuristics_cache_key(thresholds: dict[str, float]) -> str:
@@ -167,9 +192,9 @@ def _layout_cache_key(body: DfgLayoutRequest, options: dict[str, Any]) -> str:
     """Digest of everything that determines the layout output.
 
     LAYOUT_VERSION rotates keys whenever the algorithm code changes behavior;
-    re-import and config changes already wipe the module cache platform-side,
-    and ephemeral dashboard filters land in their own `_v_*` namespace — so the
-    freshness semantics are exactly those of GET /dfg.
+    a data change makes the entry outdated (`is_current`), the per-user layout
+    config is in `opts`, and ephemeral dashboard filters land in their own
+    `_v_*` namespace — so the freshness semantics are exactly those of GET /dfg.
     """
     payload = {
         "v": LAYOUT_VERSION,
@@ -194,25 +219,30 @@ async def _cached_or_compute(
     *,
     min_version: int = 0,
 ) -> dict[str, Any]:
-    """Return the cached result if present AND `result["version"] >= min_version`.
+    """Return the cached result if it is current AND `result["version"] >= min_version`.
 
-    Uses only the sanctioned cache Protocol (`exists`/`get`/`set`). The result
-    cache is keyed per `(log_id, module_id)` and the platform invalidates it
-    automatically on re-import and on config change (see `modules/README.md`,
-    §"ctx.cache": "Caches are invalidated automatically when the log changes
-    (re-import) or when the module config changes."), so no manual freshness
-    check is needed. The `min_version` gate lets a callsite invalidate snapshots
-    from before a serializer-shape bump without renaming the cache key.
+    `is_current`, not `exists`: a model mined on demand can finish after the log's data
+    changed and is then stored although it is outdated. Config values a result depends on
+    are part of its key (heuristics thresholds, layout options). The `min_version` gate
+    lets a callsite invalidate snapshots from before a serializer-shape bump without
+    renaming the cache key.
     """
-    if await ctx.cache.exists(key):
-        cached = await ctx.cache.get(key)
-        if cached is not None:
-            cached_version = cached.get("version", 0) if isinstance(cached, dict) else 0
-            if cached_version >= min_version:
-                return cached
+    cached = await _cached(ctx, key, min_version=min_version)
+    if cached is not None:
+        return cached
     result = await compute()
     await ctx.cache.set(key, result)
     return result
+
+
+async def _cached(ctx: ModuleContext, key: str, *, min_version: int = 0) -> dict[str, Any] | None:
+    if not await ctx.cache.is_current(key):
+        return None
+    cached = await ctx.cache.get(key)
+    if cached is None:
+        return None
+    version = cached.get("version", 0) if isinstance(cached, dict) else 0
+    return cached if version >= min_version else None
 
 
 def _rename_pm4py(df: Any) -> Any:
@@ -350,18 +380,31 @@ async def _guard_ilp_size(ctx: ModuleContext) -> None:
         )
 
 
-def _dfg_worker(path: str, variant_pct: float | None) -> dict[str, Any]:
+def _read_log(path: str) -> Any:
+    """The columns pm4py works with, under its names. A log may have dozens of others;
+    `start_timestamp` changes how pm4py orders the events of a case."""
     import pandas as pd
+    import pyarrow.parquet as pq
+
+    present = pq.read_schema(path).names
+    wanted = ("case_id", "activity", "timestamp", "start_timestamp")
+    return _rename_pm4py(pd.read_parquet(path, columns=[c for c in wanted if c in present]))
+
+
+def _dfg_worker(path: str, variant_pct: float) -> dict[str, Any]:
+    """The graph of the most frequent variants only (`dfg_sql.py` has the one of all)."""
     import pm4py
 
-    renamed = _rename_pm4py(pd.read_parquet(path))
-    filtered = renamed
-    if variant_pct is not None and variant_pct < 1.0:
-        filtered = _filter_variants_coverage(renamed, variant_pct)
+    filtered = _read_log(path)
+    if variant_pct < 1.0:
+        filtered = _filter_variants_coverage(filtered, variant_pct)
     dfg, start, end = pm4py.discover_dfg(filtered)
     durations = _edge_mean_durations(filtered)
     mean_positions = _activity_mean_trace_position(filtered)
-    return serialize_dfg(dfg, start, end, durations=durations, mean_positions=mean_positions)
+    events = {str(a): int(n) for a, n in filtered["concept:name"].value_counts().items()}
+    return serialize_dfg(
+        dfg, start, end, durations=durations, mean_positions=mean_positions, events=events
+    )
 
 
 def _dfg_layout_worker(
@@ -372,11 +415,9 @@ def _dfg_layout_worker(
     The heavy imports (pandas here; networkx / ortools inside the pipeline)
     stay worker-side: the API event loop never pays for them.
     """
-    import pandas as pd
-
     from .layout.pipeline import compute_layout
 
-    renamed = _rename_pm4py(pd.read_parquet(path))
+    renamed = _read_log(path)
     ordered = renamed.sort_values(["case:concept:name", "time:timestamp"], kind="mergesort")
     # Same variant recipe as _filter_variants_coverage: one activity tuple per
     # case, counted — rank 1 is the most frequent variant (the backbone).
@@ -397,70 +438,46 @@ def _dfg_layout_worker(
 
 
 def _petri_alpha_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    net, im, fm = pm4py.discover_petri_net_alpha(_rename_pm4py(pd.read_parquet(path)))
+    net, im, fm = pm4py.discover_petri_net_alpha(_read_log(path))
     return serialize_petri_net(net, im, fm)
 
 
 def _petri_alpha_plus_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    net, im, fm = pm4py.discover_petri_net_alpha_plus(_rename_pm4py(pd.read_parquet(path)))
+    net, im, fm = pm4py.discover_petri_net_alpha_plus(_read_log(path))
     return serialize_petri_net(net, im, fm)
 
 
-def _petri_inductive_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
+def _inductive_worker(path: str, noise_threshold: float) -> dict[str, dict[str, Any]]:
+    """Everything the Inductive miner's process tree is shown as, by kind.
+
+    Mining the tree is the work; `pm4py.discover_petri_net_inductive` and
+    `discover_bpmn_inductive` mine the same tree and convert it, as here."""
     import pm4py
 
-    net, im, fm = pm4py.discover_petri_net_inductive(_rename_pm4py(pd.read_parquet(path)))
-    return serialize_petri_net(net, im, fm)
-
-
-def _petri_imf_worker(path: str, noise_threshold: float) -> dict[str, Any]:
-    import pandas as pd
-    import pm4py
-
-    net, im, fm = pm4py.discover_petri_net_inductive(
-        _rename_pm4py(pd.read_parquet(path)), noise_threshold=noise_threshold
-    )
-    return serialize_petri_net(net, im, fm)
+    tree = pm4py.discover_process_tree_inductive(_read_log(path), noise_threshold=noise_threshold)
+    net, im, fm = pm4py.convert_to_petri_net(tree)
+    return {
+        "process_tree": serialize_process_tree(tree),
+        "petri_net": serialize_petri_net(net, im, fm),
+        "bpmn": serialize_bpmn(pm4py.convert_to_bpmn(tree)),
+    }
 
 
 def _petri_ilp_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    net, im, fm = pm4py.discover_petri_net_ilp(_rename_pm4py(pd.read_parquet(path)))
+    net, im, fm = pm4py.discover_petri_net_ilp(_read_log(path))
     return serialize_petri_net(net, im, fm)
 
 
-def _process_tree_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
-    import pm4py
-
-    tree = pm4py.discover_process_tree_inductive(_rename_pm4py(pd.read_parquet(path)))
-    return serialize_process_tree(tree)
-
-
-def _process_tree_imf_worker(path: str, noise_threshold: float) -> dict[str, Any]:
-    import pandas as pd
-    import pm4py
-
-    tree = pm4py.discover_process_tree_inductive(
-        _rename_pm4py(pd.read_parquet(path)), noise_threshold=noise_threshold
-    )
-    return serialize_process_tree(tree)
-
-
 def _process_tree_via_petri_worker(path: str, algo: str) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
-    renamed = _rename_pm4py(pd.read_parquet(path))
+    renamed = _read_log(path)
     if algo == "alpha":
         net, im, fm = pm4py.discover_petri_net_alpha(renamed)
     elif algo == "alpha-plus":
@@ -479,11 +496,10 @@ def _heuristics_net_worker(
     and_threshold: float,
     loop_two_threshold: float,
 ) -> dict[str, Any]:
-    import pandas as pd
     import pm4py
 
     hnet = pm4py.discover_heuristics_net(
-        _rename_pm4py(pd.read_parquet(path)),
+        _read_log(path),
         dependency_threshold=dependency_threshold,
         and_threshold=and_threshold,
         loop_two_threshold=loop_two_threshold,
@@ -491,27 +507,8 @@ def _heuristics_net_worker(
     return serialize_heuristics_net(hnet)
 
 
-def _bpmn_inductive_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
-    import pm4py
-
-    return serialize_bpmn(pm4py.discover_bpmn_inductive(_rename_pm4py(pd.read_parquet(path))))
-
-
-def _bpmn_imf_worker(path: str, noise_threshold: float) -> dict[str, Any]:
-    import pandas as pd
-    import pm4py
-
-    bpmn_graph = pm4py.discover_bpmn_inductive(
-        _rename_pm4py(pd.read_parquet(path)), noise_threshold=noise_threshold
-    )
-    return serialize_bpmn(bpmn_graph)
-
-
 def _prefix_tree_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
-
-    renamed = _rename_pm4py(pd.read_parquet(path))
+    renamed = _read_log(path)
     sorted_df = renamed.sort_values(["case:concept:name", "time:timestamp"], kind="mergesort")
     cases: list[list[str]] = (
         sorted_df.groupby("case:concept:name", sort=False)["concept:name"].apply(list).tolist()
@@ -530,13 +527,17 @@ def _top_counts(counts: Any, n: int) -> dict[str, int]:
 class DiscoveryModule(Module):
     id = "discovery"
 
+    def __init__(self) -> None:
+        super().__init__()
+        # One per tree being mined right now (`_mining`).
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
     guidance_system_prompt = (
         "You are a process-mining analyst interpreting a discovered process "
-        "map (directly-follows graph) and model-size statistics for an event "
-        "log. Cite specific activity names, edge frequencies, and start/end "
-        "activities. Point out dominant paths, rework loops (edges leading "
-        "back to earlier activities) and unusually rare transitions. Suggest "
-        "concrete next steps when relevant."
+        "map (directly-follows graph) for an event log. Cite specific activity "
+        "names, edge frequencies, and start/end activities. Point out dominant "
+        "paths, rework loops (edges leading back to earlier activities) and "
+        "unusually rare transitions. Suggest concrete next steps when relevant."
     )
     guidance_user_prefix = "Interpret this discovered process map:"
 
@@ -545,28 +546,21 @@ class DiscoveryModule(Module):
 
         Derived exclusively from ``ctx.cache`` - never touches
         ``ctx.event_log``, so it works under the restricted AI/MCP context
-        (where every raw event-log accessor raises). Returns ``None`` until
-        the import precompute (or a panel visit) has cached a DFG or a Petri
-        net.
+        (where every raw event-log accessor raises). Returns ``None`` until the
+        precompute has cached the DFG. The models mined on demand are left out: which
+        of them exist depends on the views someone opened, and a stored interpretation
+        would count as outdated after a look at the next one.
         """
         dfg = await ctx.cache.get("dfg") if await ctx.cache.exists("dfg") else None
-        petri = (
-            await ctx.cache.get("petri_net_inductive")
-            if await ctx.cache.exists("petri_net_inductive")
-            else None
-        )
-        if not isinstance(dfg, dict) and not isinstance(petri, dict):
+        if not isinstance(dfg, dict):
             return None
 
-        payload: dict[str, Any] = {}
-        if isinstance(dfg, dict):
-            activities = [a for a in dfg.get("activities", []) if isinstance(a, dict)]
-            edges = [e for e in dfg.get("edges", []) if isinstance(e, dict)]
-            top_activities = sorted(activities, key=lambda a: a.get("frequency", 0), reverse=True)[
-                :10
-            ]
-            top_edges = sorted(edges, key=lambda e: e.get("frequency", 0), reverse=True)[:15]
-            payload["process_map"] = {
+        activities = [a for a in dfg.get("activities", []) if isinstance(a, dict)]
+        edges = [e for e in dfg.get("edges", []) if isinstance(e, dict)]
+        top_activities = sorted(activities, key=lambda a: a.get("frequency", 0), reverse=True)[:10]
+        top_edges = sorted(edges, key=lambda e: e.get("frequency", 0), reverse=True)[:15]
+        return {
+            "process_map": {
                 "activity_count": len(activities),
                 "edge_count": len(edges),
                 "top_activities_by_frequency": [
@@ -584,31 +578,50 @@ class DiscoveryModule(Module):
                 "start_activities": _top_counts(dfg.get("start_activities"), 10),
                 "end_activities": _top_counts(dfg.get("end_activities"), 10),
             }
-        if isinstance(petri, dict):
-            payload["petri_net_inductive"] = {
-                "places": len(petri.get("places", [])),
-                "transitions": len(petri.get("transitions", [])),
-                "arcs": len(petri.get("arcs", [])),
-            }
-        return payload
+        }
 
-    # -- compute helpers (reusable from routes + precompute). Each offloads to a
-    # process-pool core via `_offload` + the top-level `_*_worker` fns above; the
-    # route/precompute callers and the `ctx.cache` keys are unchanged. ---------
+    # -- compute helpers. All but the graph itself offload to a process-pool core via
+    # `_offload` + the top-level `_*_worker` fns above. ----------------------
 
     async def _compute_dfg(
         self, ctx: ModuleContext, *, variant_pct: float | None = None
     ) -> dict[str, Any]:
-        return await _offload(ctx, _dfg_worker, variant_pct)
+        if variant_pct is not None:
+            return await _offload(ctx, _dfg_worker, variant_pct)
+        async with ctx.event_log as log:
+            return await compute_dfg(log)
+
+    async def _inductive(
+        self, ctx: ModuleContext, kind: str, noise_threshold: float = 0.0
+    ) -> dict[str, Any]:
+        """The Petri net, process tree or BPMN of the Inductive miner. Whichever is asked
+        for first stores all three; one asked for meanwhile waits for them."""
+        keys = _inductive_keys(noise_threshold)
+        if (cached := await _cached(ctx, keys[kind])) is not None:
+            return cached
+        async with self._mining(ctx, noise_threshold):
+            if (cached := await _cached(ctx, keys[kind])) is not None:
+                return cached
+            results = await _offload(ctx, _inductive_worker, noise_threshold)
+            for name, key in keys.items():
+                await ctx.cache.set(key, results[name])
+            return results[kind]
+
+    async def _imf(
+        self, ctx: ModuleContext, kind: str, noise_threshold: float | None
+    ) -> dict[str, Any]:
+        return await self._inductive(ctx, kind, _imf_noise(ctx.config, noise_threshold))
+
+    @asynccontextmanager
+    async def _mining(self, ctx: ModuleContext, noise_threshold: float) -> AsyncGenerator[None]:
+        view = json.dumps(getattr(ctx.event_log, "active_filter", None), default=str)
+        name = f"{ctx.user_id}|{ctx.log_id}|{noise_threshold}|{view}"
+        lock = self._locks.setdefault(name, asyncio.Lock())
+        async with lock:
+            yield
 
     async def _compute_petri_alpha(self, ctx: ModuleContext) -> dict[str, Any]:
         return await _offload(ctx, _petri_alpha_worker)
-
-    async def _compute_petri_inductive(self, ctx: ModuleContext) -> dict[str, Any]:
-        return await _offload(ctx, _petri_inductive_worker)
-
-    async def _compute_process_tree(self, ctx: ModuleContext) -> dict[str, Any]:
-        return await _offload(ctx, _process_tree_worker)
 
     async def _compute_heuristics_net(
         self,
@@ -629,30 +642,12 @@ class DiscoveryModule(Module):
         await _guard_ilp_size(ctx)
         return await _offload(ctx, _petri_ilp_worker)
 
-    async def _compute_petri_imf(
-        self, ctx: ModuleContext, *, noise_threshold: float
-    ) -> dict[str, Any]:
-        return await _offload(ctx, _petri_imf_worker, noise_threshold)
-
-    async def _compute_process_tree_imf(
-        self, ctx: ModuleContext, *, noise_threshold: float
-    ) -> dict[str, Any]:
-        return await _offload(ctx, _process_tree_imf_worker, noise_threshold)
-
     async def _compute_process_tree_via_petri(
         self, ctx: ModuleContext, algo: str
     ) -> dict[str, Any]:
         if algo == "ilp":
             await _guard_ilp_size(ctx)
         return await _offload(ctx, _process_tree_via_petri_worker, algo)
-
-    async def _compute_bpmn_inductive(self, ctx: ModuleContext) -> dict[str, Any]:
-        return await _offload(ctx, _bpmn_inductive_worker)
-
-    async def _compute_bpmn_imf(
-        self, ctx: ModuleContext, *, noise_threshold: float
-    ) -> dict[str, Any]:
-        return await _offload(ctx, _bpmn_imf_worker, noise_threshold)
 
     async def _compute_prefix_tree(self, ctx: ModuleContext) -> dict[str, Any]:
         return await _offload(ctx, _prefix_tree_worker)
@@ -671,7 +666,7 @@ class DiscoveryModule(Module):
         # older caches that don't have it (v2 added durations).
         return await _cached_or_compute(ctx, "dfg", lambda: self._compute_dfg(ctx), min_version=3)
 
-    @route.post("/dfg/layout")
+    @route.post("/dfg/layout", read_only=True)
     async def dfg_layout(
         self, ctx: ModuleContext, *, body: DfgLayoutRequest | None = None
     ) -> dict[str, Any]:
@@ -746,15 +741,11 @@ class DiscoveryModule(Module):
 
     @route.get("/petri-net/inductive")
     async def petri_inductive(self, ctx: ModuleContext) -> dict[str, Any]:
-        return await _cached_or_compute(
-            ctx, "petri_net_inductive", lambda: self._compute_petri_inductive(ctx)
-        )
+        return await self._inductive(ctx, "petri_net")
 
     @route.get("/process-tree")
     async def process_tree(self, ctx: ModuleContext) -> dict[str, Any]:
-        return await _cached_or_compute(
-            ctx, "process_tree", lambda: self._compute_process_tree(ctx)
-        )
+        return await self._inductive(ctx, "process_tree")
 
     @route.get("/heuristics-net")
     async def heuristics_net(
@@ -790,21 +781,13 @@ class DiscoveryModule(Module):
     async def petri_imf(
         self, ctx: ModuleContext, *, noise_threshold: float | None = None
     ) -> dict[str, Any]:
-        nt = float(noise_threshold) if noise_threshold is not None else 0.2
-        key = f"petri_net_imf__{nt:.3f}"
-        return await _cached_or_compute(
-            ctx, key, lambda: self._compute_petri_imf(ctx, noise_threshold=nt)
-        )
+        return await self._imf(ctx, "petri_net", noise_threshold)
 
     @route.get("/process-tree/imf")
     async def process_tree_imf(
         self, ctx: ModuleContext, *, noise_threshold: float | None = None
     ) -> dict[str, Any]:
-        nt = float(noise_threshold) if noise_threshold is not None else 0.2
-        key = f"process_tree_imf__{nt:.3f}"
-        return await _cached_or_compute(
-            ctx, key, lambda: self._compute_process_tree_imf(ctx, noise_threshold=nt)
-        )
+        return await self._imf(ctx, "process_tree", noise_threshold)
 
     @route.get("/process-tree/alpha")
     async def process_tree_alpha(self, ctx: ModuleContext) -> dict[str, Any]:
@@ -851,14 +834,8 @@ class DiscoveryModule(Module):
         ``noise_threshold`` to structurally prune the least-used behaviour.
         """
         if algo == "imf":
-            nt = float(noise_threshold) if noise_threshold is not None else 0.2
-            key = f"bpmn_imf__{nt:.3f}"
-            return await _cached_or_compute(
-                ctx, key, lambda: self._compute_bpmn_imf(ctx, noise_threshold=nt)
-            )
-        return await _cached_or_compute(
-            ctx, "bpmn_inductive", lambda: self._compute_bpmn_inductive(ctx)
-        )
+            return await self._imf(ctx, "bpmn", noise_threshold)
+        return await self._inductive(ctx, "bpmn")
 
     @route.get("/bpmn")
     async def bpmn(
@@ -885,35 +862,7 @@ class DiscoveryModule(Module):
     # -- precompute on import -------------------------------------------------
 
     @on_event("log.imported")
-    @job(progress=True, title="Discovery - precompute")
+    @job(progress=False, title="Discovery - process map")
     async def precompute(self, ctx: ModuleContext, payload: dict[str, Any]) -> None:
-        thresholds = _heuristics_thresholds(ctx.config)
-        default_nt = 0.2
-        stages: list[tuple[str, Any]] = [
-            ("dfg", lambda: self._compute_dfg(ctx)),
-            ("petri_net_alpha", lambda: self._compute_petri_alpha(ctx)),
-            ("petri_net_alpha_plus", lambda: self._compute_petri_alpha_plus(ctx)),
-            ("petri_net_inductive", lambda: self._compute_petri_inductive(ctx)),
-            (
-                f"petri_net_imf__{default_nt:.3f}",
-                lambda: self._compute_petri_imf(ctx, noise_threshold=default_nt),
-            ),
-            ("process_tree", lambda: self._compute_process_tree(ctx)),
-            (
-                f"process_tree_imf__{default_nt:.3f}",
-                lambda: self._compute_process_tree_imf(ctx, noise_threshold=default_nt),
-            ),
-            ("prefix_tree", lambda: self._compute_prefix_tree(ctx)),
-            ("bpmn_inductive", lambda: self._compute_bpmn_inductive(ctx)),
-            (
-                _heuristics_cache_key(thresholds),
-                lambda: self._compute_heuristics_net(ctx, **thresholds),
-            ),
-        ]
-
-        total = len(stages)
-        for i, (key, fn) in enumerate(stages):
-            await ctx.progress.update(i, total=total, stage=key, message=key)
-            result = await fn()
-            await ctx.cache.set(key, result)
-        await ctx.progress.update(total, total=total, stage="done", message="done")
+        """The graph the page opens with, and nothing else (see the module docstring)."""
+        await ctx.cache.set("dfg", await self._compute_dfg(ctx))

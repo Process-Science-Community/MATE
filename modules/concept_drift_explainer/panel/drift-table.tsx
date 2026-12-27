@@ -19,6 +19,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
+import { formatLogTime } from "@/lib/format";
+
 import type { CdeDrift } from "./queries";
 
 const DRIFT_META: Record<
@@ -36,16 +38,7 @@ const DRIFT_META: Record<
 };
 
 function fmtTs(iso: string): string {
-  if (!iso) return "–";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatLogTime(iso, { dateStyle: "medium", timeStyle: "short" });
 }
 
 export function DriftTable({

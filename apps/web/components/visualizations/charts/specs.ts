@@ -6,8 +6,18 @@ import type { ColumnType, VizSpec } from "@/lib/visualizations/types";
 import { LEGEND_PROP, VALUE_FORMAT_PROP } from "./chart-common";
 import { HeatmapViz } from "./heatmap-viz";
 import { ProportionBarViz } from "./proportion-bar";
-import { AreaViz, BarViz, HistogramViz, LineViz, PieViz, ScatterViz } from "./recharts-viz";
-import { BubbleViz, FunnelViz, RadarViz, TreemapViz } from "./recharts-extra";
+import { lazyViz } from "../lazy-viz";
+
+const AreaViz = lazyViz(() => import("./recharts-viz").then((m) => m.AreaViz));
+const BarViz = lazyViz(() => import("./recharts-viz").then((m) => m.BarViz));
+const HistogramViz = lazyViz(() => import("./recharts-viz").then((m) => m.HistogramViz));
+const LineViz = lazyViz(() => import("./recharts-viz").then((m) => m.LineViz));
+const PieViz = lazyViz(() => import("./recharts-viz").then((m) => m.PieViz));
+const ScatterViz = lazyViz(() => import("./recharts-viz").then((m) => m.ScatterViz));
+const BubbleViz = lazyViz(() => import("./recharts-extra").then((m) => m.BubbleViz));
+const FunnelViz = lazyViz(() => import("./recharts-extra").then((m) => m.FunnelViz));
+const RadarViz = lazyViz(() => import("./recharts-extra").then((m) => m.RadarViz));
+const TreemapViz = lazyViz(() => import("./recharts-extra").then((m) => m.TreemapViz));
 
 const NUM: ColumnType[] = ["number", "integer", "duration"];
 const CAT: ColumnType[] = ["string", "boolean", "enum", "datetime"];

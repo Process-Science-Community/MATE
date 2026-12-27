@@ -28,7 +28,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.auth.dependencies import CurrentUser, may_curate_datasets
 from mate.api.auth.ownership import get_owned_event_log
-from mate.api.config import get_settings
 from mate.api.db.models import (
     EventLog,
     HubDataset,
@@ -42,10 +41,9 @@ from mate.api.hub.gate import source_dataset_for
 from mate.api.hub.licenses import get_license, license_dict
 from mate.api.hub.stats import build_stats_and_preview
 from mate.api.ingest.storage import log_paths
-from mate.api.modules.cache import ResultCache
+from mate.api.modules.cache import ResultCache, result_dir
 from mate.api.modules.installs import user_module_ids
 from mate.api.modules.loader import ModuleLoader
-from mate.api.path_segments import safe_segment
 from mate.api.schemas.event_logs import EventLogDetail, PublishedDatasetRef, SourceDataset
 from mate.api.schemas.hub_datasets import (
     DatasetCreate,
@@ -58,8 +56,9 @@ from mate.api.schemas.hub_datasets import (
     LicenseOut,
     TeamRef,
 )
+from mate.api.storage import admission
 from mate.api.storage import sync as storage_sync
-from mate.api.storage.quota import over_quota_sync
+from mate.api.storage.free_space import ensure_free_space
 from mate.api.uuid7 import uuid7_str
 
 log = structlog.get_logger(__name__)
@@ -190,16 +189,6 @@ def license_out(ds: HubDataset) -> LicenseOut:
 # ── canonical results ──────────────────────────────────────────────────────
 
 
-def _results_dir(user_id: str, log_id: str, module_id: str):  # -> Path
-    # Not ResultCache(...).dir: its constructor mkdirs, and probing must not
-    # create empty dirs for every module in the curator's tree.
-    return (
-        get_settings().module_results_dir_for(user_id)
-        / safe_segment(log_id, "log id")
-        / safe_segment(module_id, "module id")
-    )
-
-
 async def canonical_candidates(
     session: AsyncSession, loader: ModuleLoader, log_row: EventLog, curator: CurrentUser
 ) -> dict[str, dict[str, Any]]:
@@ -229,15 +218,15 @@ async def canonical_candidates(
             or (run.module_version is not None and run.module_version != version)
         ):
             continue
-        dir_ = _results_dir(curator.id, log_row.id, mid)
+        dir_ = result_dir(curator.id, log_row.id, mid)
         await storage_sync.hydrate_dir(dir_)
         files = await asyncio.to_thread(storage.result_files, dir_)
         if not files:
             continue
         out[mid] = {
             "module_version": version,
-            "config_hash": await loader.config_fingerprint(session, mid, curator.id),
-            "config_is_default": await loader.config_is_default(session, mid, curator.id),
+            "config_hash": await loader.config_fingerprint(session, mid, curator.id, log_row),
+            "config_is_default": await loader.config_is_default(session, mid, curator.id, log_row),
             "keys": sorted({f.stem for f in files}),
         }
     return out
@@ -250,7 +239,7 @@ async def _ineligible_reason(
         return "not installed"
     if not loader.has_precompute(mid):
         return "only results of modules that precompute on import can be published"
-    if not storage.result_files(_results_dir(curator.id, log_row.id, mid)):
+    if not storage.result_files(result_dir(curator.id, log_row.id, mid)):
         return "no results on this log"
     return "results are not fresh (run the module on the current data first)"
 
@@ -317,13 +306,15 @@ async def publish(
 
     await storage_sync.hydrate_log(curator.id, src.id)
     for mid in chosen:
-        await storage_sync.hydrate_dir(_results_dir(curator.id, src.id, mid))
+        await storage_sync.hydrate_dir(result_dir(curator.id, src.id, mid))
 
+    src_dir = log_paths(src.id, curator.id).root
+    ensure_free_space(await asyncio.to_thread(admission.tree_size, src_dir))
     ds_id, rev_id = uuid7_str(), uuid7_str()
     rev_dir, nbytes, sha = await asyncio.to_thread(
         storage.snapshot_into_revision,
         log_paths(src.id, curator.id),
-        {m: _results_dir(curator.id, src.id, m) for m in chosen},
+        {m: result_dir(curator.id, src.id, m) for m in chosen},
         ds_id,
         1,
     )
@@ -527,59 +518,62 @@ async def use(
             if existing is not None:
                 return existing, False
 
-        if await asyncio.to_thread(over_quota_sync):
-            raise HTTPException(
-                status_code=507,
-                detail="Storage quota reached. Delete data or have the operator raise "
-                "STORAGE_S3_QUOTA_BYTES.",
-            )
-
         new_id = uuid7_str()
         rev_dir = storage.revision_dir(ds.id, rev.number)
         module_ids = sorted((rev.canonical_results or {}).keys())
         try:
             await asyncio.to_thread(storage.hydrate_revision, rev_dir, module_ids)
-            await asyncio.to_thread(storage.copy_into_user, rev_dir, user.id, new_id, module_ids)
         except Exception as exc:
             log.exception("hub.use_copy_failed", dataset_id=ds.id, user_id=user.id)
-            await asyncio.to_thread(storage.remove_user_copy, user.id, new_id)
             raise HTTPException(status_code=500, detail="Copying the dataset failed.") from exc
+        size = await asyncio.to_thread(admission.tree_size, rev_dir)
+        async with admission.admit(
+            user.id, size=size, new_logs=1, path=log_paths(new_id, user.id).root
+        ):
+            try:
+                await asyncio.to_thread(
+                    storage.copy_into_user, rev_dir, user.id, new_id, module_ids
+                )
+            except Exception as exc:
+                log.exception("hub.use_copy_failed", dataset_id=ds.id, user_id=user.id)
+                await asyncio.to_thread(storage.remove_user_copy, user.id, new_id)
+                raise HTTPException(status_code=500, detail="Copying the dataset failed.") from exc
 
-        now = _utcnow()
-        row = EventLog(
-            id=new_id,
-            user_id=user.id,
-            name=_copy_name(ds.title, {r.name for r in copies}),
-            description=ds.summary or None,
-            source_format=rev.source_format,
-            source_filename=f"{ds.namespace}/{ds.name}@r{rev.number}",
-            log_model=rev.log_model or "case_centric",
-            status="ready",
-            data_revision=0,
-            events_count=rev.events_count,
-            cases_count=rev.cases_count,
-            variants_count=rev.variants_count,
-            date_min=rev.date_min,
-            date_max=rev.date_max,
-            detected_schema=copy.deepcopy(rev.detected_schema),
-            column_roles=copy.deepcopy(rev.column_roles),
-            column_overrides=copy.deepcopy(rev.column_overrides),
-            mapping_needs_review=False,
-            active_filter=None,
-            folder_id=None,
-            position=0,
-            created_at=now,
-            imported_at=now,
-            dataset_revision_id=rev.id,
-            license_snapshot=license_snapshot(ds, rev),
-        )
-        session.add(row)
-        try:
-            await session.commit()
-        except Exception as exc:
-            await session.rollback()
-            await asyncio.to_thread(storage.remove_user_copy, user.id, new_id)
-            raise HTTPException(status_code=500, detail="Copying the dataset failed.") from exc
+            now = _utcnow()
+            row = EventLog(
+                id=new_id,
+                user_id=user.id,
+                name=_copy_name(ds.title, {r.name for r in copies}),
+                description=ds.summary or None,
+                source_format=rev.source_format,
+                source_filename=f"{ds.namespace}/{ds.name}@r{rev.number}",
+                log_model=rev.log_model or "case_centric",
+                status="ready",
+                data_revision=0,
+                events_count=rev.events_count,
+                cases_count=rev.cases_count,
+                variants_count=rev.variants_count,
+                date_min=rev.date_min,
+                date_max=rev.date_max,
+                detected_schema=copy.deepcopy(rev.detected_schema),
+                column_roles=copy.deepcopy(rev.column_roles),
+                column_overrides=copy.deepcopy(rev.column_overrides),
+                mapping_needs_review=False,
+                active_filter=None,
+                folder_id=None,
+                position=0,
+                created_at=now,
+                imported_at=now,
+                dataset_revision_id=rev.id,
+                license_snapshot=license_snapshot(ds, rev),
+            )
+            session.add(row)
+            try:
+                await session.commit()
+            except Exception as exc:
+                await session.rollback()
+                await asyncio.to_thread(storage.remove_user_copy, user.id, new_id)
+                raise HTTPException(status_code=500, detail="Copying the dataset failed.") from exc
 
         await storage_sync.persist_log(user.id, new_id)
         for mid in module_ids:
@@ -601,13 +595,13 @@ async def _derived_log_ids(session: AsyncSession, ds: HubDataset) -> list[str]:
 
 
 async def disable(
-    session: AsyncSession, ds: HubDataset, actor: CurrentUser, reason: str
+    session: AsyncSession, ds: HubDataset, actor_id: str | None, reason: str
 ) -> HubDataset:
     from mate.api.jobs.runtime import get_job_runtime
 
     ds.status = "disabled"
     ds.disabled_at = _utcnow()
-    ds.disabled_by = actor.id
+    ds.disabled_by = actor_id
     ds.disabled_reason = reason.strip()
     ds.updated_at = _utcnow()
     await session.commit()
@@ -620,11 +614,38 @@ async def disable(
     return ds
 
 
+async def disable_expired(session: AsyncSession) -> int:
+    """Withdraw every active dataset whose ``retention_until`` has passed.
+
+    Reversible on purpose: deleting the files stays a curator's decision (purge).
+    """
+    expired = (
+        (
+            await session.execute(
+                select(HubDataset).where(
+                    HubDataset.status == "active",
+                    HubDataset.retention_until < _utcnow().date(),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for ds in expired:
+        await disable(session, ds, None, f"Retention date {ds.retention_until} has passed.")
+    return len(expired)
+
+
 async def enable(session: AsyncSession, ds: HubDataset) -> HubDataset:
     rev = await current_revision(session, ds)
     if rev.purged_at is not None:
         raise HTTPException(
             status_code=409, detail="The dataset's data was purged; it cannot be re-enabled."
+        )
+    if ds.retention_until is not None and ds.retention_until < _utcnow().date():
+        raise HTTPException(
+            status_code=409,
+            detail="The dataset's retention date has passed. Set a later date on its card first.",
         )
     ds.status = "active"
     ds.disabled_at = None

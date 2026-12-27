@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   FolderClosed,
   FolderOpen,
   FolderPlus,
@@ -42,6 +43,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 
+import { downloadBlob } from "@/lib/download";
 import { toastError } from "@/lib/toast";
 import { cn } from "@/lib/cn";
 import { formatDateRange, formatNumber, formatRelative } from "@/lib/format";
@@ -496,13 +498,13 @@ function collectSiblings(
 
 function HeaderRow() {
   return (
-    <div className="grid grid-cols-[1fr_70px_90px_80px_180px_120px_60px_40px] gap-2 px-4 py-2 text-xs font-medium text-muted-foreground">
+    <div className="grid grid-cols-[1fr_60px_40px] md:grid-cols-[1fr_70px_90px_80px_180px_120px_60px_40px] gap-2 px-4 py-2 text-xs font-medium text-muted-foreground">
       <div>Name</div>
-      <div className="text-right">Cases</div>
-      <div className="text-right">Events</div>
-      <div className="text-right">Variants</div>
-      <div>Date range</div>
-      <div>Imported</div>
+      <div className="hidden text-right md:block">Cases</div>
+      <div className="hidden text-right md:block">Events</div>
+      <div className="hidden text-right md:block">Variants</div>
+      <div className="hidden md:block">Date range</div>
+      <div className="hidden md:block">Imported</div>
       <div>Format</div>
       <div />
     </div>
@@ -583,11 +585,13 @@ function FolderRow({
               dropInto.setNodeRef(el);
             }}
             style={style}
-            {...sortable.attributes}
+            // Not `sortable.attributes`: they make the row a focusable "button" that a
+            // key press cannot use (dragging is pointer only) around the real controls.
+            // Keyboard: the name opens the row, "Move to" in its menu moves it.
             {...sortable.listeners}
             data-folder-id={node.id}
             className={cn(
-              "grid grid-cols-[1fr_70px_90px_80px_180px_120px_60px_40px] gap-2 items-center px-4 py-2 text-sm bg-muted/30 hover:bg-muted/50 cursor-grab active:cursor-grabbing",
+              "grid grid-cols-[1fr_60px_40px] md:grid-cols-[1fr_70px_90px_80px_180px_120px_60px_40px] gap-2 items-center px-4 py-2 text-sm bg-muted/30 hover:bg-muted/50 cursor-grab active:cursor-grabbing",
               sortable.isDragging && "opacity-30",
               isDropTarget && "ring-2 ring-primary ring-inset bg-primary/5",
             )}
@@ -605,7 +609,8 @@ function FolderRow({
                 }}
                 className="flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-muted-foreground/10 cursor-pointer"
                 data-row-stop
-                aria-label={isExpanded ? "Collapse" : "Expand"}
+                aria-label={`${isExpanded ? "Collapse" : "Expand"} ${node.folder.name}`}
+                aria-expanded={isExpanded}
               >
                 {isExpanded ? (
                   <ChevronDown className="h-3.5 w-3.5" />
@@ -619,11 +624,11 @@ function FolderRow({
                 {countDescendantLogs(node)} {countDescendantLogs(node) === 1 ? "log" : "logs"}
               </span>
             </div>
-            <div />
-            <div />
-            <div />
-            <div />
-            <div />
+            <div className="hidden md:block" />
+            <div className="hidden md:block" />
+            <div className="hidden md:block" />
+            <div className="hidden md:block" />
+            <div className="hidden md:block" />
             <div />
             <div data-row-stop onClick={(e) => e.stopPropagation()}>
               <FolderActionsDropdown
@@ -758,7 +763,12 @@ function FolderActionsDropdown({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="h-7 w-7 cursor-pointer">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7 cursor-pointer"
+          aria-label="Folder actions"
+        >
           <MoreHorizontal className="h-4 w-4" />
         </Button>
       </DropdownMenuTrigger>
@@ -841,6 +851,12 @@ function LogRow({
     }
   };
 
+  const onDownload = () =>
+    void downloadBlob(
+      `/api/v1/event-logs/${row.id}/original`,
+      `${row.name}.${row.source_format}`,
+    ).catch((err: Error) => toastError(`Download failed: ${err.message}`));
+
   const onDuplicate = async () => {
     try {
       const dup = await duplicate.mutateAsync(row.id);
@@ -885,13 +901,14 @@ function LogRow({
           <div
             ref={sortable.setNodeRef}
             style={style}
-            {...sortable.attributes}
+            // Not `sortable.attributes`: they make the row a focusable "button" that a
+            // key press cannot use (dragging is pointer only) around the real controls.
+            // Keyboard: the name opens the row, "Move to" in its menu moves it.
             {...sortable.listeners}
             data-log-id={row.id}
             className={cn(
-              "grid grid-cols-[1fr_70px_90px_80px_180px_120px_60px_40px] gap-2 items-center px-4 py-2 text-sm hover:bg-accent/50",
+              "grid grid-cols-[1fr_60px_40px] md:grid-cols-[1fr_70px_90px_80px_180px_120px_60px_40px] gap-2 items-center px-4 py-2 text-sm hover:bg-accent/50",
               ready && "cursor-pointer",
-              busy && "opacity-60",
               sortable.isDragging && "opacity-30",
             )}
             onMouseEnter={() => {
@@ -905,7 +922,19 @@ function LogRow({
           >
             <div className="min-w-0" style={{ paddingLeft: depth * 16 + 24 }}>
               <div className="flex min-w-0 items-center gap-2">
-                <span className="truncate font-medium">{row.name}</span>
+                {ready ? (
+                  <Link
+                    href={`/processes/${row.id}`}
+                    data-row-stop
+                    // The browser's own link drag would swallow the row's.
+                    draggable={false}
+                    className="truncate rounded-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {row.name}
+                  </Link>
+                ) : (
+                  <span className="truncate font-medium">{row.name}</span>
+                )}
                 {row.source_dataset && <DatasetRowBadge src={row.source_dataset} />}
               </div>
               {importing && (
@@ -947,13 +976,19 @@ function LogRow({
                 </Link>
               )}
             </div>
-            <div className="text-right tabular-nums">{formatNumber(row.cases_count)}</div>
-            <div className="text-right tabular-nums">{formatNumber(row.events_count)}</div>
-            <div className="text-right tabular-nums">{formatNumber(row.variants_count)}</div>
-            <div className="text-xs text-muted-foreground truncate">
+            <div className="hidden text-right tabular-nums md:block">
+              {formatNumber(row.cases_count)}
+            </div>
+            <div className="hidden text-right tabular-nums md:block">
+              {formatNumber(row.events_count)}
+            </div>
+            <div className="hidden text-right tabular-nums md:block">
+              {formatNumber(row.variants_count)}
+            </div>
+            <div className="hidden truncate text-xs text-muted-foreground md:block">
               {formatDateRange(row.date_min, row.date_max)}
             </div>
-            <div className="text-xs text-muted-foreground truncate">
+            <div className="hidden truncate text-xs text-muted-foreground md:block">
               <span title={row.imported_at ?? row.created_at}>
                 {formatRelative(row.imported_at ?? row.created_at)}
               </span>
@@ -963,6 +998,7 @@ function LogRow({
             </div>
             <div data-row-stop onClick={(e) => e.stopPropagation()}>
               <LogActionsDropdown
+                name={row.name}
                 disabled={busy}
                 ready={ready}
                 // A dataset copy has no original upload to re-import (API 409 no_original).
@@ -973,6 +1009,7 @@ function LogRow({
                 onRename={() => setRenameOpen(true)}
                 onDuplicate={onDuplicate}
                 onReimport={() => setReimportOpen(true)}
+                onDownload={onDownload}
                 onMoveTo={onMoveTo}
                 onDelete={() => setConfirmOpen(true)}
               />
@@ -995,6 +1032,13 @@ function LogRow({
           >
             <RefreshCcw className="mr-2 h-3.5 w-3.5" />
             Re-run import
+          </ContextMenuItem>
+          <ContextMenuItem
+            disabled={busy || !row.source_format || !!row.source_dataset}
+            onSelect={onDownload}
+          >
+            <Download className="mr-2 h-3.5 w-3.5" />
+            Download original
           </ContextMenuItem>
           <ContextMenuSub>
             <ContextMenuSubTrigger disabled={busy}>
@@ -1053,8 +1097,8 @@ function LogRow({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete &ldquo;{row.name}&rdquo;?</AlertDialogTitle>
             <AlertDialogDescription>
-              The Parquet files and the original upload will be removed from
-              disk. This cannot be undone.
+              The process, every result computed on it and the original upload are
+              removed for good. This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1076,9 +1120,8 @@ function LogRow({
               Re-run import for &ldquo;{row.name}&rdquo;?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              The original upload on disk is re-parsed from scratch. The log
-              will be marked <em>importing</em> and unavailable to open until
-              the new import finishes.
+              The original file is read again from scratch. You can&apos;t open this
+              process until that has finished.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1098,6 +1141,7 @@ function LogRow({
 }
 
 function LogActionsDropdown({
+  name,
   disabled,
   ready,
   hasSourceFormat,
@@ -1107,9 +1151,11 @@ function LogActionsDropdown({
   onRename,
   onDuplicate,
   onReimport,
+  onDownload,
   onMoveTo,
   onDelete,
 }: {
+  name: string;
   disabled: boolean;
   ready: boolean;
   hasSourceFormat: boolean;
@@ -1119,6 +1165,7 @@ function LogActionsDropdown({
   onRename: () => void;
   onDuplicate: () => void;
   onReimport: () => void;
+  onDownload: () => void;
   onMoveTo: (folderId: string | null) => void;
   onDelete: () => void;
 }) {
@@ -1127,7 +1174,7 @@ function LogActionsDropdown({
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" size="icon" className="h-7 w-7 cursor-pointer">
           <MoreHorizontal className="h-4 w-4" />
-          <span className="sr-only">Row actions</span>
+          <span className="sr-only">Actions for {name}</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
@@ -1149,6 +1196,14 @@ function LogActionsDropdown({
         >
           <RefreshCcw className="mr-2 h-3.5 w-3.5" />
           Re-run import
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={disabled || !hasSourceFormat}
+          onSelect={onDownload}
+          className="cursor-pointer"
+        >
+          <Download className="mr-2 h-3.5 w-3.5" />
+          Download original
         </DropdownMenuItem>
         <DropdownMenuSub>
           <DropdownMenuSubTrigger disabled={disabled} className="cursor-pointer">
@@ -1373,11 +1428,6 @@ export function NewFolderDialog({
       </DialogContent>
     </Dialog>
   );
-}
-
-// Helper used by the parent page when there's no logId in the URL.
-export function processesHref(id: string) {
-  return `/processes/${id}` as const;
 }
 
 /** Marks a log copied from a dataset, with its license – or that it was withdrawn. */

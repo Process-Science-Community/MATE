@@ -1,0 +1,31 @@
+<!-- Resolvers of the official ProM build (promworkbench/*/ivysettings.xml):
+     package jars and their ivy.xml come from github.com/promworkbench/Releases,
+     third-party libraries from there or Maven Central. -->
+<ivysettings>
+    <settings defaultResolver="maven2" />
+    <caches defaultCacheDir="${ivy.cache.dir}" />
+    <resolvers>
+        <url name="prom-svn" checkmodified="true">
+            <ivy pattern="https://github.com/promworkbench/Releases/raw/main/Packages/[module]/[revision]/ivy.xml" />
+            <artifact pattern="https://github.com/promworkbench/Releases/raw/main/Packages/[module]/[revision]/[artifact]-[revision].[ext]" />
+        </url>
+        <url name="prom-libs">
+            <ivy pattern="https://github.com/promworkbench/Releases/raw/main/Libraries/[module]/[revision]/ivy.xml" />
+            <artifact pattern="https://github.com/promworkbench/Releases/raw/main/Libraries/[module]/[revision]/[artifact]-[revision].[ext]" />
+            <artifact pattern="https://github.com/promworkbench/Releases/raw/main/Libraries/[module]/[revision]/[artifact]_[revision].[ext]" />
+        </url>
+        <ibiblio name="maven2" m2compatible="true" root="https://repo1.maven.org/maven2/" />
+        <!-- prom-libs falls back to Maven Central: some packages declare
+             Maven artifacts under the prom-libs organisation. -->
+        <chain name="libs" returnFirst="true">
+            <resolver ref="prom-libs" />
+            <resolver ref="maven2" />
+        </chain>
+    </resolvers>
+    <!-- Route by organisation, so a Maven library is never looked up on
+         GitHub (and vice versa); that lookup is slow and times out. -->
+    <modules>
+        <module organisation="prom" resolver="prom-svn" />
+        <module organisation="prom-libs" resolver="libs" />
+    </modules>
+</ivysettings>

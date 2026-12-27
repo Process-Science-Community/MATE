@@ -67,7 +67,7 @@ from mate.api.routes.dashboards import layout_blob
 from mate.api.routes.modules import reconcile_user_default_modules
 from mate.api.schemas.event_logs import CsvColumnMapping
 from mate.api.services.log_aggregates import delete_log_and_data
-from mate.api.services.tracking_exemption import invalidate_tracking_cache, mark_tracking_exempt
+from mate.api.services.tracking_exemption import mark_tracking_exempt
 from mate.api.uuid7 import uuid7_str
 
 log = structlog.get_logger(__name__)
@@ -189,9 +189,6 @@ async def seed_user(
         # precompute plan only covers modules the account already has.
         await reconcile_user_default_modules(session, loader, user.id)
         await session.commit()
-    # Only after the commit: an earlier invalidation would let a recorder re-cache
-    # the pre-flag state.
-    invalidate_tracking_cache(user.id)
     get_settings().ensure_user_dirs(user.id)
 
     imports = [
@@ -262,9 +259,8 @@ async def _import_log(
     """Submit an import for ``entry``; returns ``(log_id, job_id)``.
 
     A ready same-named log from an earlier, interrupted run is reused (job
-    ``None``). A same-named log that never became ready is a dead import: imports
-    are not resumed after a restart, and a failed one keeps ``importing``, so it is
-    deleted and imported afresh rather than waited on forever.
+    ``None``). A same-named log that never became ready is deleted and imported
+    afresh rather than waited on.
     """
     async with sessionmaker() as session:
         same_name = (
@@ -339,9 +335,7 @@ async def _wait_ready(
 ) -> None:
     """Wait until every log is ``ready``; raise when its import job died.
 
-    The import handler never sets the log to ``failed`` - a failed import leaves
-    the log ``importing`` and only the job row says so - so the job is what is
-    watched for failure.
+    The job is what is watched for failure: it also ends for a log deleted meanwhile.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + IMPORT_TIMEOUT_SECONDS

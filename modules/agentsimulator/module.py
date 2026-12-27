@@ -6,7 +6,7 @@ its own venv (built on 3.12 - the SDK requires >=3.12; the pinned deps ship
 cp312 wheels). The platform spawns a worker on that venv; handlers run there and
 reach the event log + cache + progress over the SDK's RPC bridge.
 
-The heavy work happens in a child `simulate.py` process (see `adapter.py`); this
+The heavy work happens in `adapter.py`, inside that worker; this
 class only orchestrates: load log → run → score fidelity → cache for the panel.
 
 Note on `**_kw`: in subprocess mode the host forwards the route stub's
@@ -149,7 +149,8 @@ class AgentSimulatorModule(Module):
         treated as empty so the panel prompts for a fresh run rather than
         rendering a partial result.
         """
-        cached = await ctx.cache.get("result")
+        # A result of other data (a filter, an edit) is not this log's result.
+        cached = await ctx.cache.get("result") if await ctx.cache.is_current("result") else None
         return cached if _result_is_current(cached) else {"status": "empty"}
 
     @route.get("/simulated-log")
@@ -205,7 +206,7 @@ class AgentSimulatorModule(Module):
 
         await ctx.progress.update(0.02, "Loading event log")
         async with ctx.event_log as log:
-            df = await log.pandas()
+            df = await log.pandas(columns=adapter.LOG_COLUMNS)
 
         run_dir = Path(ctx.workdir) / "run"
         input_csv = run_dir / "input.csv"

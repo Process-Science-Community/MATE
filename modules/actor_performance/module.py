@@ -140,7 +140,8 @@ class ActorPerformanceModule(Module):
     @route.get("/results")
     async def results(self, ctx: ModuleContext, **_kw: Any) -> dict[str, Any]:
         """Latest decomposition for this log, or `{status: empty}`."""
-        cached = await ctx.cache.get("result")
+        # A result of other data (a filter, an edit) is not this log's result.
+        cached = await ctx.cache.get("result") if await ctx.cache.is_current("result") else None
         return cached if _result_is_current(cached) else {"status": "empty"}
 
     # ── the analysis run ────────────────────────────────────────────────────
@@ -188,7 +189,7 @@ class ActorPerformanceModule(Module):
             await ctx.check_cancelled()
             await ctx.progress.update(0.04, "Loading event log")
             async with ctx.event_log as log:
-                df = await log.pandas()
+                df = await log.pandas(columns=prep.LOG_COLUMNS)
 
             csv_dir = Path(ctx.workdir) / "input"
             csv_name = f"actor_perf_{(ctx.log_id or 'log')[:8]}_{uuid.uuid4().hex[:6]}.csv"

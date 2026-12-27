@@ -11,7 +11,7 @@ Two sources, both pointing at a folder with a `manifest.yaml`:
    `pip install`-ed package that declares the entry point gets picked up
    without copying files.
 
-Two manifests declaring the same id is a hard error regardless of source.
+Of two manifests declaring the same id the first one found is kept, with a warning.
 """
 
 from __future__ import annotations

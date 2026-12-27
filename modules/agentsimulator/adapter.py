@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import random
 import sys
+import threading
 from collections.abc import Awaitable, Callable
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 # Input-CSV columns we write (we own these names → map them to the simulator's
@@ -30,6 +33,7 @@ INPUT_COLUMNS = ("case_id", "activity", "resource", "start_time", "end_time")
 # Canonical Mate event columns we require (see apps/api/.../event_log_access.py).
 # `end_timestamp` is optional - handled separately in build_input_csv.
 _CANON_REQUIRED = ("case_id", "activity", "timestamp", "resource")
+LOG_COLUMNS = (*_CANON_REQUIRED, "end_timestamp")
 
 ProgressCb = Callable[[int, int, str], Awaitable[None]]
 
@@ -183,6 +187,12 @@ async def run_simulate(
     return out_dir
 
 
+# The pipeline draws from the global generators of `random` and numpy. With a fixed start the
+# same log and settings give the same figures; the lock keeps a second run out of the order.
+SEED = 42
+_RUN_LOCK = threading.Lock()
+
+
 def _run_inprocess(module_dir: Path, params: dict[str, Any], log_path: Path) -> None:
     """Import and run the AgentSimulator pipeline in this thread, redirecting its
     chatty stdout/stderr to ``log_path`` (also used for error reporting)."""
@@ -191,10 +201,13 @@ def _run_inprocess(module_dir: Path, params: dict[str, Any], log_path: Path) -> 
     from source.agent_simulator import AgentSimulator
 
     with (
+        _RUN_LOCK,
         open(log_path, "w") as logf,
         contextlib.redirect_stdout(logf),
         contextlib.redirect_stderr(logf),
     ):
+        random.seed(SEED)
+        np.random.seed(SEED)
         AgentSimulator(params).execute_pipeline()
 
 

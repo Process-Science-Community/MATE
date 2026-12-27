@@ -1,10 +1,10 @@
 # Authenticated MCP Server for Mate (FandFPMIF)
 
-**Status:** Architecture proposal (conceptual). No code.
+**Status:** Design record (June 2026). The server is built (`apps/api/src/mate/api/mcp/`); phases 0-2 and most of 5 are done, 3 and 4 are not ([§9](#9-phased-implementation-outline-phases-only--no-code)). What the server does today is in [`docs/MCP.md`](../MCP.md). Tool names, scopes and line numbers below are the draft.
 **Author role:** Senior architect, future-of-platform planning.
 **Scope:** A multi-tenant, remotely-hosted MCP server that exposes Mate's functionality to AI assistants — both the platform's *integrated* assistant and *external* user-chosen assistants (Claude Desktop / Claude.ai / web connectors). Auth bridges to the existing Keycloak realm. The integrated assistant is re-platformed onto the same MCP server, replacing today's intent-navigation-only approach.
 
-All file paths are absolute under `/Users/t_zimm11/Code/mate/FandFPMIF`.
+All file paths are relative to the repository root.
 
 ---
 
@@ -404,6 +404,15 @@ All normative; each tied to a concrete Mate mechanism.
 ---
 
 ## 9. Phased implementation outline (phases only — no code)
+
+| Phase | State on 2026-12-26 |
+|---|---|
+| 0 Realm | Done with other scopes (`processes:read`, `modules:write`, ...) and one pre-registered public client `mate-mcp` (PKCE, consent). No dynamic client registration |
+| 1 Resource server | Done: `/mcp`, protected resource metadata, `Origin` check, 401 with discovery URL, demo token refused. **Open:** no MCP audience. `/mcp` accepts every token issued for `flows-funds-api`, so the binding of §4.3 and §7.1 does not exist |
+| 2 Static tools | Done, with flat names (`list_processes`, `wait_for_job`), per-user rate and concurrency limits, personal access tokens in addition. A missing scope is a tool error `[scope_missing]`, not a 403 step-up. Deliberately left out: raw event rows and file downloads (the "data wall") and module installation |
+| 3 Dynamic module tools | Not built. Generic tools read any module (`get_module_output`, `list_module_outputs`, `get_module_output_data`), with the ownership check in the tool layer. The tool list is fixed at boot, no `tools/list_changed` |
+| 4 In-app assistant on MCP | Not built. It still runs on `ai_nav.py` and `routes/ai.py` and cannot act |
+| 5 Hardening and ops | Done: audit log per tool call, admin switches for on/off and read-only, consent for external data access. Client registration and CIMD hardening are not needed without open registration |
 
 **Phase 0 — Keycloak realm prep (no Mate code).**
 Add `mcp:tools`/`mcp:resources`/`mcp:prompts`/`mcp:logs:write`/… client scopes + Audience protocol mappers (`aud = mcp-url`) to `infra/keycloak/realm-export/flows-funds-realm.json`. Set the baseline scope as realm-default. Configure DCR policy + Allowed Client Scopes. Validate a hand-issued token carries the right `aud`.

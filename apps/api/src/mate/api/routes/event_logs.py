@@ -15,6 +15,7 @@ from typing import Annotated, Any
 import aiofiles
 import structlog
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, HttpUrl
 from sqlalchemy import select
 
@@ -40,10 +41,12 @@ from mate.api.ingest.detect import (
     original_extension,
     sniff_format,
 )
-from mate.api.ingest.dispatch import IMPORT_JOB_TYPE
+from mate.api.ingest.dispatch import IMPORT_JOB_TYPE, describe_upload
 from mate.api.ingest.probe import ProbeResult, probe_staged
 from mate.api.ingest.storage import log_paths
 from mate.api.jobs.runtime import JobRuntime, get_job_runtime
+from mate.api.jobs.slots import PlatformBusyError
+from mate.api.modules.reads import busy_error
 from mate.api.schemas.event_logs import (
     ArchiveMember,
     ArchiveProbeResponse,
@@ -68,7 +71,7 @@ from mate.api.schemas.event_logs import (
 # service layer so the MCP toolset can reuse them; these routes are thin
 # adapters over it.
 from mate.api.services import log_aggregates
-from mate.api.storage.quota import over_quota_sync
+from mate.api.storage import admission
 from mate.api.uuid7 import uuid7_str
 
 log = structlog.get_logger(__name__)
@@ -140,16 +143,17 @@ async def stage_event_log(
     except ValueError as exc:
         raise HTTPException(status_code=415, detail=str(exc)) from exc
 
-    if await asyncio.to_thread(over_quota_sync):
-        raise HTTPException(
-            status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
-            detail="Storage quota reached. Delete data or have the operator raise "
-            "STORAGE_S3_QUOTA_BYTES.",
-        )
-
     token = uuid7_str()
-    root = await asyncio.to_thread(staging.create_staging_dir, user.id, token)
-    staged_path = root / f"original.{original_extension(file.filename, coarse_format).lstrip('.')}"
+    root = staging.staging_root(user.id, token)
+    async with admission.admit(user.id, size=file.size, path=root):
+        return await _stage_upload(user.id, token, root, file, file.filename, coarse_format)
+
+
+async def _stage_upload(
+    user_id: str, token: str, root: Path, file: UploadFile, filename: str, coarse_format: str
+) -> LogProbeResponse | ArchiveProbeResponse:
+    await asyncio.to_thread(staging.create_staging_dir, user_id, token)
+    staged_path = root / f"original.{original_extension(filename, coarse_format).lstrip('.')}"
 
     try:
         async with aiofiles.open(staged_path, "wb") as out:
@@ -163,18 +167,19 @@ async def stage_event_log(
             await asyncio.to_thread(
                 staging.write_manifest,
                 root,
-                {"kind": "archive", "filename": file.filename, "archive": listing.as_dict()},
+                {"kind": "archive", "filename": filename, "archive": listing.as_dict()},
             )
-            return _archive_response(token, file.filename, staged_path, listing)
+            return _archive_response(token, filename, staged_path, listing)
         if listing is not None and listing.kind == "tar" and listing.importable:
             # A tar is one stream: unpack its lone log once, here, instead of
             # re-reading the whole archive on every probe and (re)import.
-            probe, _written = await _stage_member(user.id, staged_path, listing.importable[0])
+            member = listing.importable[0]
+            probe, _written = await _stage_member(user_id, staged_path, member)
             await asyncio.to_thread(shutil.rmtree, root, True)
             return probe
 
         return await _describe_staged(
-            token, root, staged_path, filename=file.filename, coarse_format=coarse_format
+            user_id, token, root, staged_path, filename=filename, coarse_format=coarse_format
         )
     except Exception:
         # Never leave bytes behind for a staging attempt that failed - the TTL
@@ -223,7 +228,7 @@ async def extract_staged_member(
         if previous:
             slot = await asyncio.to_thread(staging.resolve_staged, user.id, previous)
             if slot is not None and slot.kind == "log":
-                probe = await _probe(slot.file, slot.source_format)
+                probe = await _probe(user.id, slot.file, slot.source_format)
                 return _probe_response(
                     slot.token, slot.file, slot.filename, slot.source_format, probe
                 )
@@ -271,10 +276,23 @@ async def _stage_member(
     Returns the probe and the bytes unpacked.
     """
     token = uuid7_str()
-    root = await asyncio.to_thread(staging.create_staging_dir, user_id, token)
+    root = staging.staging_root(user_id, token)
     # Importable members always carry a format; "csv" only satisfies the checker.
     coarse_format = entry.format or "csv"
     dest = root / f"original.{original_extension(entry.name, coarse_format).lstrip('.')}"
+    async with admission.admit(user_id, size=entry.size, path=root):
+        return await _unpack_and_probe(user_id, token, archive_path, entry, dest, coarse_format)
+
+
+async def _unpack_and_probe(
+    user_id: str,
+    token: str,
+    archive_path: Path,
+    entry: ArchiveEntry,
+    dest: Path,
+    coarse_format: str,
+) -> tuple[LogProbeResponse, int]:
+    root = await asyncio.to_thread(staging.create_staging_dir, user_id, token)
     try:
         try:
             written = await asyncio.to_thread(_unpack_member, archive_path, entry, dest)
@@ -285,7 +303,7 @@ async def _stage_member(
                 status_code=422, detail=f"Could not unpack {entry.name}: {exc}"
             ) from exc
         probe = await _describe_staged(
-            token, root, dest, filename=entry.name, coarse_format=coarse_format
+            user_id, token, root, dest, filename=entry.name, coarse_format=coarse_format
         )
         return probe, written
     except Exception:
@@ -299,7 +317,7 @@ def _unpack_member(archive_path: Path, entry: ArchiveEntry, dest: Path) -> int:
 
 
 async def _describe_staged(
-    token: str, root: Path, staged_path: Path, *, filename: str, coarse_format: str
+    user_id: str, token: str, root: Path, staged_path: Path, *, filename: str, coarse_format: str
 ) -> LogProbeResponse:
     """Sniff + probe a staged file and record what was found next to it."""
     try:
@@ -311,7 +329,7 @@ async def _describe_staged(
     except ValueError as exc:
         raise HTTPException(status_code=415, detail=str(exc)) from exc
 
-    probe = await _probe(staged_path, source_format)
+    probe = await _probe(user_id, staged_path, source_format)
     await asyncio.to_thread(
         staging.write_manifest,
         root,
@@ -320,11 +338,27 @@ async def _describe_staged(
     return _probe_response(token, staged_path, filename, source_format, probe)
 
 
-async def _probe(staged_path: Path, source_format: str) -> ProbeResult:
+def _probe_plain_xml(path: Path) -> dict[str, Any]:
+    from mate.api.ingest.xml_parser import probe_xml
+
+    with decompressed(path) as plain:
+        return probe_xml(plain)
+
+
+def _probe_plain_json(path: Path) -> dict[str, Any]:
+    from mate.api.ingest.json_parser import probe_json
+
+    with decompressed(path) as plain:
+        return probe_json(plain)
+
+
+async def _probe(user_id: str, staged_path: Path, source_format: str) -> ProbeResult:
     try:
-        return await asyncio.to_thread(probe_staged, staged_path, source_format)
-    except HTTPException:
-        raise
+        return await describe_upload(
+            get_job_runtime(), user_id, staged_path, probe_staged, source_format
+        )
+    except PlatformBusyError as exc:
+        raise busy_error() from exc
     except DecompressionLimitError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
     except Exception as exc:
@@ -342,9 +376,7 @@ def _probe_response(
         source_format=source_format,
         log_model="object_centric" if probe.log_model == "object_centric" else "case_centric",
         needs_mapping=probe.needs_mapping,
-        columns=[
-            ProbeColumn(name=c.name, coverage=c.coverage, samples=c.samples) for c in probe.columns
-        ],
+        columns=[ProbeColumn.model_validate(c, from_attributes=True) for c in probe.columns],
         roles=probe.roles,
         quality=probe.quality,
         events_sampled=probe.events_sampled,
@@ -353,6 +385,9 @@ def _probe_response(
         delimiter=probe.delimiter,
         event_element=probe.event_element,
         event_path=probe.event_path,
+        encoding=probe.encoding,
+        encoding_guessed=probe.encoding_guessed,
+        lines_above_header=probe.lines_above_header,
     )
 
 
@@ -477,70 +512,69 @@ async def create_event_log(
             raise HTTPException(
                 status_code=422, detail="column_roles must be an object of role → column strings."
             )
-        parsed_roles = {k: v for k, v in loaded.items() if v} or None
+        # An empty column is an answer too: the log has no such column, do not guess one.
+        parsed_roles = loaded or None
 
     if folder_id is not None:
         await get_owned_folder(session, folder_id, user.id)
 
-    # Reject up-front when the bucket is at its quota (S3 mode + quota set only),
-    # before staging any bytes. A guardrail: an unknown usage never blocks.
-    # (A staged upload already paid this check at /stage time.)
-    if staged is None and await asyncio.to_thread(over_quota_sync):
-        raise HTTPException(
-            status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
-            detail="Storage quota reached. Delete data or have the operator raise "
-            "STORAGE_S3_QUOTA_BYTES.",
-        )
-
     log_id = uuid7_str()
     paths = log_paths(log_id, user.id)
-    paths.ensure()
-
-    if staged is not None:
-        # Already on disk and already sniffed at /stage time: move the bytes into
-        # the log directory instead of re-uploading them.
-        original_path = paths.root / staged.file.name
-        await asyncio.to_thread(shutil.move, str(staged.file), str(original_path))
-        await asyncio.to_thread(staged.discard)
-        source_format = staged.source_format
-        ocel_flavor = staged.ocel_flavor
-    else:
-        assert file is not None  # narrowed at the top of the handler
-        ext = original_extension(source_filename, coarse_format)
-        original_path = paths.original_for(ext)
-
-        async with aiofiles.open(original_path, "wb") as out:
-            while chunk := await file.read(1024 * 1024):
-                await out.write(chunk)
-
-        # Refine the coarse extension guess by inspecting the staged file: plain
-        # .json / .xml auto-route to the object-centric (OCEL) or case-centric path,
-        # and a bare .zip resolves to its single member's format. ValueError =
-        # empty/ambiguous archive → reject before any DB row exists.
+    # A staged upload is on the disk already and paid for its bytes at /stage.
+    size = 0 if file is None else file.size
+    async with admission.admit(user.id, size=size, new_logs=1, path=paths.root):
         try:
-            source_format, ocel_flavor = await asyncio.to_thread(
-                sniff_format, original_path, coarse_format, filename=source_filename
+            # Even a mkdir can take a second while the disk is busy with other uploads.
+            await asyncio.to_thread(paths.ensure)
+            if staged is not None:
+                # Already on disk and already sniffed at /stage time: move the bytes into
+                # the log directory instead of re-uploading them.
+                original_path = paths.root / staged.file.name
+                await asyncio.to_thread(shutil.move, str(staged.file), str(original_path))
+                await asyncio.to_thread(staged.discard)
+                source_format = staged.source_format
+                ocel_flavor = staged.ocel_flavor
+            else:
+                assert file is not None  # narrowed at the top of the handler
+                ext = original_extension(source_filename, coarse_format)
+                original_path = paths.original_for(ext)
+
+                async with aiofiles.open(original_path, "wb") as out:
+                    while chunk := await file.read(1024 * 1024):
+                        await out.write(chunk)
+
+                # Refine the coarse extension guess by inspecting the staged file: plain
+                # .json / .xml auto-route to the object-centric (OCEL) or case-centric path,
+                # and a bare .zip resolves to its single member's format. ValueError =
+                # empty/ambiguous archive → reject before any DB row exists.
+                try:
+                    source_format, ocel_flavor = await asyncio.to_thread(
+                        sniff_format, original_path, coarse_format, filename=source_filename
+                    )
+                except ValueError as exc:
+                    code = 413 if isinstance(exc, DecompressionLimitError) else 415
+                    raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+            display_name = (name or source_filename).strip() or source_filename
+
+            session.add(
+                EventLog(
+                    id=log_id,
+                    user_id=user.id,
+                    name=display_name,
+                    source_format=source_format,
+                    source_filename=source_filename,
+                    status="importing",
+                    folder_id=folder_id,
+                    created_at=datetime.now(UTC).replace(tzinfo=None),
+                )
             )
-        except ValueError as exc:
+            await session.commit()
+        except Exception:
+            # No row, no bytes: a full disk or a lost database must not leave a folder
+            # behind that no log points to.
             await asyncio.to_thread(paths.remove)
-            code = 413 if isinstance(exc, DecompressionLimitError) else 415
-            raise HTTPException(status_code=code, detail=str(exc)) from exc
-
-    display_name = (name or source_filename).strip() or source_filename
-
-    session.add(
-        EventLog(
-            id=log_id,
-            user_id=user.id,
-            name=display_name,
-            source_format=source_format,
-            source_filename=source_filename,
-            status="importing",
-            folder_id=folder_id,
-            created_at=datetime.now(UTC).replace(tzinfo=None),
-        )
-    )
-    await session.commit()
+            raise
 
     job_id = await runtime.submit(
         type_=IMPORT_JOB_TYPE,
@@ -619,17 +653,13 @@ async def probe_xml_upload(
     tmp_path = Path(tmp_name)
     try:
         await _stream_upload_capped(file, tmp_path)
-        # Avoid the late import of xml_parser at module-load time - lxml's
-        # iterparse is sync and CPU-bound, so this runs in a thread. The probe
-        # accepts compressed uploads (gz/bz2/xz/zip) - same contract as import.
-        from mate.api.ingest.xml_parser import autodetect_mapping, probe_xml
-
-        def _probe_plain(p: Path) -> dict[str, Any]:
-            with decompressed(p) as plain:
-                return probe_xml(plain)
+        # Accepts compressed uploads (gz/bz2/xz/zip) - same contract as import.
+        from mate.api.ingest.xml_parser import autodetect_mapping
 
         try:
-            probe = await asyncio.to_thread(_probe_plain, tmp_path)
+            probe = await describe_upload(get_job_runtime(), user.id, tmp_path, _probe_plain_xml)
+        except PlatformBusyError as exc:
+            raise busy_error() from exc
         except DecompressionLimitError as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         except Exception as exc:
@@ -667,14 +697,12 @@ async def probe_json_upload(
     tmp_path = Path(tmp_name)
     try:
         await _stream_upload_capped(file, tmp_path)
-        from mate.api.ingest.json_parser import autodetect_mapping, probe_json
-
-        def _probe_plain(p: Path) -> dict[str, Any]:
-            with decompressed(p) as plain:
-                return probe_json(plain)
+        from mate.api.ingest.json_parser import autodetect_mapping
 
         try:
-            probe = await asyncio.to_thread(_probe_plain, tmp_path)
+            probe = await describe_upload(get_job_runtime(), user.id, tmp_path, _probe_plain_json)
+        except PlatformBusyError as exc:
+            raise busy_error() from exc
         except DecompressionLimitError as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         except Exception as exc:
@@ -730,6 +758,12 @@ async def get_event_log(log_id: str, session: SessionDep, user: CurrentUserDep) 
     # panel from `source_dataset.status`.
     row = await get_owned_event_log(session, log_id, user.id, allow_unavailable=True)
     return await hub_service.log_detail(session, row, user)
+
+
+@router.get("/{log_id}/original")
+async def download_original(log_id: str, session: SessionDep, user: CurrentUserDep) -> FileResponse:
+    """Download your own log as it was uploaded, without filters or cell edits."""
+    return await log_aggregates.original_file(await get_owned_event_log(session, log_id, user.id))
 
 
 @router.delete("/{log_id}", status_code=status.HTTP_204_NO_CONTENT)

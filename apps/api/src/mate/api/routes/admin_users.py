@@ -11,19 +11,16 @@ read-only list in ``admin_teams.py``:
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from mate.api.auth import AdminUserDep
 from mate.api.auth.keycloak_admin import KeycloakAdmin, get_keycloak_admin
-from mate.api.config import get_settings
 from mate.api.db.models import (
     AnalyticsEvent,
     AnalyticsSession,
@@ -36,6 +33,7 @@ from mate.api.db.models import (
     Team,
     TeamMember,
     User,
+    UserQuota,
     WatchedFolder,
 )
 from mate.api.db.session import SessionDep
@@ -44,6 +42,7 @@ from mate.api.modules import get_module_loader
 from mate.api.modules.defaults import get_admin_default_ids
 from mate.api.modules.installs import owner_count, user_module_ids
 from mate.api.services.user_deletion import delete_user_and_all_data
+from mate.api.storage import admission
 
 log = structlog.get_logger(__name__)
 
@@ -62,22 +61,6 @@ def _keycloak_dep() -> KeycloakAdmin:
 
 
 _KeycloakDep = Annotated[KeycloakAdmin, Depends(_keycloak_dep)]
-
-
-def _dir_size_bytes(path: Path, *, max_entries: int = 100_000) -> int:
-    """Bounded recursive byte total under ``path`` (mirrors admin_insights/system)."""
-    total = 0
-    visited = 0
-    for entry in path.rglob("*"):
-        visited += 1
-        if visited > max_entries:
-            break
-        try:
-            if entry.is_file():
-                total += entry.stat().st_size
-        except OSError:
-            continue
-    return total
 
 
 def _label(u: User) -> str:
@@ -137,6 +120,22 @@ class UserJobCounts(BaseModel):
     active: int
 
 
+class StorageLimitOut(BaseModel):
+    """``None`` in ``custom_*``: the default applies. ``None`` in ``max_*``: unlimited."""
+
+    max_bytes: int | None
+    max_logs: int | None
+    custom_max_bytes: int | None
+    custom_max_logs: int | None
+
+
+class StorageLimitIn(BaseModel):
+    """``None`` = the configured default, 0 = unlimited."""
+
+    max_bytes: int | None = Field(ge=0, le=2**60)
+    max_logs: int | None = Field(ge=0, le=1_000_000)
+
+
 class AdminUserDetail(BaseModel):
     id: str
     email: str | None
@@ -159,6 +158,7 @@ class AdminUserDetail(BaseModel):
     analytics_events: int
     # Only populated when the request passes ``?include_disk=1`` (the heavy walk).
     storage_bytes: int | None = None
+    storage_limit: StorageLimitOut
 
 
 class DeleteUserResponse(BaseModel):
@@ -302,10 +302,8 @@ async def get_user_detail(
 
     storage_bytes: int | None = None
     if include_disk:
-        base = get_settings().users_dir / user_id
-        storage_bytes = await asyncio.to_thread(
-            lambda: _dir_size_bytes(base) if base.exists() else 0
-        )
+        _limits, usage = await admission.usage_of(user_id)
+        storage_bytes = usage.total_bytes
 
     return AdminUserDetail(
         id=user.id,
@@ -355,7 +353,41 @@ async def get_user_detail(
         analytics_sessions=int(analytics_sessions),
         analytics_events=int(analytics_events),
         storage_bytes=storage_bytes,
+        storage_limit=_storage_limit(await session.get(UserQuota, user_id)),
     )
+
+
+def _storage_limit(row: UserQuota | None) -> StorageLimitOut:
+    limits = admission.limits_from(row)
+    return StorageLimitOut(
+        max_bytes=limits.max_bytes,
+        max_logs=limits.max_logs,
+        custom_max_bytes=row.max_bytes if row else None,
+        custom_max_logs=row.max_logs if row else None,
+    )
+
+
+@router.put("/users/{user_id}/storage-limit", response_model=StorageLimitOut)
+async def set_storage_limit(
+    user_id: str, body: StorageLimitIn, session: SessionDep, admin: AdminUserDep
+) -> StorageLimitOut:
+    """Give *user_id* other storage limits than the default."""
+    if await session.get(User, user_id) is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    row = await session.get(UserQuota, user_id)
+    if row is None:
+        row = UserQuota(user_id=user_id)
+        session.add(row)
+    row.max_bytes, row.max_logs, row.updated_by = body.max_bytes, body.max_logs, admin.id
+    await session.commit()
+    log.info(
+        "admin.storage_limit_set",
+        admin_id=admin.id,
+        user_id=user_id,
+        max_bytes=body.max_bytes,
+        max_logs=body.max_logs,
+    )
+    return _storage_limit(row)
 
 
 @router.delete("/users/{user_id}", response_model=DeleteUserResponse)

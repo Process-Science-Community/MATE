@@ -47,6 +47,7 @@ GROUP_ORDER = [
     "Modules",
     "Module outputs",
     "Dashboards",
+    "Dataset hub",
     "Sharing",
     "AI",
     "Account",
@@ -105,6 +106,8 @@ def group_of(method: str, path: str) -> str:
         return "Module outputs"
     if path.startswith("/dashboards"):
         return "Dashboards"
+    if path.startswith("/hub"):
+        return "Dataset hub"
     if path.startswith("/sharing"):
         return "Sharing"
     if path.startswith("/ai"):
@@ -320,6 +323,8 @@ def render(spec: dict[str, Any]) -> str:
     schemas = spec.get("components", {}).get("schemas", {})
     routes: list[tuple[str, str, str]] = []
     for path, item in spec["paths"].items():
+        if path.startswith("/api/v1/dev/"):  # only mounted with ENV=dev
+            continue
         for method in item:
             if method.upper() not in METHOD_RANK:
                 continue

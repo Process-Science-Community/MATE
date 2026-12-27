@@ -40,7 +40,10 @@ module.jar`, ...) and appends **two positional arguments**:
 <prefix...> <socket_path> <module_folder>
 ```
 
-The worker MUST read them as the **last two** program arguments:
+(The platform's own Python worker also accepts a third, internal argument: a
+`site-packages` directory, used in the module sandbox and for `execution: worker`
+jobs. An SDK never receives it.) The worker MUST read them as the **last two**
+program arguments:
 
 - `socket_path` - filesystem path of a Unix stream socket the host is
   listening on. The worker connects to it (`AF_UNIX`, `SOCK_STREAM`).
@@ -121,7 +124,10 @@ sends one notification:
   "handlers": [
     {
       "attr": "discover",                       // unique handler name (dispatch key)
-      "route": {"method": "GET", "path": "/model", "name": null},          // optional
+      "route": {"method": "GET", "path": "/model", "name": null,           // optional
+                // optional: what an HTTP caller may send. type: str | int | float | bool |
+                // body (the JSON body). Without it the platform forwards `args`/`kwargs`.
+                "params": [{"name": "threshold", "type": "float", "default": 0.5}]},
       "on_event": {"topic": "log.imported"},                                // optional
       "job": {                                                              // optional
         "progress": true,        // handler reports progress ticks
@@ -141,7 +147,9 @@ sends one notification:
   combine `route`+`job` (a route that enqueues a job) or `on_event`+`job`
   (a precompute job per event); at least one of the three keys must be set.
 - `route.method` ∈ `GET|POST|PUT|PATCH|DELETE`; `route.path` starts with `/`
-  and is mounted at `/api/v1/modules/{module_id}{path}`.
+  and is mounted at `/api/v1/modules/{module_id}{path}`. A route that is not a `GET`
+  answers only the owner of the log; `route.read_only: true` (optional) opens one that
+  changes nothing to the people a dashboard is shared with.
 - `job.title`/`subtitle` are static strings or `null` (`null` = the platform
   falls back to a generic label; dynamic per-payload labels are a
   Python-in-process-only feature and cannot cross the socket).
@@ -202,7 +210,7 @@ Immutable per-call facts the worker answers locally, without a round-trip:
 | `log_id` | string | Event log the call is scoped to. `""` for log-independent routes. |
 | `module_id` | string | The module's own id. |
 | `workdir` | string | Absolute path of a per-call scratch directory on a filesystem **shared with the host**. Deleted by the host when the call ends. |
-| `config` | object | The module's per-user config values (validated against the manifest's `config_schema`). |
+| `config` | object | The module's config values: the user's own values merged with the log's dataset-scoped ones. |
 | `capabilities` | string[] | Module ids + capability names visible to the calling user - answers `registry.has(...)` locally. |
 | `events_path` | string? | Absolute path of the log's raw `events.parquet`. |
 | `cases_path` | string? | Absolute path of `cases.parquet` (when the log has one). |
@@ -228,6 +236,7 @@ cancel sentinel (§8) - that is the cooperative cancellation poll point.
 | `ctx.cache.get` | `key`: string | cache envelope (below) |
 | `ctx.cache.set` | `key`: string, `value`: cache envelope | null |
 | `ctx.cache.exists` | `key`: string | bool |
+| `ctx.cache.is_current` | `key`: string | bool: the entry exists and was computed on the log's current data by the installed module version |
 | `ctx.cache.delete` | `key`: string | null |
 | `ctx.registry.call` | `capability`: string, `kwargs`: object | any JSON |
 | `ctx.progress.update` | `current`: number, `message`: string?, `total`: number?, `stage`: string? | null |
@@ -254,9 +263,9 @@ Notes:
   flush (await/order) your last log lines before returning when they matter.
 - **`ctx.progress.update`**: `current` alone may be a fraction in `[0,1]`, a
   running counter, or paired with `total` for absolute progress.
-- **`ctx.bus.emit`**: topics must be declared in the manifest's `provides:`.
-  The platform stamps tenant fields (`user_id`, `log_id`) server-side -
-  workers cannot and must not set them.
+- **`ctx.bus.emit`**: declare the topics in the manifest's `provides:` (not
+  enforced). The platform always overwrites `user_id` server-side and fills in
+  `log_id` when the payload has none.
 - **`ctx.registry.call`** is specified for cross-module capability RPC but
   currently dormant platform-side (no capabilities are bound); expect
   `LookupError`-style errors until that lands.
@@ -327,14 +336,24 @@ Relative to Python in-process modules:
 - The proxied context has **no `user_id`**, no `open_event_log` (second-log
   access), and no OCEL/object-centric surface. Bridged modules operate on the
   one case-centric log the call is scoped to.
-- Routes take **no typed request bodies** and no declared query parameters -
-  the platform forwards only generic values (see §5 `call`). The module's
-  per-user **config is the input channel**: the panel `PUT`s config via the
-  platform API, then the handler reads it from `ctx.config`.
+- Routes take query parameters and one JSON body only if the worker declares them
+  (`route.params`, §4). The Python worker does; it turns the body back into the handler's
+  Pydantic model. The JVM SDK does not yet: there the module's **config is the
+  input channel** (the panel `PUT`s config, the handler reads `ctx.config`).
 - Dynamic (callable) job titles/subtitles don't cross the socket - use static
   strings.
 - Every `ctx.*` touch is an RPC: budget ~1-50 ms per call and batch
   accordingly (one `duckdb_fetch` with SQL aggregation beats a thousand).
+
+### In the module sandbox
+
+An uploaded module's worker (`modules/sandbox.py`, Python only) gets less. The snapshot
+carries `"sandbox": true`, `log_id`, `module_id`, `workdir`, `config` and `active_filter`.
+Of §7 the host answers `ctx.cache.*` (JSON envelopes), `ctx.progress.update`,
+`ctx.logger.log`, `ctx.cancel.check` and `ctx.event_log.export`, which returns the paths of
+a private copy of the log, `{"events": path, "cases": path?}`, for the worker to query
+itself. Everything else is an unknown method. Handler and parameter names and route paths
+are validated, `guidance` and `result_url` are ignored.
 
 ## 10. Conformance checklist
 

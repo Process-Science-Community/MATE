@@ -8,9 +8,10 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ColumnFilter } from "@/components/processes/events-tab/column-filter";
 import { cn } from "@/lib/cn";
+import { formatLogTime } from "@/lib/format";
 import type { ColumnSpec, FilterEntry, FilterOp } from "@/lib/api-types";
 
-const OP_LABEL: Record<FilterOp, string> = {
+export const OP_LABEL: Record<FilterOp, string> = {
   contains: "contains",
   equals: "=",
   gte: "≥",
@@ -20,13 +21,14 @@ const OP_LABEL: Record<FilterOp, string> = {
   in: "is any of",
 };
 
-function summarize(f: FilterEntry): string {
+export function summarize(f: FilterEntry): string {
   if (f.op === "is_null" || f.op === "is_not_null") return OP_LABEL[f.op];
   if (f.op === "in" && Array.isArray(f.value)) {
     const vals = f.value;
     return vals.length <= 2 ? `is ${vals.join(", ")}` : `is any of ${vals.length}`;
   }
-  return `${OP_LABEL[f.op]} ${f.value ?? ""}`.trim();
+  const isTime = typeof f.value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(f.value);
+  return `${OP_LABEL[f.op]} ${isTime ? formatLogTime(f.value) : (f.value ?? "")}`.trim();
 }
 
 /**
@@ -40,12 +42,15 @@ export function DashboardFilterBar({
   logId,
   columns,
   filters,
+  logFiltered = false,
   compact = false,
   onChange,
 }: {
   logId: string;
   columns: ColumnSpec[];
   filters: FilterEntry[];
+  /** A filter is applied to the log itself. */
+  logFiltered?: boolean;
   /** Thin-strip variant for the module-panel shell (`LogFilterProvider`), where
    * the bar is chrome above the panel rather than the board's own control
    * surface. Same controls, less padding. Dashboards leave it off. */
@@ -81,7 +86,11 @@ export function DashboardFilterBar({
       <Filter className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
 
       {filters.length === 0 && !editingField && (
-        <span className="text-xs text-muted-foreground">No filters - showing the full log.</span>
+        <span className="text-xs text-muted-foreground">
+          {logFiltered
+            ? "Only the filter applied to the log - no further ones."
+            : "No filters - showing the full log."}
+        </span>
       )}
 
       {filters.map((f) => {

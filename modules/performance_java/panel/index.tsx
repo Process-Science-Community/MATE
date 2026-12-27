@@ -276,7 +276,7 @@ function RankChart({
 }) {
   return (
     <div style={{ height: CHART_HEIGHT }}>
-      <ResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <BarChart layout="vertical" data={rows} margin={{ left: 8, right: 24, top: 4, bottom: 4 }}>
           <CartesianGrid stroke={CHART_CHROME.grid} horizontal={false} />
           <XAxis
@@ -290,6 +290,8 @@ function RankChart({
             type="category"
             dataKey="label"
             width={170}
+            // Every bar keeps its name; recharts drops every other one by default.
+            interval={0}
             tick={{ fontSize: 10 }}
             stroke="currentColor"
             className="text-muted-foreground"

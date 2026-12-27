@@ -30,13 +30,13 @@ from mate.api.hub.gate import (
 from mate.api.mcp.core import (
     MCPContext,
     authz,
-    cap,
     confirm_preview,
     ensure_log_egress,
     ensure_owned_log,
     guarded,
 )
 from mate.api.mcp.errors import CODE_INVALID, CODE_NOT_FOUND, from_http_exception, tool_error
+from mate.api.mcp.output import cap, dumps
 from mate.api.mcp.pagination import clamp_limit, decode_cursor, page_envelope
 from mate.api.mcp.registry import mcp_resource, mcp_tool
 from mate.api.mcp.scopes import SCOPE_PROCESSES_READ, SCOPE_PROCESSES_WRITE
@@ -76,6 +76,8 @@ def _process_row(r: EventLog, source: SourceDatasetInfo | None = None) -> dict[s
         "date_max": utc_isoformat(r.date_max) if r.date_max else None,
         "folder_id": r.folder_id,
         "mapping_needs_review": r.mapping_needs_review,
+        # The counts and dates above are of the whole log.
+        "filter_active": bool(r.active_filter),
         "created_at": utc_isoformat(r.created_at),
     }
 
@@ -186,7 +188,7 @@ async def _list_processes(
     return page_envelope(items, offset=offset, limit=limit, total=total)
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def list_processes(
     ctx: MCPContext,
     cursor: str | None = None,
@@ -194,12 +196,10 @@ async def list_processes(
     status: str | None = None,
     q: str | None = None,
 ) -> dict[str, Any]:
-    """List your event logs (processes) with aggregate stats.
+    """List your event logs (processes); ``id`` is the ``log_id`` of the other tools.
 
-    Returns id, name, status (importing|processing|ready|failed), log_model and
-    case/event/variant counts. Use a returned id as ``log_id`` for the other
-    tools. ``status`` / ``q`` filter; ``cursor``/``limit`` paginate (pass back
-    ``next_cursor``).
+    ``status``: importing|processing|ready|failed; ``q`` searches the name.
+    ``next_cursor`` goes into ``cursor`` for the next page.
     """
     p = await authz(ctx, SCOPE_PROCESSES_READ)
     offset = decode_cursor(cursor)
@@ -218,13 +218,11 @@ async def list_processes(
 # ── read tools ───────────────────────────────────────────────────────────────
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_process(ctx: MCPContext, log_id: str) -> dict[str, Any]:
-    """Full metadata for one process (event log).
-
-    Status/error, counts, dates, folder, description, column roles/overrides,
-    the committed dataset filter and the detected schema (column names, roles
-    and counts - never cell values).
+    """Everything about one process except its data: status, counts, dates, column roles,
+    the committed filter and the detected columns. Counts and dates are of the whole log,
+    also when ``active_filter`` is set.
     """
     p = await authz(ctx, SCOPE_PROCESSES_READ)
 
@@ -232,12 +230,12 @@ async def get_process(ctx: MCPContext, log_id: str) -> dict[str, Any]:
         sm = get_sessionmaker()
         async with sm() as session:
             row = await ensure_owned_log(session, log_id, p.user.id)
-            return cap(_detail_dict(row, await source_dataset_for(session, row)))
+            return _detail_dict(row, await source_dataset_for(session, row))
 
     return await guarded(p, "get_process", {"log_id": log_id}, _impl())
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_activities(ctx: MCPContext, log_id: str) -> dict[str, Any]:
     """Unique activities + per-activity event count, ordered by frequency.
 
@@ -254,21 +252,19 @@ async def get_activities(ctx: MCPContext, log_id: str) -> dict[str, Any]:
             counts = await svc.activity_counts(row, p.user.id)
         except HTTPException as exc:
             raise from_http_exception(exc) from exc
-        return cap(
-            {
-                "items": [{"activity": a, "count": n} for a, n in counts],
-                "total": len(counts),
-            }
-        )
+        return {
+            "items": [{"activity": a, "count": n} for a, n in counts],
+            "total": len(counts),
+        }
 
     return await guarded(p, "get_activities", {"log_id": log_id}, _impl())
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_activity(ctx: MCPContext, log_id: str, name: str) -> dict[str, Any]:
     """One activity in depth: event/case counts + shares, occurrences per case,
     start/end-of-case role, first/last seen, and the variants containing it
-    (exact membership). ``name`` is the raw activity name."""
+    (exact membership). ``name``: exactly as in get_activities."""
     p = await authz(ctx, SCOPE_PROCESSES_READ)
 
     async def _impl() -> dict[str, Any]:
@@ -279,12 +275,12 @@ async def get_activity(ctx: MCPContext, log_id: str, name: str) -> dict[str, Any
             detail = await svc.activity_detail(row, p.user.id, name)
         except HTTPException as exc:
             raise from_http_exception(exc) from exc
-        return cap(detail.model_dump(mode="json"))
+        return detail.model_dump(mode="json")
 
     return await guarded(p, "get_activity", {"log_id": log_id, "name": name}, _impl())
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_variants(
     ctx: MCPContext,
     log_id: str,
@@ -317,18 +313,17 @@ async def get_variants(
                 sort=sort,
                 activity_contains=activity_contains,
                 min_case_count=min_case_count,
-                total_cases=int(row.cases_count or 0),
                 active_filter=row.active_filter,
             )
         except HTTPException as exc:
             raise from_http_exception(exc) from exc
         items = [r.model_dump(mode="json") for r in rows]
-        return cap(page_envelope(items, offset=offset, limit=size, total=total))
+        return page_envelope(items, offset=offset, limit=size, total=total)
 
     return await guarded(p, "get_variants", {"log_id": log_id, "sort": sort}, _impl())
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_variant(ctx: MCPContext, log_id: str, variant_id: str) -> dict[str, Any]:
     """One variant in depth: rank, sequence, counts, avg/median/p90 durations,
     duration histogram and top-5 attribute breakdowns (aggregates only)."""
@@ -342,12 +337,12 @@ async def get_variant(ctx: MCPContext, log_id: str, variant_id: str) -> dict[str
             detail = await svc.variant_detail(row, p.user.id, variant_id)
         except HTTPException as exc:
             raise from_http_exception(exc) from exc
-        return cap(detail.model_dump(mode="json"))
+        return detail.model_dump(mode="json")
 
     return await guarded(p, "get_variant", {"log_id": log_id, "variant_id": variant_id}, _impl())
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_variant_cases(
     ctx: MCPContext,
     log_id: str,
@@ -372,14 +367,14 @@ async def get_variant_cases(
         except HTTPException as exc:
             raise from_http_exception(exc) from exc
         items = [r.model_dump(mode="json") for r in page.rows]
-        return cap(page_envelope(items, offset=offset, limit=size, total=page.total))
+        return page_envelope(items, offset=offset, limit=size, total=page.total)
 
     return await guarded(
         p, "get_variant_cases", {"log_id": log_id, "variant_id": variant_id}, _impl()
     )
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_data_quality(ctx: MCPContext, log_id: str) -> dict[str, Any]:
     """Per-column completeness metrics: null count/pct + distinct count."""
     p = await authz(ctx, SCOPE_PROCESSES_READ)
@@ -392,12 +387,12 @@ async def get_data_quality(ctx: MCPContext, log_id: str) -> dict[str, Any]:
             report = await svc.data_quality_report(row, p.user.id)
         except HTTPException as exc:
             raise from_http_exception(exc) from exc
-        return cap(report.model_dump(mode="json"))
+        return report.model_dump(mode="json")
 
     return await guarded(p, "get_data_quality", {"log_id": log_id}, _impl())
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_time_bounds(ctx: MCPContext, log_id: str) -> dict[str, Any]:
     """Earliest/latest timestamp in the log: {field, min_ts, max_ts}."""
     p = await authz(ctx, SCOPE_PROCESSES_READ)
@@ -415,7 +410,7 @@ async def get_time_bounds(ctx: MCPContext, log_id: str) -> dict[str, Any]:
     return await guarded(p, "get_time_bounds", {"log_id": log_id}, _impl())
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_column_schema(ctx: MCPContext, log_id: str) -> dict[str, Any]:
     """The events table's column list: field, role (case_id/activity/timestamp/
     .../custom), label, required, type. Schema only - no cell values."""
@@ -430,25 +425,23 @@ async def get_column_schema(ctx: MCPContext, log_id: str) -> dict[str, Any]:
         except HTTPException as exc:
             raise from_http_exception(exc) from exc
         # Deliberately excludes ColumnSpec.enum_values - those are cell values.
-        return cap(
-            {
-                "columns": [
-                    {
-                        "field": s.name,
-                        "role": s.role,
-                        "label": s.label,
-                        "required": s.required,
-                        "type": s.type,
-                    }
-                    for s in specs
-                ]
-            }
-        )
+        return {
+            "columns": [
+                {
+                    "field": s.name,
+                    "role": s.role,
+                    "label": s.label,
+                    "required": s.required,
+                    "type": s.type,
+                }
+                for s in specs
+            ]
+        }
 
     return await guarded(p, "get_column_schema", {"log_id": log_id}, _impl())
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_ocel_overview(ctx: MCPContext, log_id: str) -> dict[str, Any]:
     """Object-centric (OCEL) log overview: event/object/relation counts, object
     types and activity names. OCEL logs only ([conflict] for case-centric)."""
@@ -458,12 +451,12 @@ async def get_ocel_overview(ctx: MCPContext, log_id: str) -> dict[str, Any]:
         sm = get_sessionmaker()
         async with sm() as session:
             row = await _ready_ocel(session, log_id, p.user.id)
-        return cap(svc.ocel_overview_payload(row).model_dump(mode="json"))
+        return svc.ocel_overview_payload(row).model_dump(mode="json")
 
     return await guarded(p, "get_ocel_overview", {"log_id": log_id}, _impl())
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_ocel_object_types(ctx: MCPContext, log_id: str) -> dict[str, Any]:
     """Object type → object count for an OCEL log ([conflict] for case-centric)."""
     p = await authz(ctx, SCOPE_PROCESSES_READ)
@@ -476,12 +469,12 @@ async def get_ocel_object_types(ctx: MCPContext, log_id: str) -> dict[str, Any]:
             entries = await svc.ocel_object_type_counts(log_id, p.user.id)
         except HTTPException as exc:
             raise from_http_exception(exc) from exc
-        return cap({"items": [e.model_dump(mode="json") for e in entries]})
+        return {"items": [e.model_dump(mode="json") for e in entries]}
 
     return await guarded(p, "get_ocel_object_types", {"log_id": log_id}, _impl())
 
 
-@mcp_tool(toolset="processes", idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def list_folders(ctx: MCPContext) -> dict[str, Any]:
     """List your process folders (id, name, parent_id, position)."""
     p = await authz(ctx, SCOPE_PROCESSES_READ)
@@ -501,7 +494,7 @@ async def list_folders(ctx: MCPContext) -> dict[str, Any]:
                 .all()
             )
             items = [_folder_row(f) for f in rows]
-        return cap({"items": items, "total": len(items)})
+        return {"items": items, "total": len(items)}
 
     return await guarded(p, "list_folders", {}, _impl())
 
@@ -509,7 +502,7 @@ async def list_folders(ctx: MCPContext) -> dict[str, Any]:
 # ── write tools ──────────────────────────────────────────────────────────────
 
 
-@mcp_tool(toolset="processes", write=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_WRITE, write=True)
 async def import_process_from_url(
     ctx: MCPContext,
     url: str,
@@ -520,8 +513,7 @@ async def import_process_from_url(
 ) -> dict[str, Any]:
     """Import a process from a public http(s) URL (.xes/.xes.gz/.csv/.xml/.json/OCEL).
 
-    Optional csv/xml/json mapping objects mirror the upload API's column
-    mappings. Returns {log_id, job_id}; poll the job until the log is ready.
+    The mapping objects are those of the upload API. Returns ``log_id`` and ``job_id``.
     """
     p = await authz(ctx, SCOPE_PROCESSES_WRITE, write=True)
     scheme = urlparse(url).scheme.lower()
@@ -550,7 +542,7 @@ async def import_process_from_url(
     return await guarded(p, "import_process_from_url", {"url": url}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="processes", write=True, idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_WRITE, write=True, idempotent=True)
 async def update_process(
     ctx: MCPContext,
     log_id: str,
@@ -588,12 +580,12 @@ async def update_process(
                 await _owned_folder(session, folder_id, p.user.id)
                 row.folder_id = folder_id
             await session.commit()
-            return cap(_detail_dict(row))
+            return _detail_dict(row)
 
     return await guarded(p, "update_process", {"log_id": log_id}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="processes", write=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_WRITE, write=True)
 async def duplicate_process(ctx: MCPContext, log_id: str) -> dict[str, Any]:
     """Clone a ready process (data + settings) into a new log next to the
     source. Returns the new log's summary."""
@@ -612,21 +604,18 @@ async def duplicate_process(ctx: MCPContext, log_id: str) -> dict[str, Any]:
     return await guarded(p, "duplicate_process", {"log_id": log_id}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="processes", write=True, destructive=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_WRITE, write=True, destructive=True)
 async def set_committed_filter(
     ctx: MCPContext,
     log_id: str,
     filter: list[dict[str, Any]],
     confirm: bool = False,
 ) -> dict[str, Any]:
-    """Commit a dataset filter as the process's applied filter; every module
-    already computed for this process then re-runs against the filtered rows
-    (that's why this is destructive), while modules not yet computed stay lazy.
-    An empty list clears the filter.
+    """Set the filter of a process. Every module already computed runs again on it. An
+    empty list clears it. Without ``confirm`` it only shows old and new filter.
 
-    Entries are {field, op, value?}; ops: contains | equals | gte | lte |
-    is_null | is_not_null | in. Without confirm=true returns a dry-run preview
-    (current vs new filter) and changes nothing.
+    Entries: ``{field, op, value?}`` with op contains|equals|gte|lte|is_null|
+    is_not_null|in.
     """
     p = await authz(ctx, SCOPE_PROCESSES_WRITE, write=True)
     # Re-validate the shape at runtime: direct (non-FastMCP) callers can pass
@@ -670,7 +659,7 @@ async def set_committed_filter(
     )
 
 
-@mcp_tool(toolset="processes", write=True, destructive=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_WRITE, write=True, destructive=True)
 async def remap_columns(
     ctx: MCPContext,
     log_id: str,
@@ -684,12 +673,10 @@ async def remap_columns(
     lifecycle: str | None = None,
     confirm: bool = False,
 ) -> dict[str, Any]:
-    """Force the column-role mapping (role → source column) and re-import the
-    log from its retained original - all data + module results are rebuilt.
+    """Set which source column is case_id, activity, timestamp (required) and the optional
+    roles, then import the log again. All results are rebuilt.
 
-    case_id/activity/timestamp are required; the rest are optional roles.
-    Without confirm=true returns a preview of current vs requested roles.
-    Returns {log_id, job_id} once confirmed.
+    Without ``confirm`` it only shows current and requested roles.
     """
     p = await authz(ctx, SCOPE_PROCESSES_WRITE, write=True)
     try:
@@ -742,7 +729,7 @@ async def remap_columns(
     )
 
 
-@mcp_tool(toolset="processes", write=True, destructive=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_WRITE, write=True, destructive=True)
 async def reimport_process(ctx: MCPContext, log_id: str, confirm: bool = False) -> dict[str, Any]:
     """Re-run the import from the retained original upload - all data + module
     results are rebuilt. Without confirm=true returns a preview of the source
@@ -783,7 +770,7 @@ async def reimport_process(ctx: MCPContext, log_id: str, confirm: bool = False) 
     )
 
 
-@mcp_tool(toolset="processes", write=True, destructive=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_WRITE, write=True, destructive=True)
 async def delete_process(ctx: MCPContext, log_id: str, confirm: bool = False) -> dict[str, Any]:
     """Delete a process (event log): cancels its jobs, soft-deletes the row and
     removes its on-disk data. Irreversible. Without confirm=true returns a
@@ -819,7 +806,7 @@ async def delete_process(ctx: MCPContext, log_id: str, confirm: bool = False) ->
     )
 
 
-@mcp_tool(toolset="processes", write=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_WRITE, write=True)
 async def create_folder(ctx: MCPContext, name: str, parent_id: str | None = None) -> dict[str, Any]:
     """Create a process folder (optionally nested under ``parent_id``)."""
     p = await authz(ctx, SCOPE_PROCESSES_WRITE, write=True)
@@ -850,7 +837,7 @@ async def create_folder(ctx: MCPContext, name: str, parent_id: str | None = None
     return await guarded(p, "create_folder", {"name": cleaned}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="processes", write=True, idempotent=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_WRITE, write=True, idempotent=True)
 async def update_folder(
     ctx: MCPContext,
     folder_id: str,
@@ -896,7 +883,7 @@ async def update_folder(
     return await guarded(p, "update_folder", {"folder_id": folder_id}, _impl(), mutation=True)
 
 
-@mcp_tool(toolset="processes", write=True, destructive=True)
+@mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_WRITE, write=True, destructive=True)
 async def delete_folder(ctx: MCPContext, folder_id: str, confirm: bool = False) -> dict[str, Any]:
     """Delete a folder AND everything inside it: child folders and the event
     logs they contain (cascade, irreversible). Without confirm=true returns a
@@ -948,7 +935,6 @@ async def delete_folder(ctx: MCPContext, folder_id: str, confirm: bool = False) 
 async def processes_resource() -> str:
     """The caller's processes as a JSON resource. Auth is enforced by the
     transport middleware; the principal rides the request context."""
-    import json
 
     from mate.api.mcp.server import mcp
 
@@ -960,4 +946,4 @@ async def processes_resource() -> str:
         {},
         _list_processes(p.user.id, offset=0, limit=200, status=None, q=None),
     )
-    return json.dumps(cap(envelope), default=str)
+    return dumps(cap(envelope))

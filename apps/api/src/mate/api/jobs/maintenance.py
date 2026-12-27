@@ -2,7 +2,7 @@
 
 The ``jobs`` table grows one row per job forever; on a busy deployment it is a
 top driver of metadata.db size. This prunes *terminal* jobs older than a
-configured window. Active jobs (queued/running) are never touched.
+configured window, in batches. Active jobs (queued/running) are never touched.
 """
 
 from __future__ import annotations
@@ -10,9 +10,10 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import structlog
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mate.api.db.batches import delete_in_batches
 from mate.api.db.models import Job
 
 log = structlog.get_logger(__name__)
@@ -33,13 +34,8 @@ async def prune_old_jobs(session: AsyncSession, retention_days: int) -> int:
         return 0
     cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=retention_days)
     age = func.coalesce(Job.finished_at, Job.created_at)
-    where = (Job.status.in_(_TERMINAL), age < cutoff)
-    # Count then delete (same txn) rather than reading the DML rowcount - one
-    # cheap COUNT a day, and it keeps the return type clean.
-    removed = int(await session.scalar(select(func.count()).select_from(Job).where(*where)) or 0)
+    removed = await delete_in_batches(session, Job, [Job.status.in_(_TERMINAL), age < cutoff])
     if removed:
-        await session.execute(delete(Job).where(*where))
-        await session.commit()
         log.info("jobs.retention.pruned", removed=removed, retention_days=retention_days)
     return removed
 

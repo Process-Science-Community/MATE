@@ -16,7 +16,7 @@ import pytest
 from packaging.specifiers import InvalidSpecifier
 
 from mate.api.modules import installer
-from mate.api.modules.installer import ModuleInstallError, _host_satisfies, install_module
+from mate.api.modules.installer import ModuleInstallError, host_satisfies, install_module
 from mate.sdk.manifest import Manifest
 
 
@@ -53,15 +53,15 @@ def _fake_run_factory(calls: list[list[str]]):
 
 
 def test_host_satisfies_relational() -> None:
-    ok_none, host = _host_satisfies(None)
+    ok_none, host = host_satisfies(None)
     assert ok_none is True
     assert host.startswith(f"{sys.version_info.major}.{sys.version_info.minor}")
     # A spec that includes the running interpreter passes; one that excludes it fails.
-    assert _host_satisfies(f">={host}")[0] is True
-    assert _host_satisfies(f"<{host}")[0] is False
+    assert host_satisfies(f">={host}")[0] is True
+    assert host_satisfies(f"<{host}")[0] is False
     # Malformed specifier surfaces as InvalidSpecifier (caller maps to a clear error).
     with pytest.raises(InvalidSpecifier):
-        _host_satisfies(">=not-a-version")
+        host_satisfies(">=not-a-version")
 
 
 @pytest.mark.asyncio
@@ -143,11 +143,54 @@ async def test_install_subprocess_uses_spec_and_folds_inherit(tmp_path: Path, mo
     # `inherit` names are installed into the venv (no shared interpreter to inherit from).
     assert '"foo"' in pyproject
     assert '"pandas"' in pyproject
+    # `ctx.event_log.pandas()` failed with "No module named 'pyarrow'" on the first call.
+    assert '"pyarrow' in pyproject
     # The SDK is installed into the worker venv so the worker can import
     # mate.sdk (+ its deps) under its own interpreter.
     assert any("module-sdk-py" in part for c in calls for part in c)
     # subprocess cache key is not host-salted.
     assert ":" not in (tmp_path / ".installed-hash").read_text().strip()
+
+
+@pytest.mark.asyncio
+async def test_a_changed_dependency_reaches_the_install(tmp_path: Path, monkeypatch) -> None:
+    """`uv` installs what `pyproject.toml` says. The file written for the first install used to
+    stay, so a package added to the manifest later was reported as installed and was missing."""
+    monkeypatch.setattr(installer, "_run", _fake_run_factory([]))
+    pyproject = tmp_path / "pyproject.toml"
+
+    await install_module(tmp_path, _manifest(packages=["foo==1"], isolation="subprocess"))
+    await install_module(tmp_path, _manifest(packages=["foo==2", "bar"], isolation="subprocess"))
+    assert '"foo==2"' in pyproject.read_text()
+    assert '"bar"' in pyproject.read_text()
+    assert "foo==1" not in pyproject.read_text()
+
+    # The author's own file is theirs.
+    pyproject.write_text("[project]\nname = 'mine'\n")
+    await install_module(tmp_path, _manifest(packages=["foo==3"], isolation="subprocess"))
+    assert pyproject.read_text() == "[project]\nname = 'mine'\n"
+
+
+@pytest.mark.asyncio
+async def test_a_kept_venv_gets_the_new_sdk(tmp_path: Path, monkeypatch) -> None:
+    """The platform checks a manifest's `sdk` range against its own SDK, so the worker must
+    not go on with the copy from before the platform update."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", _fake_run_factory(calls))
+    m = _manifest(packages=["foo"], isolation="subprocess")
+    site = await install_module(tmp_path, m)
+    assert site is not None
+    (site / "mate" / "sdk").mkdir(parents=True)
+    (site / "mate_sdk-0.0.1.dist-info").mkdir()
+
+    calls.clear()
+    assert await install_module(tmp_path, m) == site
+    assert calls == [installer._sdk_install_command(tmp_path / ".venv")]
+
+    (site / f"mate_sdk-{installer.SDK_VERSION}.dist-info").mkdir()
+    calls.clear()
+    assert await install_module(tmp_path, m) == site
+    assert calls == []
 
 
 def test_subprocess_stubs_carry_job_event_route_metadata() -> None:

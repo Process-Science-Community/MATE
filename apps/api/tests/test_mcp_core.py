@@ -279,7 +279,8 @@ def test_origin_allowlist() -> None:
     try:
         assert _origin_allowed("http://localhost:6274") is True  # inspector/dev
         assert _origin_allowed("https://mate.uni-muenster.de") is True
-        assert _origin_allowed("https://evil.example.com") is False
+        for foreign in ("https://evil.example.com", "http://localhost.evil.com", "null"):
+            assert _origin_allowed(foreign) is False
     finally:
         if prev is None:
             os.environ.pop("API_BASE_URL", None)
