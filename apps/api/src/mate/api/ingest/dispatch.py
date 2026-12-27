@@ -216,7 +216,7 @@ async def _take_over(
         await _stop_if_deleted(handle, log_id)
         for name in built.files:
             os.replace(staging / name, paths.root / name)
-        paths.write_meta(meta)
+        await asyncio.to_thread(paths.write_meta, meta)
         _nodes, plan = await _precompute_plan(
             _topic(object_centric),
             handle.user_id,
@@ -274,7 +274,7 @@ async def _import_handler(handle: JobHandle) -> None:
     await ensure_within_limits(handle.user_id)
 
     paths = log_paths(log_id, handle.user_id)
-    paths.ensure()
+    await asyncio.to_thread(paths.ensure)
 
     log.info(
         "ingest.start",
@@ -289,8 +289,8 @@ async def _import_handler(handle: JobHandle) -> None:
         await asyncio.to_thread(shutil.rmtree, stale, ignore_errors=True)
     staging = paths.root / f"{_STAGING_PREFIX}{handle.id}"
     _staging_in_use.add(staging)
-    staging.mkdir()
     try:
+        await asyncio.to_thread(staging.mkdir)
         built = await _build(handle, source, staging)
         # Nothing is replaced for a job cancelled while it was reading.
         handle.raise_if_cancelled()

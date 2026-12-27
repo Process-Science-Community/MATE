@@ -16,7 +16,8 @@ import {
  * the main navigation are cached, so neither the first page nor the first click shows a
  * skeleton.
  *
- * It waits for nothing else. Route chunks are prefetched in the background, and what
+ * It waits for nothing else, and has no minimum time: the server-rendered twin below has
+ * shown the same pixels since the first byte. Route chunks are prefetched in the background, and what
  * belongs to one log or one dashboard is fetched when that page opens: warming it here
  * cost every sign-in some 170 requests, several of them full scans of an event log.
  * In dev the route payloads are requested too, because that makes the dev server compile
@@ -37,9 +38,8 @@ const SESSION_KEY = "__ff_splash_shown_v1";
 
 // This component SSRs (returning null), where useLayoutEffect warns in dev.
 const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
-const MIN_SHOW_MS = 600; // let the logo animation register even if warming is fast
 const HARD_TIMEOUT_MS = 4_000; // a slow server shows skeletons, not a longer splash
-const FADE_MS = 500;
+const FADE_MS = 150; // nobody can use the page before it is over
 
 // The pages behind the main navigation and its two "add" buttons.
 const ROUTES = ["/processes", "/datasets", "/dashboards", "/modules", "/processes/import"];
@@ -70,7 +70,6 @@ export function AppSplash() {
     sessionStorage.setItem(SESSION_KEY, "1");
     setState("show");
 
-    const t0 = Date.now();
     let dismissed = false;
 
     for (const route of ROUTES) {
@@ -86,11 +85,8 @@ export function AppSplash() {
       if (dismissed) return;
       dismissed = true;
       clearTimeout(hard);
-      const wait = Math.max(0, MIN_SHOW_MS - (Date.now() - t0));
-      window.setTimeout(() => {
-        setState("leave");
-        window.setTimeout(() => setState("done"), FADE_MS);
-      }, wait);
+      setState("leave");
+      window.setTimeout(() => setState("done"), FADE_MS);
     };
 
     const hard = window.setTimeout(dismiss, HARD_TIMEOUT_MS);
@@ -107,7 +103,7 @@ export function AppSplash() {
     <div
       aria-hidden
       className={`fixed inset-0 z-[200] flex flex-col items-center justify-center gap-5 bg-background transition-opacity ease-out ${
-        state === "leave" ? "opacity-0" : "opacity-100"
+        state === "leave" ? "pointer-events-none opacity-0" : "opacity-100"
       }`}
       style={{ transitionDuration: `${FADE_MS}ms` }}
     >

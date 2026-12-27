@@ -88,6 +88,10 @@ class FairSlots:
     def waiting(self) -> int:
         return len(self._waiting)
 
+    @property
+    def queue(self) -> tuple[Slot, ...]:
+        return tuple(self._waiting)
+
     async def acquire(self, user_id: str | None, *, background: bool = False) -> Slot:
         if self._bounded and not background:
             reads = [s for s in self._waiting if not s.background]
@@ -182,6 +186,8 @@ class ComputeTicket:
         # worker's plain error message, so it is remembered here.
         self.waiting = False
         self.refused = False
+        # A child process works for the handler right now.
+        self.in_child = False
 
     async def admit(self, *, heavy: bool) -> None:
         """Take a slot unless this handler has one that is good enough."""
@@ -211,7 +217,16 @@ class ComputeTicket:
         handler that starts several at once gets them one after the other."""
         await self.admit(heavy=True)
         async with self._offloading:
-            yield
+            self.in_child = True
+            try:
+                yield
+            finally:
+                self.in_child = False
+
+    @property
+    def in_own_way(self) -> bool:
+        """The same user waits for a place while a child of this handler takes one."""
+        return self.in_child and any(s.user_id == self.user_id for s in self._pools[True].queue)
 
     def close(self) -> None:
         self._closed = True

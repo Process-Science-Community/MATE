@@ -39,6 +39,8 @@ def key_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
         get_settings(), "keycloak_jwks_url", f"http://127.0.0.1:{server.server_port}/certs"
     )
     monkeypatch.setattr(get_settings(), "readiness_min_free_mb", 1)
+    # These tests are about the answers, not about how fast a busy test machine gives them.
+    monkeypatch.setattr(readiness, "_CHECK_TIMEOUT_S", 30.0)
     yield asked
     server.shutdown()
     server.server_close()

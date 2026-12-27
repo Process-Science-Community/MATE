@@ -28,6 +28,15 @@ async def test_activity_frequency_counts_every_event() -> None:
 
 
 @pytest.mark.asyncio
+async def test_activity_frequency_with_overlapping_steps() -> None:
+    """A starts first and ends last: pm4py sees it followed by B and as the end of the case."""
+    log = _log(["BA"])
+    log["start_timestamp"] = [pd.Timestamp("2025-12-31"), pd.Timestamp("2025-12-30")]
+    graph = await DiscoveryModule().dfg(await build_test_context(register_frame(log)))
+    assert {a["id"]: a["frequency"] for a in graph["activities"]} == {"A": 1, "B": 1}
+
+
+@pytest.mark.asyncio
 async def test_the_map_follows_a_filter_or_an_edit() -> None:
     """The platform keeps the entry when the data changes, `is_current` is what tells."""
     module = DiscoveryModule()

@@ -1,95 +1,31 @@
-"""Tests for the read-only BPMN surface of the Discovery module.
+"""The Inductive miner's models: mined when asked for, once for all three views.
 
-The platform's loader injects a real ``ModuleContext`` at runtime; here we
-stand up minimal fakes for the *only* Protocol surface the BPMN route touches
-(``ctx.event_log`` as an async context manager exposing ``.pandas()`` and
-``ctx.cache`` with ``get``/``set``/``exists``/``delete``). The fakes mirror the
-contracts in ``mate.sdk.context`` (``EventLogAccessProtocol`` /
-``ResultCacheProtocol``) - nothing reaches past them.
-
-Covered:
-- ``GET /bpmn`` returns a payload carrying non-empty BPMN XML.
-- A second ``GET /bpmn`` is served from cache without recomputing.
-- The former editing routes (upload / save / reset) no longer exist on the
-  module class - the view is read-only.
+Routes run on the SDK's test context; `run_in_process` counts the workers it starts.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
-import tempfile
+from typing import Any
 
 import pandas as pd
 from modules.discovery.module import DiscoveryModule
 
-# --------------------------------------------------------------------------
-# Minimal Protocol-faithful fakes
-# --------------------------------------------------------------------------
+from mate.sdk.testing import build_test_context, register_frame
+
+from .conftest import in_loop
 
 
-class _FakeEventLog:
-    """Stands in for ``EventLogAccessProtocol`` - async-CM yielding a DataFrame."""
+async def _ctx() -> tuple[Any, list[str]]:
+    ctx = await build_test_context(register_frame(_sample_log()), module_id="discovery")
+    started: list[str] = []
 
-    def __init__(self, df: pd.DataFrame) -> None:
-        self._df = df
+    async def run_in_process(fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        started.append(fn.__name__)
+        return await asyncio.to_thread(fn, *args, **kwargs)
 
-    async def __aenter__(self) -> _FakeEventLog:
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        return None
-
-    async def pandas(self) -> pd.DataFrame:
-        return self._df
-
-    async def materialize_parquet(self) -> tuple[str, bool]:
-        # Mirrors the real `EventLogAccess.materialize_parquet`: hand the worker a
-        # Parquet path (temp here) so it reads via `pandas.read_parquet`.
-        fd, tmp = tempfile.mkstemp(suffix=".parquet")
-        os.close(fd)
-        self._df.to_parquet(tmp, index=False)
-        return tmp, True
-
-
-class _FakeCache:
-    """In-memory ``ResultCacheProtocol`` with a per-key ``set`` counter so a
-    test can prove the second request served from cache (no recompute)."""
-
-    def __init__(self) -> None:
-        self._store: dict[str, object] = {}
-        self.set_calls: dict[str, int] = {}
-
-    async def get(self, key: str) -> object:
-        return self._store.get(key)
-
-    async def set(self, key: str, value: object) -> None:
-        self._store[key] = value
-        self.set_calls[key] = self.set_calls.get(key, 0) + 1
-
-    async def exists(self, key: str) -> bool:
-        return key in self._store
-
-    async def is_current(self, key: str) -> bool:
-        return key in self._store
-
-    async def delete(self, key: str) -> None:
-        self._store.pop(key, None)
-
-
-class _FakeCtx:
-    """Just enough of ``ModuleContext`` for the BPMN route."""
-
-    def __init__(self, df: pd.DataFrame) -> None:
-        self.log_id = "log-test"
-        self.module_id = "discovery"
-        self.event_log = _FakeEventLog(df)
-        self.cache = _FakeCache()
-
-    async def run_in_process(self, fn: object, *args: object, **kwargs: object) -> object:
-        # The real ctx ships `fn` to a process pool; tests run the worker
-        # in-process so it still exercises the parquet-read + compute path.
-        return fn(*args, **kwargs)  # type: ignore[operator]
+    ctx.run_in_process = run_in_process
+    return ctx, started
 
 
 def _sample_log() -> pd.DataFrame:
@@ -122,38 +58,67 @@ def _sample_log() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-# --------------------------------------------------------------------------
-# Tests
-# --------------------------------------------------------------------------
+@in_loop
+async def test_get_bpmn_returns_non_empty_xml() -> None:
+    ctx, _ = await _ctx()
+    out = await DiscoveryModule().bpmn(ctx)
 
-
-def test_get_bpmn_returns_non_empty_xml() -> None:
-    ctx = _FakeCtx(_sample_log())
-    out = asyncio.run(DiscoveryModule().bpmn(ctx))  # type: ignore[arg-type]
-
-    assert isinstance(out, dict)
-    assert out.get("kind") == "bpmn"
-    xml = out.get("xml")
-    assert isinstance(xml, str)
-    assert xml.strip(), "BPMN XML must be non-empty"
+    assert out["kind"] == "bpmn"
     # It is genuine BPMN, not an empty stub.
-    assert "bpmn" in xml.lower()
-    assert "definitions" in xml.lower()
+    assert "definitions" in out["xml"].lower()
+    assert "approve" in out["xml"]
 
 
-def test_second_get_bpmn_is_served_from_cache() -> None:
+@in_loop
+async def test_one_mining_serves_all_views_asked_for_at_once() -> None:
     module = DiscoveryModule()
-    ctx = _FakeCtx(_sample_log())
+    ctx, started = await _ctx()
 
-    first = asyncio.run(module.bpmn(ctx))  # type: ignore[arg-type]
-    # The default (no-noise) path caches under "bpmn_inductive".
-    assert ctx.cache.set_calls.get("bpmn_inductive") == 1
-    assert asyncio.run(ctx.cache.exists("bpmn_inductive")) is True
+    tree, net, bpmn = await asyncio.gather(
+        module.process_tree(ctx), module.petri_inductive(ctx), module.bpmn(ctx)
+    )
 
-    second = asyncio.run(module.bpmn(ctx))  # type: ignore[arg-type]
-    # No additional compute → no second set() for that key.
-    assert ctx.cache.set_calls.get("bpmn_inductive") == 1
-    assert second == first
+    assert started == ["_inductive_worker"]
+    assert [tree["kind"], net["kind"], bpmn["kind"]] == ["process_tree", "petri_net", "bpmn"]
+    assert await module.bpmn(ctx) == bpmn
+    assert started == ["_inductive_worker"]
+
+
+@in_loop
+async def test_noise_threshold_has_its_own_models() -> None:
+    """Without noise the Infrequent variant is the plain miner; with noise it is not."""
+    module = DiscoveryModule()
+    ctx, started = await _ctx()
+
+    plain = await module.petri_inductive(ctx)
+    assert await module.petri_imf(ctx, noise_threshold=0.0) == plain
+    assert len(started) == 1
+    await module.petri_imf(ctx, noise_threshold=0.4)
+    await module.petri_imf(ctx, noise_threshold=0.2)
+    assert len(started) == 3
+
+
+@in_loop
+async def test_an_outdated_model_is_mined_again() -> None:
+    module = DiscoveryModule()
+    ctx, started = await _ctx()
+    await module.process_tree(ctx)
+    ctx.cache.outdated |= {"process_tree", "petri_net_inductive", "bpmn_inductive"}
+
+    await module.process_tree(ctx)
+
+    assert len(started) == 2
+
+
+@in_loop
+async def test_precompute_counts_the_map_and_mines_nothing() -> None:
+    """The page waits for this job, and a miner can take minutes."""
+    ctx, started = await _ctx()
+
+    await DiscoveryModule().precompute(ctx, {})
+
+    assert started == []
+    assert set(ctx.cache.data) == {"dfg"}
 
 
 def test_editing_routes_are_removed() -> None:

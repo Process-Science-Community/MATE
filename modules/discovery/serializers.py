@@ -15,15 +15,19 @@ def serialize_dfg(
     end_acts: dict[str, int],
     durations: dict[tuple[str, str], float] | None = None,
     mean_positions: dict[str, float] | None = None,
+    events: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    # Every event is followed by another one or ends its case, so the two add up to the
-    # number of events.
+    """``events``: how many events each activity has. Without it the number is taken from the
+    graph, where an event is followed by another one or ends its case. That is off by a few
+    when steps of a case overlap, because pm4py orders the two by different times."""
     activities: dict[str, int] = {}
     for (src, tgt), freq in dfg.items():
         activities[src] = activities.get(src, 0) + freq
         activities.setdefault(tgt, 0)
     for a, freq in end_acts.items():
         activities[a] = activities.get(a, 0) + freq
+    if events is not None:
+        activities = {a: events.get(a, freq) for a, freq in activities.items()}
 
     edges: list[dict[str, Any]] = []
     for (src, tgt), freq in dfg.items():

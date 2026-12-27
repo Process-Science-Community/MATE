@@ -9,7 +9,9 @@ Exercised here without HTTP: the auth override in tests bypasses the real
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -128,6 +130,48 @@ async def test_privacy_signal_keeps_a_request_out(client: AsyncClient) -> None:
         await middleware(scope, None, None)
     await flush_pending_for_tests()
     assert len(await stored_events(TEST_USER_ID)) == 1
+
+
+async def test_a_clock_step_back_does_not_lose_events(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clock synchronisation can set the time back between the opt-in and the next request."""
+    from mate.api.services import usage_config
+    from mate.api.services.usage_recorder import (
+        ServerEventDraft,
+        enqueue_server_event,
+        flush_pending_for_tests,
+    )
+
+    before = ServerEventDraft(TEST_USER_ID, "operation", "GET /before", "/x", 1, None)
+    await accept_notice(client)
+
+    class SteppedBack(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) - timedelta(seconds=1)
+
+    monkeypatch.setattr(usage_config, "datetime", SteppedBack)
+    enqueue_server_event(before)
+    enqueue_server_event(ServerEventDraft(TEST_USER_ID, "operation", "GET /x", "/x", 1, None))
+    await flush_pending_for_tests()
+    assert [e.event_name for e in await stored_events(TEST_USER_ID)] == ["GET /x"]
+
+
+async def test_the_writer_stores_events_without_a_flush(client: AsyncClient) -> None:
+    """Its wake-up signal must belong to the loop the app runs in now."""
+    from mate.api.services import usage_recorder
+
+    await accept_notice(client)
+    for _ in range(usage_recorder._DRAIN_BATCH):  # a full batch wakes it at once
+        usage_recorder.enqueue_server_event(
+            usage_recorder.ServerEventDraft(TEST_USER_ID, "operation", "GET /x", "/x", 1, None)
+        )
+    async with asyncio.timeout(10):
+        while usage_recorder._pending:
+            await asyncio.sleep(0.01)
+    await usage_recorder.flush_pending_for_tests()  # waits for the write in progress
+    assert len(await stored_events(TEST_USER_ID)) == usage_recorder._DRAIN_BATCH
 
 
 async def test_a_deleted_account_does_not_cost_others_their_events(client: AsyncClient) -> None:

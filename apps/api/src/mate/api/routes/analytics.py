@@ -123,7 +123,7 @@ async def put_config(
     await usage_config.load_config(session, user.id)
     # Locked, so two changes at once cannot undo an opt-out.
     before = await usage_config.load_config_for_update(session, user.id)
-    now = datetime.now(UTC).replace(tzinfo=None)
+    now = usage_config.recording_clock()
     update: dict[str, Any] = payload.model_dump(
         exclude={"enabled", "notice_acknowledged"}, exclude_none=True
     )
@@ -343,13 +343,6 @@ async def get_summary(session: SessionDep, user: CurrentUserDep) -> AnalyticsSum
         await usage_config.load_config(session, user.id), exempt=await _user_exempt(session, user)
     )
 
-    total_events = (
-        await session.scalar(
-            select(func.count())
-            .select_from(AnalyticsEvent)
-            .where(AnalyticsEvent.user_id == user.id)
-        )
-    ) or 0
     total_sessions = (
         await session.scalar(
             select(func.count())
@@ -387,7 +380,7 @@ async def get_summary(session: SessionDep, user: CurrentUserDep) -> AnalyticsSum
 
     return AnalyticsSummary(
         enabled=cfg.enabled,
-        total_events=int(total_events),
+        total_events=sum(int(c) for _, c in by_type_rows),
         total_sessions=int(total_sessions),
         sessions_last_30d=int(sessions_30d),
         oldest_event=oldest,

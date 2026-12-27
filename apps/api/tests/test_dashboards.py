@@ -44,11 +44,7 @@ async def _seed_ocel_log(client: AsyncClient) -> str:
             data={"name": "Sample OCEL"},
         )
     log_id = resp.json()["log_id"]
-    # OCEL ingest parses with pm4py, imported cold inside the import job (~1.3 s
-    # alone, several seconds on a loaded 4-way xdist runner). Same 10 s deadline
-    # as the OCEL suites (test_ocel_ingest.py, test_ocel_routes.py); the 5 s CSV
-    # default timed out under CI load on main as well.
-    await _wait_until_ready(client, log_id, timeout=10.0)
+    await _wait_until_ready(client, log_id)
     return log_id
 
 
@@ -217,6 +213,7 @@ async def test_dashboard_rejects_mismatched_log_model(client: AsyncClient) -> No
     assert resp.status_code == 400, resp.text
 
 
+@pytest.mark.usefixtures("ocel_reader")
 @pytest.mark.asyncio
 async def test_dashboard_binds_matching_object_centric_log(client: AsyncClient) -> None:
     log_id = await _seed_ocel_log(client)

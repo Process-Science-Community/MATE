@@ -153,6 +153,22 @@ test("an entry without compatible data is a Needs data placeholder", async ({ pa
   await expect(card).toContainText("shape: graph");
 });
 
+test("an entry pressed before the board is there is added once it is", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/\/api\/v1\/modules\?log_id=/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await openStudio(page, VIZ_MODULE);
+  await search(page).fill("Ranked bars");
+  await page.getByText("Ranked bars", { exact: true }).first().click();
+  await expect(page.locator("[data-grid-id]")).toHaveCount(0);
+  release();
+  await expect(page.locator('[data-viz-id="bar"][data-viz-state="ready"]')).toBeVisible();
+  await expect(page.locator("[data-grid-id]")).toHaveCount(1);
+});
+
 test("switching the visualization in the inspector re-renders the card", async ({ page }) => {
   await openStudio(page, VIZ_MODULE);
   await addEntry(page, "Ranked bars");

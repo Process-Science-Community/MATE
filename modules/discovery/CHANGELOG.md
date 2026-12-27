@@ -1,7 +1,12 @@
 # Changelog
 
-## 1.1.4
+## 1.2.0
 
+- The page opens with the process map after a moment, also on very large logs. It used to wait until every model was mined, which took minutes on logs with many activities.
+- The other models are mined when you open their view. The Petri net, process tree and BPMN diagram of the Inductive Miner are mined together, once.
+- A model that was mined while the log's data changed is mined again instead of being shown.
+- The AI interpretation is based on the process map alone, not on the size of the Petri net.
+- The models are the same as before.
 - After a filter was applied to the log or a cell was edited, the process map and every other model could keep showing the earlier data. They are computed again now.
 - The number on an activity in the process map counts all of its events. It was too low for an activity that ends some cases and not others.
 - Arranging a graph still works on a dashboard someone shared with you, where everything else is now for viewing only.
