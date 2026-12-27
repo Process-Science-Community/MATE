@@ -1,12 +1,12 @@
 # Mate – Process Analysis Platform
 
-A **locally-hosted, lightweight, modular** process analysis platform. State-of-the-art process mining stack, fully containerised (`docker compose up`), zero cloud dependencies, with a first-class module system that lets new analytics drop into the platform without touching core code.
+A modular process analysis platform that turns methods from papers into tools others apply to their own event logs. It runs on one host with `docker compose up` and needs no cloud service: on your machine, on your institution's server, or as the hosted instance of ERCIS, University of Münster. New analyses are modules and do not touch the core code.
 
 ---
 
 ## 1. Design Principles
 
-1. **Local-first.** Everything runs via `docker compose`. No Redis, no broker. Two app services, `api` and `web`, plus the bundled Keycloak for login. The compose stack also runs PostgreSQL for the metadata and for Keycloak; `make dev` and `make lite` use SQLite instead. Event logs and results live in a single bind-mounted `data/` directory.
+1. **One host.** Everything runs via `docker compose`. No Redis, no broker. Two app services, `api` and `web`, plus the bundled Keycloak for login. The compose stack also runs PostgreSQL for the metadata and for Keycloak; `make dev` and `make lite` use SQLite instead. Event logs and results live in a single bind-mounted `data/` directory.
 2. **Lightweight.** Embedded analytics (DuckDB + Parquet) and a small relational metadata store (SQLite or PostgreSQL).
 3. **Modular.** Modules are first-class. Filesystem-discovered with declared capabilities, requirements and dependencies. New modules drop in; the platform picks them up.
 4. **Type-safe end-to-end.** Pydantic v2 (Python) ↔ Zod / generated TypeScript types from the OpenAPI schema (web).
@@ -489,6 +489,14 @@ Each `config_schema` property has a scope. `ui.scope: user` (default) stores one
 ### 5.11 Versions
 
 `version` is SemVer and every version has an entry in the module's `CHANGELOG.md`; CI compares the manifest and the routes with the target branch and names the lowest version it accepts. Results are stored with the version that computed them and become outdated when it changes. Rules and review process: [`MODULE_REVIEW.md`](./MODULE_REVIEW.md).
+
+### 5.12 Runs, revisions and stored results
+
+- **Who starts a run.** Job-backed `@on_event` runners do not submit a job themselves. They hand the event to `ModuleLoader.precompute_dispatcher`, which runs the module only if it is eager or in the log's *working set* (it ran there before and did not fail), and is enabled and available. The module page, a dashboard card and an MCP read call `ModuleProcessingCoordinator.ensure` ([processing.py](../apps/api/src/mate/api/modules/processing.py)), which runs prerequisites first (`ModuleLoader.precompute_deps`).
+- **State.** One `log_module_runs` row per (log, module), written under a per-(log, module) lock. `idle` (no row) and `stale` (data revision or module version moved on) are derived when read.
+- **Data revision.** Import, reimport, remap, a committed filter and a cell edit raise `EventLog.data_revision`. Filter and reimport refresh the working set through the re-published `log.imported`, cell edits through a debounced `schedule_refresh`. Before a stale result is computed again, `ensure` empties the module's `ResultCache` except the keys that start with `__`.
+- **Stamp.** Next to each cache entry, a `.rev` file names the data revision, the module version, the time, the module's dataset settings and the library versions ([cache.py](../apps/api/src/mate/api/modules/cache.py), `Stamp`). Only the first two decide whether an entry is current. The rest is for *Cite this result* (`GET /event-logs/{id}/modules/{module}/origin/method`), which also lists what was not recorded. Secrets are never written into a stamp.
+- **In the web app.** `ModuleRunGate` (module page) and `CardRunGate` (dashboard card, owner only) POST `/event-logs/{id}/module-runs/{module}` and show progress and Cancel; the `module_run.updated` event keeps them live. A running job without a tick for three minutes (`STALL_THRESHOLD_MS`) shows a hint.
 
 ---
 
