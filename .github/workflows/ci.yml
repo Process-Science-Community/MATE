@@ -85,7 +85,10 @@ jobs:
       - run: uv sync --extra dev --frozen
       # HEAD^1 is what this commit is merged onto (PR test merge) or follows (main): the
       # base the module version rule compares with.
-      - run: make ci-static BASE=HEAD^1
+      - env:
+          # The weekly run looks for advisories published since uv.lock last changed.
+          AUDIT: ${{ github.event_name == 'schedule' && '--always' || '' }}
+        run: make ci-static BASE=HEAD^1 AUDIT="$AUDIT"
 
   api:
     needs: plan
