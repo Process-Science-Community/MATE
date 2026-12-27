@@ -32,6 +32,7 @@ from mate.api.mcp.core import (
 )
 from mate.api.mcp.errors import (
     CODE_CONFLICT,
+    CODE_INVALID,
     CODE_NOT_FOUND,
     from_http_exception,
     tool_error,
@@ -39,6 +40,8 @@ from mate.api.mcp.errors import (
 from mate.api.mcp.output import CONTINUE, cap, dumps
 from mate.api.mcp.registry import mcp_resource, mcp_tool
 from mate.api.mcp.scopes import SCOPE_MODULES_MANAGE, SCOPE_MODULES_READ, SCOPE_MODULES_WRITE
+from mate.api.modules.cards import AI_KEY, derive_cards
+from mate.api.modules.dataset_config import dataset_keys, property_errors
 from mate.api.modules.processing import get_coordinator
 
 log = structlog.get_logger("mcp.analysis")
@@ -90,9 +93,94 @@ def _no_results_error(log_id: str, module_id: str, reason: str | None = None) ->
         CODE_CONFLICT,
         reason
         or f"Module '{module_id}' has no computed results for this process, and this server cannot "
-        "start it. It computes when someone opens its page in the web app: "
-        f"/processes/{log_id}/modules/{module_id}",
+        "make them: it needs a choice made on its page, or it answers live and stores nothing. "
+        f"Its page in the web app: /processes/{log_id}/modules/{module_id}",
     )
+
+
+async def _ensure_available(row: EventLog, user_id: str, module_id: str) -> None:
+    """Refuse a module that cannot work on this log with the reason, before anything runs."""
+    from mate.api.modules import get_module_loader
+
+    found = (
+        get_module_loader()
+        .availability_for(
+            detected_schema=row.detected_schema,
+            events_count=row.events_count,
+            cases_count=row.cases_count,
+            installed_module_ids=await _installed_module_ids(user_id),
+            log_model=row.log_model,
+        )
+        .get(module_id)
+    )
+    if row.status == "ready" and found is not None and found.status == "unavailable":
+        raise tool_error(
+            CODE_CONFLICT,
+            f"Module '{module_id}' does not work on this process: {'; '.join(found.reasons)}",
+        )
+
+
+def _ensure_summary(module_id: str) -> None:
+    """get_module_output reads `guidance_payload`; for a module without one, say what to
+    call instead of computing it first and failing then."""
+    from mate.api.modules import get_module_loader
+
+    loaded = get_module_loader().loaded.get(module_id)
+    if loaded is None or callable(getattr(loaded.instance, "guidance_payload", None)):
+        return
+    outputs = ", ".join(o.id for o in loaded.manifest.outputs)
+    raise tool_error(
+        CODE_INVALID,
+        f"Module '{module_id}' has no summary. "
+        + (
+            f"Read one of its outputs with get_module_output_data: {outputs}."
+            if outputs
+            else "get_module_results shows what it stored for this process."
+        ),
+    )
+
+
+def _refuse_unknown_settings(
+    module_id: str, config: dict[str, Any] | None, stored: set[str] | None
+) -> None:
+    """A misspelt key was stored and then ignored, and the answer looked like a success.
+    *stored*: the account's keys, None for the settings of one log."""
+    from mate.api.modules import get_module_loader
+
+    loaded = get_module_loader().loaded.get(module_id)
+    declared = ((loaded.manifest.config_schema or {}).get("properties") if loaded else None) or {}
+    if loaded is None or not declared:
+        return
+    if stored is None:
+        known = allowed = dataset_keys(loaded.manifest)
+    else:
+        cards = {c.config_key or c.card_id for c in derive_cards(loaded.manifest)}
+        allowed = set(declared)
+        known = allowed | stored | cards | {AI_KEY}
+    if unknown := sorted(set(config or {}) - known):
+        raise tool_error(
+            CODE_INVALID,
+            f"Unknown setting: {', '.join(unknown)}. Settings: {', '.join(sorted(allowed)) or 'none'}.",
+        )
+
+
+def _check_params(module_id: str, output_id: str, params: dict[str, Any] | None) -> None:
+    """Refuse what the output's ``params_schema`` does not allow, in its own words."""
+    from mate.api.modules import get_module_loader
+
+    loaded = get_module_loader().loaded.get(module_id)
+    entry = (
+        next((o for o in loaded.manifest.outputs if o.id == output_id), None) if loaded else None
+    )
+    if entry is None or not params:
+        return
+    schema = entry.params_schema or {}
+    known = schema.get("properties") or {}
+    problems = [f"unknown parameter '{key}'" for key in params if key not in known]
+    problems += property_errors(schema, params)
+    if problems:
+        allowed = ", ".join(known) or "none"
+        raise tool_error(CODE_INVALID, f"{'; '.join(problems)}. Parameters: {allowed}.")
 
 
 async def _compute_outputs(
@@ -205,6 +293,8 @@ async def _module_output(
     async with sm() as session:
         row = await ensure_owned_log(session, log_id, user_id)
         await _ensure_installed(session, user_id, module_id)
+        _ensure_summary(module_id)
+        await _ensure_available(row, user_id, module_id)
         attribution = await _attribution(session, row)
     precomputed = await _require_computed(user_id, log_id, module_id)
     reason: str | None = None
@@ -320,7 +410,7 @@ def _skip_reason(exc: BaseException) -> str:
     if isinstance(exc, HTTPException) and exc.status_code != 409:
         return str(exc.detail)
     if isinstance(exc, HTTPException | PermissionError):
-        return "not computed yet - get_module_output starts it"
+        return "not computed yet - get_module_output starts it or says what it needs"
     return f"failed: {type(exc).__name__}"
 
 
@@ -552,6 +642,8 @@ async def get_module_output_data(
         async with sm() as session:
             row = await ensure_owned_log(session, log_id, p.user.id)
             await _ensure_installed(session, p.user.id, module_id)
+            _check_params(module_id, output_id, params)
+            await _ensure_available(row, p.user.id, module_id)
             attribution = await _attribution(session, row)
         precomputed = await _require_computed(p.user.id, log_id, module_id)
         try:
@@ -672,6 +764,7 @@ async def set_module_config(
             try:
                 if log_id is not None:
                     current_ds = await get_dataset_config(module_id, log_id, session, p.user)
+                    _refuse_unknown_settings(module_id, config, None)
                     saved_ds = await put_dataset_config(
                         module_id,
                         log_id,
@@ -683,6 +776,7 @@ async def set_module_config(
                 # Same internals as GET/PUT /modules/{id}/config: per-user
                 # ownership gate (404) + admin card locks (locked keys kept).
                 current = await get_config(module_id, session, p.user)
+                _refuse_unknown_settings(module_id, config, set(current.config))
                 merged = ModuleConfigPayload(
                     # Merge, don't replace: PUT stores the whole dict, so a
                     # partial ``config`` would otherwise wipe every other key.

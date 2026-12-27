@@ -31,7 +31,7 @@ from mate.api.mcp.scopes import ALL_SCOPES, SCOPE_MODULES_READ
 from mate.api.mcp.toolsets import analysis
 from mate.api.modules.cache import ResultCache
 from mate.sdk.decorators import route as sdk_route
-from mate.sdk.manifest import Manifest, OutputEntry
+from mate.sdk.manifest import EventLogRequirements, Manifest, OutputEntry, Requirements
 
 from .conftest import TEST_USER_ID
 
@@ -107,6 +107,7 @@ async def _fake_module(
         manifest=man,
         instance=instance,
         discovered=SimpleNamespace(folder=Path(__file__).parent),
+        software={},
     )
     loader._offload_meta_cache[module_id] = None
     sm = get_sessionmaker()
@@ -518,6 +519,68 @@ async def test_set_module_config_merges_partial_updates(client: AsyncClient) -> 
         async with sm() as session:
             row = await session.get(ModuleConfig, (TEST_USER_ID, "mcpan_cfg_mod"))
             assert row is not None and row.enabled is True and row.config_json == {"a": 1}
+
+
+async def test_wrong_arguments_say_what_is_right(client: AsyncClient) -> None:
+    """An agent has only the message. A misspelt setting was stored and reported as a
+    success, a wrong parameter named a Python function, and a module without a summary was
+    computed first and refused then."""
+    log_id = "mcpan-hint-log"
+    await _seed_log(log_id)
+    params = {"properties": {"top": {"type": "integer", "maximum": 50}}}
+    manifest = Manifest(
+        id="mcpan_hint_mod",
+        name="Hints",
+        version="0.0.1",
+        category="other",
+        config_schema={"properties": {"k": {"type": "number"}}},
+        outputs=[
+            OutputEntry(id="cached", shape="table", route="/cached-table", params_schema=params)
+        ],
+    )
+    ctx = _ctx(_principal())
+
+    async def refused(call: Any) -> str:
+        with pytest.raises(MCPToolError) as ei:
+            await call
+        assert ei.value.code == "invalid"
+        return str(ei.value)
+
+    async with _fake_module("mcpan_hint_mod", _OutputModule(), manifest=manifest):
+        mod = "mcpan_hint_mod"
+        assert "Settings: k" in await refused(
+            analysis.set_module_config(ctx, module_id=mod, config={"kk": 1})
+        )
+        assert (await analysis.set_module_config(ctx, module_id=mod, config={"k": 1}))[
+            "config"
+        ] == {"k": 1}
+        assert "get_module_output_data: cached" in await refused(
+            analysis.get_module_output(ctx, log_id=log_id, module_id=mod)
+        )
+        for wrong in ({"tpo": 3}, {"top": 999}):
+            assert "Parameters: top" in await refused(
+                analysis.get_module_output_data(
+                    ctx, module_id=mod, output_id="cached", log_id=log_id, params=wrong
+                )
+            )
+
+
+async def test_a_module_for_other_logs_says_so(client: AsyncClient) -> None:
+    """It said that opening its page would compute it, which no page can."""
+    log_id = "mcpan-model-log"
+    await _seed_log(log_id)
+    manifest = Manifest(
+        id="mcpan_ocel_mod",
+        name="Objects",
+        version="0.0.1",
+        category="other",
+        requirements=Requirements(event_log=EventLogRequirements(log_model="object_centric")),
+    )
+    async with _fake_module("mcpan_ocel_mod", _CuratedModule(), manifest=manifest):
+        with pytest.raises(MCPToolError, match="does not work on this process"):
+            await analysis.get_module_output(
+                _ctx(_principal()), log_id=log_id, module_id="mcpan_ocel_mod"
+            )
 
 
 async def test_set_module_config_scope_denied(client: AsyncClient) -> None:

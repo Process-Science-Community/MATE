@@ -31,7 +31,9 @@ _INSTRUCTIONS = (
     "log, get_process_overview what is already computed, get_module_output one analysis in "
     "full (it starts one that has not run: wait_for_job, then call again). Shortcuts: "
     "get_process_model, get_bottlenecks, get_conformance, get_drifts. Counts straight from "
-    "the log: get_activities, get_variants, get_data_quality. get_result_method says how a "
+    "the log: get_activities, get_variants, get_data_quality; there `*_pct` is a share from 0 "
+    "to 1. A committed filter (`active_filter`) applies to all of these, not to the counts in "
+    "list_processes and get_process. get_result_method says how a "
     "result was produced, with a citation. "
     "Answers are limited to 40 KB: `truncated: true` comes with `omitted`, whose `path` and "
     "`next_offset` fetch the rest. Destructive tools only show a preview without "
@@ -102,6 +104,9 @@ mcp = MateMCP(
     streamable_http_path="/",
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
+
+# Without it the handshake names the version of the MCP library as Mate's.
+mcp._mcp_server.version = MCP_SERVER_VERSION  # pyright: ignore[reportPrivateUsage]
 
 # register_enabled imports the toolset modules (collecting every spec) and
 # registers the enabled ones - exactly once for this process.

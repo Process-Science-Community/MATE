@@ -110,8 +110,12 @@ async def test_streamable_http_end_to_end(client: AsyncClient) -> None:
             ),
             ClientSession(read, write) as session,
         ):
+            from mate.api.mcp.core import MCP_SERVER_VERSION
+
             init = await session.initialize()
             assert init.serverInfo.name == "Mate"
+            # Not the version of the MCP library.
+            assert init.serverInfo.version == MCP_SERVER_VERSION
 
             # tools/list: what this token can use.
             listed = await session.list_tools()

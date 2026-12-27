@@ -125,9 +125,14 @@ def validate_config(manifest: Manifest, values: dict[str, Any]) -> list[str]:
     Only keys the schema declares are checked (``ai`` / model-store slices and
     unknown keys pass through); ``None`` means "unset" and is always allowed.
     """
+    return property_errors(manifest.config_schema or {}, values)
+
+
+def property_errors(schema: dict[str, Any], values: dict[str, Any]) -> list[str]:
+    """Problems with *values* against the ``properties`` of a manifest's *schema*."""
     from jsonschema import Draft202012Validator
 
-    props = (manifest.config_schema or {}).get("properties")
+    props = schema.get("properties")
     if not isinstance(props, dict):
         return []
     errors: list[str] = []
@@ -136,8 +141,8 @@ def validate_config(manifest: Manifest, values: dict[str, Any]) -> list[str]:
         if value is None or not isinstance(spec, dict):
             continue
         # `ui` is a MATE extension, not JSON Schema; strip it so it never trips a keyword.
-        schema = {k: v for k, v in spec.items() if k != "ui"}
-        for err in Draft202012Validator(schema).iter_errors(value):
+        rules = {k: v for k, v in spec.items() if k != "ui"}
+        for err in Draft202012Validator(rules).iter_errors(value):
             errors.append(f"{key}: {err.message}")
     return errors
 
