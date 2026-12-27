@@ -203,6 +203,8 @@ function addTitle(req: AddRequest): string {
  * canvas's own free-drag, not deferred through React state + an effect. */
 /** `e` null = keyboard add: place at the top fit without a drag. */
 export type AddStarter = (req: AddRequest, e: React.PointerEvent | null) => void;
+/** `early`: what was pressed before the canvas was there. It is added once it is. */
+export type AddStarterRef = { current: AddStarter | null; early?: AddRequest };
 
 /** Drop size for an add request: the widget's declared size, or the default
  * viz's default geometry for an output (sized by its shape's default viz). */
@@ -357,7 +359,7 @@ export function DashboardCanvas({
   editing: boolean;
   /** The canvas publishes its add-drag starter here so the palette can call it
    * synchronously from `pointerdown` (see `AddStarter`). */
-  startAddRef: { current: AddStarter | null };
+  startAddRef: AddStarterRef;
   settings: CanvasSettings;
   /** Canvas zoom factor. The grid renders in layout pixels inside a
    * `scale(zoom)` layer, so every pointer delta must be divided by this to
@@ -1076,10 +1078,15 @@ export function DashboardCanvas({
   // own `pointerdown`, synchronously.
   useEffect(() => {
     startAddRef.current = startAdd;
+    const { early } = startAddRef;
+    if (early && editing) {
+      startAddRef.early = undefined;
+      startAdd(early, null);
+    }
     return () => {
       startAddRef.current = null;
     };
-  }, [startAdd, startAddRef]);
+  }, [startAdd, startAddRef, editing]);
 
   // Keyboard editing for the current selection. Pointer-only editing meant
   // nudging a card one cell required a steady hand; these are the operations

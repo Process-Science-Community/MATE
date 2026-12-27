@@ -21,7 +21,7 @@ import { PanelSkeleton } from "@/components/skeletons";
 import { ModuleRuntimeWarmup } from "@/components/module-runtime-warmup";
 import { CardPalette } from "@/components/dashboards/card-palette";
 import { CardInspector } from "@/components/dashboards/card-inspector";
-import { type AddStarter } from "@/components/dashboards/dashboard-canvas";
+import { type AddStarterRef } from "@/components/dashboards/dashboard-canvas";
 import { ModuleLayoutPage, PANEL_TAB } from "@/components/module-layout/module-layout-page";
 import { PageParamsProvider } from "@/lib/module-layout/page-params";
 import { useEventLogs, useModules } from "@/lib/queries";
@@ -92,7 +92,7 @@ export default function StudioPage() {
   const [draft, setDraft] = useState<ModuleLayout>(EMPTY_LAYOUT);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState("");
-  const startAddRef = useRef<AddStarter | null>(null);
+  const startAddRef: AddStarterRef = useRef(null);
 
   const saved = layoutQuery.data ?? EMPTY_LAYOUT;
   // Hydrate once: a background refetch (focus, reload) must not drop unsaved edits.
@@ -345,7 +345,11 @@ export default function StudioPage() {
           {activeTab !== PANEL_TAB && !tooNarrow && (
             <div className="absolute inset-y-0 left-0 z-20 w-64">
               <CardPalette
-                onStartAdd={(req, e) => startAddRef.current?.(req, e)}
+                onStartAdd={(req, e) => {
+                  // The palette is there before the canvas, which waits for the module list.
+                  if (startAddRef.current) startAddRef.current(req, e);
+                  else startAddRef.early = req;
+                }}
                 logModel={logModel}
                 moduleId={moduleId}
               />
