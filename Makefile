@@ -49,7 +49,7 @@ lite: ## Low-memory native stack, no .env needed: make lite [MODULES=a,b] [PORT=
 reset: ## Wipe the lite stack's data (data/lite only)
 	rm -rf data/lite
 
-e2e: ## Playwright check that the Studio matches the module page (scaffolds a throwaway module)
+e2e: ## Playwright checks: sign-in to shared dashboard, and the Studio (own ports and data)
 	bash scripts/e2e-studio.sh
 
 new: ## Scaffold modules/<ID>: make new ID=my_module [PANEL=1]
