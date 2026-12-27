@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -23,11 +24,13 @@ from mate.api.middleware.request_guard import body_limit
 from . import auth_support
 from .auth_support import bearer
 from .route_walk import api_routes
+from .test_module_processing import wait_until
 
 pytestmark = pytest.mark.asyncio
 
 ORIGIN = "http://localhost:3000"
 UPLOAD = "/api/v1/event-logs/stage"
+SAMPLE = Path(__file__).parent / "fixtures" / "sample.csv"
 
 
 @pytest.fixture(autouse=True)
@@ -279,3 +282,124 @@ async def test_one_users_waiting_mcp_calls_do_not_block_the_others(
     assert await asyncio.wait_for(call("other"), timeout=5) == "other"
     release.set()
     await asyncio.gather(*greedy)
+
+
+async def test_an_open_stream_holds_no_database_connection(app: Any) -> None:
+    """The pool has ten; an account may keep sixty streams open."""
+    from mate.api.db.engine import get_engine, get_sessionmaker
+    from mate.api.db.models import Job, User
+
+    uid, job_id = str(uuid4()), str(uuid4())
+    async with get_sessionmaker()() as session:
+        session.add(User(id=uid, email=f"{uid}@m.local", preferred_username=uid, name=uid))
+        await session.flush()
+        session.add(Job(id=job_id, user_id=uid, type="x", title="t", payload_json={}))
+        await session.commit()
+    sent: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    path = f"/api/v1/jobs/{job_id}/stream"
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "headers": [(b"authorization", bearer(uid)["Authorization"].encode())],
+        "client": ("127.0.0.1", 1),
+        "server": ("testserver", 80),
+    }
+
+    async def receive() -> dict[str, Any]:
+        await asyncio.Event().wait()  # the client stays
+        return {}
+
+    request = asyncio.create_task(app(scope, receive, sent.put))
+    try:
+        async with asyncio.timeout(10):
+            assert (await sent.get())["status"] == 200
+            while b"job.snapshot" not in (await sent.get())["body"]:
+                pass
+
+        async def _given_back() -> bool:  # the start-up tasks borrow one now and then
+            return get_engine().pool.checkedout() == 0  # type: ignore[attr-defined]
+
+        await wait_until(_given_back, timeout=5, what="the stream's connection")
+    finally:
+        request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
+
+
+async def test_a_request_that_waits_holds_no_database_connection(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """For a place to query a log, for another edit of it, or for an AI server whose address the user chose. Ten such
+    requests of one account would otherwise stop the platform for all."""
+    from mate.api.db.engine import get_engine
+    from mate.api.jobs.slots import QUERY_SLOTS, query_slots
+    from mate.api.modules.event_editing import log_write_lock
+    from mate.api.routes import ai, ai_guidance
+
+    created = await client.post(
+        "/api/v1/event-logs", files={"file": ("sample.csv", SAMPLE.read_bytes())}
+    )
+    log = f"/api/v1/event-logs/{created.json()['log_id']}"
+
+    async def _ready() -> bool:
+        return (await client.get(log)).json()["status"] == "ready"
+
+    await wait_until(_ready, timeout=10, what="the import")
+    saved = {
+        "openai": {"api_key": "sk-x"},
+        "selected_provider": "openai",
+        "selected_model": "gpt-x",
+    }
+    assert (await client.put("/api/v1/ai/config", json=saved)).status_code == 200
+
+    answer = asyncio.Event()
+    asked: list[int] = []
+
+    async def _slow(*_: Any, **__: Any) -> None:
+        asked.append(1)
+        await answer.wait()
+
+    monkeypatch.setattr(ai, "fetch_provider_models", _slow)
+    monkeypatch.setattr(ai, "route_intent", _slow)
+    monkeypatch.setattr(ai_guidance, "structured_completion", _slow)
+    monkeypatch.setattr(ai_guidance, "generate_guidance", _slow)
+    write_lock = await log_write_lock(created.json()["log_id"])
+    await write_lock.acquire()
+    places = [await query_slots().acquire(f"other-{n}") for n in range(QUERY_SLOTS)]
+    guidance = "/api/v1/ai/guidance"
+    log_id = created.json()["log_id"]
+    waiting = [
+        asyncio.create_task(request)
+        for request in (
+            client.get(f"{log}/variants"),
+            client.get(f"{log}/events"),
+            client.patch(f"{log}/events/0", json={"field": "activity", "value": "x"}),
+            client.post("/api/v1/ai/models/openai"),
+            client.post("/api/v1/ai/route", json={"message": "hello"}),
+            client.post(f"{guidance}/import/column-mapping", json={"headers": ["a"]}),
+            client.post(f"{guidance}/import/quality/{log_id}", json={}),
+        )
+    ]
+    try:
+
+        async def _all_wait() -> bool:
+            return query_slots().waiting == 2 and len(asked) == 4
+
+        await wait_until(_all_wait, timeout=5, what="the requests")
+
+        async def _given_back() -> bool:
+            return get_engine().pool.checkedout() == 0  # type: ignore[attr-defined]
+
+        await wait_until(_given_back, timeout=5, what="the connections")
+    finally:
+        write_lock.release()
+        for place in places:
+            query_slots().release(place)
+        for task in waiting:
+            task.cancel()
+        await asyncio.gather(*waiting, return_exceptions=True)

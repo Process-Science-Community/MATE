@@ -50,7 +50,7 @@ from mate.api.auth import CurrentUserDep, get_owned_event_log
 from mate.api.db.models import EventLog, UserSetting
 from mate.api.db.session import SessionDep
 from mate.api.hub.gate import lineage_for
-from mate.api.net_guard import PublicOnlyTransport
+from mate.api.net_guard import ProviderTransport
 from mate.api.sharing import user_can_access_log
 from mate.api.shutdown import is_shutting_down
 
@@ -123,6 +123,7 @@ async def fetch_models(
     user: CurrentUserDep,
 ) -> FetchModelsResponse:
     api_key, base_url = await _provider_creds(session, provider, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     return await fetch_provider_models(provider, api_key, base_url)
 
 
@@ -455,6 +456,7 @@ async def route(payload: RouteRequest, session: SessionDep, user: CurrentUserDep
     # process names+ids (build_process_catalog strips stats). The sensitive
     # analytical data (variant/case counts) is gated separately, in /chat.
     processes = await list_user_processes(session, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     return await route_intent(
         cfg,
         message=payload.message,
@@ -658,7 +660,7 @@ async def _stream_openai_compat(
     timeout = httpx.Timeout(120.0, connect=10.0)
     url = f"{base_url.rstrip('/')}/chat/completions"
     async with (
-        httpx.AsyncClient(timeout=timeout, transport=PublicOnlyTransport()) as client,
+        httpx.AsyncClient(timeout=timeout, transport=ProviderTransport()) as client,
         client.stream(
             "POST",
             url,

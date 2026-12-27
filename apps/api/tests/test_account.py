@@ -304,6 +304,19 @@ async def test_export_pages_through_large_tables(
     assert len({(r["tgt_object_id"], r["qualifier"]) for r in relations}) == len(relations) == 8
 
 
+async def test_a_slow_export_holds_no_database_connection(
+    app: tuple[AsyncClient, dict[str, Any]],
+) -> None:
+    from mate.api.db.engine import get_engine, get_sessionmaker
+    from mate.api.db.models import User
+    from mate.api.services.account_export import _ndjson
+
+    rows = _ndjson(get_sessionmaker(), User, User.id == ME)
+    before = get_engine().pool.checkedout()  # type: ignore[attr-defined]
+    assert await anext(rows)
+    assert get_engine().pool.checkedout() == before  # type: ignore[attr-defined]
+
+
 async def test_export_links_expire_and_run_one_at_a_time(
     app: tuple[AsyncClient, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
