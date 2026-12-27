@@ -191,11 +191,33 @@ async def test_an_import_that_never_finished_does_not_stay_importing(client: Asy
         )
         await dispatch.settle_interrupted_imports(session)
     assert "interrupted" in (await _log(client, queued["log_id"]))["error"]
+    # Versions before 2026-12 left the log like this although the import had said why it failed.
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(EventLog)
+            .where(EventLog.id == empty.json()["log_id"])
+            .values(status="importing", error=None)
+        )
+        await dispatch.settle_interrupted_imports(session)
+    log = await _log(client, empty.json()["log_id"])
+    assert (log["status"], log["error"]) == ("failed", "Source file contained zero events.")
     # This one is still in the queue and runs on.
     assert (await _log(client, waiting["log_id"]))["status"] == "importing"
     await client.post("/api/v1/jobs/queue/resume")
     await _finished(client, waiting["job_id"])
     assert (await _log(client, waiting["log_id"]))["status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_what_a_killed_import_wrote_goes_at_the_next_start(client: AsyncClient) -> None:
+    body = await _upload(client, "sample.xes")
+    await _finished(client, body["job_id"])
+    root = log_paths(body["log_id"], TEST_USER_ID).root
+    before = _contents(root)
+    (root / ".import-killed").mkdir()
+    (root / ".import-killed" / "events.parquet").write_bytes(b"half")
+    assert dispatch.sweep_import_staging() == 1
+    assert _contents(root) == before
 
 
 def test_packed_rows_equal_a_frame_of_dicts(monkeypatch: pytest.MonkeyPatch) -> None:

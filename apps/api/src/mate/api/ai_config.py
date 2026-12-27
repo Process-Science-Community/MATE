@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Literal
 
+import structlog
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -19,6 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api import secret_box
 from mate.api.db.models import ControlPolicy, UserSetting
+
+log = structlog.get_logger(__name__)
 
 AI_CONFIG_KEY = "ai.config"
 
@@ -153,11 +156,10 @@ async def protect_stored_keys(session: AsyncSession) -> int:
     """Encrypt keys stored before encryption, and those of a replaced encryption key.
 
     Runs at every start, before the first request. Each row is locked and saved on its
-    own, so a failure half-way leaves readable rows and the next start goes on.
+    own, so a failure half-way leaves readable rows and the next start goes on. Tells the
+    operator about keys it cannot protect or open.
     """
-    if not secret_box.can_seal():
-        return 0
-    changed = 0
+    changed = plain = unreadable = 0
     targets: list[tuple[type[UserSetting] | type[ControlPolicy], tuple[str, str]]] = [
         (UserSetting, (str(user_id), AI_CONFIG_KEY))
         for user_id in await session.scalars(
@@ -177,7 +179,13 @@ async def protect_stored_keys(session: AsyncSession) -> int:
         data = copy.deepcopy(value)
         for provider in PROVIDERS:
             stored = _stored_key(value, provider)
-            if stored and secret_box.needs_sealing(stored):
+            if not stored:
+                continue
+            if secret_box.unseal(stored) is None:
+                unreadable += 1
+            elif not secret_box.can_seal():
+                plain += 1
+            elif secret_box.needs_sealing(stored):
                 data[provider]["api_key"] = secret_box.seal(secret_box.unseal(stored) or "")
         if data != value:
             if isinstance(row, UserSetting):
@@ -186,6 +194,19 @@ async def protect_stored_keys(session: AsyncSession) -> int:
                 row.admin_value_json = data
             changed += 1
         await session.commit()
+    if plain:
+        log.warning(
+            "secrets.stored_in_plain_text",
+            keys=plain,
+            hint="Set SECRETS_ENCRYPTION_KEY and restart: the start encrypts them.",
+        )
+    if unreadable:
+        log.warning(
+            "secrets.unreadable",
+            keys=unreadable,
+            hint="SECRETS_ENCRYPTION_KEY is not the key they were saved with. With the old "
+            "key back (also behind the new one, after a comma) they work again.",
+        )
     return changed
 
 

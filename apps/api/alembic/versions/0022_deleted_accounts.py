@@ -33,3 +33,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     if "deleted_accounts" in set(sa.inspect(op.get_bind()).get_table_names()):
         op.drop_table("deleted_accounts")
+    # The older version records usage with what people typed again. Without this mark the
+    # next upgrade cleans those rows too (services/usage_retention.sanitize_stored_usage).
+    op.execute("DELETE FROM system_settings WHERE key = 'usage.sanitized'")

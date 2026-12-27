@@ -41,7 +41,11 @@ from mate.api.db.engine import dispose_engine, get_sessionmaker, is_database_awa
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
 from mate.api.duckdb.pool import get_duckdb_pool
 from mate.api.events import EventBus, set_event_bus
-from mate.api.ingest.dispatch import register_import_handler, settle_interrupted_imports
+from mate.api.ingest.dispatch import (
+    register_import_handler,
+    settle_interrupted_imports,
+    sweep_import_staging,
+)
 from mate.api.ingest.watch import scan_watch
 from mate.api.jobs.runtime import JobRuntime, load_persisted_concurrency, set_job_runtime
 from mate.api.jobs.supervisor import get_child_supervisor
@@ -308,6 +312,7 @@ async def lifespan(app: FastAPI):
     runtime = JobRuntime(settings, bus=bus)
     register_import_handler(runtime)
     set_job_runtime(runtime)
+    await asyncio.to_thread(sweep_import_staging)
     await runtime.start()
 
     registry = CapabilityRegistry()
