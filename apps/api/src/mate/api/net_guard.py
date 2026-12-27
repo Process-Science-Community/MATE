@@ -40,6 +40,10 @@ def _is_public(ip: str) -> bool:
         return False
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
+    # is_global also leaves out ranges with no flag of their own: the shared provider
+    # space 100.64.0.0/10, which hosts use for internal networks too.
+    if not addr.is_global or (isinstance(addr, ipaddress.IPv6Address) and addr.is_site_local):
+        return False
     return not (
         addr.is_private
         or addr.is_loopback

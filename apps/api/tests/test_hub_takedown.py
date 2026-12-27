@@ -191,11 +191,10 @@ async def test_takedown_reaches_jobs_shared_dashboards_mcp_and_ai_chat(
 
         # Someone with no access gets the same answer as for an unknown id: a
         # 410 would disclose that a (withdrawn dataset) copy exists.
-        # (The not-found path surfaces as the module's FileNotFoundError.)
         be(state, REVIEWER)
         for lid in (new_id, uniq("nolog")):
-            with pytest.raises(FileNotFoundError):
-                await c.get(f"/api/v1/modules/{MOD}/count", params={"log_id": lid})
+            r = await c.get(f"/api/v1/modules/{MOD}/count", params={"log_id": lid})
+            assert r.status_code == 404, r.text
 
         # A job that reaches the worker anyway fails in the module context.
         job_id = await get_module_loader().submit_precompute(

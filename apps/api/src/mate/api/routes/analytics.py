@@ -20,7 +20,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import ColumnElement, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
@@ -346,7 +346,10 @@ async def ingest_events(request: Request, session: SessionDep, user: CurrentUser
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=400, detail=f"Invalid JSON: {exc}") from exc
 
-    payload = IngestPayload.model_validate(body)
+    try:
+        payload = IngestPayload.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Not a batch of events.") from exc
     if not payload.events:
         return Response(status_code=status.HTTP_202_ACCEPTED)
     if len(payload.events) > MAX_BATCH_EVENTS:
