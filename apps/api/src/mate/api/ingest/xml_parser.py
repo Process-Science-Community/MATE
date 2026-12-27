@@ -33,9 +33,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 from lxml import etree
 
 from mate.api.schemas.event_logs import XmlColumnMapping
+from mate.sdk.ingest.frame import RowFrame
 
 ProgressCallback = Callable[[int], None]
 
@@ -310,7 +312,7 @@ def _parse_as_xes(
     *,
     on_progress: ProgressCallback | None,
     progress_every: int,
-) -> tuple[list[dict[str, Any]], dict[str, Any], XmlColumnMapping]:
+) -> tuple[pd.DataFrame, dict[str, Any], XmlColumnMapping]:
     """Hand a XES-shaped .xml file to the dedicated XES parser.
 
     The XES parser already understands typed-attribute children, the trace/event
@@ -351,10 +353,10 @@ def parse_xml(
     *,
     on_progress: ProgressCallback | None = None,
     progress_every: int = 1000,
-) -> tuple[list[dict[str, Any]], dict[str, Any], XmlColumnMapping]:
-    """Stream-parse ``path`` into event rows.
+) -> tuple[pd.DataFrame, dict[str, Any], XmlColumnMapping]:
+    """Stream-parse ``path`` into a frame with one row per event.
 
-    Returns ``(rows, detected_schema, effective_mapping)``. When ``mapping`` is
+    Returns ``(frame, detected_schema, effective_mapping)``. When ``mapping`` is
     omitted we run autodetect and raise ``ValueError`` if it couldn't find
     case_id / activity / timestamp on its own. XES-shaped XML bypasses the
     generic path entirely.
@@ -400,7 +402,7 @@ def parse_xml(
     for src, canonical in effective.extra.items():
         rename[src] = canonical
 
-    rows: list[dict[str, Any]] = []
+    rows = RowFrame()
     seen_fields: set[str] = set()
 
     # iterparse + clear-as-we-go keeps memory flat on large logs. We can't
@@ -419,7 +421,7 @@ def parse_xml(
         for src, value in fields.items():
             canonical = rename.get(src, src)
             row[canonical] = value
-        rows.append(row)
+        rows.add(row)
         if on_progress and len(rows) % progress_every == 0:
             on_progress(len(rows))
         # Drop this element + any preceding siblings so lxml releases memory.
@@ -439,7 +441,7 @@ def parse_xml(
         "canonical_columns": sorted(set(rename.values())),
         "mapping": effective.model_dump(),
     }
-    return rows, detected, effective
+    return rows.to_frame(), detected, effective
 
 
 __all__ = [

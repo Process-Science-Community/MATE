@@ -237,7 +237,7 @@ def load_log(path: Path | None, roles: dict[str, str]) -> tuple[Any, str]:
         else:
             from mate.sdk.ingest.xes import parse_xes
 
-            frame = pd.DataFrame(parse_xes(path)[0])
+            frame = parse_xes(path)[0]
     except (ValueError, SyntaxError, EOFError, zlib.error) as exc:  # lxml's is a SyntaxError
         raise UserError(f"{path.name} cannot be read: {exc}") from exc
     if frame.empty:

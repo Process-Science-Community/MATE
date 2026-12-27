@@ -24,6 +24,8 @@ from typing import Any, BinaryIO, cast
 
 from lxml import etree
 
+from mate.sdk.ingest.frame import RowFrame
+
 XES_NS = "{http://www.xes-standard.org/}"
 # Fluxicon Disco (and others) declare xmlns without the trailing slash, so the
 # resulting element tag is `{http://www.xes-standard.org}trace`. Accept both.
@@ -144,13 +146,13 @@ def parse_xes(
     *,
     on_progress: ProgressCallback | None = None,
     progress_every: int = 1000,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Parse `path` to a list of event dicts and a detected-schema summary.
+) -> tuple[Any, dict[str, Any]]:
+    """Parse `path` to a frame with one row per event and a detected-schema summary.
 
-    The dict shape is denormalised: case_id + activity + timestamp + (any other
+    The rows are denormalised: case_id + activity + timestamp + (any other
     XES key) per event. Order is preserved from the source file.
     """
-    rows: list[dict[str, Any]] = []
+    rows = RowFrame()
     seen_event_keys: set[str] = set()
     seen_trace_keys: set[str] = set()
 
@@ -175,7 +177,7 @@ def parse_xes(
                     seen_event_keys.add(key)
                     canonical = _EVENT_KEY_MAP.get(key, key)
                     row[canonical] = value
-                rows.append(row)
+                rows.add(row)
                 if on_progress and len(rows) % progress_every == 0:
                     on_progress(len(rows))
 
@@ -198,4 +200,4 @@ def parse_xes(
             | {_TRACE_KEY_MAP[k] for k in seen_trace_keys if k in _TRACE_KEY_MAP}
         ),
     }
-    return rows, detected
+    return rows.to_frame(), detected

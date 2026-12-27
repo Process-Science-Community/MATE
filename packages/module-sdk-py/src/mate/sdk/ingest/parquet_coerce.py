@@ -28,7 +28,11 @@ def coerce_object_columns(df: Any, string_only: set[str]) -> list[str]:
     object_cols = list(df.select_dtypes(include="object").columns)
     fixed_columns = [col for col in object_cols if df[col].isna().any()]
     for col in object_cols:
+        # A column of the string dtype is clean already; only its numbers need a look.
+        is_text = isinstance(df[col].dtype, pd.StringDtype) and df[col].notna().any()
         if col in string_only:
+            if is_text:
+                continue
             df[col] = df[col].map(lambda v: None if pd.isna(v) else str(v))
             continue
         non_null = df[col].dropna()
@@ -37,6 +41,8 @@ def coerce_object_columns(df: Any, string_only: set[str]) -> list[str]:
             if coerced.notna().all():
                 df[col] = pd.to_numeric(df[col], errors="coerce")
                 continue
+        if is_text:
+            continue
         df[col] = df[col].map(lambda v: None if pd.isna(v) else str(v))
     return fixed_columns
 

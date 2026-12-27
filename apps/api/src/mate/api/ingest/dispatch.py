@@ -21,87 +21,33 @@ On failure the status is flipped to 'failed' with `error` set.
 from __future__ import annotations
 
 import asyncio
+import os
+import shutil
 import time
-from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import structlog
-from sqlalchemy import update
+from sqlalchemy import case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.db.models import EventLog, Job
-from mate.api.ingest.aggregation import compute_cases
-from mate.api.ingest.compression import decompressed
-from mate.api.ingest.csv_parser import parse_csv
-from mate.api.ingest.json_parser import parse_json
-from mate.api.ingest.ocel import OcelParseResult, parse_ocel
-from mate.api.ingest.storage import LogPaths, log_paths
-from mate.api.ingest.xml_parser import parse_xml
-from mate.api.jobs.runtime import JobHandle, JobRuntime
+from mate.api.ingest.build import BuiltLog, ProgressFn, Source, build_log
+from mate.api.ingest.compression import detect_compression
+from mate.api.ingest.storage import log_paths
+from mate.api.jobs.runtime import JobHandle, JobRuntime, OffloadKilledError
 from mate.api.schemas.common import utc_isoformat
-from mate.api.schemas.event_logs import (
-    CsvColumnMapping,
-    JsonColumnMapping,
-    XmlColumnMapping,
-)
 from mate.api.storage import sync as storage_sync
-from mate.sdk.ingest import MissingRolesError, normalise_events
-from mate.sdk.ingest.parquet_coerce import coerce_object_columns, normalize_timestamps
-from mate.sdk.ingest.xes import parse_xes
 
 log = structlog.get_logger(__name__)
 
 IMPORT_JOB_TYPE = "event_log.import"
 
-
-class IngestStats(dict[str, Any]):
-    pass
-
-
-def _parse_case_centric(
-    source_format: str,
-    original_path: Path,
-    csv_mapping_data: dict[str, Any] | None,
-    xml_mapping_data: dict[str, Any] | None,
-    json_mapping_data: dict[str, Any] | None,
-    on_progress: Callable[[int], None] | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any] | None]:
-    """Parse the staged upload into rows (sync; runs in a worker thread).
-
-    The staged original may be compressed (gz / bz2 / xz / zip, possibly
-    nested) - `decompressed` magic-sniffs the bytes and hands the parser a
-    plain temp copy that lives only for the duration of the parse.
-
-    ``on_progress`` is called with the running row count by the streaming
-    parsers (see `_progress_bridge`). CSV/JSON parse in one shot, so they stay
-    silent and the job's "parsing" stage remains indeterminate for them.
-    """
-    with decompressed(original_path) as src:
-        if source_format in {"xes", "xes.gz"}:
-            rows, detected = parse_xes(src, on_progress=on_progress)
-            return rows, detected, None
-        if source_format == "csv":
-            mapping = (
-                CsvColumnMapping.model_validate(csv_mapping_data) if csv_mapping_data else None
-            )
-            rows, detected, used = parse_csv(src, mapping)
-            return rows, detected, used.model_dump()
-        if source_format == "xml":
-            xml_mapping = (
-                XmlColumnMapping.model_validate(xml_mapping_data) if xml_mapping_data else None
-            )
-            rows, detected, used_xml = parse_xml(src, xml_mapping, on_progress=on_progress)
-            return rows, detected, used_xml.model_dump()
-        if source_format == "json":
-            json_mapping = (
-                JsonColumnMapping.model_validate(json_mapping_data) if json_mapping_data else None
-            )
-            rows, detected, used_json = parse_json(src, json_mapping)
-            return rows, detected, used_json.model_dump()
-    raise ValueError(f"Source format {source_format!r} is not supported in v1.")
+# Directory inside the log's own, in which an import writes its files before they count.
+_STAGING_PREFIX = ".import-"
+_staging_in_use: set[Path] = set()
 
 
 # Parsers tick every 1000 rows, which is far too chatty for the bus on a large
@@ -110,25 +56,37 @@ def _parse_case_centric(
 _PARSE_PROGRESS_INTERVAL_SECONDS = 0.5
 
 
-def _progress_bridge(handle: JobHandle) -> Callable[[int], None]:
-    """Publish parser row counts from the parse thread onto the event loop.
+_STAGE_MESSAGES = {
+    "parsing": "Reading events",
+    "normalizing": "Normalising events",
+    "writing": "Writing the log",
+}
 
-    The parsers are sync and run inside `asyncio.to_thread`, so they cannot
-    await `handle.progress`. This hands them a plain callable that schedules the
-    coroutine back on the loop, throttled, and *never raises* into the parse:
-    `handle.progress` polls the cancel token, and a cancel is already handled by
-    the `raise_if_cancelled` right after the parse returns.
+
+def _progress_bridge(handle: JobHandle) -> ProgressFn:
+    """Publish the progress of ``build_log`` from its thread onto the event loop.
+
+    A plain callable that schedules the coroutine back on the loop, throttled within a
+    stage, and *never raises* into the caller: `handle.progress` polls the cancel token,
+    and a cancel is handled where the build is awaited.
     """
     loop = asyncio.get_running_loop()
-    state = {"last": 0.0}
+    state: dict[str, Any] = {"last": 0.0, "stage": "parsing"}
 
-    def tick(count: int) -> None:
+    def tick(count: int, stage: str = "parsing") -> None:
         now = time.monotonic()
-        if now - state["last"] < _PARSE_PROGRESS_INTERVAL_SECONDS:
+        entered = stage != state["stage"]
+        if not entered and now - state["last"] < _PARSE_PROGRESS_INTERVAL_SECONDS:
             return
-        state["last"] = now
+        state.update(last=now, stage=stage)
         future = asyncio.run_coroutine_threadsafe(
-            handle.progress(count, total=None, stage="parsing", message="Reading events"),
+            handle.progress(
+                count,
+                total=None if stage == "parsing" else count,
+                stage=stage,
+                message=_STAGE_MESSAGES[stage],
+                force=entered,
+            ),
             loop,
         )
         # Retrieve the result so a cancelled/failed publish never surfaces as an
@@ -138,21 +96,54 @@ def _progress_bridge(handle: JobHandle) -> Callable[[int], None]:
     return tick
 
 
-def _parse_ocel_source(original_path: Path, flavor: str) -> OcelParseResult:
-    """OCEL parse with the same transparent-decompression contract as above."""
-    with decompressed(original_path) as src:
-        return parse_ocel(src, flavor=flavor)
+# A source up to this size is read in a thread: a process of its own takes longer to start.
+_THREAD_MAX_BYTES = 2 * 1024 * 1024
+# One import above this size runs at a time (`jobs/queue.py`).
+_BIG_BYTES = 50 * 1024 * 1024
+# What a compressed event log holds per byte, roughly: XES shrinks 10 to 30 times.
+_COMPRESSION_FACTOR = 15
+
+
+def _source_bytes(path: Path) -> int:
+    """About how many bytes there are to parse."""
+    try:
+        size = path.stat().st_size
+        return size * _COMPRESSION_FACTOR if detect_compression(path) else size
+    except OSError:
+        return 0  # the import itself reports what is wrong with the file
+
+
+def _is_big(payload: dict[str, Any]) -> bool:
+    return _source_bytes(Path(str(payload.get("original_path", "")))) > _BIG_BYTES
+
+
+async def _build(handle: JobHandle, source: Source, staging: Path) -> BuiltLog:
+    on_progress = _progress_bridge(handle)
+    if _source_bytes(source.path) <= _THREAD_MAX_BYTES:
+        return await asyncio.to_thread(build_log, source, staging, on_progress)
+    try:
+        return await handle.run_in_child(build_log, source, staging, on_progress=on_progress)
+    except OffloadKilledError as exc:
+        handle.raise_if_cancelled()
+        raise ValueError(
+            "The import was stopped before it finished. Most likely the file needs more memory "
+            "than the server has: import a part of it, or as CSV instead of JSON or OCEL."
+        ) from exc
 
 
 async def _import_handler(handle: JobHandle) -> None:
     payload = handle.payload
     log_id: str = payload["log_id"]
-    source_format: str = payload["source_format"]
-    original_path = Path(payload["original_path"])
-    csv_mapping_data: dict[str, Any] | None = payload.get("csv_mapping")
-    xml_mapping_data: dict[str, Any] | None = payload.get("xml_mapping")
-    json_mapping_data: dict[str, Any] | None = payload.get("json_mapping")
-    ocel_flavor: str = payload.get("ocel_flavor") or "json"
+    source = Source(
+        path=Path(payload["original_path"]),
+        source_format=payload["source_format"],
+        csv_mapping=payload.get("csv_mapping"),
+        xml_mapping=payload.get("xml_mapping"),
+        json_mapping=payload.get("json_mapping"),
+        column_roles=payload.get("column_roles"),
+        ocel_flavor=payload.get("ocel_flavor") or "json",
+    )
+    object_centric = source.source_format == "ocel"
 
     paths = log_paths(log_id, handle.user_id)
     paths.ensure()
@@ -160,152 +151,92 @@ async def _import_handler(handle: JobHandle) -> None:
     log.info(
         "ingest.start",
         log_id=log_id,
-        source_format=source_format,
-        path=str(original_path),
+        source_format=source.source_format,
+        path=str(source.path),
     )
-
     await handle.progress(0, total=None, stage="parsing", message="Reading source file", force=True)
 
-    # Object-centric (OCEL) logs take a fully separate path: no case_id, no root
-    # events.parquet/cases.parquet, no variants - they persist under ocel/ only.
-    if source_format == "ocel":
-        await _import_ocel(handle, log_id, original_path, paths, flavor=ocel_flavor)
-        return
-
-    rows, detected, effective_mapping = await asyncio.to_thread(
-        _parse_case_centric,
-        source_format,
-        original_path,
-        csv_mapping_data,
-        xml_mapping_data,
-        json_mapping_data,
-        _progress_bridge(handle),
-    )
-
-    # The parser ran inside a single uninterruptible `to_thread` - cancel can't
-    # land mid-parse, so an in-flight parse finishes first. Poll here, the first
-    # gap with no progress call, so a cancel issued during parsing is honoured
-    # before we spend more work normalising/writing.
-    handle.raise_if_cancelled()
-
-    total_events = len(rows)
-    await handle.progress(
-        total_events,
-        total=total_events,
-        stage="normalizing",
-        message="Normalising events",
-        force=True,
-    )
-
-    df = pd.DataFrame(rows)
-    if df.empty:
-        raise ValueError("Source file contained zero events.")
-
-    # Column roles, timestamps, ordering and dtypes are normalised by the SDK importer,
-    # the same code `mate-module run` uses. Role resolution is best-effort: an imperfect
-    # match is still applied but flags `mapping_needs_review`, and an explicit
-    # `column_roles` override (from the settings re-map) wins outright.
+    # Left by an import the server did not survive.
+    for stale in set(paths.root.glob(f"{_STAGING_PREFIX}*")) - _staging_in_use:
+        await asyncio.to_thread(shutil.rmtree, stale, ignore_errors=True)
+    staging = paths.root / f"{_STAGING_PREFIX}{handle.id}"
+    _staging_in_use.add(staging)
+    staging.mkdir()
     try:
-        df, norm = normalise_events(df, payload.get("column_roles"))
-    except MissingRolesError as exc:
-        raise ValueError(
-            f"{exc} Open the log's settings → Column roles to map them manually."
-        ) from exc
-    column_roles = norm.column_roles
-    mapping_needs_review = norm.needs_review
-    source_columns = norm.source_columns
-    fixed_columns = norm.fixed_columns
-    # Rows whose timestamp failed to parse are dropped - never silently: the count is
-    # surfaced in detected_schema (meta.json + the log row).
-    rows_dropped_invalid_timestamp = norm.rows_dropped_invalid_timestamp
-    if rows_dropped_invalid_timestamp > 0:
+        built = await _build(handle, source, staging)
+        # Nothing is replaced for a job cancelled while it was reading.
+        handle.raise_if_cancelled()
+        for name in built.files:
+            os.replace(staging / name, paths.root / name)
+    finally:
+        _staging_in_use.discard(staging)
+        shutil.rmtree(staging, ignore_errors=True)
+
+    if built.rows_dropped_invalid_timestamp > 0:
         log.warning(
             "ingest.rows_dropped_invalid_timestamp",
             log_id=log_id,
-            dropped=rows_dropped_invalid_timestamp,
-            total=total_events,
+            dropped=built.rows_dropped_invalid_timestamp,
+            total=built.source_events,
         )
 
-    await handle.progress(
-        total_events,
-        total=total_events,
-        stage="writing",
-        message="Writing events.parquet",
-        force=True,
-    )
-
-    # The "writing" progress tick above already auto-raised on a pending cancel
-    # (JobHandle.progress polls the token first); this guards the cases write,
-    # which has no progress call before it.
-    df.to_parquet(paths.events, index=False, engine="pyarrow", compression="zstd")
-
-    handle.raise_if_cancelled()
-    cases_df = compute_cases(df)
-    cases_df.to_parquet(paths.cases, index=False, engine="pyarrow", compression="zstd")
-
-    detected_schema = {
-        **detected,
-        "columns": list(df.columns),
-        "source_columns": source_columns,
-        "row_count": len(df),
-        "rows_dropped_invalid_timestamp": rows_dropped_invalid_timestamp,
-        "column_roles": column_roles,
-        # How each role was matched (user / exact / fuzzy / fallback) - the same
-        # signal the import wizard shows as its confidence chip, kept so the
-        # log's settings can render it after the fact.
-        "column_role_quality": norm.column_role_quality,
-        "mapping_needs_review": mapping_needs_review,
-    }
-
+    log_model = "object_centric" if object_centric else "case_centric"
+    counts: dict[str, Any] = {"events_count": built.events_count}
+    if built.stats is not None:
+        counts.update(
+            objects_count=built.stats["objects_count"],
+            object_types_count=built.stats["object_types_count"],
+            relations_count=built.stats["relations_count"],
+        )
+    else:
+        counts.update(cases_count=built.cases_count, variants_count=built.variants_count)
     meta = {
         "log_id": log_id,
-        "source_format": source_format,
-        "source_filename": original_path.name,
+        "source_format": source.source_format,
+        **({"ocel_flavor": source.ocel_flavor} if object_centric else {}),
+        "source_filename": source.path.name,
         "imported_at": datetime.now(UTC).isoformat(),
-        "log_model": "case_centric",
-        "events_count": len(df),
-        "cases_count": int(cases_df.shape[0]),
-        "variants_count": int(cases_df["variant_id"].nunique()),
-        "date_min": _to_iso(df["timestamp"].min()),
-        "date_max": _to_iso(df["timestamp"].max()),
-        "detected_schema": detected_schema,
-        "mapping": effective_mapping,
+        "log_model": log_model,
+        **counts,
+        "date_min": _to_iso(built.date_min),
+        "date_max": _to_iso(built.date_max),
+        "detected_schema": built.detected_schema,
+        **({} if object_centric else {"mapping": built.mapping}),
     }
     paths.write_meta(meta)
+
+    # Distinct topics, so case-centric subscribers never wake for an OCEL import.
+    topic = "ocel.imported" if object_centric else "log.imported"
 
     # The log is `ready` the moment it is parsed - module precompute is lazy and
     # never gates it. `data_revision` moves on so results computed against the
     # previous data (a reimport / remap) read as stale.
     async with handle.sessionmaker() as session:
         _nodes, plan = await _precompute_plan(
-            "log.imported",
+            topic,
             handle.user_id,
             session,
             log_id=log_id,
-            log_model="case_centric",
-            detected_schema=detected_schema,
-            events_count=len(df),
-            cases_count=int(cases_df.shape[0]),
+            log_model=log_model,
+            detected_schema=built.detected_schema,
+            events_count=built.events_count,
+            cases_count=built.cases_count,
         )
         await session.execute(
             update(EventLog)
             .where(EventLog.id == log_id)
             .values(
+                {"cases_count": None, "variants_count": None, **counts},
+            )
+            .values(
                 status="ready",
                 data_revision=EventLog.data_revision + 1,
-                log_model="case_centric",
-                events_count=meta["events_count"],
-                cases_count=meta["cases_count"],
-                variants_count=meta["variants_count"],
-                date_min=df["timestamp"].min().to_pydatetime()
-                if pd.notna(df["timestamp"].min())
-                else None,
-                date_max=df["timestamp"].max().to_pydatetime()
-                if pd.notna(df["timestamp"].max())
-                else None,
-                detected_schema=detected_schema,
-                column_roles=column_roles,
-                mapping_needs_review=mapping_needs_review,
+                log_model=log_model,
+                date_min=built.date_min.to_pydatetime() if built.date_min is not None else None,
+                date_max=built.date_max.to_pydatetime() if built.date_max is not None else None,
+                detected_schema=built.detected_schema,
+                column_roles=built.column_roles,
+                mapping_needs_review=built.needs_review,
                 imported_at=datetime.now(UTC).replace(tzinfo=None),
                 error=None,
             )
@@ -319,18 +250,13 @@ async def _import_handler(handle: JobHandle) -> None:
     await storage_sync.persist_log(handle.user_id, log_id)
 
     await handle.progress(
-        total_events,
-        total=total_events,
+        built.source_events,
+        total=built.source_events,
         stage="done",
         message="Import complete",
         force=True,
     )
-    log.info(
-        "ingest.complete",
-        log_id=log_id,
-        events=meta["events_count"],
-        cases=meta["cases_count"],
-    )
+    log.info("ingest.complete", log_id=log_id, log_model=log_model, **counts)
 
     # Hand the precompute DAG plan to the jobs UI before the children spawn, so a
     # live import's group card can render waiting/skipped steps immediately (the
@@ -342,196 +268,17 @@ async def _import_handler(handle: JobHandle) -> None:
             {"id": handle.id, "user_id": handle.user_id, "precompute_plan": plan},
         )
 
-    await handle.bus.publish(
-        "log.imported",
-        {
-            "log_id": log_id,
-            "user_id": handle.user_id,
-            "import_job_id": handle.id,
-            "events_count": meta["events_count"],
-            "cases_count": meta["cases_count"],
-            "detected_schema": detected_schema,
-            "fixed_columns": fixed_columns,
-        },
-    )
-    # The log is already openable; the frontend flips it on this.
-    await handle.bus.publish("log.ready", {"user_id": handle.user_id, "log_id": log_id})
-
-
-async def _import_ocel(
-    handle: JobHandle,
-    log_id: str,
-    original_path: Path,
-    paths: LogPaths,
-    *,
-    flavor: str = "json",
-) -> None:
-    """Import an object-centric (OCEL) log.
-
-    Parses with pm4py into the four canonical tables and persists them under
-    ``ocel/`` - deliberately NOT writing the case-centric root
-    events.parquet/cases.parquet (their absence is the isolation guard).
-
-    ``flavor`` (``json`` / ``xml`` / ``sqlite``) selects the pm4py reader; it's
-    content-detected at upload and recovered from meta.json on re-import.
-    """
-    result = await asyncio.to_thread(_parse_ocel_source, original_path, flavor)
-
-    # First gap after the single uninterruptible parse `to_thread` - honour a
-    # cancel issued during parsing before normalising/writing the OCEL tables.
-    handle.raise_if_cancelled()
-
-    await handle.progress(
-        result.stats["events_count"],
-        total=result.stats["events_count"],
-        stage="normalizing",
-        message="Normalising object-centric tables",
-        force=True,
-    )
-
-    events = result.events
-    objects = result.objects
-    relations = result.relations
-    o2o = result.o2o
-    cols = result.columns
-
-    # Parquet-safe dtype coercion for every frame. Identifier / type / activity /
-    # qualifier columns are forced to string so all-digit oids aren't re-typed.
-    coerce_object_columns(events, string_only={cols["event_id"], cols["event_activity"]})
-    coerce_object_columns(objects, string_only={cols["object_id"], cols["object_type"]})
-    coerce_object_columns(
-        relations,
-        string_only={
-            cols["event_id"],
-            cols["event_activity"],
-            cols["object_id"],
-            cols["object_type"],
-            cols["qualifier"],
-        },
-    )
-    coerce_object_columns(o2o, string_only=set(o2o.columns))
-
-    # Timestamps → tz-naive UTC (mirrors the case-centric path).
-    events = normalize_timestamps(events, cols["event_timestamp"])
-    if cols["event_timestamp"] in relations.columns and not relations.empty:
-        relations = normalize_timestamps(relations, cols["event_timestamp"])
-
-    await handle.progress(
-        result.stats["events_count"],
-        total=result.stats["events_count"],
-        stage="writing",
-        message="Writing OCEL tables",
-        force=True,
-    )
-
-    paths.ensure()
-    # Last gap before the OCEL parquet writes - the "writing" progress tick above
-    # already polls the token, but guard explicitly so a cancel during the
-    # coerce/normalize step stops before any file lands.
-    handle.raise_if_cancelled()
-    events.to_parquet(paths.ocel_events, index=False, engine="pyarrow", compression="zstd")
-    objects.to_parquet(paths.ocel_objects, index=False, engine="pyarrow", compression="zstd")
-    relations.to_parquet(paths.ocel_relations, index=False, engine="pyarrow", compression="zstd")
-    o2o.to_parquet(paths.ocel_o2o, index=False, engine="pyarrow", compression="zstd")
-
-    ts_series = events[cols["event_timestamp"]]
-    date_min = ts_series.min() if not events.empty else None
-    date_max = ts_series.max() if not events.empty else None
-
-    meta = {
+    event = {
         "log_id": log_id,
-        "source_format": "ocel",
-        "ocel_flavor": flavor,
-        "source_filename": original_path.name,
-        "imported_at": datetime.now(UTC).isoformat(),
-        "log_model": "object_centric",
-        "events_count": result.stats["events_count"],
-        "objects_count": result.stats["objects_count"],
-        "object_types_count": result.stats["object_types_count"],
-        "relations_count": result.stats["relations_count"],
-        "date_min": _to_iso(date_min),
-        "date_max": _to_iso(date_max),
-        "detected_schema": result.detected_schema,
+        "user_id": handle.user_id,
+        "import_job_id": handle.id,
+        **{k: v for k, v in counts.items() if k != "variants_count"},
+        "detected_schema": built.detected_schema,
     }
-    paths.write_meta(meta)
-
-    async with handle.sessionmaker() as session:
-        _nodes, plan = await _precompute_plan(
-            "ocel.imported",
-            handle.user_id,
-            session,
-            log_id=log_id,
-            log_model="object_centric",
-            detected_schema=result.detected_schema,
-            events_count=result.stats["events_count"],
-            cases_count=None,
-        )
-        await session.execute(
-            update(EventLog)
-            .where(EventLog.id == log_id)
-            .values(
-                status="ready",
-                data_revision=EventLog.data_revision + 1,
-                log_model="object_centric",
-                events_count=result.stats["events_count"],
-                objects_count=result.stats["objects_count"],
-                object_types_count=result.stats["object_types_count"],
-                relations_count=result.stats["relations_count"],
-                cases_count=None,
-                variants_count=None,
-                date_min=date_min.to_pydatetime() if pd.notna(date_min) else None,
-                date_max=date_max.to_pydatetime() if pd.notna(date_max) else None,
-                detected_schema=result.detected_schema,
-                column_roles=None,
-                mapping_needs_review=False,
-                imported_at=datetime.now(UTC).replace(tzinfo=None),
-                error=None,
-            )
-        )
-        if plan:
-            await _stash_precompute_plan(session, handle.id, plan)
-        await session.commit()
-
-    # Persist the freshly-written OCEL log dir to the S3 primary store (no-op in
-    # local mode). Best-effort: a failure is logged, the local copy still serves.
-    await storage_sync.persist_log(handle.user_id, log_id)
-
-    await handle.progress(
-        result.stats["events_count"],
-        total=result.stats["events_count"],
-        stage="done",
-        message="Import complete",
-        force=True,
-    )
-    log.info(
-        "ingest.complete",
-        log_id=log_id,
-        events=result.stats["events_count"],
-        objects=result.stats["objects_count"],
-        log_model="object_centric",
-    )
-
-    if plan:
-        await handle.bus.publish(
-            "job.plan",
-            {"id": handle.id, "user_id": handle.user_id, "precompute_plan": plan},
-        )
-
-    # Distinct topic from `log.imported` so case-centric subscribers never wake
-    # for an OCEL import.
-    await handle.bus.publish(
-        "ocel.imported",
-        {
-            "log_id": log_id,
-            "user_id": handle.user_id,
-            "import_job_id": handle.id,
-            "events_count": result.stats["events_count"],
-            "objects_count": result.stats["objects_count"],
-            "object_types_count": result.stats["object_types_count"],
-            "relations_count": result.stats["relations_count"],
-            "detected_schema": result.detected_schema,
-        },
-    )
+    if not object_centric:
+        event["fixed_columns"] = built.fixed_columns
+    await handle.bus.publish(topic, event)
+    # The log is already openable; the frontend flips it on this.
     await handle.bus.publish("log.ready", {"user_id": handle.user_id, "log_id": log_id})
 
 
@@ -596,12 +343,52 @@ async def _stash_precompute_plan(
         job_row.payload_json = payload
 
 
+async def _settle_unfinished(session: AsyncSession, payload: dict[str, Any], reason: str) -> None:
+    """An import that did not finish left the log as it was: one that was imported before
+    is ``ready`` with its old data, any other is ``failed`` and says why."""
+    await session.execute(
+        update(EventLog)
+        .where(EventLog.id == payload.get("log_id"), EventLog.status == "importing")
+        .values(
+            status=case((EventLog.imported_at.is_not(None), "ready"), else_="failed"),
+            error=case((EventLog.imported_at.is_not(None), None), else_=reason),
+        )
+    )
+
+
+async def settle_interrupted_imports(session: AsyncSession) -> None:
+    """At start: settle the logs whose import went down with the previous process."""
+    waiting = set(
+        (await session.scalars(select(EventLog.id).where(EventLog.status == "importing"))).all()
+    )
+    if not waiting:
+        return
+    active = await session.scalars(
+        select(Job.payload_json).where(
+            Job.type == IMPORT_JOB_TYPE, Job.status.in_(("queued", "running"))
+        )
+    )
+    waiting -= {payload.get("log_id") for payload in active}
+    for log_id in waiting:
+        await _settle_unfinished(
+            session, {"log_id": log_id}, "The import was interrupted. Import the file again."
+        )
+    await session.commit()
+    if waiting:
+        log.info("ingest.interrupted_settled", logs=len(waiting))
+
+
 def register_import_handler(runtime: JobRuntime) -> None:
-    runtime.register(IMPORT_JOB_TYPE, _import_handler)
+    runtime.register(
+        IMPORT_JOB_TYPE,
+        _import_handler,
+        lane="import",
+        is_big=_is_big,
+        on_unfinished=_settle_unfinished,
+    )
 
 
 __all__ = [
     "IMPORT_JOB_TYPE",
-    "IngestStats",
     "register_import_handler",
 ]

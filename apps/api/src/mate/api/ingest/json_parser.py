@@ -26,8 +26,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
+
 from mate.api.ingest.detect import looks_like_ocel_json
 from mate.api.schemas.event_logs import JsonColumnMapping
+from mate.sdk.ingest.frame import RowFrame
 
 # Object keys that, when present, are the most likely home of the event array.
 _ARRAY_KEY_PREFERENCE = ("events", "event_log", "cases", "log", "records", "data", "items")
@@ -197,17 +200,18 @@ def autodetect_mapping(probe: dict[str, Any]) -> JsonColumnMapping | None:
 def parse_json(
     path: Path,
     mapping: JsonColumnMapping | None,
-) -> tuple[list[dict[str, Any]], dict[str, Any], JsonColumnMapping]:
-    """Parse ``path`` into event rows.
+) -> tuple[pd.DataFrame, dict[str, Any], JsonColumnMapping]:
+    """Parse ``path`` into a frame with one row per event.
 
-    Returns ``(rows, detected_schema, effective_mapping)``. When ``mapping`` is
+    Returns ``(frame, detected_schema, effective_mapping)``. When ``mapping`` is
     omitted we autodetect; if that can't resolve the three mandatory roles we
     still return the raw fields so the central resolver in ``dispatch`` can map
     them (and flag the log for review).
     """
-    doc = _load(path)
+    # Before the document is loaded below: probing loads it too, one copy at a time.
+    autodetected = autodetect_mapping(probe_json(path)) if mapping is None else None
     event_path = mapping.event_path if mapping else None
-    records, resolved = _locate_events(doc, event_path)
+    records, resolved = _locate_events(_load(path), event_path)
     if not records:
         raise ValueError(
             "Could not find an array of event records in the JSON file. Submit a "
@@ -216,8 +220,7 @@ def parse_json(
 
     effective = mapping
     if effective is None:
-        probe = probe_json(path)
-        effective = autodetect_mapping(probe)
+        effective = autodetected
         if effective is None:
             # Leave the role columns raw - empty role names never match a real
             # field, so nothing is renamed and the resolver maps them centrally.
@@ -239,15 +242,16 @@ def parse_json(
     for src, canonical in effective.extra.items():
         rename[src] = canonical
 
-    rows: list[dict[str, Any]] = []
+    rows = RowFrame()
     seen_fields: set[str] = set()
-    for record in records:
-        fields = _record_fields(record)
+    records.reverse()
+    while records:  # each record is freed once its row is stored
+        fields = _record_fields(records.pop())
         seen_fields.update(fields)
         row: dict[str, Any] = {}
         for src, value in fields.items():
             row[rename.get(src, src)] = value
-        rows.append(row)
+        rows.add(row)
 
     detected = {
         "json_event_path": resolved,
@@ -255,7 +259,7 @@ def parse_json(
         "canonical_columns": sorted(set(rename.values())),
         "mapping": effective.model_dump(),
     }
-    return rows, detected, effective
+    return rows.to_frame(), detected, effective
 
 
 __all__ = ["autodetect_mapping", "parse_json", "probe_json", "sample_json_events"]
