@@ -163,7 +163,7 @@ def test_run_passes_other_keys_to_a_handler_with_kwargs(
         ("empty.csv", b""),
         ("latin.csv", "case_id,activity,timestamp\n1,prüfen,2026-01-01\n".encode("latin-1")),
         ("cut.xes", b"<log><trace>"),
-        ("cut.xes.gz", gzip.compress(b"<log></log>" * 50)[:-12]),
+        ("cut.xes.gz", gzip.compress(b"<log></log>" * 50, mtime=0)[:-12]),
     ],
 )
 def test_run_names_a_file_it_cannot_read(

@@ -2,14 +2,16 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Communication Style
-- Responses in English only
-- Technical, terse, engineering-first tone
-- No introductory summaries or recaps
-- No filler phrases ("Heute entsteht genau dieser Drift:", "Folge:", etc.)
-- State problems and solutions directly: problem → root cause → fix
-- Use inline code for all file paths, commands, identifiers
-- Max 5 bullet points per topic; no nested elaboration
+## Output style (every agent and subagent)
+- Answer first, in the language of the request. No preamble, no recap of the task, no closing offer.
+- As short as the question allows: a question gets 1–5 sentences, a finished change at most about
+  15 lines: what changed, how it was checked, what is open. More only when asked for detail.
+- Problem → cause → fix. One line per point, at most 5 points per list, no nested lists.
+- Paths, commands and identifiers in inline code. Point to `file:line` instead of pasting code or logs;
+  from a log, quote only the line that matters.
+- Never shorten away: failed or skipped checks, risks, data loss, decisions the owner must take.
+- While working: no narration of single steps. Subagents return findings only, one line each with `file:line`.
+- Code, commit messages and docs stay in English and in full sentences; docs say each thing once and link to it.
 
 ## What this is
 
@@ -37,12 +39,13 @@ make catalog        # rebuild modules/CATALOG.md after a manifest change
 make docs           # rebuild the manual in landing/docs/site
 make sandbox-check  # attack tests against the module sandbox (Docker)
 make codegen        # regenerate apps/web/lib/api-types.ts from the running API's /openapi.json
-make up / up-dev    # docker compose (prod-style / dev overlay with hot reload)
+make up             # docker compose, prod-style; DEV=1 adds the dev overlay with hot reload
 ```
 
 - **Run a single Python test:** `uv run --extra dev pytest apps/api/tests/test_foo.py::test_bar -v`
 - **Modules:** `make new ID=x [PANEL=1]` scaffolds, `make test ID=x` runs `modules/x/tests`, `make validate` checks manifest + `HOW_TO_USE.md` + `layout.json` (all via the SDK's `mate-module` CLI). Debugging recipes per execution mode: [`docs/DEV_LITE.md`](./docs/DEV_LITE.md).
-- **Type-check Python:** `uv run pyright` (strict mode, `apps/api/src` + `packages/module-sdk-py/src`).
+- **Type-check Python:** `uv run python scripts/ci/pyright_ratchet.py` (strict; fails only above the baseline). Plain `uv run pyright` always lists the old errors.
+- **Destructive targets:** `make clean` wipes `data/` and the Docker databases, `make deploy` pushes and changes production. Run neither unless the user asked for exactly that. `make preflight` kills whatever listens on `:8000`.
 - **DB migration:** add a file under `apps/api/alembic/versions/`; `make api` and the api container both run `alembic upgrade head` on boot.
 - After changing API route signatures or Pydantic schemas, run `make codegen` (API must be running on `:8000`) so the web app's generated types stay in sync.
 
@@ -66,7 +69,7 @@ Modules are the extension mechanism – process-discovery, performance, complexi
 - A module is a `Module` subclass (`module.py`) instantiated **once per process**. Handlers receive a `ModuleContext` (`packages/module-sdk-py/src/mate/sdk/context.py`) exposing the event log (DuckDB/pandas/polars/pm4py), per-`(log_id, module_id)` cache, config, progress reporter, bus, and capability registry. All as typed Protocols – depend on the Protocol, not the impl.
 - Modules talk to each other two ways: the **event bus** (fire-and-forget, must declare `provides:`/`consumes:` in the manifest) and the **capability registry** (typed request/response RPC).
 - `isolation: subprocess` in a manifest runs the module in a long-lived worker on its own venv Python, proxied over Unix-socket JSON-RPC (`subprocess_host.py` / `subprocess_worker.py`) – for a **different Python version** than the platform or a hard native-lib conflict. Supports `@route`/`@job`/`@on_event`; DataFrames (`event_log.pandas()/polars()/pm4py()`) cross via a Parquet handoff on the shared filesystem.
-- **Modules don't have to be Python.** A manifest `runtime:` block (`kind: jvm`, self-contained fat jar, JRE baked into the api image) mounts the module through the same bridge; the wire contract is `modules/PROTOCOL.md`, per-runtime materialise/launch lives in `modules/runtimes/`, and `modules/performance_java` is the reference. Node/R kinds are design-reserved (rejected today). Worker crashes auto-respawn with backoff (`test_bridge_respawn.py`); cross-runtime conformance in `test_worker_conformance.py` (JVM cases need `make jvm` + a JDK, else they skip).
+- **Modules don't have to be Python.** A manifest `runtime:` block (`kind: jvm`, self-contained fat jar, JRE baked into the api image) mounts the module through the same bridge; the wire contract is `modules/PROTOCOL.md`, per-runtime materialise/launch lives in `apps/api/src/mate/api/modules/runtimes/`, and `modules/performance_java` is the reference. Node/R kinds are design-reserved (rejected today). Worker crashes auto-respawn with backoff (`test_bridge_respawn.py`); cross-runtime conformance in `test_worker_conformance.py` (JVM cases need `make jvm` + a JDK, else they skip).
 - **A module can bring modules along** (`Module.submodules()` + `ctx.refresh_submodules()`, loader `_sync_submodules`): each gets its own tile, page, settings and guide, lives in the parent's folder and shares its result cache. `modules/ocelescope_bridge` turns every installed Ocelescope plugin into one. A loaded id therefore need not have a folder of its own: use `LoadedModule.discovered.folder` / `parent_id`, never `modules/<id>`.
 - **Per-user ownership** is reference-counted via the `module_installs` table – modules are shared in-process code but each user owns their install (gates list/upload/delete). Don't assume a module is globally enabled.
 - **Frontend panels** are bundled separately by `apps/web/scripts/bundle-modules.mjs` (runs on `predev`/`build` and watches in dev), NOT by the Next build. Panels may only import `@/` paths listed in `apps/web/lib/runtime-externals.json` – other imports break the esbuild bundle.
