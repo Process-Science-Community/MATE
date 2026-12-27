@@ -71,6 +71,7 @@ from mate.api.modules.reads import PATIENCE_S, ReadFlights, busy_error, read_key
 from mate.api.modules.registry import CapabilityRegistry
 from mate.api.modules.runtimes import runtime_for
 from mate.api.modules.sandbox import (
+    DEPS_DIR,
     SandboxBridge,
     install_dependencies,
     is_sandboxed,
@@ -183,12 +184,12 @@ class LoadedModule:
         """The versions the module's results are computed with."""
         python = self.manifest.dependencies.python
         folder = self.discovered.folder
+        if is_sandboxed(folder):  # the platform's own packages, with the upload's on top
+            return module_software(folder / DEPS_DIR, python.packages, own_process=False)
         return module_software(
             venv_site_packages(folder),
             python.packages,
-            own_process=python.isolation == "subprocess"
-            or self.manifest.runtime.kind == "jvm"
-            or is_sandboxed(folder),
+            own_process=python.isolation == "subprocess" or self.manifest.runtime.kind == "jvm",
         )
 
 

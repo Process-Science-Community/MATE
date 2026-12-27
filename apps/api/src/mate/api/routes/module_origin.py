@@ -317,9 +317,14 @@ def _text(method: ResultMethod, with_values: bool, citation: str | None) -> str:
             + (f" in {log.cases} cases" if log.cases is not None else "")
             + (f", SHA-256 {log.sha256}" if log.sha256 else ", no longer available")
             + (
-                f". Columns read as {', '.join(log.column_roles)}: "
-                f"{', '.join(map(str, log.column_roles.values()))}"
-                if log.column_roles
+                f". Columns: {renamed}"
+                if (
+                    renamed := ", ".join(
+                        f"{column} read as {role}"
+                        for role, column in (log.column_roles or {}).items()
+                        if column != role
+                    )
+                )
                 else ""
             )
             + (". Cells were edited in MATE afterwards." if log.edited else ".")

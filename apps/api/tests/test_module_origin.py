@@ -8,7 +8,8 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from httpx import AsyncClient
@@ -24,6 +25,7 @@ from mate.api.modules.cache import (
     result_dir,
     software_versions,
 )
+from mate.api.modules.loader import LoadedModule
 from mate.api.storage import sync
 
 from .conftest import TEST_USER_ID
@@ -302,22 +304,43 @@ async def test_a_route_that_needs_a_log_says_so(client_with_sample_mod: AsyncCli
     assert (await client_with_sample_mod.get(f"{base}/ping")).status_code == 200
 
 
-def test_a_module_is_cited_with_its_own_libraries(tmp_path: Path) -> None:
+def test_a_module_is_cited_with_its_own_libraries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A subprocess module with pandas 2 was cited with the platform's pandas 3."""
+    site = tmp_path / "lib" / "python3.13" / "site-packages"
     for name in ("pandas-2.2.2", "Some_Method-1.4", "not_asked_for-9.9"):
-        (tmp_path / f"{name}.dist-info").mkdir()
+        (site / f"{name}.dist-info").mkdir(parents=True)
+    (tmp_path / "pyvenv.cfg").write_text("home = /opt\nversion_info = 3.13.5\n")
     platform = software_versions()
     declared = ["pandas>=2,<3", "some-method @ git+https://example.org/x.git"]
 
-    apart = module_software(tmp_path, declared, own_process=True)
+    apart = module_software(site, declared, own_process=True)
+    assert apart["python"] == "3.13.5"
     assert (apart["pandas"], apart["some-method"]) == ("2.2.2", "1.4")
     assert apart["commit"] == platform["commit"]
     assert "pm4py" not in apart and "not-asked-for" not in apart
 
     # In the API's process both copies can be the one that computed.
-    shared = module_software(tmp_path, declared, own_process=False)
+    shared = module_software(site, declared, own_process=False)
+    assert shared["python"] == platform["python"]
     assert shared["pandas"] == platform["pandas"]
     assert shared["pandas (module's own)"] == "2.2.2"
+
+    # An upload runs on the platform's packages with its own from `.deps` on top. It was cited
+    # without pandas and without the packages it asked for.
+    upload = tmp_path / "upload"
+    monkeypatch.setattr("mate.api.modules.loader.is_sandboxed", lambda folder: folder == upload)
+    (upload / ".deps" / "networkx-3.3.dist-info").mkdir(parents=True)
+    python = SimpleNamespace(packages=["networkx==3.3"], isolation="subprocess")
+    loaded = SimpleNamespace(
+        discovered=SimpleNamespace(folder=upload),
+        manifest=SimpleNamespace(
+            dependencies=SimpleNamespace(python=python), runtime=SimpleNamespace(kind="python")
+        ),
+    )
+    cited = LoadedModule.software.func(cast(LoadedModule, loaded))
+    assert (cited["networkx"], cited["pandas"]) == ("3.3", platform["pandas"])
 
 
 @pytest.mark.asyncio

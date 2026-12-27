@@ -41,7 +41,7 @@ modules/<folder>/
 ├── HOW_TO_USE.md           # required – the user guide (see "The how-to-use guide" below)
 ├── CHANGELOG.md            # required – one entry per version (docs/MODULE_REVIEW.md)
 ├── README.md               # optional – developer notes: provenance, method spec, setup
-├── pyproject.toml          # optional – synthesised from the manifest for the install if absent
+├── pyproject.toml          # optional – written from the manifest if absent, and kept in step with it. Your own file wins over the manifest
 ├── events.py               # recommended – Pydantic schemas for emitted events
 ├── tests/                  # pytest tests for your handlers
 ├── layout.json            # optional – declarative module page (cards on a grid), see §7 "Layout"
@@ -572,7 +572,7 @@ Use the platform's building blocks (the `@/components/ui/…` entries in that li
 
 ### Outputs (data the platform renders for you)
 
-An **output** is a named, typed piece of data your module exposes – no frontend code. Each `outputs:` entry points at one of your `@route.get` paths (a concrete path such as `/data/rows` may be served by a templated route like `/data/{name}`); the platform calls it, normalizes the JSON into a shape-tagged envelope and renders it with a built-in visualization (bar, line, table, process map, KPI, ...). Outputs show up in a dashboard's **Cards & data** palette, can back `viz` cards in `layout.json`, and are listed for MCP clients (`list_module_outputs` / `get_module_output_data`).
+An **output** is a named, typed piece of data your module exposes – no frontend code. Each `outputs:` entry points at one of your `@route.get` paths (a concrete path such as `/data/rows` may be served by a templated route like `/data/{name}`); the platform calls it, normalizes the JSON into a shape-tagged envelope and renders it with a built-in visualization (bar, line, table, process map, KPI, ...). Outputs show up in a dashboard's **Cards & data** palette, can back `viz` cards in `layout.json`, and are listed for MCP clients (`list_module_outputs` / `get_module_output_data`). An MCP client reads only what your route finds in `ctx.cache`, never the events, so an output of a route that stores nothing stays unreadable there.
 
 ```yaml
 outputs:
@@ -797,7 +797,7 @@ The platform creates and owns `modules/<folder>/.venv`. An `in_process` module w
 
 **Python version (important).** `in_process` modules (the default) are imported into the *platform's own interpreter*, so their venv is always built on **exactly that Python** – currently 3.12. Your manifest's `requires-python` is a **validation gate**, not an interpreter selector: if the platform's Python doesn't satisfy it, the module fails to load with a clear, actionable message. You therefore **never hand-pin `<3.13`** to dodge ABI mismatches – the platform pins the interpreter for you. Declare `requires-python` only when your dependencies genuinely can't run on a newer Python (e.g. a C-extension with no wheels for it); the gate then turns that into a fast, clear failure instead of a cryptic wheel-build error.
 
-If you genuinely need a **different Python version** than the platform, set `isolation: subprocess`. The platform spawns a long-lived worker from your venv on its own interpreter (selected by `requires-python`; uv picks or auto-downloads it) and proxies handler calls over a Unix-socket JSON-RPC. The `ModuleContext` interface is unchanged – `@route`, `@job`, and `@on_event` all work, and `event_log.pandas()/polars()/pm4py()` stream the log to your process via a Parquet handoff. Caveats: each call adds 5–50 ms; `inherit` names are installed into your own venv (no shared interpreter to inherit from across a process boundary); job cancellation is best-effort; dynamic `@job(title=...)` callables fall back to a static label; the context has no `user_id`, `open_event_log` or `object_log`. Use subprocess only when you actually need a different Python or have a hard native-lib conflict (e.g. `numpy 1.x` while the platform ships `numpy 2.x`).
+If you genuinely need a **different Python version** than the platform, set `isolation: subprocess`. The platform spawns a long-lived worker from your venv on its own interpreter (selected by `requires-python`; uv picks or auto-downloads it) and proxies handler calls over a Unix-socket JSON-RPC. The `ModuleContext` interface is unchanged – `@route`, `@job`, and `@on_event` all work, and `event_log.pandas()/polars()/pm4py()` stream the log to your process via a Parquet handoff. Caveats: each call adds 5–50 ms; `inherit` names are installed into your own venv in their newest version, not in the platform's (no shared interpreter to inherit from across a process boundary), so pin under `packages` what your figures depend on; a different Python too unless `requires-python` says which; job cancellation is best-effort; dynamic `@job(title=...)` callables fall back to a static label; the context has no `user_id`, `open_event_log` or `object_log`. Use subprocess only when you actually need a different Python or have a hard native-lib conflict (e.g. `numpy 1.x` while the platform ships `numpy 2.x`).
 
 ### Other languages
 
@@ -891,6 +891,7 @@ mate-module run modules/my_module /summary --config top_default=5
 - The log is a `.csv`, `.xes` or `.xes.gz` and is normalised by the same code as the platform's import (`mate.sdk.ingest`, internal). A CSV is read comma-separated and as text. If the case, activity or timestamp column was only guessed, `run` stops and names the three flags.
 - Parameters are stricter than on the server: an unknown name or a missing required one is an error, values are checked against the handler's annotations, and a model or list is written as JSON. A `@job` route runs directly and prints the keys it cached.
 - Before a `GET` route it runs the module's job-backed `@on_event("log.imported")` handler, as the hosted page does. Object-centric and JVM modules, and logs below the manifest's `required_columns`, `min_events` or `min_cases`, are refused.
+- `packages:` are not installed for a run: it uses what this Python has, and warns when that is another version than the manifest asks for.
 - The result is JSON on stdout (NaN is an error, as in the API); notes and warnings go to stderr, exit status 1 on failure. After the run it warns for each cache value that is not JSON or exceeds 32 MB: that works as a reviewed module and fails as an upload.
 
 ---

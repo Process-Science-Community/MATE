@@ -27,6 +27,7 @@ import typing
 import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -303,6 +304,26 @@ def _precompute_handlers(module: Module) -> list[Any]:
     return found
 
 
+def _other_versions(manifest: Manifest) -> list[str]:
+    """Declared packages this process has in another version: the module ran without its own
+    environment, so the figures can differ from the hosted ones."""
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    out: list[str] = []
+    for spec in manifest.dependencies.python.packages:
+        try:
+            wanted = Requirement(spec)
+            here = metadata.version(wanted.name)
+        except (InvalidRequirement, metadata.PackageNotFoundError):
+            continue
+        if not wanted.specifier.contains(here, prereleases=True):
+            out.append(
+                f"ran with {wanted.name} {here}, the manifest asks for {wanted.specifier}: "
+                "install that version here to get the hosted result."
+            )
+    return out
+
+
 def _warn_cache(cache: dict[str, Any]) -> None:
     for key, value in cache.items():
         try:
@@ -413,6 +434,8 @@ async def _run(args: Any) -> int:
         except (ValueError, TypeError) as exc:
             raise UserError(f"the result is not JSON the API could return: {exc}") from exc
         print(text)
+        for difference in _other_versions(manifest):
+            _say(difference)
         _say("no sandbox, no filters, no other modules: this does not prove it works hosted.")
         return 0
     finally:

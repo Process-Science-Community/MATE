@@ -72,7 +72,7 @@ def module_software(
 ) -> dict[str, str]:
     """`software_versions` for a module with its own packages.
 
-    A module in its own process computes with its own pandas, not with the platform's. One
+    A module in its own process computes with its own Python and pandas, not with the platform's. One
     in the API's process can meet both (`ctx.run_in_process` prefers its own), so both are
     named. Reads folder names only: the packages of an upload are not trusted."""
     installed: dict[str, str] = {}
@@ -84,6 +84,10 @@ def module_software(
     if own_process:
         for name in _RESULT_LIBRARIES:
             versions.pop(name, None)
+        with contextlib.suppress(OSError):
+            config = (site_packages.parents[2] / "pyvenv.cfg").read_text()
+            if own := re.search(r"^version_info\s*=\s*(\d+(?:\.\d+)+)", config, re.MULTILINE):
+                versions["python"] = own[1]
     declared = [m[0] for p in packages if (m := re.match(r"[A-Za-z0-9._-]+", p.strip()))]
     for name in dict.fromkeys(map(_canonical, (*_RESULT_LIBRARIES, *declared))):
         if (version := installed.get(name)) is not None and versions.get(name) != version:
