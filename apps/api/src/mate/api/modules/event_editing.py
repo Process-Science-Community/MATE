@@ -22,7 +22,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
-from sqlalchemy import update
+from fastapi import HTTPException
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.db.models import EventEdit, EventLog
@@ -40,13 +41,26 @@ _locks_guard = asyncio.Lock()
 _RESORT_FIELDS = frozenset({"case_id", "activity", "timestamp"})
 
 
-async def _lock_for(log_id: str) -> asyncio.Lock:
+async def log_write_lock(log_id: str) -> asyncio.Lock:
+    """Held by whoever replaces a log's data: an edit, or an import that takes over."""
     async with _locks_guard:
         lock = _locks.get(log_id)
         if lock is None:
             lock = asyncio.Lock()
             _locks[log_id] = lock
         return lock
+
+
+async def _ensure_ready(log_id: str, session: AsyncSession) -> None:
+    """Asked under the lock: while the edit waited, a re-import may have begun or
+    the log may be gone, and the edit would bring the old rows back."""
+    found = await session.scalar(
+        select(EventLog.id).where(
+            EventLog.id == log_id, EventLog.status == "ready", EventLog.deleted_at.is_(None)
+        )
+    )
+    if found is None:
+        raise HTTPException(409, "The log is being imported again. Edit it when that is done.")
 
 
 @dataclass
@@ -124,8 +138,9 @@ async def apply_cell_edit(
     audit + header counters. Returns the resulting row + new index.
     """
     coerced = coerce_value(field, raw_value, specs)
-    lock = await _lock_for(log_id)
+    lock = await log_write_lock(log_id)
     async with lock:
+        await _ensure_ready(log_id, session)
         outcome = await asyncio.to_thread(
             _rewrite_with_edits, log_id, user_id, [(row_index, field, coerced)]
         )
@@ -144,8 +159,9 @@ async def apply_bulk_fill(
 ) -> BulkFillOutcome:
     coerced = coerce_value(field, raw_value, specs)
     edits = [(idx, field, coerced) for idx in row_indices]
-    lock = await _lock_for(log_id)
+    lock = await log_write_lock(log_id)
     async with lock:
+        await _ensure_ready(log_id, session)
         outcome = await asyncio.to_thread(_rewrite_with_edits, log_id, user_id, edits)
         await _persist_after_write(log_id, outcome, session, user_id)
     return BulkFillOutcome(

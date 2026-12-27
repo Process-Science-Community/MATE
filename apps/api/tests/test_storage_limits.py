@@ -49,7 +49,10 @@ class World(NamedTuple):
 async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     """A fresh user with one ready log, a dataset to copy and a watched folder with a file."""
     user = str(uuid4())
-    async with multi_user_client((user,), mods=(MOD,), tmp_path=tmp_path) as (c, state):
+    async with multi_user_client((user,), mods=(MOD, "sample_mod"), tmp_path=tmp_path) as (
+        c,
+        state,
+    ):
         act_as(state, user, ADMIN)
         log_id = await import_sample(c, name="mine")
         published = await c.post(
@@ -97,6 +100,9 @@ def _ways_in(w: World) -> dict[str, Callable[[], Awaitable[Response]]]:
         ),
         "dataset": lambda: c.post(f"/api/v1/hub/datasets/{w.dataset}/use", json={"new_copy": True}),
         "module": lambda: c.post("/api/v1/modules/install", files=_file("m.zip", b"PK")),
+        "file for a module": lambda: c.post(
+            f"/api/v1/modules/sample_mod/attachment?log_id={w.log_id}", files=_file()
+        ),
     }
 
 
@@ -228,6 +234,27 @@ async def test_a_download_of_unknown_length_stops_at_the_limit(
     r = await _ways_in(world)["url"]()
     assert r.status_code == 507, r.text
     assert sent < 6 * 1024**2
+    assert _log_dirs(world.user) == before
+
+
+async def test_a_server_that_never_finishes_holds_neither_a_place_nor_files(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mate.api.services import log_aggregates
+
+    async def drip() -> AsyncIterator[bytes]:
+        while True:
+            yield b"a"
+            await asyncio.sleep(0.02)
+
+    reply = httpx.MockTransport(lambda _r: Response(200, content=drip()))
+    monkeypatch.setattr(log_aggregates, "PublicOnlyTransport", lambda: reply)
+    monkeypatch.setattr(log_aggregates, "_DOWNLOAD_SECONDS", 1)
+    monkeypatch.setattr(get_settings(), "max_uploads_per_user", 2)
+    before = _log_dirs(world.user)
+    async with asyncio.timeout(10):
+        replies = await asyncio.gather(*(_ways_in(world)["url"]() for _ in range(3)))
+    assert sorted(r.status_code for r in replies) == [400, 400, 429]
     assert _log_dirs(world.user) == before
 
 

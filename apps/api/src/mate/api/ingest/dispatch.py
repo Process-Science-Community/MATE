@@ -24,20 +24,21 @@ import asyncio
 import os
 import shutil
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
 import structlog
-from sqlalchemy import case, select, update
+from sqlalchemy import CursorResult, case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.db.models import EventLog, Job
 from mate.api.ingest.build import BuiltLog, ProgressFn, Source, build_log
 from mate.api.ingest.compression import detect_compression
 from mate.api.ingest.storage import log_paths
-from mate.api.jobs.runtime import JobHandle, JobRuntime, OffloadKilledError
+from mate.api.jobs.runtime import JobCancelled, JobHandle, JobRuntime, OffloadKilledError
 from mate.api.schemas.common import utc_isoformat
 from mate.api.storage import sync as storage_sync
 from mate.api.storage.admission import ensure_within_limits
@@ -118,6 +119,22 @@ def _is_big(payload: dict[str, Any]) -> bool:
     return _source_bytes(Path(str(payload.get("original_path", "")))) > _BIG_BYTES
 
 
+async def describe_upload(
+    runtime: JobRuntime, user_id: str, path: Path, fn: Callable[..., Any], *args: Any
+) -> Any:
+    """``fn(path, *args)`` for the import wizard. JSON and plain XML are read whole even for a
+    sample, so like the import itself this must not take the API's memory."""
+    if _source_bytes(path) <= _THREAD_MAX_BYTES:
+        return await asyncio.to_thread(fn, path, *args)
+    try:
+        return await runtime.run_probe_child(user_id, fn, path, *args)
+    except OffloadKilledError as exc:
+        raise ValueError(
+            "Reading it was stopped, most likely because it needs more memory than the server "
+            "has. Upload a part of it, or CSV instead of JSON or XML."
+        ) from exc
+
+
 async def _build(handle: JobHandle, source: Source, staging: Path) -> BuiltLog:
     on_progress = _progress_bridge(handle)
     if _source_bytes(source.path) <= _THREAD_MAX_BYTES:
@@ -130,6 +147,105 @@ async def _build(handle: JobHandle, source: Source, staging: Path) -> BuiltLog:
             "The import was stopped before it finished. Most likely the file needs more memory "
             "than the server has: import a part of it, or as CSV instead of JSON or OCEL."
         ) from exc
+
+
+async def _stop_if_deleted(handle: JobHandle, log_id: str) -> None:
+    """Deleting a log cancels its jobs, but one may have been queued or have finished
+    reading at that moment."""
+    async with handle.sessionmaker() as session:
+        found = await session.scalar(
+            select(EventLog.id).where(
+                EventLog.id == log_id,
+                EventLog.user_id == handle.user_id,
+                EventLog.deleted_at.is_(None),
+            )
+        )
+    if found is None:
+        raise JobCancelled()
+
+
+def _topic(object_centric: bool) -> str:
+    """Distinct topics, so case-centric subscribers never wake for an OCEL import."""
+    return "ocel.imported" if object_centric else "log.imported"
+
+
+async def _take_over(
+    handle: JobHandle, source: Source, built: BuiltLog, staging: Path
+) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
+    """Make the finished files and the row the log's, together: edits of the log and its
+    deletion come before or after, not in between."""
+    from mate.api.modules.event_editing import log_write_lock
+
+    log_id: str = handle.payload["log_id"]
+    object_centric = source.source_format == "ocel"
+    paths = log_paths(log_id, handle.user_id)
+    log_model = "object_centric" if object_centric else "case_centric"
+    counts: dict[str, Any] = {"events_count": built.events_count}
+    if built.stats is not None:
+        counts.update(
+            objects_count=built.stats["objects_count"],
+            object_types_count=built.stats["object_types_count"],
+            relations_count=built.stats["relations_count"],
+        )
+    else:
+        counts.update(cases_count=built.cases_count, variants_count=built.variants_count)
+    meta = {
+        "log_id": log_id,
+        "source_format": source.source_format,
+        **({"ocel_flavor": source.ocel_flavor} if object_centric else {}),
+        "source_filename": source.path.name,
+        "imported_at": datetime.now(UTC).isoformat(),
+        "log_model": log_model,
+        **counts,
+        "date_min": _to_iso(built.date_min),
+        "date_max": _to_iso(built.date_max),
+        "detected_schema": built.detected_schema,
+        **({} if object_centric else {"mapping": built.mapping}),
+    }
+    # The log is `ready` the moment it is parsed - module precompute is lazy and
+    # never gates it. `data_revision` moves on so results computed against the
+    # previous data (a reimport / remap) read as stale.
+    async with await log_write_lock(log_id), handle.sessionmaker() as session:
+        await _stop_if_deleted(handle, log_id)
+        for name in built.files:
+            os.replace(staging / name, paths.root / name)
+        paths.write_meta(meta)
+        _nodes, plan = await _precompute_plan(
+            _topic(object_centric),
+            handle.user_id,
+            session,
+            log_id=log_id,
+            log_model=log_model,
+            detected_schema=built.detected_schema,
+            events_count=built.events_count,
+            cases_count=built.cases_count,
+        )
+        updated = await session.execute(
+            update(EventLog)
+            .where(EventLog.id == log_id, EventLog.deleted_at.is_(None))
+            .values(
+                {"cases_count": None, "variants_count": None, **counts},
+            )
+            .values(
+                status="ready",
+                data_revision=EventLog.data_revision + 1,
+                log_model=log_model,
+                date_min=built.date_min.to_pydatetime() if built.date_min is not None else None,
+                date_max=built.date_max.to_pydatetime() if built.date_max is not None else None,
+                detected_schema=built.detected_schema,
+                column_roles=built.column_roles,
+                mapping_needs_review=built.needs_review,
+                imported_at=datetime.now(UTC).replace(tzinfo=None),
+                error=None,
+            )
+        )
+        if not cast("CursorResult[Any]", updated).rowcount:  # deleted while this ran
+            await asyncio.to_thread(paths.remove)
+            raise JobCancelled()
+        if plan:
+            await _stash_precompute_plan(session, handle.id, plan)
+        await session.commit()
+    return log_model, counts, plan
 
 
 async def _import_handler(handle: JobHandle) -> None:
@@ -146,6 +262,7 @@ async def _import_handler(handle: JobHandle) -> None:
     )
     object_centric = source.source_format == "ocel"
 
+    await _stop_if_deleted(handle, log_id)
     # The upload was checked too, but other imports may have filled the space since.
     await ensure_within_limits(handle.user_id)
 
@@ -170,8 +287,13 @@ async def _import_handler(handle: JobHandle) -> None:
         built = await _build(handle, source, staging)
         # Nothing is replaced for a job cancelled while it was reading.
         handle.raise_if_cancelled()
-        for name in built.files:
-            os.replace(staging / name, paths.root / name)
+        finishing = asyncio.ensure_future(_take_over(handle, source, built, staging))
+        try:
+            log_model, counts, plan = await asyncio.shield(finishing)
+        except asyncio.CancelledError:
+            # New files with the old row would pass for unchanged data: finish, it is quick.
+            await finishing
+            raise
     finally:
         _staging_in_use.discard(staging)
         shutil.rmtree(staging, ignore_errors=True)
@@ -183,71 +305,6 @@ async def _import_handler(handle: JobHandle) -> None:
             dropped=built.rows_dropped_invalid_timestamp,
             total=built.source_events,
         )
-
-    log_model = "object_centric" if object_centric else "case_centric"
-    counts: dict[str, Any] = {"events_count": built.events_count}
-    if built.stats is not None:
-        counts.update(
-            objects_count=built.stats["objects_count"],
-            object_types_count=built.stats["object_types_count"],
-            relations_count=built.stats["relations_count"],
-        )
-    else:
-        counts.update(cases_count=built.cases_count, variants_count=built.variants_count)
-    meta = {
-        "log_id": log_id,
-        "source_format": source.source_format,
-        **({"ocel_flavor": source.ocel_flavor} if object_centric else {}),
-        "source_filename": source.path.name,
-        "imported_at": datetime.now(UTC).isoformat(),
-        "log_model": log_model,
-        **counts,
-        "date_min": _to_iso(built.date_min),
-        "date_max": _to_iso(built.date_max),
-        "detected_schema": built.detected_schema,
-        **({} if object_centric else {"mapping": built.mapping}),
-    }
-    paths.write_meta(meta)
-
-    # Distinct topics, so case-centric subscribers never wake for an OCEL import.
-    topic = "ocel.imported" if object_centric else "log.imported"
-
-    # The log is `ready` the moment it is parsed - module precompute is lazy and
-    # never gates it. `data_revision` moves on so results computed against the
-    # previous data (a reimport / remap) read as stale.
-    async with handle.sessionmaker() as session:
-        _nodes, plan = await _precompute_plan(
-            topic,
-            handle.user_id,
-            session,
-            log_id=log_id,
-            log_model=log_model,
-            detected_schema=built.detected_schema,
-            events_count=built.events_count,
-            cases_count=built.cases_count,
-        )
-        await session.execute(
-            update(EventLog)
-            .where(EventLog.id == log_id)
-            .values(
-                {"cases_count": None, "variants_count": None, **counts},
-            )
-            .values(
-                status="ready",
-                data_revision=EventLog.data_revision + 1,
-                log_model=log_model,
-                date_min=built.date_min.to_pydatetime() if built.date_min is not None else None,
-                date_max=built.date_max.to_pydatetime() if built.date_max is not None else None,
-                detected_schema=built.detected_schema,
-                column_roles=built.column_roles,
-                mapping_needs_review=built.needs_review,
-                imported_at=datetime.now(UTC).replace(tzinfo=None),
-                error=None,
-            )
-        )
-        if plan:
-            await _stash_precompute_plan(session, handle.id, plan)
-        await session.commit()
 
     # Persist the freshly-written log dir to the S3 primary store (no-op in
     # local mode). Best-effort: a failure is logged, the local copy still serves.
@@ -281,7 +338,7 @@ async def _import_handler(handle: JobHandle) -> None:
     }
     if not object_centric:
         event["fixed_columns"] = built.fixed_columns
-    await handle.bus.publish(topic, event)
+    await handle.bus.publish(_topic(object_centric), event)
     # The log is already openable; the frontend flips it on this.
     await handle.bus.publish("log.ready", {"user_id": handle.user_id, "log_id": log_id})
 

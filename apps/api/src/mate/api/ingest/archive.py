@@ -32,7 +32,7 @@ import struct
 import zipfile
 import zlib
 from collections import Counter
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterator, Set
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -75,6 +75,7 @@ _TAR_REGULAR = frozenset({b"0", b"\x00", b"7"})
 # Links, character / block devices, folders and FIFOs have no data blocks, even
 # when their size field says otherwise (tarfile reads them the same way).
 _TAR_NO_DATA = frozenset({b"1", b"2", b"3", b"4", b"5", b"6"})
+_TAR_LINKS = frozenset({b"1", b"2"})
 # Headers that describe the *next* member: pax (x / X), pax global (g), GNU
 # long name (L) and long link name (K).
 _TAR_META = frozenset({b"x", b"X", b"g", b"L", b"K"})
@@ -263,6 +264,49 @@ def extract_member(
 
 
 # ── detection ─────────────────────────────────────────────────────────────────
+
+
+def unpack_files(
+    path: Path, dest: Path, limits: DecompressionLimits, *, skip: Set[str] = frozenset()
+) -> None:
+    """Write every file of a zip or tar below *dest*, under its own name: for an archive that
+    is a folder of files (a module), not logs. Folders called like one of *skip* stay out."""
+    root = dest.resolve()
+
+    def target(name: str) -> Path:
+        full = (root / name).resolve()
+        if not full.is_relative_to(root):
+            raise ValueError(f"Refusing path traversal: {name!r}")
+        full.parent.mkdir(parents=True, exist_ok=True)
+        return full
+
+    kind = _sniff(path)
+    if kind is None:
+        raise ValueError("This is neither a zip nor a tar archive.")
+    if kind[0] == "zip":
+        _check_zip_directory(path, limits)
+        with reading("The zip archive"), zipfile.ZipFile(path) as zf:
+            infos = [info for info in zf.infolist() if not info.is_dir()]
+            _check_zip_layout(infos, file_size(path))
+            left = limits.max_bytes
+            for info in infos:
+                if skip & set(info.filename.split("/")):
+                    continue
+                with zf.open(info) as src, target(info.filename).open("wb") as out:
+                    left -= bounded_copy(src, out, budget=left, limits=limits, what="The archive")
+        return
+    with _tar_stream(path, kind[1], limits.max_bytes, limits) as stream:
+        left = limits.max_bytes
+        for count, member in enumerate(_walk_tar(stream, limits), start=1):
+            if count > limits.max_entries:
+                raise _too_many_entries(limits)
+            if skip & set(member.name.split("/")):
+                continue
+            if member.link:
+                raise ValueError(f"The archive contains a link: {member.name}")
+            if member.regular and not member.name.endswith("/"):
+                with target(member.name).open("wb") as out:
+                    left -= member.copy_to(out, limit=left, limits=limits)
 
 
 def _sniff(path: Path) -> tuple[str, str | None] | None:
@@ -538,10 +582,11 @@ class _MeteredStream:
 class _TarMember:
     """A member of a tar stream; its data is readable until the walk moves on."""
 
-    def __init__(self, name: str, size: int, regular: bool, stream: _MeteredStream) -> None:
+    def __init__(self, name: str, size: int, typeflag: bytes, stream: _MeteredStream) -> None:
         self.name = name
         self.size = size
-        self.regular = regular
+        self.regular = typeflag in _TAR_REGULAR
+        self.link = typeflag in _TAR_LINKS
         self.unread = size
         self._stream = stream
 
@@ -627,7 +672,7 @@ def _walk_tar(stream: _MeteredStream, limits: DecompressionLimits) -> Iterator[_
                     break
         pax, long_name = {}, None
 
-        member = _TarMember(name, size, typeflag in _TAR_REGULAR and not sparse, stream)
+        member = _TarMember(name, size, b"S" if sparse else typeflag, stream)
         yield member
         stream.skip(member.unread + _padded(size) - size)
 
