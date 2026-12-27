@@ -75,10 +75,15 @@ test("a file becomes a result, a dashboard, and something a colleague can open",
   }
   let processPath = "";
 
-  await test.step("import a CSV, choosing the one column the importer cannot place", async () => {
+  await test.step("import a CSV whose columns the importer places itself", async () => {
     await upload(anna, `${LOG_NAME}.csv`, CSV);
-    await anna.getByRole("combobox", { name: "Column for Timestamp" }).click();
-    await anna.getByRole("option", { name: "Finished at" }).click();
+    for (const [role, column] of [
+      ["Case ID", "Order No."],
+      ["Activity", "Step"],
+      ["Timestamp", "Finished at"],
+    ]) {
+      await expect(anna.getByRole("combobox", { name: `Column for ${role}`, exact: true })).toHaveText(column);
+    }
     await anna.getByRole("button", { name: "Confirm mapping" }).click();
     await anna.getByRole("button", { name: "Start import" }).click();
     await expect(anna.getByText("Import complete")).toBeVisible();
@@ -121,6 +126,7 @@ test("a file becomes a result, a dashboard, and something a colleague can open",
   await test.step("the colleague sees the figures, and nothing else of the owner's", async () => {
     await rob.goto(new URL(anna.url()).pathname);
     await expect(rob.getByText("Shared · read-only")).toBeVisible();
+    await expect(rob.getByText(LOG_NAME)).toBeVisible();
     await expect(rob.getByText("Activities", { exact: true })).toBeVisible();
     await expect(rob.locator(".react-flow__node", { hasText: STEPS[0] })).toBeVisible();
     await expect(rob.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
@@ -128,6 +134,15 @@ test("a file becomes a result, a dashboard, and something a colleague can open",
     await rob.goto(processPath);
     await expect(rob.getByRole("heading", { name: "Process not found" })).toBeVisible();
   });
+});
+
+test("a user can take all their data along", async ({ browser }) => {
+  const page = await signIn(browser, "anna");
+  await page.goto("/settings/privacy");
+  // The API is another origin here, so this also covers what the page's CSP allows.
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  expect((await download).suggestedFilename()).toMatch(/^mate-my-data-.*\.zip$/);
 });
 
 test("a file that breaks off half way says why and leaves a way on", async ({ browser }) => {

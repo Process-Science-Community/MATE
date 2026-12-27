@@ -22,6 +22,7 @@ function origin(url: string | undefined): string {
 
 export function contentSecurityPolicy(nonce: string): string {
   const dev = process.env.NODE_ENV === "development";
+  const api = origin(process.env.NEXT_PUBLIC_API_URL);
   const directives: Record<string, string[]> = {
     "default-src": ["'self'"],
     // The dev server evaluates its hot-reload updates.
@@ -30,7 +31,9 @@ export function contentSecurityPolicy(nonce: string): string {
     "img-src": ["'self'", "data:", "blob:"],
     "font-src": ["'self'", "data:"],
     // The browser calls the API directly; in production it is the same origin.
-    "connect-src": ["'self'", origin(process.env.NEXT_PUBLIC_API_URL), dev ? "ws:" : ""],
+    "connect-src": ["'self'", api, dev ? "ws:" : ""],
+    // The account export is downloaded in a hidden frame (`useExportAccount`).
+    "frame-src": ["'self'", api],
     // Sign-in posts here and is sent on to Keycloak.
     "form-action": ["'self'", origin(process.env.KEYCLOAK_ISSUER ?? "http://localhost:8080")],
     "object-src": ["'none'"],
