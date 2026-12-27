@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.4
+
+- Arranging a graph still works on a dashboard someone shared with you, where everything else is now for viewing only.
+
 ## 1.1.3
 
 - Computes the first time you open it for a log, no longer right after every import. An administrator can switch that back on.
