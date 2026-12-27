@@ -37,6 +37,7 @@ export interface SharedDashboard {
   name: string;
   description: string | null;
   event_log_id: string | null;
+  event_log_name: string | null;
   log_model: LogModel;
   card_count: number;
   owner_label: string;

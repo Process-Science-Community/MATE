@@ -35,11 +35,7 @@ import { DatasetAttribution } from "@/components/datasets/dataset-attribution";
 import { CardPalette } from "@/components/dashboards/card-palette";
 import { CardInspector } from "@/components/dashboards/card-inspector";
 import { CanvasZoomControls } from "@/components/dashboards/canvas-zoom-controls";
-import {
-  DashboardCanvas,
-  gridPixelHeight,
-  type AddStarter,
-} from "@/components/dashboards/dashboard-canvas";
+import { DashboardCanvas, gridPixelHeight } from "@/components/dashboards/dashboard-canvas";
 import { NoTeamShareGate, ShareDialog } from "@/components/dashboards/share-dialog";
 import { DashboardViewSkeleton } from "./dashboard-view-skeleton";
 import {
@@ -47,11 +43,12 @@ import {
   DashboardWidgetScope,
   useDashboardFilter,
 } from "@/components/dashboards/dashboard-filter";
-import { DashboardFilterBar } from "@/components/dashboards/dashboard-filter-bar";
+import { DashboardFilterBar, summarize } from "@/components/dashboards/dashboard-filter-bar";
 import { DashboardSettingsDialog } from "@/components/dashboards/dashboard-settings-dialog";
 import { DashboardTimeRange } from "@/components/dashboards/dashboard-time-range";
+import { beginAdd, type AddStarterRef } from "@/lib/dashboards/add-starter";
 import { useItemHistory } from "@/lib/dashboards/use-item-history";
-import { useEventLogs } from "@/lib/queries";
+import { useEventLog, useEventLogs } from "@/lib/queries";
 import { useNoShareTargets } from "@/lib/sharing-queries";
 import {
   canvasSettings,
@@ -118,7 +115,7 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
   const [settings, setSettings] = useState<CanvasSettings>(DEFAULT_CANVAS_SETTINGS);
   // The canvas publishes its add-drag starter here; the palette calls it
   // synchronously from `pointerdown` so the gesture matches an in-canvas drag.
-  const startAddRef = useRef<AddStarter | null>(null);
+  const [startAddRef] = useState<AddStarterRef>(() => ({ current: null }));
   // Undo/redo over the item list. Every edit autosaves, so without this a
   // mis-drag or a stray Delete is permanent.
   const history = useItemHistory(items, setItems);
@@ -321,6 +318,8 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
     [dashboard],
   );
 
+  const boardFilters = [...initialTime, ...initialFilters];
+
   // Persist the committed filter view (column bar + time range) onto the board's
   // settings so it transfers to share recipients. Owner-only – it folds into
   // `settings`, which rides the normal autosave path. Functional update so a
@@ -423,6 +422,23 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
               </SelectContent>
             </Select>
           </div>
+        )}
+
+        {!isOwner && (
+          <p className="min-w-0 text-xs text-muted-foreground">
+            {dashboard.event_log_name ? (
+              <>
+                Event log:{" "}
+                <span className="font-medium text-foreground">{dashboard.event_log_name}</span>
+              </>
+            ) : (
+              "No event log chosen yet"
+            )}
+            {dashboard.owner_label && ` · shared by ${dashboard.owner_label}`}
+            {boardFilters.length > 0
+              ? ` · only events where ${boardFilters.map((f) => `${f.field} ${summarize(f)}`).join(" and ")}`
+              : dashboard.event_log_filtered && " · filtered: a part of the log's events only"}
+          </p>
         )}
 
         <div className="ml-auto flex items-center gap-2">
@@ -573,7 +589,7 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
                       className="absolute inset-y-0 left-0 z-20 w-64"
                     >
                       <CardPalette
-                        onStartAdd={(req, e) => startAddRef.current?.(req, e)}
+                        onStartAdd={(req, e) => beginAdd(startAddRef, req, e)}
                         logModel={dashboard.log_model}
                       />
                     </motion.div>
@@ -643,6 +659,14 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
                           </Button>
                         ) : undefined
                       }
+                    />
+                  ) : !isOwner && !logId ? (
+                    <EmptyState
+                      icon={LayoutDashboard}
+                      title="No event log chosen yet"
+                      description={`The cards stay empty until ${
+                        dashboard.owner_label ?? "the owner"
+                      } picks the event log this dashboard shows.`}
                     />
                   ) : (
                     // In edit mode the canvas is always mounted – even empty – so
@@ -736,16 +760,27 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
  * ephemeral filter state. Its own data (column specs) is fetched on the app's
  * QueryClient, so a filter commit doesn't churn it. */
 function DashboardFilterBarConnected({ logId }: { logId: string }) {
-  const { columnFilters, setColumnFilters } = useDashboardFilter();
+  const { columnFilters, timeFilters, setColumnFilters } = useDashboardFilter();
   const { data: columns } = useEventColumns(logId);
+  const { data: log } = useEventLog(logId);
   if (!columns || columns.length === 0) return null;
+  const logFiltered = !!log?.active_filter?.length;
+  const ownFilter = columnFilters.length + timeFilters.length > 0;
   return (
-    <DashboardFilterBar
-      logId={logId}
-      columns={columns}
-      filters={columnFilters}
-      onChange={setColumnFilters}
-    />
+    <>
+      <DashboardFilterBar
+        logId={logId}
+        columns={columns}
+        filters={columnFilters}
+        logFiltered={logFiltered && !ownFilter}
+        onChange={setColumnFilters}
+      />
+      {logFiltered && ownFilter && (
+        <p className="px-3 py-1 text-xs text-muted-foreground">
+          This board&apos;s filter is used instead of the one applied to the log.
+        </p>
+      )}
+    </>
   );
 }
 

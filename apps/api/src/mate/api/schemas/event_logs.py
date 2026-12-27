@@ -35,6 +35,8 @@ class CsvColumnMapping(BaseModel):
     cost: str | None = None
     delimiter: str | None = ","
     timestamp_format: str | None = None
+    # For dates like 03/04/2026: whether the day comes first. None: found from the values.
+    day_first: bool | None = None
     extra: dict[str, str] = Field(default_factory=dict)
 
 
@@ -55,6 +57,8 @@ class XmlColumnMapping(BaseModel):
     resource: str | None = None
     cost: str | None = None
     timestamp_format: str | None = None
+    # For dates like 03/04/2026: whether the day comes first. None: found from the values.
+    day_first: bool | None = None
     extra: dict[str, str] = Field(default_factory=dict)
 
 
@@ -75,6 +79,8 @@ class JsonColumnMapping(BaseModel):
     resource: str | None = None
     cost: str | None = None
     timestamp_format: str | None = None
+    # For dates like 03/04/2026: whether the day comes first. None: found from the values.
+    day_first: bool | None = None
     extra: dict[str, str] = Field(default_factory=dict)
 
 
@@ -111,6 +117,12 @@ class ProbeColumn(BaseModel):
     # Fraction of sampled rows where the column carries a non-empty value.
     coverage: float
     samples: list[str] = Field(default_factory=list)
+    # Set if the column holds dates: the first sample as the import will read it.
+    first_date: str | None = None
+    # The values do not tell whether 03/04 is in March or in April.
+    date_order_ambiguous: bool = False
+    # False if every date is at midnight: steps of one day keep the order of the file.
+    has_time: bool = True
 
 
 class LogProbeResponse(BaseModel):
@@ -141,6 +153,11 @@ class LogProbeResponse(BaseModel):
     delimiter: str | None = None
     event_element: str | None = None
     event_path: str | None = None
+    # Text encoding of a CSV file, and whether that had to be guessed.
+    encoding: str | None = None
+    encoding_guessed: bool = False
+    # Lines above the header that are left out: a report title, "sep=;".
+    lines_above_header: int = 0
 
 
 class ArchiveMember(BaseModel):
@@ -292,8 +309,9 @@ class RemapColumnRoles(BaseModel):
     lifecycle: str | None = None
 
     def as_roles(self) -> dict[str, str]:
-        """role → source column, dropping the unset optional roles."""
-        return {k: v for k, v in self.model_dump().items() if v}
+        """role → source column. An empty string says that the log has no such column;
+        a role that was not sent is guessed."""
+        return {k: v for k, v in self.model_dump().items() if v is not None}
 
 
 class EventLogUpdate(BaseModel):

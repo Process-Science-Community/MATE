@@ -48,7 +48,7 @@ export function AnalysisStep() {
         <Point
           icon={SlidersHorizontal}
           title="Fine-tune later, not now"
-          body="Turn modules off, change their settings, or install new ones from Modules in the left sidebar. Nothing here is permanent."
+          body="Turn modules off, change their settings, or install new ones under Module Settings in the left sidebar. Nothing here is permanent."
         />
       </div>
 

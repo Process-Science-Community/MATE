@@ -639,7 +639,6 @@ Top-level tabs: **General · Privacy · AI · API & MCP · About**. Modules have
 shadcn `Form` sections:
 
 - **Appearance.** Theme (`Light` / `Dark` / `System`).
-- **Locale & imports.** Timezone (IANA name, defaulted from `Intl.DateTimeFormat().resolvedOptions().timeZone`), date format (`iso` / `us` / `eu`), default CSV delimiter, default CSV timestamp format. The CSV defaults pre-fill the import form so users don't re-pick on every upload.
 - **Data & storage.** Live gauge powered by `GET /api/v1/system/storage` – filesystem total/used/free progress bar plus per-directory byte totals for `data/` and `modules/`, showing the absolute paths of each bind-mount.
 - **Jobs.** Worker concurrency is set under *Admin*, backed by `GET`/`PUT /system/jobs`. An **admin** can change it, which resizes the asyncio worker pool immediately (graceful – running jobs are never interrupted) and persists it in `system_settings` so the change survives a restart. This is a **system-wide** setting (one shared runtime for all tenants), not part of the per-user settings sync.
 - **Usage tracking.** Every user answers a notice at first sign-in (`USER_TRACKING_ONBOARDING` = `on` / `off` sets the preselected answer, default `on`) and changes the answer under *Privacy*. Nothing is recorded before that; the server enforces it (`services/usage_config.py`) and stores no content (`services/usage_sanitizer.py`).

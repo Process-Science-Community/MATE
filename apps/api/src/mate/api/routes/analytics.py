@@ -33,6 +33,7 @@ from mate.api.db.models import (
     AnalyticsSession,
 )
 from mate.api.db.session import SessionDep
+from mate.api.db.upsert import upsert_insert
 from mate.api.middleware.usage import privacy_signal
 from mate.api.schemas.common import UtcDateTime, utc_isoformat
 from mate.api.services import usage_config, usage_sanitizer
@@ -238,21 +239,24 @@ async def ingest_events(request: Request, session: SessionDep, user: CurrentUser
     # events per session" stays a measure of discrete interactions, not of
     # how long the mouse moved.
     counted = sum(1 for e in payload.events if e.event_type != "pointer")
-    if sess_row is None:
-        session.add(
-            AnalyticsSession(
-                id=meta.id,
-                user_id=user.id,
-                anon_user_id=meta.anon_user_id,
-                started_at=_past(meta.started_at, now),
-                last_seen_at=now,
-                entry_path=usage_sanitizer.safe_page_path(meta.entry_path),
-                event_count=counted,
-            )
+    # One statement: the first two batches of a visit can arrive together (the timer's and the
+    # one a closing page sends).
+    stmt = upsert_insert(session, AnalyticsSession).values(
+        id=meta.id,
+        user_id=user.id,
+        anon_user_id=meta.anon_user_id,
+        started_at=_past(meta.started_at, now),
+        last_seen_at=now,
+        entry_path=usage_sanitizer.safe_page_path(meta.entry_path),
+        event_count=counted,
+    )
+    await session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=["id"],
+            set_={"last_seen_at": now, "event_count": AnalyticsSession.event_count + counted},
+            where=AnalyticsSession.user_id == user.id,
         )
-    else:
-        sess_row.last_seen_at = now
-        sess_row.event_count = (sess_row.event_count or 0) + counted
+    )
 
     ua_class = usage_sanitizer.safe_ua_class(meta.ua_class)
     rows: list[AnalyticsEvent] = []

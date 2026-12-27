@@ -1,6 +1,6 @@
 "use client";
 
-import { apiUrl } from "@/lib/api";
+import { apiUrl, cachedAccessToken, sessionAccessToken } from "@/lib/api";
 import { useAnalytics } from "@/lib/stores/analytics";
 import { deriveUaClass } from "@/lib/analytics/dnt";
 import { pagePath } from "@/lib/analytics/dom";
@@ -48,19 +48,6 @@ let flushing: Promise<void> | null = null;
 // out without a bearer token. Warn once if the server ever rejects a batch so
 // a broken auth path is visible instead of just dropping every event.
 let warnedIngestFailure = false;
-
-// The ingest endpoint requires a bearer token (same as every other API call).
-// We cache the most recent access token so the synchronous unload path can
-// authenticate too – `navigator.sendBeacon` can't set an Authorization header.
-let cachedToken: string | null = null;
-
-async function accessToken(): Promise<string | null> {
-  // Shared cached session from lib/api – no per-flush /api/auth/session
-  // roundtrip. Returns undefined for missing/refresh-failed sessions.
-  const { sessionAccessToken } = await import("@/lib/api");
-  cachedToken = (await sessionAccessToken()) ?? null;
-  return cachedToken;
-}
 
 function uuid(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -149,7 +136,8 @@ export async function flush(): Promise<void> {
   };
   flushing = (async () => {
     try {
-      const token = await accessToken();
+      // The shared cached session - no roundtrip of its own.
+      const token = await sessionAccessToken();
       if (!token) {
         // Session token not ready yet (e.g. just after load). Re-queue the
         // batch and try again next tick rather than POST unauthenticated –
@@ -190,17 +178,20 @@ export async function flush(): Promise<void> {
 }
 
 /**
- * Last-ditch flush on unload. Must be synchronous, so we can't fetch a fresh
- * token here – we reuse the one cached by the periodic `flush()` (which runs
- * every few seconds and on tab-hide, so it's normally current). An
- * authenticated `keepalive` fetch survives the unload and, unlike
- * `sendBeacon`, can carry the bearer token the ingest endpoint requires;
- * `sendBeacon` is only a last resort (it will 401 without a token).
+ * Last-ditch flush on unload. Must be synchronous, so it uses the access token that is
+ * already at hand. Without one (the page closes before its first request finished) the
+ * events are dropped: the endpoint rejects a batch without a token, which is also why
+ * `sendBeacon`, unable to carry one, is no fallback. A `keepalive` fetch survives the unload.
  */
 export function flushOnUnload(): void {
   if (queue.length === 0) return;
   const s = useAnalytics.getState();
-  if (!s.enabled || !s.anonUserId || typeof navigator === "undefined") {
+  if (!s.enabled || !s.anonUserId) {
+    queue = [];
+    return;
+  }
+  const token = cachedAccessToken();
+  if (!token) {
     queue = [];
     return;
   }
@@ -213,29 +204,15 @@ export function flushOnUnload(): void {
     events: queue.filter((e) => e.event_type !== "pointer"),
   };
   queue = [];
-  const body = JSON.stringify(payload);
-  if (cachedToken) {
-    try {
-      void fetch(apiUrl(INGEST_PATH), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${cachedToken}`,
-        },
-        body,
-        keepalive: true,
-      });
-      return;
-    } catch {
-      /* fall through to sendBeacon */
-    }
-  }
-  try {
-    const blob = new Blob([body], { type: "application/json" });
-    navigator.sendBeacon(apiUrl(INGEST_PATH), blob);
-  } catch {
-    /* swallow */
-  }
+  void fetch(apiUrl(INGEST_PATH), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+    keepalive: true,
+  }).catch(() => undefined);
 }
 
 export function startFlushTimer(): void {

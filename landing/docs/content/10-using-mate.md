@@ -41,7 +41,7 @@ Staged files live under `data/staging/{user}/{token}/` and are removed after two
 | `resource` | no | Actor analyses (`actor_performance` requires it). |
 | `cost` | no | Cost aggregations where a module uses them. |
 
-Format extras appear where they apply: CSV delimiter, XML event element, a JSON array key, and an optional timestamp format (offered for every mapping-based format, used when the sample is ambiguous). Each row carries a confidence chip — `user` → *Your choice*, `exact` → *Matched*, `fuzzy` → *Guessed*, `fallback` → *Inferred from data*. When a provider is configured the wizard re-proposes low-confidence rows automatically and marks them **AI**. Any edit re-opens the confirmation gate; **Confirm mapping** unlocks the import, and **Start import** runs it.
+For a CSV file the wizard says which text encoding and delimiter it found; if dates like `03/04` can be read two ways, it asks whether the day or the month comes first. Format extras appear where they apply: XML event element, a JSON array key, and an optional timestamp format (offered for every mapping-based format, used when the sample is ambiguous). Each row carries a confidence chip — `user` → *Your choice*, `exact` → *Matched*, `fuzzy` → *Guessed*, `fallback` → *Inferred from data*. When a provider is configured the wizard re-proposes low-confidence rows automatically and marks them **AI**. Any edit re-opens the confirmation gate; **Confirm mapping** unlocks the import, and **Start import** runs it.
 
 > [!TIP]
 > A wrong timestamp format is the most common import mistake. If the probe preview shows dates but a module later reports empty time bounds, remap the roles in the log's settings tab.
@@ -439,7 +439,7 @@ Settings are per user and stored server-side, so they follow the account across 
 
 | Tab | Contents |
 | --- | --- |
-| General | Theme (light/dark/system), back-button behaviour, notification muting, process proficiency, confidential-modules-only filter, time zone, date format, CSV delimiter and timestamp format, storage gauge. |
+| General | Theme (light/dark/system), back-button behaviour, notification muting, process proficiency, confidential-modules-only filter, storage gauge. |
 | Privacy | Usage tracking on or off, with separate switches for changed fields, shortcuts, and mouse movement, and how long records are kept; your records by type, their exports (NDJSON, OCEL 2.0 JSON/SQLite) and deletion; export of all your data and deletion of your account. |
 | AI | Provider, key, base URL, model, and prompt fields for [MATE AI](mate-ai.html). |
 | API & MCP | MCP endpoint and client snippet, the external-data-access consent, and personal access tokens (name + scopes at creation, secret shown once, revoke). |

@@ -10,7 +10,7 @@ import { useHubStatus } from "@/lib/hub-queries";
 import { formatBytes, importProblem, useStorageQuota } from "@/lib/quota-queries";
 
 const ACCEPT =
-  ".xes,.xes.gz,.csv,.xml,.json,.jsonocel,.xmlocel,.sqlite,.gz,.gzip,.bz2,.xz,.lzma,.zip," +
+  ".xes,.xes.gz,.csv,.tsv,.txt,.xml,.json,.jsonocel,.xmlocel,.sqlite,.gz,.gzip,.bz2,.xz,.lzma,.zip," +
   ".tar,.tgz,.tbz2,.tbz,.txz," +
   "application/xml,text/xml,text/csv,application/json,application/zip,application/gzip," +
   "application/x-tar";
@@ -67,7 +67,9 @@ export function DropZone({
         if (f) onDrop(f);
       }}
       className={cn(
-        "flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed bg-surface p-12 text-center transition-colors",
+        "flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed bg-surface p-6 text-center transition-colors sm:p-12",
+        // The file input itself is invisible; show where the keyboard is.
+        "has-[:focus-visible]:border-primary has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
         dragOver
           ? "border-primary/60 bg-accent"
           : "border-border hover:border-primary/40 hover:bg-accent/40",
@@ -77,6 +79,9 @@ export function DropZone({
       <div className="text-sm font-medium">Drop an event log here or click to choose a file</div>
       <div className="text-xs text-muted-foreground">
         Supports XES, CSV, XML, JSON, and OCEL - plain or compressed (.gz, .bz2, .xz, .zip)
+      </div>
+      <div className="text-xs text-muted-foreground">
+        Excel workbooks: save the sheet as CSV first
       </div>
       <div className="text-xs text-muted-foreground">
         Archives with several logs (.zip, .tar.gz) let you pick which ones to import
@@ -151,5 +156,5 @@ export function displayNameFor(filename: string): string {
   return filename
     .replace(/\.(tar\.(gz|bz2|xz)|tgz|tbz2?|txz|tar)$/i, "")
     .replace(/\.(gz|gzip|bz2|xz|lzma|zip)$/i, "")
-    .replace(/\.(xes|csv|xml|json|jsonocel|xmlocel|sqlite)$/i, "");
+    .replace(/\.(xes|csv|tsv|txt|xml|json|jsonocel|xmlocel|sqlite)$/i, "");
 }

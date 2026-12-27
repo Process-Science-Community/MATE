@@ -102,6 +102,7 @@ class SharedDashboard(BaseModel):
     name: str
     description: str | None = None
     event_log_id: str | None = None
+    event_log_name: str | None = None
     log_model: str = "case_centric"
     card_count: int = 0
     owner_label: str

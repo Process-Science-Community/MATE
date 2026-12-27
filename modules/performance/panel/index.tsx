@@ -17,7 +17,7 @@ import type { LucideIcon } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatDateRange, formatDuration, formatNumber } from "@/lib/format";
+import { formatDateRange, formatDuration, formatNumber, parseLogTime } from "@/lib/format";
 
 import { BottleneckTable } from "./bottleneck-table";
 import { CycleTimeHistogram } from "./cycle-time-histogram";
@@ -32,8 +32,8 @@ import {
 // Calendar span between the log's first and last event, in seconds.
 function spanSeconds(min: string | null, max: string | null): number | null {
   if (!min || !max) return null;
-  const a = new Date(min).getTime();
-  const b = new Date(max).getTime();
+  const a = parseLogTime(min);
+  const b = parseLogTime(max);
   if (Number.isNaN(a) || Number.isNaN(b)) return null;
   return Math.max(0, (b - a) / 1000);
 }

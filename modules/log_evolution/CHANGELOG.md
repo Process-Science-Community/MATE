@@ -2,6 +2,7 @@
 
 ## 1.0.2
 
+- The dates below the dotted chart are those of the log. They used to be moved into the time zone of whoever looked at them.
 - Opens much faster on large logs and needs less memory. The figures are the same as before.
 - Every control has a name a screen reader can read out.
 - The charts no longer write size warnings to the browser console.

@@ -34,6 +34,8 @@ import {
 import { displayNameFor } from "@/components/processes/import/file-step";
 import {
   hasLowConfidence,
+  columnRolesFor,
+  dateOrderOpen,
   initialMapping,
   MappingStep,
   missingRequiredRoles,
@@ -271,7 +273,7 @@ export function ArchiveImport({
         const resp = await importer.mutateAsync({
           stagingToken: log.probe.staging_token,
           name,
-          columnRoles: log.probe.needs_mapping ? log.mapping.roles : undefined,
+          columnRoles: columnRolesFor(log.probe, log.mapping),
           ...parserMappingFor(log.probe, log.mapping),
         });
         done.push({ logId: resp.log_id, jobId: resp.job_id, name });
@@ -518,6 +520,7 @@ function ReviewSummary({ log }: { log: PickedLog }) {
   let state: string;
   if (log.confirmed) state = "mapping confirmed";
   else if (missing.length > 0) state = `missing ${missing.map((r) => ROLE_LABELS[r] ?? r).join(", ")}`;
+  else if (dateOrderOpen(log.probe, log.mapping)) state = "choose how the dates are read";
   else if (log.probe.needs_mapping && hasLowConfidence(log.mapping)) state = "check the guessed columns";
   else state = "confirm the mapping";
 

@@ -78,12 +78,12 @@ export function setLogScopedFilter(logId: string | null, header: string | null):
 // declares `log_id` as the route's query field, so it's always a query param.
 // Return that log id ONLY for a module route (else null), so the filter can
 // never ride onto a non-module request.
-// The origin of a module's results is the one other request the filter belongs to.
+// The origin of a module's results and the size of the log it sees belong to the filter too.
 const MODULE_ROUTE_RE = /^\/api\/v1\/modules\//;
-const MODULE_ORIGIN_RE = /^\/api\/v1\/event-logs\/([^/]+)\/modules\/[^/]+\/origin$/;
+const FILTERED_LOG_RE = /^\/api\/v1\/event-logs\/([^/]+)\/(?:modules\/[^/]+\/origin|counts)$/;
 function moduleRequestLogId(path: string): string | null {
-  const origin = MODULE_ORIGIN_RE.exec(path);
-  if (origin) return origin[1];
+  const log = FILTERED_LOG_RE.exec(path);
+  if (log) return log[1];
   if (!MODULE_ROUTE_RE.test(path)) return null;
   const q = path.indexOf("?");
   if (q === -1) return null;
@@ -371,6 +371,15 @@ export async function sessionAccessToken(): Promise<string | undefined> {
   return session.accessToken;
 }
 
+/** The token already at hand, without asking for one - all a page that is being closed can
+ * use. `undefined` if none was fetched yet or the last one has expired. */
+export function cachedAccessToken(): string | undefined {
+  const session = sessionCache?.session;
+  if (!session || session === SESSION_FETCH_FAILED || session.error) return undefined;
+  if (session.expiresAt && session.expiresAt * 1000 <= Date.now()) return undefined;
+  return session.accessToken;
+}
+
 async function browserToken(): Promise<string | undefined> {
   if (typeof window === "undefined") return undefined;
   return sessionAccessToken();
@@ -403,7 +412,13 @@ export async function logoutToLogin(): Promise<void> {
 
 async function attachAuth(headers: Headers): Promise<void> {
   if (typeof window === "undefined") return;
-  const session = await cachedSession();
+  let session = await cachedSession();
+  if (session === SESSION_FETCH_FAILED) {
+    // One failed read (a dropped connection on page load) is no reason to send a request
+    // that the API must reject.
+    invalidateSessionCache();
+    session = await cachedSession();
+  }
   if (session === SESSION_FETCH_FAILED) {
     // Couldn't reach /api/auth/session (network error, or a browser content
     // blocker). Fire the request untokenized rather than forcing a logout: the

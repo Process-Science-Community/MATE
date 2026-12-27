@@ -112,7 +112,12 @@ export function ColumnRolesSection({ logId, log }: { logId: string; log: EventLo
   const onSave = async () => {
     if (!requiredComplete) return;
     try {
-      await remap.mutateAsync(roles as unknown as RemapColumnRoles);
+      // An empty string says "this log has no such column"; a role left out is guessed again.
+      const none = OPTIONAL.filter(({ key }) => !roles[key]);
+      await remap.mutateAsync({
+        ...(roles as unknown as RemapColumnRoles),
+        ...Object.fromEntries(none.map(({ key }) => [key, ""])),
+      });
       toast.success("Re-importing with the new column mapping");
     } catch (err) {
       toastError(`Re-map failed: ${(err as Error).message}`);

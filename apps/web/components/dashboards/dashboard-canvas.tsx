@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useReducedMotion } from "framer-motion";
 import RGL, { WidthProvider, type Layout } from "react-grid-layout";
 
+import type { AddStarterRef } from "@/lib/dashboards/add-starter";
 import { cn } from "@/lib/cn";
 import {
   drillLabel,
@@ -357,7 +358,7 @@ export function DashboardCanvas({
   editing: boolean;
   /** The canvas publishes its add-drag starter here so the palette can call it
    * synchronously from `pointerdown` (see `AddStarter`). */
-  startAddRef: { current: AddStarter | null };
+  startAddRef: AddStarterRef;
   settings: CanvasSettings;
   /** Canvas zoom factor. The grid renders in layout pixels inside a
    * `scale(zoom)` layer, so every pointer delta must be divided by this to
@@ -1076,10 +1077,15 @@ export function DashboardCanvas({
   // own `pointerdown`, synchronously.
   useEffect(() => {
     startAddRef.current = startAdd;
+    if (editing && startAddRef.waiting) {
+      const req = startAddRef.waiting;
+      startAddRef.waiting = null;
+      startAdd(req, null);
+    }
     return () => {
       startAddRef.current = null;
     };
-  }, [startAdd, startAddRef]);
+  }, [startAdd, startAddRef, editing]);
 
   // Keyboard editing for the current selection. Pointer-only editing meant
   // nudging a card one cell required a steady hand; these are the operations

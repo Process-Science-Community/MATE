@@ -187,7 +187,7 @@ async def test_admin_routes_require_admin_role() -> None:
 @pytest.mark.asyncio
 async def test_user_can_read_log_follows_share() -> None:
     """The loader's cross-account data gate: reading a log via a shared dashboard."""
-    async with _multi_user_client() as (_c, _state):
+    async with _multi_user_client() as (c, state):
         from mate.api.db.engine import get_sessionmaker
         from mate.api.db.models import Dashboard, DashboardShare, EventLog
         from mate.api.sharing import user_can_read_log
@@ -198,7 +198,16 @@ async def test_user_can_read_log_follows_share() -> None:
         async with sm() as s:
             # A real log row - the dashboard's event_log_id FK is enforced.
             # Flush it before the dashboard so the parent INSERT lands first.
-            s.add(EventLog(id=log_id, user_id=OWNER_ID, name="L", created_at=_now()))
+            applied = [{"field": "activity", "op": "equals", "value": "A"}]
+            s.add(
+                EventLog(
+                    id=log_id,
+                    user_id=OWNER_ID,
+                    name="L",
+                    active_filter=applied,
+                    created_at=_now(),
+                )
+            )
             await s.flush()
             s.add(
                 Dashboard(
@@ -232,3 +241,13 @@ async def test_user_can_read_log_follows_share() -> None:
             assert await user_can_read_log(s, log_id, STRANGER_ID) is False
             # The owner isn't a "share recipient" - the predicate is cross-account only.
             assert await user_can_read_log(s, log_id, OWNER_ID) is False
+
+        # The recipient cannot open the log itself, so the board has to say what it shows.
+        _act_as(state, RECIPIENT_ID)
+        board = (await c.get(f"/api/v1/dashboards/{dash_id}")).json()
+        inbox = (await c.get("/api/v1/sharing/shared-with-me")).json()
+        entry = next(d for d in inbox if d["id"] == dash_id)
+        assert board["event_log_name"] == entry["event_log_name"] == "L"
+        assert board["owner_label"] == entry["owner_label"]
+        assert board["owner_label"]
+        assert board["event_log_filtered"] is True

@@ -313,7 +313,6 @@ async def get_variants(
                 sort=sort,
                 activity_contains=activity_contains,
                 min_case_count=min_case_count,
-                total_cases=int(row.cases_count or 0),
                 active_filter=row.active_filter,
             )
         except HTTPException as exc:

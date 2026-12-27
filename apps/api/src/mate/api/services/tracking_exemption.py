@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.config import get_settings
 from mate.api.db.models import User, UserSetting
+from mate.api.db.upsert import save_user_setting
 
 TRACKING_EXEMPT_KEY = "analytics.exempt"
 
@@ -67,10 +68,9 @@ async def mark_tracking_exempt(
     row = await session.get(UserSetting, (user_id, TRACKING_EXEMPT_KEY))
     if row is not None:
         return False
-    session.add(
-        UserSetting(user_id=user_id, key=TRACKING_EXEMPT_KEY, value_json={"source": source})
+    await save_user_setting(
+        session, user_id, TRACKING_EXEMPT_KEY, {"source": source}, replace=False
     )
-    await session.flush()
     return True
 
 

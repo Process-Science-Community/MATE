@@ -6,6 +6,7 @@
 - The share of total time counts only events that were followed by another one, as the average does. The last event of a case has no time of its own.
 - A cycle time is counted in the bar of the histogram whose range holds it. Some were counted one bar further on.
 - Variants are counted the same way every time when two events of a case have the same timestamp.
+- With a filter applied to the log, the tiles Cases, Events, Variants and Time span show the filtered log, like all other figures on the page. They used to show the whole log.
 
 ## 1.0.3
 

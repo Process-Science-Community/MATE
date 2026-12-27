@@ -11,7 +11,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { VariantCase } from "@/lib/api-types";
-import { formatDuration, formatNumber } from "@/lib/format";
+import { formatDuration, formatLogTime, formatNumber } from "@/lib/format";
 
 export function CaseList({
   logId,
@@ -49,10 +49,10 @@ export function CaseList({
             <TableRow key={c.case_id} className="h-12">
               <TableCell className="font-mono text-sm">{c.case_id}</TableCell>
               <TableCell className="text-sm text-muted-foreground">
-                {c.case_start ? new Date(c.case_start).toLocaleString() : "–"}
+                {formatLogTime(c.case_start)}
               </TableCell>
               <TableCell className="text-sm text-muted-foreground">
-                {c.case_end ? new Date(c.case_end).toLocaleString() : "–"}
+                {formatLogTime(c.case_end)}
               </TableCell>
               <TableCell className="text-right tabular-nums">
                 {formatDuration(c.case_duration_seconds)}

@@ -49,6 +49,7 @@ from mate.api.ai_nav import (
 from mate.api.auth import CurrentUserDep, get_owned_event_log
 from mate.api.db.models import EventLog, UserSetting
 from mate.api.db.session import SessionDep
+from mate.api.db.upsert import save_user_setting
 from mate.api.hub.gate import lineage_for
 from mate.api.net_guard import ProviderTransport
 from mate.api.sharing import user_can_access_log
@@ -102,10 +103,7 @@ async def put_config(
     row = await session.get(UserSetting, (user.id, AI_CONFIG_KEY), with_for_update=True)
     # Masked GET means the browser sends blank keys to mean "keep the stored one".
     data = update_for_storage(payload, row.value_json if row is not None else None)
-    if row is None:
-        session.add(UserSetting(user_id=user.id, key=AI_CONFIG_KEY, value_json=data))
-    else:
-        row.value_json = data
+    await save_user_setting(session, user.id, AI_CONFIG_KEY, data)
     await session.commit()
     return mask_config(from_storage(data), controlled_by_admin=False)
 

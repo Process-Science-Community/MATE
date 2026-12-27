@@ -21,6 +21,7 @@ from fastapi import APIRouter, HTTPException
 from mate.api.auth import CurrentUserDep
 from mate.api.db.models import UserSetting
 from mate.api.db.session import SessionDep
+from mate.api.db.upsert import save_user_setting
 
 router = APIRouter(prefix="/preferences", tags=["preferences"])
 
@@ -52,10 +53,6 @@ async def put_preference(
     user: CurrentUserDep,
 ) -> dict[str, Any]:
     setting_key = _setting_key(key)
-    row = await session.get(UserSetting, (user.id, setting_key))
-    if row is None:
-        session.add(UserSetting(user_id=user.id, key=setting_key, value_json=payload))
-    else:
-        row.value_json = payload
+    await save_user_setting(session, user.id, setting_key, payload)
     await session.commit()
     return payload

@@ -8,6 +8,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ActiveFilterBanner } from "@/components/processes/active-filter-banner";
 import { PageContainer } from "@/components/page";
 import { useActivityCases, useActivityDetail, useEventLog, useModules } from "@/lib/queries";
 import { displayActivity, getActivityRenameMap } from "@/lib/activity-rename";
@@ -70,6 +71,7 @@ export default function ActivityDetailPage() {
 
   return (
     <PageContainer className="space-y-8">
+      {log && <ActiveFilterBanner log={log} />}
       <header className="space-y-3">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-lg font-semibold">{label}</h1>

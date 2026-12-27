@@ -39,6 +39,7 @@ from lxml import etree
 from mate.api.ingest.detect import XmlHead
 from mate.api.schemas.event_logs import XmlColumnMapping
 from mate.sdk.ingest.frame import RowFrame
+from mate.sdk.ingest.mapping import resolve_roles
 from mate.sdk.ingest.xml_guard import refuse_entities
 
 ProgressCallback = Callable[[int], None]
@@ -52,6 +53,10 @@ _XES_NAMESPACES = frozenset(
         "http://www.xes-standard.org",
     }
 )
+
+
+# Stands in a mapping for the case id of a XES trace, which no field of an event holds.
+_XES_CASE_MARKER = "trace.concept:name"
 
 
 def _localname(tag: object) -> str:
@@ -259,55 +264,20 @@ def probe_xml(
 
 
 def autodetect_mapping(probe: dict[str, Any]) -> XmlColumnMapping | None:
-    """Best-effort: reuse CSV's canonical-name heuristics on the probed fields."""
-    # Late import to avoid a cycle with csv_parser at module load time.
-    from mate.api.ingest.csv_parser import AUTODETECT_CANDIDATES, normalise_ident
-
+    """The mapping the field names suggest, if they name all three required roles."""
     event_element = probe.get("event_element")
-    fields = [f.get("name") for f in probe.get("fields") or [] if isinstance(f, dict)]
-    fields = [f for f in fields if isinstance(f, str)]
-    if not event_element or not fields:
-        return None
-
-    norm_pairs = [(name, normalise_ident(name)) for name in fields]
-    claimed: set[str] = set()
-    found: dict[str, str] = {}
-
-    def _find(candidates: list[str], predicate: Callable[[str, str], bool]) -> str | None:
-        for cand in candidates:
-            cand_norm = normalise_ident(cand)
-            if not cand_norm:
-                continue
-            for raw, norm in norm_pairs:
-                if raw in claimed:
-                    continue
-                if predicate(norm, cand_norm):
-                    return raw
-        return None
-
-    for canonical, candidates in AUTODETECT_CANDIDATES.items():
-        match = _find(candidates, lambda h, c: h == c)
-        if match is not None:
-            found[canonical] = match
-            claimed.add(match)
-    for canonical, candidates in AUTODETECT_CANDIDATES.items():
-        if canonical in found:
-            continue
-        match = _find(candidates, lambda h, c: c in h or h in c)
-        if match is not None:
-            found[canonical] = match
-            claimed.add(match)
-
-    if not {"case_id", "activity", "timestamp"}.issubset(found):
+    fields = [f["name"] for f in probe.get("fields") or []]
+    roles = resolve_roles(fields).roles
+    if not event_element or not {"case_id", "activity", "timestamp"} <= roles.keys():
         return None
     return XmlColumnMapping(
         event_element=event_element,
-        case_id=found["case_id"],
-        activity=found["activity"],
-        timestamp=found["timestamp"],
-        end_timestamp=found.get("end_timestamp"),
-        resource=found.get("resource"),
-        cost=found.get("cost"),
+        case_id=roles["case_id"],
+        activity=roles["activity"],
+        timestamp=roles["timestamp"],
+        end_timestamp=roles.get("end_timestamp"),
+        resource=roles.get("resource"),
+        cost=roles.get("cost"),
     )
 
 
@@ -343,7 +313,7 @@ def _parse_as_xes(
     # key for `activity` and a marker for case_id.
     informational = XmlColumnMapping(
         event_element="event",
-        case_id="trace.concept:name",
+        case_id=_XES_CASE_MARKER,
         activity="concept:name",
         timestamp="time:timestamp",
         resource="org:resource",
@@ -361,51 +331,29 @@ def parse_xml(
     """Stream-parse ``path`` into a frame with one row per event.
 
     Returns ``(frame, detected_schema, effective_mapping)``. When ``mapping`` is
-    omitted we run autodetect and raise ``ValueError`` if it couldn't find
-    case_id / activity / timestamp on its own. XES-shaped XML bypasses the
-    generic path entirely.
+    omitted we look for the event element and raise ``ValueError`` if there is none.
+    Fields keep their names: what they mean is decided in ``normalise_events``.
+    XES-shaped XML bypasses the generic path entirely.
     """
     # If the user supplied a mapping explicitly, honour it - they're treating
     # the file as generic XML on purpose. Otherwise sniff for XES first; that's
     # the only way to handle the common "XES file with .xml extension" case
     # without having the typed-attribute children out-vote real events.
-    if mapping is None and is_xes_like(path):
+    if (mapping is None or mapping.case_id == _XES_CASE_MARKER) and is_xes_like(path):
         return _parse_as_xes(path, on_progress=on_progress, progress_every=progress_every)
 
     effective = mapping
     if effective is None:
-        probe = probe_xml(path)
-        effective = autodetect_mapping(probe)
-        if effective is None:
-            # Best-effort: parse with just the probed event element and leave the
-            # role columns raw - the central resolver in `dispatch` maps them and
-            # flags the log for manual review. Empty role names never match a real
-            # field, so nothing is renamed here.
-            element = probe.get("event_element")
-            if not element:
-                raise ValueError(
-                    "Could not find a repeating event element in the XML. Submit "
-                    "an `xml_mapping` naming the event element and key columns."
-                )
-            effective = XmlColumnMapping(
-                event_element=element, case_id="", activity="", timestamp=""
+        element = probe_xml(path).get("event_element")
+        if not element:
+            raise ValueError(
+                "The XML file has no repeating element that could be an event. Expected is one "
+                "element per event with the case, the activity and the time in it. If the "
+                "system can also export CSV or XES, use that."
             )
+        effective = XmlColumnMapping(event_element=element, case_id="", activity="", timestamp="")
 
     target = effective.event_element
-    rename: dict[str, str] = {
-        effective.case_id: "case_id",
-        effective.activity: "activity",
-        effective.timestamp: "timestamp",
-    }
-    if effective.end_timestamp:
-        rename[effective.end_timestamp] = "end_timestamp"
-    if effective.resource:
-        rename[effective.resource] = "resource"
-    if effective.cost:
-        rename[effective.cost] = "cost"
-    for src, canonical in effective.extra.items():
-        rename[src] = canonical
-
     rows = RowFrame()
     seen_fields: set[str] = set()
 
@@ -424,8 +372,7 @@ def parse_xml(
         seen_fields.update(fields)
         row: dict[str, Any] = {}
         for src, value in fields.items():
-            canonical = rename.get(src, src)
-            row[canonical] = value
+            row[effective.extra.get(src, src)] = value
         rows.add(row)
         if on_progress and len(rows) % progress_every == 0:
             on_progress(len(rows))
@@ -443,8 +390,6 @@ def parse_xml(
     detected = {
         "xml_event_element": target,
         "xml_fields": sorted(seen_fields),
-        "canonical_columns": sorted(set(rename.values())),
-        "mapping": effective.model_dump(),
     }
     return rows.to_frame(), detected, effective
 

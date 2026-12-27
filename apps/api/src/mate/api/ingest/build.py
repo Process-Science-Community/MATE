@@ -26,6 +26,7 @@ from mate.api.schemas.event_logs import (
     XmlColumnMapping,
 )
 from mate.sdk.ingest import MissingRolesError, normalise_events
+from mate.sdk.ingest.mapping import ALL_ROLES
 from mate.sdk.ingest.parquet_coerce import coerce_object_columns, normalize_timestamps
 from mate.sdk.ingest.xes import parse_xes
 
@@ -121,6 +122,18 @@ def parse_case_centric(
     raise ValueError(f"Source format {source_format!r} is not supported in v1.")
 
 
+def _roles(
+    columns: list[str], mapping: dict[str, Any] | None, column_roles: dict[str, str] | None
+) -> dict[str, str]:
+    """What the user chose. ``column_roles`` counts more than the format's mapping, but only
+    for columns the file has: the settings of older logs name them after their roles."""
+    chosen = {r: c for r, c in (mapping or {}).items() if r in ALL_ROLES and c in columns}
+    for role, column in (column_roles or {}).items():
+        if column in columns or column == "":
+            chosen[role] = column
+    return chosen
+
+
 def _build_case_centric(source: Source, staging: Path, on_progress: ProgressFn) -> BuiltLog:
     df, detected, mapping = parse_case_centric(
         source.source_format,
@@ -140,10 +153,15 @@ def _build_case_centric(source: Source, staging: Path, on_progress: ProgressFn) 
     # match is still applied but flags `needs_review`, and an explicit `column_roles`
     # override (from the settings re-map) wins outright.
     try:
-        df, norm = normalise_events(df, source.column_roles)
+        df, norm = normalise_events(
+            df,
+            _roles(list(df.columns), mapping, source.column_roles),
+            timestamp_format=(mapping or {}).get("timestamp_format") or None,
+            day_first=(mapping or {}).get("day_first"),
+        )
     except MissingRolesError as exc:
         raise ValueError(
-            f"{exc} Open the log's settings → Column roles to map them manually."
+            f"{exc} Import the file again and choose them in the mapping step."
         ) from exc
 
     if df.empty:
@@ -167,7 +185,9 @@ def _build_case_centric(source: Source, staging: Path, on_progress: ProgressFn) 
         variants_count=len(cases_df["variant_id"].unique()),
         date_min=_timestamp(df["timestamp"].min()),
         date_max=_timestamp(df["timestamp"].max()),
-        mapping=mapping,
+        mapping=mapping
+        if mapping is None or detected.get("format_hint") == "xes"
+        else mapping | _saved_roles(norm.column_roles),
         column_roles=norm.column_roles,
         needs_review=norm.needs_review,
         rows_dropped_invalid_timestamp=norm.rows_dropped_invalid_timestamp,
@@ -181,6 +201,10 @@ def _build_case_centric(source: Source, staging: Path, on_progress: ProgressFn) 
             "rows_dropped_invalid_timestamp": norm.rows_dropped_invalid_timestamp,
             "rows_dropped_missing_case": norm.rows_dropped_missing_case,
             "events_without_activity": norm.events_without_activity,
+            # How 03.04.2026 was read, and whether the values left it open.
+            "day_first": norm.date_order.day_first if norm.date_order else None,
+            "date_order_ambiguous": bool(norm.date_order and norm.date_order.ambiguous),
+            "canonical_columns": sorted(norm.column_roles),
             "column_roles": norm.column_roles,
             # How each role was matched (user / exact / fuzzy / fallback) - the same
             # signal the import wizard shows as its confidence chip, kept so the
@@ -189,6 +213,12 @@ def _build_case_centric(source: Source, staging: Path, on_progress: ProgressFn) 
             "mapping_needs_review": norm.needs_review,
         },
     )
+
+
+def _saved_roles(roles: dict[str, str]) -> dict[str, str | None]:
+    """The roles as the format's mapping stores them, so that a re-import reads the file alike."""
+    fields = CsvColumnMapping.model_fields.keys() & set(ALL_ROLES)
+    return {role: roles.get(role) for role in fields}
 
 
 def _build_object_centric(source: Source, staging: Path, on_progress: ProgressFn) -> BuiltLog:

@@ -376,9 +376,7 @@ def _probe_response(
         source_format=source_format,
         log_model="object_centric" if probe.log_model == "object_centric" else "case_centric",
         needs_mapping=probe.needs_mapping,
-        columns=[
-            ProbeColumn(name=c.name, coverage=c.coverage, samples=c.samples) for c in probe.columns
-        ],
+        columns=[ProbeColumn.model_validate(c, from_attributes=True) for c in probe.columns],
         roles=probe.roles,
         quality=probe.quality,
         events_sampled=probe.events_sampled,
@@ -387,6 +385,9 @@ def _probe_response(
         delimiter=probe.delimiter,
         event_element=probe.event_element,
         event_path=probe.event_path,
+        encoding=probe.encoding,
+        encoding_guessed=probe.encoding_guessed,
+        lines_above_header=probe.lines_above_header,
     )
 
 
@@ -511,7 +512,8 @@ async def create_event_log(
             raise HTTPException(
                 status_code=422, detail="column_roles must be an object of role → column strings."
             )
-        parsed_roles = {k: v for k, v in loaded.items() if v} or None
+        # An empty column is an answer too: the log has no such column, do not guess one.
+        parsed_roles = loaded or None
 
     if folder_id is not None:
         await get_owned_folder(session, folder_id, user.id)

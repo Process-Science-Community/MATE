@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
 from sqlalchemy import desc, func, select
 
 from mate.api.auth import CurrentUserDep
@@ -25,6 +25,7 @@ from mate.api.modules.event_filters import (
     build_filter_where,
 )
 from mate.api.modules.event_log_access import EventLogAccess, _quote_ident
+from mate.api.modules.loader import decode_event_filter_header
 from mate.api.schemas.common import utc_isoformat
 from mate.api.schemas.event_log_data import (
     ActiveFilterResult,
@@ -293,6 +294,19 @@ async def list_column_values(
     )
 
 
+@router.get("/counts", response_model=EventsHeader)
+async def get_counts(
+    log_id: str,
+    session: SessionDep,
+    user: CurrentUserDep,
+    event_filter: Annotated[str | None, Header(alias="X-FF-Event-Filter")] = None,
+) -> EventsHeader:
+    """Cases, events, variants and period under the applied filter."""
+    log_row = await _require_ready(log_id, session, user.id)
+    override = decode_event_filter_header(event_filter)
+    return await log_aggregates.log_counts(log_row, user.id, override)
+
+
 @router.get("/time-bounds", response_model=TimeBounds)
 async def get_time_bounds(
     log_id: str,
@@ -410,7 +424,6 @@ async def list_variants(
         sort=sort,
         activity_contains=activity_contains,
         min_case_count=min_case_count,
-        total_cases=int(log_row.cases_count or 0),
         active_filter=log_row.active_filter,
     )
     return VariantsPage(rows=rows, total=total, offset=offset, limit=limit)

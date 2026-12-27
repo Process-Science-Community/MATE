@@ -17,7 +17,7 @@ from fastapi import APIRouter
 from sqlalchemy import or_, select
 
 from mate.api.auth import CurrentUserDep
-from mate.api.db.models import Dashboard, DashboardShare, Team, TeamMember, User
+from mate.api.db.models import Dashboard, DashboardShare, EventLog, Team, TeamMember, User
 from mate.api.db.session import SessionDep
 from mate.api.schemas.sharing import SharedDashboard, ShareTarget
 from mate.api.sharing import user_label, user_team_ids
@@ -35,16 +35,17 @@ async def shared_with_me(session: SessionDep, user: CurrentUserDep) -> list[Shar
     if team_ids:
         conds.append(DashboardShare.target_team_id.in_(team_ids))
     stmt = (
-        select(Dashboard, User)
+        select(Dashboard, User, EventLog.name)
         .join(DashboardShare, DashboardShare.dashboard_id == Dashboard.id)
         .join(User, User.id == Dashboard.user_id)
+        .outerjoin(EventLog, EventLog.id == Dashboard.event_log_id)
         .where(or_(*conds))
         .order_by(Dashboard.updated_at.desc())
     )
     rows = (await session.execute(stmt)).all()
     out: list[SharedDashboard] = []
     seen: set[str] = set()
-    for dash, owner in rows:
+    for dash, owner, log_name in rows:
         # A board shared both directly and via a team appears once.
         if dash.id in seen:
             continue
@@ -55,6 +56,7 @@ async def shared_with_me(session: SessionDep, user: CurrentUserDep) -> list[Shar
                 name=dash.name,
                 description=dash.description,
                 event_log_id=dash.event_log_id,
+                event_log_name=log_name,
                 log_model=dash.log_model,
                 card_count=len((dash.layout_json or {}).get("items", [])),
                 owner_label=user_label(owner),

@@ -19,6 +19,7 @@ import { VariantsTab } from "@/components/processes/variants-tab";
 import { ActivitiesTab } from "@/components/processes/activities-tab";
 import { SettingsTab } from "@/components/processes/settings-tab";
 import { OcelOverviewPanel } from "@/components/processes/ocel/ocel-overview-panel";
+import { ActiveFilterBanner } from "@/components/processes/active-filter-banner";
 import { LogStatStrip } from "@/components/processes/log-stat-strip";
 import { LogStatusBanner } from "@/components/processes/log-status-banner";
 import { OcelObjectsTab } from "@/components/processes/ocel/ocel-objects-tab";
@@ -28,7 +29,7 @@ import {
   DatasetLineageBanner,
   isWithdrawn,
 } from "@/components/datasets/dataset-lineage-banner";
-import { useEventLog } from "@/lib/queries";
+import { useEventLog, useLogCounts } from "@/lib/queries";
 import { prefetchProcessTabs } from "@/lib/client-prefetch";
 import { formatRelative } from "@/lib/format";
 
@@ -55,6 +56,7 @@ export function ProcessDetailClient({ logId }: { logId: string }) {
   const searchParams = useSearchParams();
   const qc = useQueryClient();
   const { data: log, isLoading, isError, error, refetch } = useEventLog(logId);
+  const counts = useLogCounts(log) ?? log;
   // Module search lives in the tab row (see below), so its state is lifted out
   // of ModuleGrid.
   const [moduleQuery, setModuleQuery] = useState("");
@@ -147,8 +149,18 @@ export function ProcessDetailClient({ logId }: { logId: string }) {
       ]
     : [
         { value: "overview", label: "Overview" },
-        { value: "events", label: "Events", count: ready ? log.events_count : null, disabled: !ready },
-        { value: "variants", label: "Variants", count: ready ? log.variants_count : null, disabled: !ready },
+        {
+          value: "events",
+          label: "Events",
+          count: ready ? counts?.events_count : null,
+          disabled: !ready,
+        },
+        {
+          value: "variants",
+          label: "Variants",
+          count: ready ? counts?.variants_count : null,
+          disabled: !ready,
+        },
         { value: "activities", label: "Activities", disabled: !ready },
         { value: "settings", label: "Settings" },
       ];
@@ -160,13 +172,13 @@ export function ProcessDetailClient({ logId }: { logId: string }) {
           div re-applies PageContainer's cap+padding so triggers still align
           with the capped content below. */}
       <div className="sticky top-0 z-20 border-b border-border bg-background/80 backdrop-blur">
-        <div className="mx-auto flex w-full max-w-[1760px] items-center gap-3 px-4 sm:px-6 lg:px-8">
-          <ProcessTabs items={tabItems} value={tab} className="min-w-0" />
+        <div className="mx-auto flex w-full max-w-[1760px] flex-wrap items-center gap-x-3 px-4 sm:flex-nowrap sm:px-6 lg:px-8">
+          <ProcessTabs items={tabItems} value={tab} className="w-full min-w-0 sm:w-auto" />
           {tab === "overview" && (
             <ModuleSearchBar
               query={moduleQuery}
               onQueryChange={setModuleQuery}
-              className="ml-auto shrink-0"
+              className="mb-2 w-full sm:mb-0 sm:ml-auto sm:w-60 sm:shrink-0"
             />
           )}
         </div>
@@ -214,6 +226,7 @@ export function ProcessDetailClient({ logId }: { logId: string }) {
         )}
         <DatasetLineageBanner log={log} />
         <LogStatusBanner log={log} />
+        <ActiveFilterBanner log={log} />
 
         <TabsContent value="overview">
           {/* OCEL gets its own native summary; case-centric logs get the stat

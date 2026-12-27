@@ -6,7 +6,7 @@ import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { AddStarter } from "@/components/dashboards/dashboard-canvas";
+import type { AddStarterRef } from "@/lib/dashboards/add-starter";
 import { CardGridSkeleton } from "@/components/skeletons";
 import { LogFilterProvider } from "@/components/processes/log-filter";
 import { ResourceNotice } from "@/components/modules/module-about";
@@ -38,7 +38,7 @@ export interface ModuleLayoutEdit {
   onItemsChange: (all: DashboardItem[]) => void;
   selectedIds: string[];
   onSelectionChange: (ids: string[]) => void;
-  startAddRef: React.MutableRefObject<AddStarter | null>;
+  startAddRef: AddStarterRef;
   zoom: number;
   activeTab: string;
   onActiveTabChange: (id: string) => void;

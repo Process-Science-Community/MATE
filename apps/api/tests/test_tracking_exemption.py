@@ -8,9 +8,11 @@ middleware's batched writer, and server events such as job outcomes.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -191,6 +193,31 @@ async def test_role_flag_follows_role_but_manifest_flag_sticks(client: AsyncClie
         await sync_role_exemption(session, TEST_USER_ID, ("user",))
         await session.commit()
         assert await is_tracking_exempt(session, TEST_USER_ID)
+
+
+@pytest.mark.asyncio
+async def test_first_requests_of_a_reviewer_in_parallel(client: AsyncClient) -> None:
+    """The first page sends several requests, and each of them records what the role means."""
+    from mate.api.auth.dependencies import CurrentUser, _jit_sync_user
+    from mate.api.auth.sandbox_flag import user_is_sandboxed
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import User
+    from mate.api.services.tracking_exemption import is_tracking_exempt
+
+    reviewer = CurrentUser(str(uuid4()), None, "reviewer-9", None, ("reviewer",))
+
+    async with get_sessionmaker()() as session:
+        session.add(User(id=reviewer.id, preferred_username="reviewer-9"))
+        await session.commit()
+
+    async def request() -> None:
+        async with get_sessionmaker()() as session:
+            await _jit_sync_user(session, reviewer)
+
+    await asyncio.gather(*(request() for _ in range(8)))
+    async with get_sessionmaker()() as session:
+        assert await is_tracking_exempt(session, reviewer.id)
+        assert await user_is_sandboxed(session, reviewer.id)
 
 
 @pytest.mark.asyncio

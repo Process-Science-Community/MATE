@@ -1,5 +1,6 @@
 "use client";
 
+import { useId } from "react";
 import { Sparkles } from "lucide-react";
 
 import { Label } from "@/components/ui/label";
@@ -64,6 +65,7 @@ export function RoleCard({
   index,
   aiSuggested,
   onChange,
+  dates,
 }: {
   role: string;
   value: string | undefined;
@@ -74,6 +76,8 @@ export function RoleCard({
   /** Filled by the AI second opinion rather than the resolver. */
   aiSuggested?: boolean;
   onChange: (column: string | undefined) => void;
+  /** Set if the user may decide here how the dates are read. */
+  dates?: DateChoice;
 }) {
   const column = columns.find((c) => c.name === value);
   const unset = !value;
@@ -110,7 +114,7 @@ export function RoleCard({
       </div>
 
       <Select
-        value={value ?? NONE_VALUE}
+        value={value ?? (required ? "" : NONE_VALUE)}
         onValueChange={(v) => onChange(v === NONE_VALUE ? undefined : v)}
       >
         <SelectTrigger
@@ -133,9 +137,83 @@ export function RoleCard({
         </SelectContent>
       </Select>
 
-      <SampleValues column={column} />
+      {role === "timestamp" && !column && !columns.some((c) => c.first_date) ? (
+        <p className="text-xs text-destructive">
+          No column looks like a date. Pick the one that says when each step happened, or export the
+          file again with it.
+        </p>
+      ) : (
+        <SampleValues column={column} />
+      )}
+      {column && (role === "timestamp" || role === "end_timestamp") && (
+        <DateReading column={column} choice={dates} />
+      )}
     </div>
   );
+}
+
+interface DateChoice {
+  dayFirst: boolean | null;
+  onDayFirst: (dayFirst: boolean) => void;
+}
+
+/** What the import makes of the first date, and the one question it cannot answer itself. */
+function DateReading({ column, choice }: { column: ProbeColumn; choice?: DateChoice }) {
+  const name = useId();
+  if (!column.first_date) {
+    if (column.samples.length === 0) return null;
+    return (
+      <p className="text-[11px] text-amber-700 dark:text-amber-400">
+        These values do not look like dates. Pick another column, or enter the timestamp format
+        under the parser settings.
+      </p>
+    );
+  }
+  const ambiguous = Boolean(column.date_order_ambiguous);
+  return (
+    <div className="space-y-1.5 text-[11px] text-muted-foreground">
+      {ambiguous && choice ? (
+        <fieldset className="space-y-1.5">
+          <legend className="text-amber-700 dark:text-amber-400">
+            These dates can be read two ways. Which is right?
+          </legend>
+          {[true, false].map((dayFirst) => (
+            <label key={String(dayFirst)} className="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="radio"
+                name={name}
+                className="cursor-pointer accent-primary"
+                checked={choice.dayFirst === dayFirst}
+                onChange={() => choice.onDayFirst(dayFirst)}
+              />
+              <span>
+                {dayFirst ? "Day first" : "Month first"}:{" "}
+                {longDate(column.first_date as string, dayFirst)}
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      ) : (
+        !ambiguous && <p>First date read as {longDate(column.first_date)}</p>
+      )}
+      {column.has_time === false && (
+        <p className="text-amber-700 dark:text-amber-400">
+          No time of day, so durations are whole days. If the time is in a column of its own, join
+          the two in your export.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** An ambiguous date arrives read month first; `swap` turns it into the other reading. */
+function longDate(iso: string, swap = false): string {
+  const [, y, m, d, time] = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/.exec(iso) ?? [];
+  if (!y) return iso;
+  const [month, day] = swap ? [d, m] : [m, d];
+  const date = new Date(Date.UTC(Number(y), Number(month) - 1, Number(day)));
+  const text = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "UTC" }).format(date);
+  return time === "00:00" ? text : `${text}, ${time}`;
 }
 
 function QualityChip({

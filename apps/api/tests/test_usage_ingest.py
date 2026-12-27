@@ -6,6 +6,7 @@ tracking off, whatever the browser sends and whichever recorder writes.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
@@ -90,6 +91,15 @@ async def test_opt_out_stops_every_recorder_at_once(client: AsyncClient) -> None
 
     on = (await client.put("/api/v1/usage/config", json={"enabled": True})).json()
     assert on["enabled"] is True
+
+
+async def test_the_first_batches_of_a_visit_may_arrive_together(client: AsyncClient) -> None:
+    """The timer's batch and the one a closing page sends both open the same session."""
+    seed = (await accept_notice(client))["anon_user_id_seed"]
+    assert await asyncio.gather(*(_sync(client, seed) for _ in range(20))) == [202] * 20
+    assert len(await stored_events(TEST_USER_ID)) == 20
+    summary = (await client.get("/api/v1/usage/summary")).json()
+    assert summary["total_sessions"] == 1
 
 
 async def test_requests_made_before_the_answer_are_not_recorded_afterwards(

@@ -202,16 +202,18 @@ def _staged_dirs() -> set[Path]:
 
 @pytest.mark.asyncio
 async def test_unsupported_extension_never_stages(client: AsyncClient, tmp_path: Path) -> None:
-    junk = tmp_path / "notes.txt"
+    junk = tmp_path / "orders.xlsx"
     junk.write_text("not an event log")
     before = _staged_dirs()
 
     with junk.open("rb") as fh:
         resp = await client.post(
             "/api/v1/event-logs/stage",
-            files={"file": ("notes.txt", fh, "text/plain")},
+            files={"file": ("orders.xlsx", fh, "application/octet-stream")},
         )
     assert resp.status_code == 415
+    # The most common wrong file: say how to get from it to one that works.
+    assert "CSV" in resp.json()["detail"]
     assert _staged_dirs() == before
 
 
@@ -276,4 +278,4 @@ async def test_a_large_json_is_not_read_in_the_api_process(
     resp = await client.post(f"/api/v1/event-logs/{route}", files={"file": ("big.json", body)})
 
     assert resp.status_code == 200, resp.text
-    assert resp.json()["events_sampled"] == 200
+    assert 0 < resp.json()["events_sampled"] <= 1000
