@@ -30,8 +30,9 @@ export function CardRunGate({
   children: React.ReactNode;
 }) {
   // Inside a board this resolves against the board's own widget client, which is
-  // fine: one cached list per board, shared by every card.
-  const { data: modules } = useModules(logId);
+  // fine: one cached list per board, shared by every card. A share recipient has no access to
+  // the owner's log and needs no list.
+  const { data: modules } = useModules(isOwner ? logId : null);
   const widgetClient = useQueryClient();
 
   // The widget client outlives the gate, so after a fresh compute drop whatever

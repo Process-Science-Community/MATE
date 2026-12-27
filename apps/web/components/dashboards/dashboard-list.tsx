@@ -348,6 +348,9 @@ export function DashboardList() {
                       </span>
                       <span>by {d.owner_label}</span>
                     </div>
+                    <p className="mt-2 truncate">
+                      {d.event_log_name ? `Event log: ${d.event_log_name}` : "No event log chosen yet"}
+                    </p>
                     {d.description && <p className="mt-2 line-clamp-2">{d.description}</p>}
                   </CardContent>
                 </Card>

@@ -216,6 +216,13 @@ class DashboardDetail(BaseModel):
     # read-only (no edit toolbar, no save). The owner-only mutation routes also
     # 404 for a non-owner, so this is defence-in-depth, not the only gate.
     is_owner: bool = True
+    # What a share recipient cannot look up themselves: whose board this is and which log its
+    # figures come from. ``owner_label`` is only set for recipients.
+    event_log_name: str | None = None
+    owner_label: str | None = None
+    # A filter is applied to the log. It holds for the board until the board has its own.
+    # ``None``: not looked up (the MCP tools).
+    event_log_filtered: bool | None = None
     # Set when the bound log was copied from a published dataset - the board
     # footer cites it (owners and share recipients alike).
     source_dataset: SourceDataset | None = None

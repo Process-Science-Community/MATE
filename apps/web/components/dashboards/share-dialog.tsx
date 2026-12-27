@@ -119,7 +119,8 @@ export function ShareDialog({
         <DialogHeader>
           <DialogTitle>Share “{dashboardName}”</DialogTitle>
           <DialogDescription>
-            Give other members read-only access to this dashboard.
+            They can look but not change anything. They see the cards with your filters applied,
+            and the name of the event log.
           </DialogDescription>
         </DialogHeader>
 

@@ -258,10 +258,15 @@ def dashboard_detail(row: Dashboard, *, is_owner: bool = True) -> DashboardDetai
 async def dashboard_detail_full(
     session: AsyncSession, row: Dashboard, *, is_owner: bool = True
 ) -> DashboardDetail:
-    """``dashboard_detail`` plus the bound log's dataset attribution."""
+    """``dashboard_detail`` plus the names behind its ids and the log's dataset attribution."""
     detail = dashboard_detail(row, is_owner=is_owner)
+    if not is_owner:
+        owner = await session.get(User, row.user_id)
+        detail.owner_label = user_label(owner) if owner is not None else None
     if row.event_log_id:
         log_row = await session.get(EventLog, row.event_log_id)
+        detail.event_log_name = log_row.name if log_row is not None else None
+        detail.event_log_filtered = bool(log_row is not None and log_row.active_filter)
         if log_row is not None and log_row.dataset_revision_id is not None:
             info = (await source_datasets_for(session, [log_row])).get(log_row.id)
             if info is not None:

@@ -220,6 +220,11 @@ export interface DashboardDetail {
   updated_at: string;
   /** False when the board was opened via a share – render it read-only. */
   is_owner: boolean;
+  /** Name of the bound log, and for a share recipient whose board this is. */
+  event_log_name?: string | null;
+  owner_label?: string | null;
+  /** A filter is applied to the log; it holds until the board has a filter of its own. */
+  event_log_filtered?: boolean | null;
   /** The dataset the bound log was copied from – drives the attribution footer. */
   source_dataset?: SourceDataset | null;
 }
