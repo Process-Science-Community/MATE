@@ -76,6 +76,8 @@ BRIDGE_HOST_PATHS: tuple[str, ...] = (
     "apps/api/src/mate/api/modules/event_log_access.py",
     "apps/api/src/mate/api/modules/object_centric_log_access.py",
     "apps/api/src/mate/api/modules/cache.py",
+    "apps/api/src/mate/api/modules/reads.py",
+    "apps/api/src/mate/api/jobs/slots.py",
     "apps/api/src/mate/api/modules/runtimes/**",
     "apps/api/tests/test_worker_conformance.py",
     "apps/api/tests/fixtures/conformance_worker/**",

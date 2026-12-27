@@ -707,8 +707,7 @@ def test_job_runtime_register_replace() -> None:
     swaps the handler instead of leaving the previous closure serving the type."""
     from mate.api.jobs.runtime import JobRuntime
 
-    runtime = JobRuntime.__new__(JobRuntime)
-    runtime._handlers = {}  # type: ignore[attr-defined]
+    runtime = JobRuntime()
 
     async def first(_handle: object) -> None: ...
     async def second(_handle: object) -> None: ...

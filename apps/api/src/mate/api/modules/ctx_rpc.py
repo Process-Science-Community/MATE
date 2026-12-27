@@ -152,10 +152,9 @@ def make_ctx_dispatcher(
         # (shared filesystem) and hand the worker the path; it loads locally via
         # pandas/polars/pm4py. Rides the workdir's auto-cleanup.
         ctx = ctx_for(params["ctx_token"])
-        async with ctx.event_log as log_access:
-            df = await log_access.pandas()
         out = Path(ctx.workdir) / f"_eventlog_{uuid.uuid4().hex}.parquet"
-        await asyncio.to_thread(df.to_parquet, str(out))
+        async with ctx.event_log as log_access:
+            await log_access.write_parquet(out)
         return str(out)
 
     async def bus_emit(params: dict[str, Any]) -> None:

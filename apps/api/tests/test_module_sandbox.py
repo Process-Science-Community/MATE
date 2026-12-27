@@ -856,18 +856,20 @@ async def test_log_copies_go_when_the_call_ends(
         assert twice.json() == [9, 9]
         assert not list(bridge._socket_dir.glob("log-*"))
 
-        # The call is cancelled while the host still reads the log.
-        reading, go_on = _gate(monkeypatch, EventLogAccess, "pandas")
+        # The call is cancelled (shutdown; a client that leaves does not cancel a read)
+        # while the host still reads the log.
+        reading, go_on = _gate(monkeypatch, EventLogAccess, "write_parquet")
         call = asyncio.create_task(
             client.get(f"/api/v1/modules/{MOD}/twice", params={"log_id": log_id})
         )
         await reading.wait()
         (export,) = bridge._exports.values()
-        call.cancel()
-        await asyncio.wait({call})
+        await get_module_loader().reads.close()
+        assert (await call).status_code == 503
         assert not bridge._exports
         go_on.set()
-        assert Path((await export)["events"]).parent.parent == bridge._socket_dir
+        with pytest.raises(RuntimeError, match="already finished"):
+            await export
         assert not list(bridge._socket_dir.glob("log-*"))
     finally:
         await _uninstall(client)

@@ -122,6 +122,11 @@ class ResultCache:
             self.dir = self.dir / f"_v_{variant}"
         self.dir.mkdir(parents=True, exist_ok=True)
 
+    @property
+    def revision(self) -> int | None:
+        """The data revision of the log this context works on."""
+        return self._data_version.revision if self._data_version is not None else None
+
     def _candidate(self, key: str) -> Path:
         if "/" in key or ".." in key:
             raise ValueError(f"Invalid cache key {key!r} - must be a flat name.")

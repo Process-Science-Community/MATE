@@ -424,7 +424,7 @@ Decorator parameters:
 | `progress` | `False` | Enable `ctx.progress.update(...)` streaming: a fraction `[0,1]`, an absolute `current`+`total`, or a running `int` counter. Optional and never enforced — a silent job degrades to an indeterminate "Working…" bar (plus a client-side stall hint after ~3 min). Long jobs *should* still emit something live. |
 | `title` | derived from handler name | Toast + drawer headline. Can also be a callable `(ctx_stub, payload) -> str` resolved at submission time (the loader passes a minimal `{log_id, module_id}` stub since the real `ModuleContext` doesn't exist yet – the job hasn't run). Any exception in the callable falls back to the static default. |
 | `subtitle` | derived from `module_id` + route | Drawer subtitle. Also supports the same callable form as `title`. |
-| `priority` | `0` | Higher = scheduled sooner; queued jobs are reorderable in the drawer. |
+| `priority` | `0` | Higher = sooner among the same user's queued jobs; it never overtakes another user's (`jobs/queue.py`). |
 | `cancellable` | `True` | Whether the *Cancel* button is enabled in the drawer. |
 | `result_url` | `None` | Optional template (`/processes/{log_id}/modules/{module_id}`) for the toast's *Open* action on success. Accepted, but the frontend does not read it yet. |
 
@@ -788,7 +788,7 @@ The Job model (§8) carries for this: `title`, `subtitle`, `module_id?`, `eta_se
 ### 8.3 Job lifecycle & worker pool
 
 - **Producer.** REST endpoints (import, module `@route` with `@job`) insert a Job row, push a marker onto an in-process `asyncio.Queue`.
-- **Worker pool.** In-process asyncio tasks (configurable `WORKER_CONCURRENCY`, default 2). Progress is persisted every N events (default 1000) and broadcast over the event bus.
+- **Worker pool.** In-process asyncio tasks (configurable `WORKER_CONCURRENCY`, default 2), plus separate workers for imports. The queue takes turns between users (`jobs/queue.py`); reads that compute take a slot (`jobs/slots.py`, `modules/reads.py`). Progress is persisted every N events (default 1000) and broadcast over the event bus.
 - **Stream.** The SSE routes subscribe to the in-process event bus. The client reconnects with backoff and re-reads job state from `GET /jobs`.
 - **No Redis / Celery / RQ / Dramatiq.** The queue lives in memory, so the API runs as one process.
 - For heavy CPU work (e.g. inductive mining on a million-event log), `JobRuntime` starts one child process per call, at most `MODULE_PROCESS_POOL_SIZE` at a time, so a cancelled computation can be killed. Module authors offload via `await ctx.run_in_process(fn, *args, **kwargs)` ([context.py](../packages/module-sdk-py/src/mate/sdk/context.py)) – standard pickling rules apply (picklable args/return) and the callable must be a module-level function, called from an otherwise-async handler. Still no broker.

@@ -7,7 +7,7 @@ should depend on these Protocols, not the implementations.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -121,14 +121,16 @@ class EventLogAccessProtocol(Protocol):
     pattern from §5.5 is what module authors actually use::
 
         async with ctx.event_log as log:
-            df = await log.pandas()
+            df = await log.pandas(columns=["case_id", "activity", "timestamp"])
             rows = await log.duckdb_fetch("SELECT activity, count(*) FROM events GROUP BY 1")
     """
 
     async def __aenter__(self) -> EventLogAccessProtocol: ...
     async def __aexit__(self, *exc: object) -> None: ...
 
-    async def pandas(self) -> Any: ...
+    # Name the columns you need: a big log has many you do not, and they cost memory
+    # everyone shares. Names the log does not have are left out of the frame.
+    async def pandas(self, columns: Sequence[str] | None = None) -> Any: ...
     async def polars(self) -> Any: ...
     async def pm4py(self) -> Any: ...
     async def duckdb_fetch(self, sql: str, params: list | tuple | None = None) -> list[tuple]: ...

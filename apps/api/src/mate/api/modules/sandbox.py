@@ -297,10 +297,9 @@ class SandboxBridge(SubprocessBridge):
     async def _export_log(self, folder: Path, ctx: Any) -> dict[str, str]:
         """Copy the log the call is about into *folder*, for its worker to read."""
         async with ctx.event_log as log_access:
-            frame = await log_access.pandas()
             folder.mkdir(mode=0o750)
             files = {"events": folder / "events.parquet"}
-            await asyncio.to_thread(frame.to_parquet, str(files["events"]))
+            await log_access.write_parquet(files["events"])
             if log_access.cases_path.is_file():
                 files["cases"] = folder / "cases.parquet"
                 await asyncio.to_thread(shutil.copyfile, log_access.cases_path, files["cases"])

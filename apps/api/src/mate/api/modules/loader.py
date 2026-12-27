@@ -45,13 +45,14 @@ from mate.api.db.models import EventLog, ModuleConfig
 from mate.api.events import EventBus
 from mate.api.hub.gate import ensure_external_ai_allowed, ensure_log_usable
 from mate.api.jobs.runtime import JobHandle, JobRuntime
+from mate.api.jobs.slots import ComputeTicket
 from mate.api.modules.availability import Availability
 from mate.api.modules.availability import evaluate as evaluate_availability
 from mate.api.modules.cache import DataVersion, ResultCache, filter_variant
 from mate.api.modules.content_hash import module_content_hash
 from mate.api.modules.discovery import DiscoveredModule, discover, keep_only, topo_sort
 from mate.api.modules.event_filters import FILTER_OPS
-from mate.api.modules.event_log_access import EventLogAccess
+from mate.api.modules.event_log_access import EventLogAccess, LogDataMissingError
 from mate.api.modules.finder import get_finder, module_namespace, reset_finder
 from mate.api.modules.guides import warn_on_guide_problems
 from mate.api.modules.installer import ModuleInstallError, venv_site_packages
@@ -59,6 +60,7 @@ from mate.api.modules.installs import user_module_ids, user_owns_module
 from mate.api.modules.job_logs import get_job_log_buffer
 from mate.api.modules.job_worker import JobWorker
 from mate.api.modules.object_centric_log_access import ObjectCentricLogAccess
+from mate.api.modules.reads import PATIENCE_S, ReadFlights, busy_error, read_key
 from mate.api.modules.registry import CapabilityRegistry
 from mate.api.modules.runtimes import runtime_for
 from mate.api.modules.sandbox import (
@@ -618,6 +620,7 @@ class ModuleLoader:
         # The app's route objects of each mounted module, for `unload_one`.
         self._routes: dict[str, list[BaseRoute]] = {}
         self._sub_event_tasks: list[asyncio.Task] = []
+        self.reads = ReadFlights()
         self._bridges: dict[str, SubprocessBridge] = {}
         # Let the job runtime reach a subprocess module's worker on cancel. Two
         # phases: soft (flag the worker so its next ctx RPC raises → cooperative
@@ -732,6 +735,7 @@ class ModuleLoader:
         return loaded
 
     async def unload_all(self) -> None:
+        await self.reads.close()
         for task in self._sub_event_tasks:
             task.cancel()
         await asyncio.gather(*self._sub_event_tasks, return_exceptions=True)
@@ -1400,15 +1404,20 @@ class ModuleLoader:
                 user: CurrentUser = kwargs.pop("__ff_user")
                 await self._require_usable(module_id, user.id)
                 filter_override = _decode_event_filter_header(kwargs.pop("__ff_event_filter", None))
+                shared = spec.method.lower() == "get"
+                ticket = self.runtime.compute_ticket(
+                    user.id, patience=None if shared else PATIENCE_S
+                )
                 ctx = await self._make_context(
                     module_id,
                     log_id or "",
                     user.id,
                     filter_override=filter_override,
                     is_admin=ADMIN_ROLE in user.roles,
+                    ticket=ticket,
                 )
                 try:
-                    return await self._invoke_handler(handler, ctx, **kwargs)
+                    return await self._answer(handler, ctx, ticket, kwargs, shared=shared)
                 except HTTPException:
                     raise
                 except Exception as exc:
@@ -1463,7 +1472,10 @@ class ModuleLoader:
                         rebuilt[name] = ann.model_validate(value)
                     else:
                         rebuilt[name] = value
-                await self._invoke_handler(handler, ctx, **rebuilt)
+                try:
+                    await self._invoke_handler(handler, ctx, **rebuilt)
+                finally:
+                    self.reads.changed(handle.user_id)
 
             # Bound once per (re)bind, not lazily on first request: a reload has
             # to overwrite the previous closure (`replace=True`), or the runtime
@@ -1614,7 +1626,10 @@ class ModuleLoader:
                 job_id=handle.id,
             )
             ctx._ff_job_id = handle.id  # type: ignore[attr-defined]
-            await self._invoke_handler(handler, ctx, event_payload)
+            try:
+                await self._invoke_handler(handler, ctx, event_payload)
+            finally:
+                self.reads.changed(handle.user_id)
 
         # `replace=True`: `_rebind_events` runs on every load/unload, and the
         # previous closure would otherwise keep serving this topic forever.
@@ -1733,6 +1748,63 @@ class ModuleLoader:
         finally:
             shutil.rmtree(ctx.workdir, ignore_errors=True)
 
+    async def _answer(
+        self,
+        handler: Callable[..., Any],
+        ctx: ModuleContext,
+        ticket: ComputeTicket,
+        kwargs: dict[str, Any],
+        *,
+        shared: bool,
+        restricted: bool = False,
+    ) -> Any:
+        """Run a route's *handler* for one request (`reads.py`): a *shared* one (a GET) is
+        computed once for all who ask the same at the same time."""
+
+        ran = False
+
+        async def _run() -> Any:
+            nonlocal ran
+            ran = True
+            try:
+                return await self._invoke_handler(handler, ctx, **kwargs)
+            except LogDataMissingError as exc:
+                raise HTTPException(404, "Event log not found, or not imported yet.") from exc
+            except Exception as exc:
+                # The refusal may arrive as a worker's plain error message.
+                if ticket.refused:
+                    raise busy_error() from exc
+                raise
+            finally:
+                ticket.close()
+
+        if not shared:
+            try:
+                return await _run()
+            finally:
+                self.reads.changed(ctx.user_id)
+        key = read_key(
+            module=ctx.module_id,
+            # A reload replaces the instance; its answers may differ.
+            handler=[handler.__name__, id(getattr(handler, "__self__", handler))],
+            log=ctx.log_id,
+            results=str(getattr(ctx.cache, "dir", "")),
+            revision=getattr(ctx.cache, "revision", None),
+            filter=None if restricted else getattr(ctx.event_log, "active_filter", None),
+            config=ctx.config.value,
+            admin=ctx.is_admin,
+            restricted=restricted,
+            params=kwargs,
+        )
+        if key is None:
+            return await _run()
+        limit = float(get_settings().job_execution_timeout_seconds) or None
+        try:
+            return await self.reads.read(key, ticket, _run, limit)
+        finally:
+            if not ran:  # answered by another request's handler
+                shutil.rmtree(ctx.workdir, ignore_errors=True)
+
     async def run_output_route(
         self,
         module_id: str,
@@ -1780,14 +1852,24 @@ class ModuleLoader:
                 break
         if handler is None:
             raise ValueError(f"No {method.upper()} route {route!r} on module {module_id!r}.")
+        shared = method.lower() == "get"
+        ticket = self.runtime.compute_ticket(user_id, patience=None if shared else PATIENCE_S)
         ctx = await self._make_context(
             module_id,
             log_id,
             user_id,
             filter_override=filter_override,
             restrict_event_log=restrict_event_log,
+            ticket=ticket,
         )
-        return await self._invoke_handler(handler, ctx, **{**(params or {}), **path_params})
+        return await self._answer(
+            handler,
+            ctx,
+            ticket,
+            {**(params or {}), **path_params},
+            shared=shared,
+            restricted=restrict_event_log,
+        )
 
     def _uses_worker_execution(self, module_id: str) -> bool:
         """Whether *module_id* is an in-process module that opted into per-job
@@ -1848,12 +1930,16 @@ class ModuleLoader:
         self._offload_meta_cache[module_id] = meta
         return meta
 
-    def _bind_run_in_process(self, module_id: str) -> Callable[..., Awaitable[Any]]:
+    def _bind_run_in_process(
+        self, module_id: str, ticket: ComputeTicket | None = None
+    ) -> Callable[..., Awaitable[Any]]:
         """Per-module `ctx.run_in_process`: offload that ships this module's
         import metadata so a spawned/forkserver worker can reach its functions."""
         meta = self._offload_meta(module_id)
 
         async def _run_in_process(fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+            if ticket is not None:
+                return await self.runtime.run_offloaded_for(ticket, meta, fn, *args, **kwargs)
             return await self.runtime.run_offloaded(meta, fn, *args, **kwargs)
 
         return _run_in_process
@@ -2021,6 +2107,7 @@ class ModuleLoader:
         restrict_event_log: bool = False,
         current_results_only: bool = False,
         is_admin: bool = False,
+        ticket: ComputeTicket | None = None,
     ) -> ModuleContext:
         # workdir is per-invocation; for v1 we use a temp dir scoped to the
         # process. A future enhancement: clean up after the call returns
@@ -2151,7 +2238,7 @@ class ModuleLoader:
                     "open_event_log only serves case-centric logs."
                 )
             applied = (other.active_filter or None) if filters is None else (filters or None)
-            return EventLogAccess(other_log_id, user_id, applied)
+            return EventLogAccess(other_log_id, user_id, applied, ticket=ticket)
 
         # Object-centric (OCEL) logs bind `object_log` and leave `event_log`
         # unbound; case-centric logs do the opposite. A module only ever runs
@@ -2169,9 +2256,9 @@ class ModuleLoader:
             object_log_access: Any = None
         elif object_centric:
             event_log_access = _UnboundEventLog()
-            object_log_access = ObjectCentricLogAccess(log_id, storage_user_id)
+            object_log_access = ObjectCentricLogAccess(log_id, storage_user_id, ticket=ticket)
         elif log_id:
-            event_log_access = EventLogAccess(log_id, storage_user_id, active_filter)
+            event_log_access = EventLogAccess(log_id, storage_user_id, active_filter, ticket=ticket)
             object_log_access = None
         else:
             event_log_access = _UnboundEventLog()
@@ -2215,7 +2302,7 @@ class ModuleLoader:
                 job_id,
             ),
             workdir=workdir,
-            run_in_process=self._bind_run_in_process(module_id),  # type: ignore[arg-type]
+            run_in_process=self._bind_run_in_process(module_id, ticket),  # type: ignore[arg-type]
             open_event_log=_open_event_log,  # type: ignore[arg-type]
             refresh_submodules=lambda: self.refresh_submodules(module_id, user_id),
         )
@@ -2258,7 +2345,7 @@ class _UnboundEventLog:
     async def __aexit__(self, *exc):
         return None
 
-    async def pandas(self):  # type: ignore[no-untyped-def]
+    async def pandas(self, *_, **__):  # type: ignore[no-untyped-def]
         self._refuse()
 
     async def polars(self):
@@ -2293,7 +2380,7 @@ class _RestrictedEventLog:
     async def __aexit__(self, *exc):  # type: ignore[no-untyped-def]
         return None
 
-    async def pandas(self):  # type: ignore[no-untyped-def]
+    async def pandas(self, *_, **__):  # type: ignore[no-untyped-def]
         raise PermissionError(self._MSG)
 
     async def polars(self):  # type: ignore[no-untyped-def]

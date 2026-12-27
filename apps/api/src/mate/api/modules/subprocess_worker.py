@@ -371,11 +371,20 @@ class _EventLogProxy:
             "ctx.event_log.materialize", {"ctx_token": self._token}
         )
 
-    async def pandas(self):
+    async def pandas(self, columns: list[str] | None = None):
         import pandas as pd
 
         path = await self._materialize()
-        return await asyncio.to_thread(pd.read_parquet, path)
+
+        def _read():
+            if columns is None:
+                return pd.read_parquet(path)
+            import pyarrow.parquet as pq
+
+            present = set(pq.read_schema(path).names)
+            return pd.read_parquet(path, columns=[c for c in columns if c in present])
+
+        return await asyncio.to_thread(_read)
 
     async def polars(self):
         import polars as pl
@@ -854,6 +863,9 @@ def main() -> None:
     site_packages = sys.argv[3] if len(sys.argv) == 4 else None
     # Die with the platform: no worker may outlive a hard API death as an orphan.
     _install_parent_death_guard()
+    if sys.platform == "linux":  # as in proc_guard.die_first_when_memory_runs_out
+        with contextlib.suppress(OSError), open("/proc/self/oom_score_adj", "w") as fh:
+            fh.write("1000")
     if site_packages and os.path.isdir(site_packages):
         sys.path.insert(0, site_packages)
     # Make the module folder importable for relative `from .x import y`.

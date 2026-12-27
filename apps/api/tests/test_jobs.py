@@ -459,6 +459,7 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
     # Precompute handlers are registered under exactly this type shape by the
     # module loader (`module.<id>.event.<topic>`).
     rt.register("module.demo.event.log_imported", precompute)
+    rt.register("event_log.import", precompute, lane="import")
     sm = get_sessionmaker()
 
     async def _status(job_id: str) -> str:
@@ -482,8 +483,9 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
     # The state a crash-mid-import leaves behind: a completed import job with one
     # child left `running` (slow module killed mid-run) and one still `queued`
     # (never got a worker), plus an unrelated `running` job with no import parent
-    # (must fail as before, not resume).
-    seeded = ["imp-1", "pc-running", "pc-queued", "other-running"]
+    # (must fail as before, not resume). `imp-2` was still waiting for a worker: its
+    # upload is staged, so it runs instead of showing "importing" forever.
+    seeded = ["imp-1", "imp-2", "pc-running", "pc-queued", "other-running"]
     async with sm() as session:
         session.add(
             Job(
@@ -493,6 +495,16 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
                 title="import",
                 payload_json={"log_id": "log-1"},
                 status="completed",
+            )
+        )
+        session.add(
+            Job(
+                id="imp-2",
+                user_id=TEST_USER_ID,
+                type="event_log.import",
+                title="import",
+                payload_json={"log_id": "log-2"},
+                status="queued",
             )
         )
         session.add(_child("pc-running", "running", parent="imp-1"))
@@ -510,13 +522,13 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
 
         await rt.resume_interrupted_precompute()
 
-        for jid in ("pc-running", "pc-queued"):
+        for jid in ("imp-2", "pc-running", "pc-queued"):
             for _ in range(60):  # ≤3s
                 if await _status(jid) == "completed":
                     break
                 await asyncio.sleep(0.05)
             assert await _status(jid) == "completed", jid
-        assert set(ran) == {"pc-running", "pc-queued"}  # both actually re-ran
+        assert set(ran) == {"imp-2", "pc-running", "pc-queued"}  # all actually ran
         assert await _status("other-running") == "failed"  # never resumed
     finally:
         await rt.stop()
