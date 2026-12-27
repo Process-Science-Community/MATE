@@ -444,7 +444,7 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
     """
     from mate.api.config import get_settings
     from mate.api.db.engine import get_sessionmaker
-    from mate.api.db.models import Job
+    from mate.api.db.models import EventLog, Job
     from mate.api.events.bus import EventBus
     from mate.api.jobs.runtime import JobRuntime
 
@@ -482,8 +482,16 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
     # The state a crash-mid-import leaves behind: a completed import job with one
     # child left `running` (slow module killed mid-run) and one still `queued`
     # (never got a worker), plus an unrelated `running` job with no import parent
-    # (must fail as before, not resume).
-    seeded = ["imp-1", "pc-running", "pc-queued", "other-running"]
+    # (must fail as before, not resume). Plus what waits behind them: an import that never
+    # started (runs), and a job of another kind (fails visibly, the in-memory queue is gone).
+    seeded = ["imp-1", "pc-running", "pc-queued", "other-running", "imp-queued", "other-queued"]
+    seeded.append("imp-killed")
+    imported: list[str] = []
+
+    async def run_import(handle: object) -> None:
+        imported.append(handle.id)  # type: ignore[attr-defined]
+
+    rt.register("event_log.import", run_import)
     async with sm() as session:
         session.add(
             Job(
@@ -498,6 +506,31 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
         session.add(_child("pc-running", "running", parent="imp-1"))
         session.add(_child("pc-queued", "queued", parent="imp-1"))
         session.add(_child("other-running", "running", parent=None))
+        session.add(_child("other-queued", "queued", parent=None))
+        session.add(
+            Job(
+                id="imp-queued",
+                user_id=TEST_USER_ID,
+                type="event_log.import",
+                title="import",
+                payload_json={"log_id": "log-2"},
+                status="queued",
+            )
+        )
+        # An import killed halfway: its log must not say "importing" for good.
+        session.add(
+            EventLog(id="log-killed", user_id=TEST_USER_ID, name="killed", status="importing")
+        )
+        session.add(
+            Job(
+                id="imp-killed",
+                user_id=TEST_USER_ID,
+                type="event_log.import",
+                title="import",
+                payload_json={"log_id": "log-killed"},
+                status="running",
+            )
+        )
         await session.commit()
 
     try:
@@ -507,16 +540,26 @@ async def test_interrupted_precompute_resumes_on_restart() -> None:
         assert await _status("pc-running") == "queued"
         # Unrelated running job (no import parent) → failed as before.
         assert await _status("other-running") == "failed"
+        assert await _status("other-queued") == "failed"
+        assert await _status("imp-killed") == "failed"
+        async with sm() as session:
+            killed = await session.get(EventLog, "log-killed")
+            assert killed is not None
+            assert killed.status == "failed"
+            assert "restarted" in (killed.error or "")
+            await session.delete(killed)
+            await session.commit()
 
         await rt.resume_interrupted_precompute()
 
-        for jid in ("pc-running", "pc-queued"):
+        for jid in ("pc-running", "pc-queued", "imp-queued"):
             for _ in range(60):  # ≤3s
                 if await _status(jid) == "completed":
                     break
                 await asyncio.sleep(0.05)
             assert await _status(jid) == "completed", jid
         assert set(ran) == {"pc-running", "pc-queued"}  # both actually re-ran
+        assert imported == ["imp-queued"]
         assert await _status("other-running") == "failed"  # never resumed
     finally:
         await rt.stop()
