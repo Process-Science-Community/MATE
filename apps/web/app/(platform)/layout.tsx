@@ -7,12 +7,10 @@ import { Sidebar } from "@/components/sidebar";
 import { Topbar } from "@/components/topbar";
 import { JobsProvider } from "@/components/jobs/jobs-provider";
 import { JobsDock } from "@/components/jobs/jobs-dock";
-import { JobsDrawer } from "@/components/jobs/jobs-drawer";
-import { OnboardingOverlay } from "@/components/onboarding";
-import { TourOverlay } from "@/components/tour/tour-overlay";
-import { MateAiSidebar } from "@/components/mate-ai/mate-ai-sidebar";
+import { PlatformOverlays } from "@/components/platform-overlays";
 import { ModuleGuidePanel } from "@/components/modules/module-guide";
 import { RouteProgress } from "@/components/route-progress";
+import { ConnectionBanner } from "@/components/connection-banner";
 import { SessionGuard } from "@/components/session-guard";
 import { AppSplash } from "@/components/app-splash";
 
@@ -20,9 +18,9 @@ import { AppSplash } from "@/components/app-splash";
 // before its first paint: splash already shown this browser session (flag also
 // written by components/app-splash.tsx — keep the key in sync) → stamp
 // `data-ff-splash-done` on <html>, which display:none's the cover (globals.css).
-// Otherwise arm a last-resort timeout above AppSplash's 12s hard timeout so a
-// dead hydration can never trap the user behind the cover.
-const SPLASH_BOOT_SCRIPT = `try{if(sessionStorage.getItem("__ff_splash_shown_v1")){document.documentElement.setAttribute("data-ff-splash-done","")}else{setTimeout(function(){document.documentElement.setAttribute("data-ff-splash-done","")},15000)}}catch(e){}`;
+// Otherwise arm a last-resort timeout above AppSplash's own 4 s so a dead
+// hydration can never trap the user behind the cover.
+const SPLASH_BOOT_SCRIPT = `try{if(sessionStorage.getItem("__ff_splash_shown_v1")){document.documentElement.setAttribute("data-ff-splash-done","")}else{setTimeout(function(){document.documentElement.setAttribute("data-ff-splash-done","")},8000)}}catch(e){}`;
 
 export default async function PlatformLayout({
   children,
@@ -60,7 +58,7 @@ export default async function PlatformLayout({
         </div>
         <div className="flex flex-col items-center gap-1 text-center duration-700 animate-in fade-in-0 slide-in-from-bottom-2">
           <span className="text-lg font-semibold tracking-tight">MATE</span>
-          <span className="text-xs text-muted-foreground">Caching workspace…</span>
+          <span className="text-xs text-muted-foreground">Loading your workspace…</span>
         </div>
         <div className="mt-1 h-0.5 w-40 overflow-hidden rounded-full bg-border">
           <div className="h-full w-[6%] rounded-full bg-primary" />
@@ -75,6 +73,7 @@ export default async function PlatformLayout({
       </Suspense>
       <Sidebar isAdmin={session.user.isAdmin === true} />
       <div className="flex min-w-0 flex-1 flex-col">
+        <ConnectionBanner />
         <Suspense>
           <Topbar />
         </Suspense>
@@ -82,14 +81,11 @@ export default async function PlatformLayout({
             so the Studio (never scrolls main) lays out at the module page's width. */}
         <main className="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]">{children}</main>
       </div>
-      <MateAiSidebar />
+      <PlatformOverlays />
       <ModuleGuidePanel />
       <JobsProvider />
       <JobsDock />
-      <JobsDrawer />
-      <OnboardingOverlay />
-      <TourOverlay />
-      <AppSplash isAdmin={session.user.isAdmin === true} />
+      <AppSplash />
     </div>
   );
 }
