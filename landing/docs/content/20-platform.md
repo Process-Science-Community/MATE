@@ -259,7 +259,21 @@ Raw event rows, distinct column values, OCEL object rows, and file downloads are
 
 ## Usage analytics
 
-Capture is optional and local, stored in the same OCEL-shaped schema the platform uses for process analysis, so the platform's own usage data can be analysed with the same methods. Client events (page views, clicks, web vitals, errors) and server events (every authenticated request, named by route template) are covered by a master switch plus granular toggles for form values, keyboard, and pointer movement. `USER_TRACKING_ONBOARDING` decides whether tracking starts on, off, or forced on with the opt-out hidden. Exports are NDJSON, OCEL 2.0 JSON, or OCEL 2.0 SQLite, and nothing leaves the host.
+At first sign-in every user is told what is recorded and answers with *Allow usage tracking* or *No usage tracking*; `USER_TRACKING_ONBOARDING` (`on` or `off`) decides which one is preselected. Nothing is recorded before the answer, and *Settings → Privacy* changes it at any time. The server enforces the choice: it drops events of accounts that said no, whatever a browser sends.
+
+Client events (page views, clicks, changed fields, shortcuts, pointer movement, web vitals, errors) and server events (authenticated requests by route template, job outcomes, MCP tool calls) say what kind of element or function was used and where. They never hold content: no typed text, chat messages, table cells, search words, or names of activities, cases, logs and files. The browser does not send it, and the server stores only properties on an allowlist, so an outdated browser cannot add any.
+
+Events are deleted after 90 days (`USAGE_RETENTION_DAYS`), or earlier if the user chooses so. They stay in the instance's own database, in the OCEL-shaped schema the platform uses for process analysis. Exports are NDJSON, OCEL 2.0 JSON, or OCEL 2.0 SQLite; administrators can export the events of all users.
+
+## Your data and your account
+
+*Settings → Privacy* exports everything stored about an account as one zip (logs, results, settings, modules, usage events; without keys and passwords) and deletes the account. Deleting stops running jobs, revokes API tokens and shares, and removes the database rows and files, including those in an S3 bucket. Published datasets and approved modules stay available, because others build on them, but lose the link to the account. The sign-in account in Keycloak is only removed if the operator [connected the admin client](https://github.com/Process-Science-Community/MATE/blob/main/docs/DEPLOY.md).
+
+The public pages `/legal/privacy` and `/legal/imprint` (German and English) describe this for each instance, with the operator from its settings.
+
+## Stored keys
+
+AI provider keys and module passwords are encrypted in the database with `SECRETS_ENCRYPTION_KEY`, which lives in the server's environment. The API never returns them, only whether one is set.
 
 Routes deliberately avoid ad-blocker trigger words: `/usage`, `/sync`, `/insights` instead of `/analytics`, `/events`, `/track`.
 

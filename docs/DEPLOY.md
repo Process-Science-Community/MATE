@@ -340,11 +340,40 @@ APP_DB_PASSWORD=<openssl rand -hex 24>
 KEYCLOAK_DB_PASSWORD=<fresh>
 KEYCLOAK_ADMIN=admin
 KEYCLOAK_ADMIN_PASSWORD=<fresh – this is your admin console login>
+
+# Encrypts stored AI keys and module passwords (see "Privacy settings" below)
+SECRETS_ENCRYPTION_KEY=<openssl rand -base64 32>
+
+# Impressum and privacy policy
+OPERATOR_ADDRESS=<street\nzip city>
+OPERATOR_REPRESENTATIVE=<who represents the operator>
+OPERATOR_EMAIL=<contact address>
+PRIVACY_CONTACT=<data protection officer and how to reach them>
 ```
 
 The URL-derived, non-secret settings (issuer, JWKS, CORS, `NEXT_PUBLIC_API_URL`,
 `AUTH_URL`, Keycloak hostname/relative-path) are all set in
 `docker-compose.prod.yml`, so they don't belong in `.env`.
+
+### Privacy settings
+
+- **An existing `.env` wins over the new defaults.** `USER_TRACKING_ONBOARDING=force` is
+  read as `on` (the API logs a warning), but `JOB_RETENTION_DAYS=0` still means "keep all
+  jobs": remove the line or set 90. After the update every account sees the tracking notice
+  once, and nothing is recorded for it before the answer.
+- **First start.** Usage events older than `USAGE_RETENTION_DAYS` are deleted, and content in
+  the remaining old events (texts, labels, typed values) is removed. This runs in the
+  background, in batches, and cannot be undone: export the old events before updating if you need them.
+- **`SECRETS_ENCRYPTION_KEY`.** Keys stored in plain text by older versions are encrypted at
+  the first start that has it. Keep a copy outside the server: without it they are lost and
+  users have to enter them again. To replace it, set `NEW,OLD`, restart, then remove `OLD`.
+  Backups made before still hold the plain keys until they expire. An older MATE version
+  cannot read encrypted keys, so after a rollback AI keys have to be entered again.
+- **Operator.** `/legal/imprint` and `/legal/privacy` mark empty fields, and administrators
+  see a warning. Both texts describe what the software does; have them reviewed legally.
+- **Deleted accounts** disappear from database backups when those expire
+  (`BACKUP_RETENTION_DAYS`, 14, must match `KEEP_DAYS` of `scripts/backup-db.sh`). After
+  restoring a backup, delete the accounts again that were deleted since.
 
 ## 4a. Resource limits & multi-tenant fairness (optional)
 
@@ -966,7 +995,11 @@ copies stay governed (410/egress gates keep working). A schema rollback (`alembi
 included: purge the datasets, delete the copies, then set `process_logs.dataset_revision_id` to
 `NULL`. It also undoes `0019` and `0020`, so per-log module settings and module reviews are lost.
 
-## Admin user deletion (removing the Keycloak account)
+## User deletion (removing the Keycloak account)
+
+Users delete their own account under Settings → Privacy, administrators any account under
+Admin → Users. Both do the same. Published datasets and approved modules stay, without the
+link to the account.
 
 Admin → **Users** lists every account; opening one shows everything it owns and
 a **Delete user** action. Delete purges the user's DB rows (FK cascade), on-disk
@@ -995,8 +1028,8 @@ KEYCLOAK_ADMIN_CLIENT_SECRET=<printed secret>   # in .env
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d api
 ```
 
-Notes: an admin cannot delete their own account (self-delete is refused, which
-also guarantees the realm never loses its last admin here). For a **WWU-brokered**
+Notes: Admin → Users refuses to delete your own account. An administrator can do it
+under Settings → Privacy, which reminds them to leave another administrator behind. For a **WWU-brokered**
 user, deleting the Keycloak account is clean but not a permanent ban — a later
 university login mints a **new** `sub` = a fresh empty account.
 

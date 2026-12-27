@@ -31,7 +31,7 @@ keeps the old env).
 | `LOCAL_CACHE_MAX_BYTES` | `0` | Local working-cache budget for the eviction reaper. `0` = never evict |
 | `CACHE_EVICT_DRY_RUN` | `true` | Reaper logs candidates without deleting – soak first, then set `false` |
 | `CACHE_EVICT_MIN_AGE_SECONDS` | `600` | Never evict a dir accessed within this window |
-| `JOB_RETENTION_DAYS` | `0` | Prune terminal jobs older than N days (bounds the `jobs` table). `0` = keep all |
+| `JOB_RETENTION_DAYS` | `90` | Prune terminal jobs older than N days (bounds the `jobs` table). `0` = keep all |
 
 **Is there one standard way to connect?** The S3 *wire protocol* (AWS REST +
 SigV4) is a de-facto standard, and one boto3 client covers AWS S3, Ceph RGW,
@@ -140,9 +140,9 @@ reclaimed.
    `alembic upgrade head` runs in the entrypoint before the app, so a fresh
    (empty-schema) DB already exists by lifespan; a restore there would be too
    late and racy. Recovery is a pre-boot CLI step (see *Operating* below).
-2. **Jobs retention** (`jobs/maintenance.py`). The daily sweeper
-   (`main._retention_loop`, formerly analytics-only) now also prunes terminal
-   `jobs` older than `JOB_RETENTION_DAYS` (0 = keep forever). Active jobs are
+2. **Jobs retention** (`jobs/maintenance.py`). The daily clean-up
+   (`services/retention.py`) prunes terminal `jobs` older than
+   `JOB_RETENTION_DAYS` (default 90, 0 = keep forever). Active jobs are
    never touched; `parent_job_id` is `SET NULL` so deletion order is safe.
 3. **Uploaded module archives → S3** (`storage/module_archive.py`). On install,
    the module *source* (sans build artifacts such as `.venv`/`.deps`/`.dist`) is tar.gz'd to

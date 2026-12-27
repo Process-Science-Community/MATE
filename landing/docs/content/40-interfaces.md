@@ -168,7 +168,11 @@ The table is generated from that schema: after changing a route, a request model
 | Account | `GET /preferences/{key}` | — | `200` `null` |
 | Account | `PUT /preferences/{key}` | — | `200` `null` |
 | Account | `GET /usage/config` | — | `200` `{"enabled":false,"retention_days":25,"capture_clicks":true,"capture_perf":true,…}` |
-| Account | `PUT /usage/config` | `{"enabled":false,"retention_days":25,"capture_clicks":true,"capture_perf":true,…}` | `200` `{"enabled":false,"retention_days":25,"capture_clicks":true,"capture_perf":true,…}` |
+| Account | `PUT /usage/config` | `{"enabled":false}` (any subset of the fields) | `200` `{"enabled":false,"retention_days":25,"capture_clicks":true,"capture_perf":true,…}` |
+| Account | `GET /account/summary` | — | `200` `{"event_logs":25,"dashboards":25,"running_jobs":25,"can_delete":true,…}` |
+| Account | `POST /account/export` | — | `200` `{"path":"/api/v1/account/export/…","expires_in_seconds":60}` |
+| Account | `GET /account/export/{ticket}` | — | `200` zip file |
+| Account | `DELETE /account` | `{"confirm":"DELETE"}` | `200` `{"deleted":true,"sign_in_account_removed":false,"files_pending":false}` |
 | Account | `GET /usage/export` | `?format=ndjson` | `200` `null` |
 | Account | `GET /usage/summary` | — | `200` `{"enabled":false,"total_events":25,"total_sessions":25,"sessions_last_30d":25,…}` |
 | Account | `POST /usage/sync` | — | `202` `null` |
