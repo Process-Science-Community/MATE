@@ -94,13 +94,13 @@ def test_malformed_sides_are_422(raw: str) -> None:
 def test_cache_key_separates_filters_on_one_log() -> None:
     north = [{"log": "a", "filter": NORTH}, {"log": "a", "filter": SOUTH}]
     other = [{"log": "a", "filter": NORTH}, {"log": "a", "filter": []}]
-    assert _cache_key("summary", north, [1.0, 1.0]) != _cache_key("summary", other, [1.0, 1.0])
+    assert _cache_key("summary", north, ["1", "1"]) != _cache_key("summary", other, ["1", "1"])
 
 
-def test_cache_key_stable_and_mtime_sensitive() -> None:
+def test_cache_key_follows_the_rows_served() -> None:
     sides = [{"log": "a", "filter": NORTH}, {"log": "b", "filter": None}]
-    assert _cache_key("summary", sides, [1.0, 2.0]) == _cache_key("summary", sides, [1.0, 2.0])
-    assert _cache_key("summary", sides, [1.0, 2.0]) != _cache_key("summary", sides, [1.0, 3.0])
+    assert _cache_key("summary", sides, ["1", "2"]) == _cache_key("summary", sides, ["1", "2"])
+    assert _cache_key("summary", sides, ["1", "2"]) != _cache_key("summary", sides, ["1", "3"])
 
 
 # -- routes -----------------------------------------------------------------
@@ -127,6 +127,7 @@ class _Access:
     def __init__(self, df: pd.DataFrame, path: Path) -> None:
         self._df = df
         self.events_path = path
+        self.active_filter: list[dict[str, Any]] | None = None
 
     async def __aenter__(self) -> _Access:
         return self
@@ -164,13 +165,16 @@ class _Ctx:
         self.module_id = "process_comparison"
         self.user_id = "user-1"
         self.calls: list[tuple[str, Any]] = []
+        self.committed = NORTH  # the filter on the log's Events tab
 
     async def open_event_log(
         self, log_id: str, filters: list[dict[str, Any]] | None = None
     ) -> _Access:
         self.calls.append((log_id, filters))
-        key = json.dumps(filters, sort_keys=True)
-        return _Access(self._frames[key], self._path)
+        applied = filters if filters is not None else self.committed
+        access = _Access(self._frames[json.dumps(applied, sort_keys=True)], self._path)
+        access.active_filter = applied
+        return access
 
 
 def _ctx(tmp_path: Path, north: pd.DataFrame, south: pd.DataFrame) -> _Ctx:
@@ -219,6 +223,20 @@ def test_second_call_is_served_from_cache(tmp_path: Path) -> None:
     ctx.cache.outdated = True
     assert asyncio.run(mod.summary(ctx, sides=sides))["kind"] != "old"  # type: ignore[arg-type]
     assert ctx.cache.store[key]["kind"] != "old"
+
+
+def test_a_filter_committed_on_the_other_log_is_followed(tmp_path: Path) -> None:
+    """It changes neither the file of that log nor the revision of the page's own log."""
+    ctx = _ctx(tmp_path, _log([["a", "b"]] * 3), _log([["a", "c"]]))
+    sides = _encode([{"log": "log-a", "filter": SOUTH}, {"log": "log-b"}])
+
+    def cases() -> float:
+        out = asyncio.run(ProcessComparisonModule().summary(ctx, sides=sides))  # type: ignore[arg-type]
+        return next(k["value_b"] for k in out["kpis"] if k["key"] == "cases")
+
+    assert cases() == 3
+    ctx.committed = SOUTH
+    assert cases() == 1
 
 
 def test_side_filtered_to_nothing_is_422(tmp_path: Path) -> None:

@@ -57,6 +57,8 @@ async def test_times_and_graph_follow_the_order_of_the_log() -> None:
     assert set(edges) == {("A", "B"), ("B", "C")}
     assert edges["A", "B"]["frequency"] == 2
     assert edges["A", "B"]["performance_seconds"] == 155.0
+    nodes = {a["id"]: a["frequency"] for a in graph["activities"]}
+    assert nodes == {"A": 2, "B": 2, "C": 1}  # B: once in the middle, once at the end
     assert graph["start_activities"] == {"A": 2}
     assert graph["end_activities"] == {"C": 1, "B": 1}
 
@@ -82,3 +84,21 @@ async def test_a_log_with_start_times_is_measured_from_end_to_start() -> None:
     log = _log([("1", "A", 10), ("1", "B", 100)], starts=[0, 70])
     graph = await module.dfg_performance(await build_test_context(log))
     assert [e["performance_seconds"] for e in graph["edges"]] == [60.0]
+
+
+@pytest.mark.asyncio
+async def test_share_is_the_part_of_the_time_measured() -> None:
+    """The last event of a case has no time of its own and must not add weight."""
+    rows = [("1", "A", 0), ("1", "B", 600), ("1", "C", 640), ("1", "A", 680), ("2", "A", 0)]
+    items = (await PerformanceModule().bottlenecks(await build_test_context(_log(rows))))["items"]
+    # A happens three times and waits once: 600 of the 680 seconds in the log.
+    assert [(i["activity"], i["frequency"]) for i in items] == [("A", 3)]
+    assert items[0]["share_of_total_time"] == pytest.approx(600 / 680)
+
+
+@pytest.mark.asyncio
+async def test_a_cycle_time_falls_into_the_bucket_that_holds_it() -> None:
+    rows = [e for i, s in enumerate((0, 190, 1000)) for e in ((f"{i}", "A", 0), (f"{i}", "B", s))]
+    found = await PerformanceModule().cycle_time_distribution(await build_test_context(_log(rows)))
+    # 50 buckets of 20 s: 190 s lies in 180 to 200, the longest case in the last one.
+    assert {b["bucket"]: b["count"] for b in found["buckets"]} == {0: 1, 9: 1, 49: 1}

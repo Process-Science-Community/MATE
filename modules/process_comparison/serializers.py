@@ -17,19 +17,14 @@ def _status(in_a: bool, in_b: bool) -> str:
     return "only_a" if in_a else "only_b"
 
 
-def _activity_freq(
-    dfg: dict[tuple[str, str], int], starts: dict[str, int], ends: dict[str, int]
-) -> dict[str, int]:
-    """Per-activity frequency = outgoing-edge sum, floored by its start/end
-    weight (mirrors discovery's serialize_dfg activity accounting)."""
+def _activity_freq(dfg: dict[tuple[str, str], int], ends: dict[str, int]) -> dict[str, int]:
+    """Events per activity: each is followed by another one or ends its case."""
     acts: dict[str, int] = {}
     for (src, tgt), freq in dfg.items():
         acts[src] = acts.get(src, 0) + freq
         acts.setdefault(tgt, 0)
-    for a, f in starts.items():
-        acts[a] = max(acts.get(a, 0), f)
     for a, f in ends.items():
-        acts[a] = max(acts.get(a, 0), f)
+        acts[a] = acts.get(a, 0) + f
     return acts
 
 
@@ -46,8 +41,8 @@ def build_activity_diff(
     Shared by the DFG-diff payload and the BPMN-diff payload so the BPMN overlay
     can colour each task by the same status the graph uses.
     """
-    freq_a = _activity_freq(dfg_a, starts_a, ends_a)
-    freq_b = _activity_freq(dfg_b, starts_b, ends_b)
+    freq_a = _activity_freq(dfg_a, ends_a)
+    freq_b = _activity_freq(dfg_b, ends_b)
     rows: list[dict[str, Any]] = []
     for act in sorted(set(freq_a) | set(freq_b)):
         in_a, in_b = act in freq_a, act in freq_b
@@ -143,7 +138,9 @@ def serialize_variant_diff(
             }
         )
 
-    rows.sort(key=lambda r: r["max_abs_share_delta"], reverse=True)
+    # The name breaks ties: `all_variants` is a set, and its order changes with every
+    # start of the server, so other variants would make the cut each time.
+    rows.sort(key=lambda r: (-r["max_abs_share_delta"], -sum(r["counts"]), r["label"]))
     return {
         "kind": "variant_diff",
         "log_ids": log_ids,

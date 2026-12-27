@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.4
+
+- The number on an activity in the process map counts all of its events. It was too low for an activity that ends some cases and not others.
+- The share of total time counts only events that were followed by another one, as the average does. The last event of a case has no time of its own.
+- A cycle time is counted in the bar of the histogram whose range holds it. Some were counted one bar further on.
+- Variants are counted the same way every time when two events of a case have the same timestamp.
+
 ## 1.0.3
 
 - Opens much faster on large logs and needs a fraction of the memory: the figures are the same as before.

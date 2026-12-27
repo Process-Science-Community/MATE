@@ -175,7 +175,7 @@ def _layout_cache_key(body: DfgLayoutRequest, options: dict[str, Any]) -> str:
     """Digest of everything that determines the layout output.
 
     LAYOUT_VERSION rotates keys whenever the algorithm code changes behavior;
-    a data change wipes the module cache platform-side, the per-user layout
+    a data change makes the entry outdated (`is_current`), the per-user layout
     config is in `opts`, and ephemeral dashboard filters land in their own
     `_v_*` namespace — so the freshness semantics are exactly those of GET /dfg.
     """
@@ -204,14 +204,13 @@ async def _cached_or_compute(
 ) -> dict[str, Any]:
     """Return the cached result if present AND `result["version"] >= min_version`.
 
-    Uses only the sanctioned cache Protocol (`exists`/`get`/`set`). The result
-    cache is keyed per `(log_id, module_id)` and the platform empties it when
-    the log's data changes (see `modules/README.md`, §"ctx.cache"); config
-    values a result depends on are part of its key (heuristics thresholds,
-    layout options), so no manual freshness check is needed. The `min_version` gate lets a callsite invalidate snapshots
-    from before a serializer-shape bump without renaming the cache key.
+    `is_current`, not `exists`: after a data change (an import, a committed filter, an
+    edited cell) the platform empties this cache only when it starts the precompute again,
+    and until then every entry is of the earlier data. Config values a result depends on are part of its
+    key (heuristics thresholds, layout options). The `min_version` gate lets a callsite
+    invalidate snapshots from before a serializer-shape bump without renaming the key.
     """
-    if await ctx.cache.exists(key):
+    if await ctx.cache.is_current(key):
         cached = await ctx.cache.get(key)
         if cached is not None:
             cached_version = cached.get("version", 0) if isinstance(cached, dict) else 0

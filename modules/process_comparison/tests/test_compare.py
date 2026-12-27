@@ -165,6 +165,10 @@ def test_build_activity_diff_statuses() -> None:
     assert rows["d"]["status"] == "only_b"  # new in B
     assert rows["a"]["status"] == "shared"
     assert rows["a"]["is_start"] is True  # every trace starts with a
+    # Every event counts once, also of an activity that ends some cases and not others.
+    for log, side in ((LOG_A, "freq_a"), (LOG_B, "freq_b")):
+        counts = log["activity"].value_counts()
+        assert {a: r[side] for a, r in rows.items()} == {a: counts.get(a, 0) for a in rows}
 
 
 def test_serialize_bpmn_emits_xml_with_activities() -> None:

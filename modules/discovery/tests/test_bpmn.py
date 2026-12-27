@@ -70,6 +70,9 @@ class _FakeCache:
     async def exists(self, key: str) -> bool:
         return key in self._store
 
+    async def is_current(self, key: str) -> bool:
+        return key in self._store
+
     async def delete(self, key: str) -> None:
         self._store.pop(key, None)
 

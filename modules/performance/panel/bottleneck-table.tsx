@@ -72,8 +72,8 @@ export function BottleneckTable({
                 Share
                 <InfoHint label="What does share mean?">
                   This activity&apos;s share of the total time spent across all activities in
-                  the process (average time spent × frequency). Big shares are where speeding
-                  up pays off most.
+                  the process: the times to the next event of its case, added up. Big shares
+                  are where speeding up pays off most.
                 </InfoHint>
               </span>
             </TableHead>
