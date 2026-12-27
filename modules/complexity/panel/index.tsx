@@ -218,13 +218,13 @@ function StructuralTable({ metrics }: { metrics: ComplexityMetrics }) {
       key: "lempel_ziv",
       label: "Lempel-Ziv complexity",
       value: formatNumber(metrics.lempel_ziv),
-      description: "LZ76 phrases (time-ordered)",
+      description: "LZ78 phrases (time-ordered)",
     },
     {
       key: "pentland_task",
       label: "Pentland's task complexity",
       value: formatNumber(metrics.pentland_task),
-      description: "Sum of leaf-state frequencies in prefix automaton",
+      description: "Sum of the path lengths to the leaf states of the prefix automaton",
     },
     {
       key: "pentland_process",
