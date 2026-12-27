@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # Each answers from a file of the same name, so a test changes the world by writing one.
 DOCKER = """#!/bin/sh
 case "$*" in
+  *" unpause "*) echo "$*" >> "$WORLD/unpaused" ;;
   *" ps "*) cat "$WORLD/containers" ;;
   *psql*) [ -f "$WORLD/no-database" ] && exit 1; cat "$WORLD/failed-jobs" ;;
 esac
@@ -123,6 +124,29 @@ def test_the_api_has_to_fail_twice(world: Path, monitor: Monitor) -> None:
     assert monitor() == []
     (alert,) = monitor()
     assert "not ready" in alert
+
+
+def test_a_killed_backup_is_cleaned_up_and_told(world: Path, monitor: Monitor) -> None:
+    """Its lock keeps the monitoring quiet, and the api may still be paused."""
+    root = world / "mate"
+    (root / "scripts/lib").mkdir(parents=True)
+    for name in ("backup.sh", "lib/ops.sh"):
+        (root / "scripts" / name).write_text((ROOT / "scripts" / name).read_text())
+        (root / "scripts" / name).chmod(0o755)
+    lock, pid = root / ".backup/lock", world / "state/backup-pid"
+    lock.mkdir(parents=True)
+
+    running = subprocess.Popen(["bash", "-c", "read -r _ # backup.sh run"], stdin=subprocess.PIPE)
+    pid.write_text(str(running.pid))
+    assert monitor(MATE_DIR=str(root)) == []
+    assert lock.exists() and not (world / "unpaused").exists(), "a running backup is left alone"
+
+    running.kill()
+    running.wait()
+    (alert,) = monitor(MATE_DIR=str(root))
+    assert "a backup was killed" in alert and "Last good backup: 0 h ago" in alert
+    assert not lock.exists() and (world / "unpaused").exists()
+    assert monitor(MATE_DIR=str(root)) == []
 
 
 def test_an_alert_that_was_not_delivered_is_sent_again(world: Path, monitor: Monitor) -> None:

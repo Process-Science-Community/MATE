@@ -10,7 +10,8 @@ MATE_DIR="${MATE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 OPS_ENV_FILE="${OPS_ENV_FILE:-/etc/mate/ops.env}"
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
-die() { log "ERROR: $*" >&2; exit 1; }
+# shellcheck disable=SC2034  # REASON is for the alert in the EXIT trap of backup.sh
+die() { REASON="$*"; log "ERROR: $*" >&2; exit 1; }
 
 # KEY=value lines, read as text and never executed. A variable that is already set wins.
 load_env_file() {

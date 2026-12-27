@@ -99,12 +99,24 @@ check_certificate() {
 
 check_backup() { local out; if out="$("$MATE_DIR/scripts/backup.sh" check)"; then report backup ""; else report backup "$out"; fi; }
 
+# A backup that was killed did not resume the api or tell anybody, and its lock would keep this
+# script quiet.
+clean_up_dead_backup() {
+  local pid; pid="$(cat "$STATE_DIR/backup-pid" 2>/dev/null)" || return 0
+  if [[ "$(ps -o command= -p "${pid:-0}" 2>/dev/null)" == *backup.sh* ]]; then return 0; fi
+  compose unpause api < /dev/null > /dev/null 2>&1 || true   # fails if it is not paused
+  rm -f "$STATE_DIR/backup-pid"
+  release_lock
+  alert "a backup was killed, so there is none from that run. Last good backup: $("$MATE_DIR/scripts/backup.sh" age). See: journalctl -u mate-backup" || true
+}
+
 case "$mode" in
   test) alert "test alert, nothing is wrong"; [[ -n "${ALERT_WEBHOOK_URL:-}" ]] || die "ALERT_WEBHOOK_URL is not set in $OPS_ENV_FILE, so nobody was told"; exit ;;
   alert | status) ;;
   *) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
 mkdir -p "$STATE_DIR/alerts"
+[[ "$mode" == status ]] || clean_up_dead_backup
 # A deployment stops the platform on purpose. Two hours at most: a lock can be left behind.
 if [[ "$mode" == alert && -n "$(find "$MATE_DIR/.backup/lock" -maxdepth 0 -mmin -120 2>/dev/null)" ]]; then
   log "a backup, restore or deployment is running, not checking"
