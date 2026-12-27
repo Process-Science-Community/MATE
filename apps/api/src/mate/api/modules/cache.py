@@ -9,6 +9,7 @@ filesystem layout.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import shutil
 import threading
@@ -22,7 +23,7 @@ from mate.api.path_segments import safe_segment
 from mate.api.storage import eviction
 from mate.api.storage import sync as storage_sync
 
-# Next to an entry: the data revision it was computed on.
+# Next to an entry: what it was computed with (`Stamp`).
 STAMP_SUFFIX = ".rev"
 # An entry and its stamp change together. shortcut: per API process, like the jobs that
 # write; several API processes would need the revision inside the entry.
@@ -46,6 +47,53 @@ class DataVersion(NamedTuple):
         return cls(int(log.data_revision or 0), max(changes, default=None))
 
 
+class Stamp(NamedTuple):
+    """What a stored result was computed with. A field nobody recorded is ``None``."""
+
+    revision: int
+    module_version: str | None = None
+    computed_at: datetime | None = None
+
+    @classmethod
+    def parse(cls, text: str) -> Stamp:
+        """``ValueError`` for anything that is not a stamp. Before versions were recorded
+        the file held the bare revision, which is also what a dataset copy writes."""
+        raw = json.loads(text)
+        if isinstance(raw, int):
+            return cls(raw)
+        try:
+            at = raw.get("computed_at")
+            return cls(
+                int(raw["revision"]),
+                raw.get("module_version"),
+                datetime.fromisoformat(at) if at else None,
+            )
+        except (AttributeError, KeyError, TypeError) as exc:
+            raise ValueError("not a result stamp") from exc
+
+    def dump(self) -> str:
+        at = self.computed_at
+        return json.dumps(
+            {
+                "revision": self.revision,
+                "module_version": self.module_version,
+                "computed_at": at.isoformat() if at else None,
+            }
+        )
+
+
+def filter_variant(filters: list[dict[str, Any]]) -> str:
+    """The cache namespace of a page's or dashboard's own filter."""
+    return hashlib.sha1(json.dumps(filters, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def result_dir(user_id: str, log_id: str, module_id: str, variant: str | None = None) -> Path:
+    """Where a module's results for a log live. Creates nothing."""
+    base = get_settings().module_results_dir_for(user_id)
+    folder = base / safe_segment(log_id, "log id") / safe_segment(module_id, "module id")
+    return folder / f"_v_{variant}" if variant else folder
+
+
 class ResultCache:
     def __init__(
         self,
@@ -56,8 +104,10 @@ class ResultCache:
         variant: str | None = None,
         data_version: DataVersion | None = None,
         current_only: bool = False,
+        module_version: str | None = None,
     ) -> None:
         self._data_version = data_version
+        self._module_version = module_version
         # For readers that cannot ask (an AI prompt): an outdated entry does not exist.
         self._current_only = current_only
         base = root or get_settings().module_results_dir_for(user_id)
@@ -124,7 +174,12 @@ class ResultCache:
                 # The state when the context was made, so a change during the computation
                 # makes the result outdated.
                 if self._data_version is not None:
-                    stamp.write_text(str(self._data_version.revision))
+                    made = Stamp(
+                        self._data_version.revision,
+                        self._module_version,
+                        datetime.now(UTC).replace(microsecond=0),
+                    )
+                    stamp.write_text(made.dump())
             storage_sync.persist_dir_sync(self.dir)
 
     def _lock(self, key: str) -> threading.Lock:
@@ -136,13 +191,15 @@ class ResultCache:
         if self._data_version is None:
             return False
         try:
-            stamp = int(self._candidate(f"{key}{STAMP_SUFFIX}").read_text())
+            stamp = Stamp.parse(self._candidate(f"{key}{STAMP_SUFFIX}").read_text())
         except (OSError, ValueError):
             return False
-        return stamp > self._data_version.revision
+        return stamp.revision > self._data_version.revision
 
     async def is_current(self, key: str) -> bool:
-        """Whether there is an entry and it belongs to the log's current data."""
+        """Whether there is an entry and it was computed on the log's current data by the
+        module version that runs now. An entry without a recorded version counts as current,
+        like a run without one (``processing._derive``)."""
         return await asyncio.to_thread(self.is_current_sync, key)
 
     def is_current_sync(self, key: str) -> bool:
@@ -154,8 +211,11 @@ class ResultCache:
             if self._data_version is None:
                 return True
             try:
-                stamp = self._candidate(f"{key}{STAMP_SUFFIX}").read_text()
-                return int(stamp) == self._data_version.revision
+                stamp = Stamp.parse(self._candidate(f"{key}{STAMP_SUFFIX}").read_text())
+                return stamp.revision == self._data_version.revision and (
+                    None in (stamp.module_version, self._module_version)
+                    or stamp.module_version == self._module_version
+                )
             except ValueError:  # being written
                 return False
             except OSError:

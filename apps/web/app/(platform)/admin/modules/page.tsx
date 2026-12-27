@@ -33,7 +33,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { AdminReviewPanel, ReviewStatusBadge } from "@/components/modules/module-review";
+import {
+  AdminFeedbackList,
+  AdminReviewPanel,
+  ReviewStatusBadge,
+} from "@/components/modules/module-review";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -66,6 +70,10 @@ function formatDate(iso: string): string {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString();
 }
 
+function waitsForReview(m: AdminModuleRow): boolean {
+  return m.review_status === "requested" || m.pending_version !== null;
+}
+
 export default function AdminModulesPage() {
   const modules = useAdminModules();
   const users = useAdminUsers();
@@ -84,7 +92,7 @@ export default function AdminModulesPage() {
 
   // Uploads that wait for a decision come first.
   const rows = [...(modules.data ?? [])].sort(
-    (a, b) => Number(b.review_status === "requested") - Number(a.review_status === "requested"),
+    (a, b) => Number(waitsForReview(b)) - Number(waitsForReview(a)),
   );
 
   return (
@@ -92,10 +100,10 @@ export default function AdminModulesPage() {
       <section className="space-y-1">
         <h2 className="text-sm font-semibold">Modules</h2>
         <p className="text-xs text-muted-foreground">
-          Every module loaded on the platform and who owns it. Flag a module as a
-          default to give it to every user (existing and new). Force-install or
-          remove a module for an individual user by expanding its row. An uploaded module
-          is private until it is approved here.{" "}
+          Every module on the platform and who owns it. An uploaded module is private until
+          it is approved here; then every account can add it. Recommending a module is a
+          separate step: every account gets it, existing and new. Expand a row to review
+          it, read feedback, or install and remove it for one user.{" "}
           <Link href="/admin/logs" className="underline hover:text-foreground">
             Who uploaded which event logs →
           </Link>
@@ -118,7 +126,9 @@ export default function AdminModulesPage() {
                 <TableHead>Category</TableHead>
                 <TableHead className="text-right">Owners</TableHead>
                 <TableHead>Uploaded by</TableHead>
-                <TableHead className="text-right">Default</TableHead>
+                <TableHead className="text-right" title="Every account gets it">
+                  Recommended
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -160,8 +170,13 @@ function ModuleRow({ m, users }: { m: AdminModuleRow; users: AdminUser[] }) {
               </div>
             </div>
             {m.is_bundled && <Badge variant="secondary">Bundled</Badge>}
-            {m.is_default && !m.is_bundled && <Badge variant="secondary">Default</Badge>}
+            {m.is_default && !m.is_bundled && <Badge variant="secondary">Recommended</Badge>}
             {m.review_status && <ReviewStatusBadge status={m.review_status} />}
+            {m.pending_version && <Badge>Update {m.pending_version} to review</Badge>}
+            {m.load_error && <Badge variant="destructive">Not running</Badge>}
+            {m.feedback_count > 0 && (
+              <Badge variant="outline">{m.feedback_count} feedback</Badge>
+            )}
             {m.withheld_from_new_users && (
               <Badge
                 variant="outline"
@@ -190,13 +205,14 @@ function ModuleRow({ m, users }: { m: AdminModuleRow; users: AdminUser[] }) {
           <span
             title={
               m.default_locked
-                ? "Bundled modules are always default and can't be changed."
+                ? "Every account gets a bundled module. This can't be changed."
                 : unreviewed
-                  ? "Approve this uploaded module before making it a default."
-                  : undefined
+                  ? "Approve this uploaded module before recommending it."
+                  : "Every account gets it. Turning it off keeps it for those who have it."
             }
           >
             <Switch
+              aria-label={`Recommend ${label}: every account gets it`}
               checked={m.is_default}
               disabled={m.default_locked || unreviewed || setDefault.isPending}
               onCheckedChange={(v) =>
@@ -206,10 +222,10 @@ function ModuleRow({ m, users }: { m: AdminModuleRow; users: AdminUser[] }) {
                     onSuccess: () =>
                       toast.success(
                         v
-                          ? `"${label}" is now a default for all users.`
-                          : `"${label}" is no longer a default.`,
+                          ? `"${label}" is recommended. Every account has it now.`
+                          : `"${label}" is no longer recommended.`,
                       ),
-                    onError: (e) => toastError(`Could not change default: ${(e as Error).message}`),
+                    onError: (e) => toastError(`Could not change the recommendation: ${(e as Error).message}`),
                   },
                 )
               }
@@ -239,7 +255,13 @@ function ModuleDetail({ m, users }: { m: AdminModuleRow; users: AdminUser[] }) {
 
   return (
     <div className="space-y-4 px-4 py-3">
+      {m.load_error && (
+        <p className="whitespace-pre-wrap break-words rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          This module did not start: {m.load_error}
+        </p>
+      )}
       {m.review_status && <AdminReviewPanel moduleId={m.id} />}
+      {m.feedback_count > 0 && <AdminFeedbackList moduleId={m.id} />}
       {m.precompute && (
         <div className="flex items-start justify-between gap-3 rounded-md border border-border bg-background px-3 py-2">
           <div className="min-w-0">
@@ -278,7 +300,7 @@ function ModuleDetail({ m, users }: { m: AdminModuleRow; users: AdminUser[] }) {
           <div className="min-w-0">
             <div className="text-xs font-medium">Withhold from new users</div>
             <p className="text-[11px] text-muted-foreground">
-              Keep this default for current owners, but stop auto-seeding it to users who
+              Keep this module for current owners, but stop auto-seeding it to users who
               don&apos;t have it yet
               {m.default_locked
                 ? " — the only way to stop a bundled default reaching new users."
@@ -402,7 +424,7 @@ function OwnerRow({ m, o }: { m: AdminModuleRow; o: AdminModuleOwner }) {
               <AlertDialogDescription>
                 This removes <strong>{m.name || m.id}</strong> from{" "}
                 <strong>{label}</strong>. If they are the last owner and the module
-                isn&apos;t a default, its files are also deleted from the server.
+                isn&apos;t approved or shipped with the platform, its files are also deleted from the server.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

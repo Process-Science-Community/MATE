@@ -36,6 +36,7 @@ import type {
   FolderSummary,
   JobDetail,
   LogProbeResponse,
+  CatalogModule,
   ModuleSummary,
   OcelEventsPage,
   OcelObjectsPage,
@@ -618,6 +619,25 @@ export function useModuleConfig(moduleId: string) {
          *  module exposes. Each card is disabled independently from this. */
         controlled_cards?: Record<string, boolean>;
       }>(`/api/v1/modules/${moduleId}/config`),
+  });
+}
+
+/** Modules the user does not have and can add. Three parts in the key: two is a module
+ *  list (`queryKeys.modules`), which other mutations rewrite. */
+const MODULE_CATALOG_KEY = ["modules", "catalog", "available"] as const;
+
+export function useModuleCatalog() {
+  return useQuery({
+    queryKey: MODULE_CATALOG_KEY,
+    queryFn: () => api<CatalogModule[]>("/api/v1/modules/catalog"),
+  });
+}
+
+export function useAddModule() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<void>(`/api/v1/modules/${id}/add`, { method: "POST" }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["modules"] }),
   });
 }
 

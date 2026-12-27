@@ -92,7 +92,7 @@ to other people.
 | --- | --- | --- |
 | Decomposition: what is core, what is a module | Modules use one SDK. Core owns import, storage, jobs, sharing | Good. Do not move methods into the core |
 | Modularity | Reviewed modules may share the API process. Uploads are isolated | Good for uploads |
-| Design rules: stable, but not a straitjacket | Module versions are checked by CI. The SDK itself is 0.2.0, a module cannot state which SDK it needs, and there is no deprecation rule | **Gap.** Costs little now and a lot with 50 outside modules |
+| Design rules: stable, but not a straitjacket | Module versions are checked by CI. Since 2026-12-27 a module states the SDK versions it needs, and there is a deprecation rule | Gap closed before the first outside module |
 | Decision rights | Two code owners for all pull requests, one approval is enough. Any administrator can approve an upload. A maintainer starts each deploy by hand | **Bottleneck** by design |
 | Control | Input control (scan, approval) is strong. Output control, criteria by which a module's results are judged, is missing | **Gap** |
 | Ownership | One university group, MIT licence | Fine now. Partners will ask who runs it in five years |
@@ -101,7 +101,7 @@ to other people.
 ## 4. Critical questions about the concept
 
 **Does one approval mean two things?** Yes, and it should not. Approving an upload also puts the
-module into every account (`modules/reviews.py:decide`). "Safe to run" and "recommended to
+module into every account (until 2026-12-27, `modules/reviews.py:decide`). "Safe to run" and "recommended to
 everyone" are different judgements. As long as they are one, an admin has to refuse an
 interesting prototype or clean up account by account afterwards. Tiwana et al. call the search for
 the "just-right" level the *Goldilocks governance problem*.
@@ -135,6 +135,10 @@ dissertation's review of 28 information systems papers found that most say littl
 requirements and usefulness. That describes MATE as well: 21 modules, no recorded field evaluation.
 
 ## 5. What to build
+
+> **Built on 2026-12-27:** A1–A5, B1 first part (for every stored result, with its filter), B2 and
+> C1. The SDK can be published and is not. Four roles argued about the five changes first; what
+> that changed and what was turned down is in §9. Everything else in this section is open.
 
 Sizes: S up to a day, M a few days, L more than a week. Rough guesses, not commitments.
 **Before the pilot:** A1, A2, A3, B1 (first part), B2, C1. A4 and A5 are cheap and can go along.
@@ -256,5 +260,32 @@ If the partner gets no answer worth having, more platform features will not fix 
 | 2026-12-27 | SDK and platform are prepared for public download. Nothing is published without a further go |
 | 2026-12-27 | This round is analysis only |
 
+### The debate about the first five changes (2026-12-27)
+
+Four reviewers (researcher, partner, operator, sceptic) each took a position on A1–A3, B1, B2 and
+C1, answered each other, and a fifth decided. The reviewers were AI agents reading the code, not
+real partners or researchers: this replaces neither the pilot nor a conversation with one.
+
+| Adopted because of the debate | Raised by |
+| --- | --- |
+| New versions of an approved module wait beside the running one. Without it "users add it themselves" would take the module away from them at every fix | All four |
+| Origin is written down when a result is stored, not worked out when it is shown. This also fixed a bug: on-demand modules kept serving results of their old version | Partner, sceptic |
+| The author does not see the data revision or exact time of feedback, because repeated values link one person's messages | Partner |
+| Correct texts on Performance, whose card claimed that running cases are left out | Partner, sceptic |
+| 422 with a reason instead of a bare 500 when `log_id` is missing; `validate` names leftover TODOs and sandbox limits | Researcher |
+| A true privacy text; a notice on modules that evaluate individual resources; search on `/modules` | Partner, operator |
+
+| Turned down for now | Why |
+| --- | --- |
+| Authors reply to feedback | A second free-text channel nobody moderates. Look again after the pilot |
+| Accounts for authors of bundled modules | None exist yet. Build with C2 |
+| Module settings in the origin | Not stored with the result, and they can contain keys. The copied text says so |
+| Plain-language questions per module (B3) | Needs good texts for 21 modules. Search is the first step |
+| Merging or removing modules and the dataset hub | Nobody has usage data to decide on |
+
+**Still disputed:** administrators see who sent feedback (needed against abuse, but personal data
+with no agreed purpose yet), and 365 days of storage is a guess.
+
 **Open:** which partner and which question for the pilot; the minimum number of users for C2; who
-may review modules besides today's code owners; what partners sign before they upload a log.
+may review modules besides today's code owners; what partners sign before they upload a log; the
+legal basis for feedback; a security contact and names for `CITATION.cff`.

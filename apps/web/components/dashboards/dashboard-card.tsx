@@ -16,7 +16,12 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWidget } from "@/lib/module-widgets";
 import { CardConfigForm } from "@/components/dashboards/card-config-form";
-import { configWithoutWidgetFilter } from "@/components/dashboards/widget-filter";
+import {
+  configWithoutWidgetFilter,
+  effectiveWidgetFilterHeader,
+  readWidgetFilter,
+} from "@/components/dashboards/widget-filter";
+import { ModuleOriginSection } from "@/components/modules/module-origin";
 import { CardVizScope, configWithoutRender } from "@/components/dashboards/card-viz-scope";
 import { GenericVizBody, VizSettings } from "@/components/dashboards/generic-viz-card";
 import { WidgetHelpBody, hasHelp } from "@/components/dashboards/kit/help";
@@ -100,10 +105,16 @@ export const DashboardCard = memo(function DashboardCard({
   const isViz = item.kind === "viz";
   const isElement = isElementKind(item.kind);
   const title = item.title || (isViz ? "Visualization" : item.widget_id) || "Card";
-  const showHelp = hasHelp(help, description);
+  // The module behind the card: the widget's, or that of the viz card's output.
+  const moduleId = isElement ? undefined : isViz ? item.output_ref?.module_id : item.module_id;
+  const showOrigin = Boolean(logId && moduleId);
+  const showHelp = hasHelp(help, description) || showOrigin;
   // `Optional` because a card also renders in the palette preview and in tests,
   // outside a filter provider.
-  const refetching = useDashboardFilterOptional()?.isRefetching ?? false;
+  const board = useDashboardFilterOptional();
+  const refetching = board?.isRefetching ?? false;
+  const boardFiltered =
+    !!board && (board.columnFilters.length > 0 || board.timeFilters.length > 0);
   // Only a widget card has a module view behind it to open; viz cards and
   // layout elements get a null href from the canvas, so hide the button.
   const canDrill = !item.kind || item.kind === "widget";
@@ -197,6 +208,18 @@ export const DashboardCard = memo(function DashboardCard({
                 <PopoverTitle>{title}</PopoverTitle>
               </PopoverHeader>
               <WidgetHelpBody help={help} fallback={description} />
+              {logId && moduleId && (
+                <ModuleOriginSection
+                  logId={logId}
+                  moduleId={moduleId}
+                  // Only a viz card applies its own filter to its request (`useOutputData`).
+                  filterHeader={
+                    isViz
+                      ? effectiveWidgetFilterHeader(boardFiltered, readWidgetFilter(item.config))
+                      : null
+                  }
+                />
+              )}
             </PopoverContent>
           </Popover>
         )}
@@ -306,13 +329,11 @@ export const DashboardCard = memo(function DashboardCard({
       >
         {/* Modules compute lazily: a board is an explicit request to see this data,
             so the card starts the run it needs and shows compact progress, then
-            its body mounts. The module is the widget's, or the viz card's output. */}
+            its body mounts. */}
         <CardRunGate
           logId={logId}
           // Elements are never gated: an action card is how a run gets started.
-          moduleId={
-            isElement ? undefined : isViz ? item.output_ref?.module_id : item.module_id
-          }
+          moduleId={moduleId}
           isOwner={isOwner}
         >
           {isViz ? (

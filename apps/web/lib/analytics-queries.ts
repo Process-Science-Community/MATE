@@ -18,6 +18,8 @@ export interface AnalyticsConfig {
   capture_keyboard: boolean;
   capture_pointer: boolean;
   opted_in_at: string | null;
+  /** An admin took this account out of tracking. */
+  tracking_exempt?: boolean;
   anon_user_id_seed: string;
   // Server-side policy from USER_TRACKING_ONBOARDING; read-only on the client.
   // `force` hides the privacy step/tab and keeps tracking on for everyone.

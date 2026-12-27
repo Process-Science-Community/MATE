@@ -48,7 +48,8 @@ def _module_zip(
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(
             f"{module_id}/manifest.yaml",
-            f"id: {module_id}\nname: {module_id}\nversion: 0.0.1\ncategory: foundation\n"
+            f"id: {module_id}\nname: {module_id}\nversion: 0.0.1\n"
+            "sdk: '>=0.3,<1.0'\ncategory: foundation\n"
             "requirements:\n  event_log:\n    required_columns: [case_id, activity, timestamp]\n"
             "    min_events: 1\n    min_cases: 1\n"
             "provides: []\nconsumes: []\n"

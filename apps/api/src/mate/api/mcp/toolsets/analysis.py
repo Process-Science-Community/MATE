@@ -306,8 +306,15 @@ async def _module_results(user_id: str, log_id: str, module_id: str) -> dict[str
         data_version = DataVersion.of(await ensure_owned_log(session, log_id, user_id))
         await _ensure_installed(session, user_id, module_id)
     await _require_computed(user_id, log_id, module_id)
-    owner = get_module_loader().cache_owner(module_id)
-    cache = ResultCache(log_id, owner, user_id, data_version=data_version)
+    loader = get_module_loader()
+    owner = loader.cache_owner(module_id)
+    cache = ResultCache(
+        log_id,
+        owner,
+        user_id,
+        data_version=data_version,
+        module_version=loader.run_version(owner),
+    )
 
     def _foreign(value: Any) -> bool:
         # A submodule shares its parent's cache; an entry that names another
@@ -368,8 +375,8 @@ async def get_module_results(ctx: MCPContext, log_id: str, module_id: str) -> di
     Returns ``keys`` + parsed ``results`` for every public JSON entry in the
     module's result cache; binary/parquet artifacts are listed by name under
     ``artifact_keys`` without contents. ``outdated_keys`` names results from before the
-    log's data last changed; run the module again to get them. Dashboard filter variants and internal
-    ``__``-prefixed entries are never included.
+    log's data last changed or from another version of the module; run the module again to
+    get them. Dashboard filter variants and internal ``__``-prefixed entries are never included.
     """
     p = await authz(ctx, SCOPE_MODULES_READ)
     return await guarded(

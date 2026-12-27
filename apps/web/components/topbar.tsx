@@ -127,6 +127,7 @@ export function Topbar() {
         artifacts: m.artifacts,
         license: m.license,
         version: m.version,
+        evaluatesResources: m.evaluates_resources,
       },
     ]) ?? [],
   );

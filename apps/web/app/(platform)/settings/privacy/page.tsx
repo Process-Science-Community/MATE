@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,10 +30,8 @@ import {
 } from "@/lib/analytics-queries";
 import { trackCustom } from "@/lib/analytics/client";
 import { EV } from "@/lib/analytics/events";
-import { useProgressRouter } from "@/lib/use-progress-router";
 
 export default function PrivacySettingsPage() {
-  const router = useProgressRouter();
   const cfgQuery = useAnalyticsConfig();
   const summaryQuery = useAnalyticsSummary();
   const updateMut = useUpdateAnalyticsConfig();
@@ -45,13 +43,13 @@ export default function PrivacySettingsPage() {
 
   const cfg = cfgQuery.data;
 
-  // `force` mandates tracking – the tab is hidden, so a direct URL hit lands
-  // here; bounce to General rather than show controls that can't be changed.
+  // Under `force` the server mandates tracking: show what is recorded, but no switches.
   const forced = cfg?.onboarding_mode === "force";
-  useEffect(() => {
-    if (forced) router.replace("/settings/general");
-  }, [forced, router]);
-  if (forced) return null;
+  const exempt = !!cfg?.tracking_exempt;
+  const locked = forced || exempt;
+  const retention = cfg?.retention_days
+    ? `Events older than ${cfg.retention_days} days are deleted automatically.`
+    : "No retention limit is set: events are kept until they are deleted.";
 
   function patch(partial: Partial<AnalyticsConfig>) {
     if (!cfg) return;
@@ -133,80 +131,109 @@ export default function PrivacySettingsPage() {
           <p className="text-xs text-muted-foreground">
             Records your interactions as a research-grade UI log (Abb &amp;
             Rehse reference model): pages, every click with its on-screen
-            context, committed form values, keyboard shortcuts, sampled mouse
-            movement, and - on the server - API operations and job outcomes.
-            Data never leaves your machine - it lives in the same SQLite file
-            as your processes, and you can export it as an object-centric OCEL
-            2.0 event log below.
+            context and the first 80 characters of the clicked element&apos;s
+            text, values you commit into fields, keyboard shortcuts, sampled
+            mouse movement and scroll depth, and - on the server - API
+            operations, job outcomes and MCP tool calls. Events are stored in
+            the database of this installation together with your account id,
+            and administrators can export them. You can also export your own
+            events as an object-centric OCEL 2.0 event log below.
           </p>
 
-          <Label className="flex items-center justify-between gap-3">
-            <span className="space-y-0.5">
-              <span className="block text-sm font-medium">Enable tracking</span>
-              <span className="block text-xs text-muted-foreground">
-                Off by default. Toggle any time. When on, clicks, performance,
-                and errors are all captured and kept forever (no auto-pruning).
-              </span>
-            </span>
-            <Switch
-              checked={!!cfg?.enabled}
-              onCheckedChange={(v) => patch({ enabled: v })}
-              disabled={!cfg}
-              className="cursor-pointer"
-            />
-          </Label>
-
-          <div className="space-y-3 border-t border-border pt-3">
-            <p className="text-xs text-muted-foreground">
-              Detailed UI-log capture (used for task mining and the OCEL
-              export). Each kind can be turned off individually.
+          {exempt ? (
+            <p className="text-sm font-medium">
+              This account is not tracked. Nothing is recorded for it, whatever
+              the policy of this installation says.
             </p>
+          ) : forced ? (
+            <div className="space-y-1">
+              <p className="text-sm font-medium">
+                This installation requires tracking.
+              </p>
+              <p className="text-xs text-muted-foreground">
+                It cannot be turned off here, and browser do-not-track signals
+                do not change that. Recorded kinds: pages, clicks, performance
+                and errors
+                {cfg?.capture_inputs ? ", field values" : ""}
+                {cfg?.capture_keyboard ? ", keyboard shortcuts" : ""}
+                {cfg?.capture_pointer ? ", mouse movement and scrolling" : ""}.
+              </p>
+            </div>
+          ) : (
             <Label className="flex items-center justify-between gap-3">
               <span className="space-y-0.5">
-                <span className="block text-sm font-medium">Form input values</span>
+                <span className="block text-sm font-medium">Enable tracking</span>
                 <span className="block text-xs text-muted-foreground">
-                  The text you commit into fields. Passwords and fields marked
-                  sensitive are never captured, regardless of this switch.
+                  Toggle any time. When on, clicks, performance, and errors are
+                  all captured.
                 </span>
               </span>
               <Switch
-                checked={!!cfg?.capture_inputs}
-                onCheckedChange={(v) => patch({ capture_inputs: v })}
-                disabled={!cfg || !cfg.enabled}
+                checked={!!cfg?.enabled}
+                onCheckedChange={(v) => patch({ enabled: v })}
+                disabled={!cfg}
                 className="cursor-pointer"
               />
             </Label>
-            <Label className="flex items-center justify-between gap-3">
-              <span className="space-y-0.5">
-                <span className="block text-sm font-medium">Keyboard shortcuts</span>
-                <span className="block text-xs text-muted-foreground">
-                  Modifier combos and special keys only (Ctrl+S, Escape, …) -
-                  plain typing is never recorded key-by-key.
+          )}
+
+          {!exempt && cfg && (
+            <p className="text-xs text-muted-foreground">{retention}</p>
+          )}
+
+          {!locked && (
+            <div className="space-y-3 border-t border-border pt-3">
+              <p className="text-xs text-muted-foreground">
+                Detailed UI-log capture (used for task mining and the OCEL
+                export). Each kind can be turned off individually.
+              </p>
+              <Label className="flex items-center justify-between gap-3">
+                <span className="space-y-0.5">
+                  <span className="block text-sm font-medium">Form input values</span>
+                  <span className="block text-xs text-muted-foreground">
+                    The text you commit into fields. Passwords and fields marked
+                    sensitive are never captured, regardless of this switch.
+                  </span>
                 </span>
-              </span>
-              <Switch
-                checked={!!cfg?.capture_keyboard}
-                onCheckedChange={(v) => patch({ capture_keyboard: v })}
-                disabled={!cfg || !cfg.enabled}
-                className="cursor-pointer"
-              />
-            </Label>
-            <Label className="flex items-center justify-between gap-3">
-              <span className="space-y-0.5">
-                <span className="block text-sm font-medium">Mouse movement &amp; scrolling</span>
-                <span className="block text-xs text-muted-foreground">
-                  Sampled pointer traces (a few points per second while moving)
-                  and scroll depth.
+                <Switch
+                  checked={!!cfg?.capture_inputs}
+                  onCheckedChange={(v) => patch({ capture_inputs: v })}
+                  disabled={!cfg || !cfg.enabled}
+                  className="cursor-pointer"
+                />
+              </Label>
+              <Label className="flex items-center justify-between gap-3">
+                <span className="space-y-0.5">
+                  <span className="block text-sm font-medium">Keyboard shortcuts</span>
+                  <span className="block text-xs text-muted-foreground">
+                    Modifier combos and special keys only (Ctrl+S, Escape, …) -
+                    plain typing is never recorded key-by-key.
+                  </span>
                 </span>
-              </span>
-              <Switch
-                checked={!!cfg?.capture_pointer}
-                onCheckedChange={(v) => patch({ capture_pointer: v })}
-                disabled={!cfg || !cfg.enabled}
-                className="cursor-pointer"
-              />
-            </Label>
-          </div>
+                <Switch
+                  checked={!!cfg?.capture_keyboard}
+                  onCheckedChange={(v) => patch({ capture_keyboard: v })}
+                  disabled={!cfg || !cfg.enabled}
+                  className="cursor-pointer"
+                />
+              </Label>
+              <Label className="flex items-center justify-between gap-3">
+                <span className="space-y-0.5">
+                  <span className="block text-sm font-medium">Mouse movement &amp; scrolling</span>
+                  <span className="block text-xs text-muted-foreground">
+                    Sampled pointer traces (a few points per second while moving)
+                    and scroll depth.
+                  </span>
+                </span>
+                <Switch
+                  checked={!!cfg?.capture_pointer}
+                  onCheckedChange={(v) => patch({ capture_pointer: v })}
+                  disabled={!cfg || !cfg.enabled}
+                  className="cursor-pointer"
+                />
+              </Label>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -314,13 +341,13 @@ export default function PrivacySettingsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Anonymous identifier</CardTitle>
+          <CardTitle className="text-base">Tracking identifier</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <p className="text-xs text-muted-foreground">
-            Random uuid used to group events from your installation. Not tied
-            to any account or personal data. Deleting all analytics data above
-            rotates this id.
+            Random uuid that groups the events of your account. Events also
+            carry your account id, so this id does not make them anonymous.
+            Deleting all analytics data above rotates this id.
           </p>
           {cfg && (
             <code className="block rounded bg-muted px-2 py-1 font-mono text-xs">
@@ -338,14 +365,22 @@ export default function PrivacySettingsPage() {
           <ul className="list-disc space-y-1 pl-4">
             <li>
               Passwords and credential fields (redacted even when form input
-              capture is on; other form values are only captured while that
-              toggle is enabled)
+              capture is on; other typed values are only captured while that
+              toggle is enabled. The chosen option of a dropdown is recorded
+              either way)
             </li>
             <li>Plain typing, key by key (only shortcuts and special keys)</li>
             <li>Clipboard contents (only that a copy/cut/paste happened)</li>
             <li>AI chat message content</li>
-            <li>Contents of imported processes</li>
-            <li>URL query parameters</li>
+            <li>
+              Contents of imported processes are not read. Text you click or
+              the options of a dropdown can still contain names from them, for
+              example a process or activity name
+            </li>
+            <li>
+              URL query parameters of pages (only whether one exists; the
+              referrer of a page load is stored as the browser sends it)
+            </li>
             <li>Raw user-agent string</li>
             <li>
               Anything inside a UI element marked <code>data-no-track</code>{" "}

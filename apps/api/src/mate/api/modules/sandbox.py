@@ -29,8 +29,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from packaging.requirements import InvalidRequirement, Requirement
-
 from mate.api.config import get_settings
 from mate.api.modules import subprocess_worker
 from mate.api.modules.ctx_rpc import make_ctx_dispatcher
@@ -39,6 +37,7 @@ from mate.api.modules.runtimes.base import WorkerLaunchSpec
 from mate.api.modules.sandbox_supervisor import CONTROL_SOCKET, SCRATCH_ROOT, UID_MAX, UID_MIN
 from mate.api.modules.subprocess_host import SubprocessBridge, SubprocessHostError
 from mate.sdk.manifest import Manifest, ManifestFrontend
+from mate.sdk.upload import upload_limits
 
 SandboxMode = Literal["container", "process"]
 
@@ -109,40 +108,16 @@ def sandbox_manifest(manifest: Manifest) -> Manifest:
 
 def require_sandboxable(manifest: Manifest) -> list[str]:
     """Raise if the module cannot run in the sandbox; return notes on what is left out."""
-    if manifest.runtime.kind != "python":
-        raise ModuleInstallError(
-            f"Only Python modules can be uploaded, this one is {manifest.runtime.kind!r}. "
-            "Submit it as a pull request instead."
-        )
-    if manifest.requirements.event_log.log_model != "case_centric":
-        raise ModuleInstallError(
-            "Uploaded modules work on case-centric logs only. Submit an object-centric "
-            "module as a pull request."
-        )
+    limits = upload_limits(manifest)
+    if limits.blockers:
+        raise ModuleInstallError(limits.blockers[0])
     py = manifest.dependencies.python
     ok, host = host_satisfies(py.requires_python)
     if not ok:
         raise ModuleInstallError(
             f"The module needs Python {py.requires_python}, uploaded modules run on {host}."
         )
-    for spec in py.packages:
-        try:
-            requirement = Requirement(spec)
-        except InvalidRequirement as exc:
-            raise ModuleInstallError(f"Dependency {spec!r} is not valid: {exc}") from exc
-        if requirement.url:
-            raise ModuleInstallError(
-                f"Dependency {spec!r} must come from PyPI. Links and git repositories are "
-                "not allowed in an uploaded module."
-            )
-    notes: list[str] = []
-    if manifest.frontend.panel or manifest.frontend.widgets:
-        notes.append("Panels and widgets (TSX) are not loaded. The page comes from layout.json.")
-    if manifest.ai_models or manifest.model_store:
-        notes.append("AI models and model files are not available.")
-    if manifest.provides or manifest.requirements.modules:
-        notes.append("The module cannot publish events or call other modules.")
-    return notes
+    return limits.notes
 
 
 async def install_dependencies(folder: Path, manifest: Manifest) -> None:

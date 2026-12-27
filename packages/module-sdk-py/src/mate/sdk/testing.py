@@ -21,8 +21,9 @@ timestamps) through pandas / duckdb / polars / pm4py, ``ctx.cache`` is a dict
 (``RecordingProgress.calls``, ``RecordingBus.events``), ``ctx.registry`` knows no other
 module and ``ctx.run_in_process`` runs the function in a thread.
 
-pandas, pyarrow and duckdb come from the platform's ``inherit`` set, not from mate-sdk,
-so they are imported lazily; polars and pm4py only when a handler asks for them.
+pandas, pyarrow and duckdb come from the platform's ``inherit`` set or from the
+``mate-sdk[test]`` extra, not from the base install, so they are imported lazily; polars
+and pm4py only when a handler asks for them.
 """
 
 from __future__ import annotations
@@ -71,7 +72,8 @@ def _need(name: str) -> Any:
     except ModuleNotFoundError as exc:
         raise RuntimeError(
             f"mate.sdk.testing needs `{name}`, which the platform provides but mate-sdk "
-            "does not install - run inside the platform workspace (`uv run ...`)."
+            'does not install by default - run `pip install "mate-sdk[test]"` (inside the '
+            "platform workspace, `uv run ...` has it)."
         ) from exc
 
 
@@ -84,7 +86,7 @@ class SampleLog:
 
 
 def sample_log(rows: int | None = None) -> SampleLog:
-    """The bundled sample log: 10 cases, 43 events, ``case_id/activity/timestamp/resource``.
+    """The bundled sample log: 10 cases, 44 events, ``case_id/activity/timestamp/resource``.
 
     ``rows=N`` tiles it to exactly N events; each copy gets fresh case ids and is
     shifted one week later.
@@ -109,6 +111,10 @@ def sample_log(rows: int | None = None) -> SampleLog:
     frame["activity"] = frame["activity"].astype(str)
     frame["timestamp"] = frame["timestamp"].dt.tz_localize(None)
     frame = frame.sort_values(["case_id", "timestamp"], kind="mergesort").reset_index(drop=True)
+    return register_frame(frame)
+
+
+def register_frame(frame: Any) -> SampleLog:
     log = SampleLog(id=str(uuid.uuid4()), frame=frame)
     _LOGS[log.id] = log
     return log

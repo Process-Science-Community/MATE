@@ -20,6 +20,7 @@ from mate.api.routes.hub_datasets import router as hub_datasets_router
 from mate.api.routes.hub_datasets import status_router as hub_status_router
 from mate.api.routes.jobs import router as jobs_router
 from mate.api.routes.mcp_admin import router as mcp_admin_router
+from mate.api.routes.module_origin import router as module_origin_router
 from mate.api.routes.module_outputs import router as module_outputs_router
 from mate.api.routes.module_runs import router as module_runs_router
 from mate.api.routes.modules import router as modules_router
@@ -42,6 +43,7 @@ v1.include_router(event_logs_router)
 v1.include_router(watched_folders_router)
 v1.include_router(event_log_data_router)
 v1.include_router(module_runs_router)
+v1.include_router(module_origin_router)
 v1.include_router(ocel_data_router)
 v1.include_router(folders_router)
 v1.include_router(jobs_router)

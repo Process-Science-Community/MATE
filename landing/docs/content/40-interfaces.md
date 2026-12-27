@@ -60,6 +60,7 @@ The table is generated from that schema: after changing a route, a request model
 | Log data | `GET /event-logs/{log_id}/events` | `?limit=50&offset=0&q=…` | `200` `{"rows":["…"],"total":25,"offset":25,"limit":25,"columns":[{…}],"header":{…}}` |
 | Log data | `POST /event-logs/{log_id}/events/bulk-fill` | `{"row_indices":[25],"field":"…","value":null}` | `200` `{"updated":25,"header":{"events_count":25,"cases_count":25,…}}` |
 | Log data | `PATCH /event-logs/{log_id}/events/{row_index}` | `{"field":"…","value":null}` | `200` `{"row":null,"row_index":25,"new_row_index":25,"header":{…}}` |
+| Log data | `GET /event-logs/{log_id}/modules/{module_id}/origin` | — | `200` `{"module_id":"018f2c9a…","module_name":"…","module_version":"…","data_revision":5,…}` |
 | Log data | `GET /event-logs/{log_id}/module-runs` | — | `200` `[{"module_id":"018f2c9a…","status":"idle","job_id":"018f2c9a…","precompute":"eager",…}]` |
 | Log data | `POST /event-logs/{log_id}/module-runs/{module_id}` | `{"force":false}` | `200` `[{"module_id":"018f2c9a…","status":"idle","job_id":"018f2c9a…","precompute":"eager",…}]` |
 | Log data | `GET /event-logs/{log_id}/original` | — | `200` `null` |
@@ -100,13 +101,17 @@ The table is generated from that schema: after changing a route, a request model
 | Modules | `GET /modules/cards` | — | `200` `[{"module_id":"018f2c9a…","module_name":"…","widget_id":"018f2c9a…",…}]` |
 | Modules | `GET /modules/install/status` | — | `200` `{"enabled":false,"detail":"…"}` |
 | Modules | `GET /modules/readme` | — | `200` `null` |
+| Modules | `GET /modules/catalog` | — | `200` `[{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}]` |
 | Modules | `DELETE /modules/{module_id}` | — | `204` — |
+| Modules | `POST /modules/{module_id}/add` | — | `204` — |
 | Modules | `GET /modules/{module_id}/assets/{asset_path}` | — | `200` `null` |
 | Modules | `GET /modules/{module_id}/config` | — | `200` `{"config":null,"enabled":true,"controlled_by_admin":false,"controlled_cards":null}` |
 | Modules | `PUT /modules/{module_id}/config` | `{"config":null,"enabled":true,"controlled_by_admin":false,"controlled_cards":null}` | `200` `{"config":null,"enabled":true,"controlled_by_admin":false,"controlled_cards":null}` |
 | Modules | `GET /modules/{module_id}/config-schema` | — | `200` `null` |
 | Modules | `GET /modules/{module_id}/datasets/{log_id}/config` | — | `200` `{"config":null,"defaults":null,"overrides":null,"editable":false,"locked":false}` |
 | Modules | `PUT /modules/{module_id}/datasets/{log_id}/config` | `{"config":null,"defaults":null,"overrides":null,"editable":false,"locked":false}` | `200` `{"config":null,"defaults":null,"overrides":null,"editable":false,"locked":false}` |
+| Modules | `GET /modules/{module_id}/feedback` | — | `200` `[{"text":"…","module_version":"…","filter_active":false,"day":"2026-12-27"}]` |
+| Modules | `POST /modules/{module_id}/feedback` | `{"text":"…","module_version":"…","data_revision":5,"filter_active":false,"computed_at":null}` | `204` — |
 | Modules | `GET /modules/{module_id}/guide` | — | `200` `{"module_id":"018f2c9a…","markdown":"…"}` |
 | Modules | `GET /modules/{module_id}/layout` | — | `200` `{"layout":null}` |
 | Modules | `PUT /modules/{module_id}/layout` | `?log_id=018f2c9a…` · `{"layout":null}` | `200` `{"layout":null}` |
@@ -210,12 +215,14 @@ The table is generated from that schema: after changing a route, a request model
 | Admin | `POST /admin/jobs/{job_id}/retry` | — | `200` `null` |
 | Admin | `GET /admin/modules` | — | `200` `[{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}]` |
 | Admin | `PUT /admin/modules/{module_id}/default` | `{"is_default":false}` | `200` `{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}` |
+| Admin | `GET /admin/modules/{module_id}/feedback` | — | `200` `[{"id":"018f2c9a…","sender":"…","text":"…","module_version":"…",…}]` |
+| Admin | `DELETE /admin/modules/{module_id}/feedback/{feedback_id}` | — | `204` — |
 | Admin | `POST /admin/modules/{module_id}/installs` | `{"user_id":"018f2c9a…"}` | `200` `{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}` |
 | Admin | `DELETE /admin/modules/{module_id}/installs/{user_id}` | — | `204` — |
 | Admin | `PUT /admin/modules/{module_id}/precompute` | `{"mode":"eager"}` | `200` `{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}` |
 | Admin | `GET /admin/modules/{module_id}/review` | — | `200` `{"module_id":"018f2c9a…","version":"…","content_hash":"…","status":"private",…}` |
 | Admin | `PUT /admin/modules/{module_id}/review` | `{"approve":false,"content_hash":"…","note":"…"}` | `200` `{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}` |
-| Admin | `GET /admin/modules/{module_id}/source` | — | `200` `[{"path":"/data/inbox","size":25}]` |
+| Admin | `GET /admin/modules/{module_id}/source` | — | `200` `[{"path":"module.py","size":25,"change":null}]` |
 | Admin | `GET /admin/modules/{module_id}/source/{path}` | — | `200` `{"text":"…","truncated":false}` |
 | Admin | `PUT /admin/modules/{module_id}/withhold` | `{"withheld":false}` | `200` `{"id":"018f2c9a…","name":"nightly import","version":"…","category":"…",…}` |
 | Admin | `GET /admin/teams` | — | `200` `[{"id":"018f2c9a…","name":"nightly import","member_count":0,…}]` |

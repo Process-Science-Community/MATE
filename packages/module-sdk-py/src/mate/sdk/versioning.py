@@ -11,6 +11,9 @@ outputs, widgets, settings keys, routes, bus topics and the logs the module acce
   and everything else a patch bump
 
 ``scripts/ci/module_checks.py`` applies this to every module a change touches.
+
+``sdk_problem`` is the other check: whether the installed SDK fits the manifest's ``sdk:``
+range. ``mate-module validate``, the upload and the module loader call it.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import warnings
 from collections.abc import Iterable
 from typing import Any, NamedTuple
 
+from mate.sdk import __version__ as _sdk_version
 from mate.sdk.manifest import Manifest
 
 _SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
@@ -165,3 +169,20 @@ def changelog_has(text: str, version: str) -> bool:
     """Whether *text* has a ``## <version>`` heading with something written under it."""
     match = re.search(rf"^## {re.escape(version)}\b[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
     return bool(match and match.group(1).strip())
+
+
+def sdk_problem(manifest: Manifest) -> str | None:
+    """Why the installed SDK does not fit *manifest* (``sdk:`` range), or None. A manifest
+    without the key fits any SDK."""
+    if manifest.sdk is None:
+        return None
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import Version as PackagingVersion
+
+    if SpecifierSet(manifest.sdk).contains(PackagingVersion(_sdk_version), prereleases=True):
+        return None
+    return (
+        f"Module {manifest.id!r} {manifest.version} needs mate-sdk {manifest.sdk}, but the "
+        f"installed SDK is {_sdk_version}. Install an SDK in that range, or, after testing the "
+        f"module with {_sdk_version}, change `sdk:` in manifest.yaml to include it."
+    )

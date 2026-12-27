@@ -28,8 +28,9 @@ public interface Cache {
     boolean exists(String key);
 
     /**
-     * The entry exists and was computed on the log's current data. An import, a committed
-     * filter or an edited cell makes earlier entries outdated.
+     * The entry exists and was computed on the log's current data by the installed version
+     * of the module. An import, a committed filter, an edited cell or a module update makes
+     * earlier entries outdated.
      */
     boolean isCurrent(String key);
 

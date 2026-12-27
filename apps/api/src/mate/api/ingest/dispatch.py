@@ -37,19 +37,8 @@ from mate.api.ingest.aggregation import compute_cases
 from mate.api.ingest.compression import decompressed
 from mate.api.ingest.csv_parser import parse_csv
 from mate.api.ingest.json_parser import parse_json
-from mate.api.ingest.mapping import (
-    apply_roles,
-    dedupe_case_insensitive_columns,
-    resolve_roles,
-)
 from mate.api.ingest.ocel import OcelParseResult, parse_ocel
-from mate.api.ingest.parquet_coerce import (
-    coerce_object_columns,
-    normalize_timestamps,
-    to_datetime_robust,
-)
 from mate.api.ingest.storage import LogPaths, log_paths
-from mate.api.ingest.xes import parse_xes
 from mate.api.ingest.xml_parser import parse_xml
 from mate.api.jobs.runtime import JobHandle, JobRuntime
 from mate.api.schemas.common import utc_isoformat
@@ -59,6 +48,9 @@ from mate.api.schemas.event_logs import (
     XmlColumnMapping,
 )
 from mate.api.storage import sync as storage_sync
+from mate.sdk.ingest import MissingRolesError, normalise_events
+from mate.sdk.ingest.parquet_coerce import coerce_object_columns, normalize_timestamps
+from mate.sdk.ingest.xes import parse_xes
 
 log = structlog.get_logger(__name__)
 
@@ -209,42 +201,23 @@ async def _import_handler(handle: JobHandle) -> None:
     if df.empty:
         raise ValueError("Source file contained zero events.")
 
-    # Canonical column-role resolution (best-effort, never blocks the import).
-    # Runs over whatever columns the parser produced: a perfect header match
-    # (incl. case-insensitive, e.g. `Activity` → `activity`) maps cleanly; an
-    # imperfect match is still applied but flags `mapping_needs_review` so the
-    # user can correct the roles in settings (which re-imports). An explicit
-    # `column_roles` override (from that re-map) wins outright.
-    column_roles_override: dict[str, str] | None = payload.get("column_roles")
-    # Candidate columns the user can map from - captured *before* canonicalising
-    # so they're stable across re-imports (the parser is deterministic) and the
-    # settings "Column roles" picker offers exactly these names.
-    source_columns = list(df.columns)
-    resolution = resolve_roles(source_columns, sample=df, overrides=column_roles_override)
-    df = apply_roles(df, resolution)
-    column_roles = dict(resolution.roles)
-    mapping_needs_review = resolution.needs_review
-
-    missing = [r for r in ("case_id", "activity", "timestamp") if r not in df.columns]
-    if missing:
+    # Column roles, timestamps, ordering and dtypes are normalised by the SDK importer,
+    # the same code `mate-module run` uses. Role resolution is best-effort: an imperfect
+    # match is still applied but flags `mapping_needs_review`, and an explicit
+    # `column_roles` override (from the settings re-map) wins outright.
+    try:
+        df, norm = normalise_events(df, payload.get("column_roles"))
+    except MissingRolesError as exc:
         raise ValueError(
-            "Could not identify the mandatory column(s): "
-            + ", ".join(missing)
-            + ". Open the log's settings → Column roles to map them manually."
-        )
-
-    df["case_id"] = df["case_id"].astype(str)
-    df["activity"] = df["activity"].astype(str)
-    # `utc=True` so logs that mix UTC offsets (e.g. XES with summer- and
-    # winter-time events) collapse to a single tz-aware dtype instead of
-    # pandas picking one offset and silently NaT-ing the rest. We then drop
-    # the tz to keep the parquet / SQLite `DateTime` column shape unchanged.
-    df["timestamp"] = to_datetime_robust(df["timestamp"], utc=True)
-    df = df.dropna(subset=["timestamp"])
-    df["timestamp"] = df["timestamp"].dt.tz_localize(None)
-    # Rows whose timestamp still failed to parse are dropped — never silently:
-    # the count is surfaced in detected_schema (meta.json + the log row).
-    rows_dropped_invalid_timestamp = total_events - len(df)
+            f"{exc} Open the log's settings → Column roles to map them manually."
+        ) from exc
+    column_roles = norm.column_roles
+    mapping_needs_review = norm.needs_review
+    source_columns = norm.source_columns
+    fixed_columns = norm.fixed_columns
+    # Rows whose timestamp failed to parse are dropped - never silently: the count is
+    # surfaced in detected_schema (meta.json + the log row).
+    rows_dropped_invalid_timestamp = norm.rows_dropped_invalid_timestamp
     if rows_dropped_invalid_timestamp > 0:
         log.warning(
             "ingest.rows_dropped_invalid_timestamp",
@@ -252,18 +225,6 @@ async def _import_handler(handle: JobHandle) -> None:
             dropped=rows_dropped_invalid_timestamp,
             total=total_events,
         )
-    if "end_timestamp" in df.columns:
-        end_ts = to_datetime_robust(df["end_timestamp"], utc=True)
-        df["end_timestamp"] = end_ts.dt.tz_localize(None)
-    df = df.sort_values(["case_id", "timestamp"], kind="mergesort").reset_index(drop=True)
-
-    # Guarantee no two columns collide case-insensitively before the frame is
-    # ever persisted: everything downstream reads events.parquet through DuckDB,
-    # which folds case-variant columns together (e.g. a domain `Activity` next
-    # to the canonical `activity`) and would otherwise hand modules the wrong
-    # column. Canonical roles keep their exact name; case-clashing extras are
-    # moved aside to `<name>__src`.
-    df = df.rename(columns=dedupe_case_insensitive_columns(list(df.columns)))
 
     await handle.progress(
         total_events,
@@ -272,12 +233,6 @@ async def _import_handler(handle: JobHandle) -> None:
         message="Writing events.parquet",
         force=True,
     )
-
-    # Parquet-safe dtype coercion for messy object columns (see helper docs).
-    # case_id and activity are excluded - they're contractually strings (pm4py
-    # / Discovery treat case_id as the trace key) and an all-digit case_id
-    # would otherwise get silently re-typed to int here.
-    fixed_columns = coerce_object_columns(df, string_only={"case_id", "activity"})
 
     # The "writing" progress tick above already auto-raised on a pending cancel
     # (JobHandle.progress polls the token first); this guards the cases write,
@@ -298,7 +253,7 @@ async def _import_handler(handle: JobHandle) -> None:
         # How each role was matched (user / exact / fuzzy / fallback) - the same
         # signal the import wizard shows as its confidence chip, kept so the
         # log's settings can render it after the fact.
-        "column_role_quality": dict(resolution.quality),
+        "column_role_quality": norm.column_role_quality,
         "mapping_needs_review": mapping_needs_review,
     }
 

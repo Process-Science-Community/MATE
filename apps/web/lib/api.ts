@@ -78,8 +78,12 @@ export function setLogScopedFilter(logId: string | null, header: string | null):
 // declares `log_id` as the route's query field, so it's always a query param.
 // Return that log id ONLY for a module route (else null), so the filter can
 // never ride onto a non-module request.
+// The origin of a module's results is the one other request the filter belongs to.
 const MODULE_ROUTE_RE = /^\/api\/v1\/modules\//;
+const MODULE_ORIGIN_RE = /^\/api\/v1\/event-logs\/([^/]+)\/modules\/[^/]+\/origin$/;
 function moduleRequestLogId(path: string): string | null {
+  const origin = MODULE_ORIGIN_RE.exec(path);
+  if (origin) return origin[1];
   if (!MODULE_ROUTE_RE.test(path)) return null;
   const q = path.indexOf("?");
   if (q === -1) return null;

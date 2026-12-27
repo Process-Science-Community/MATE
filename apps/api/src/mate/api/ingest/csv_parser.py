@@ -13,8 +13,8 @@ from typing import Any
 
 import pandas as pd
 
-from mate.api.ingest.parquet_coerce import to_datetime_robust
 from mate.api.schemas.event_logs import CsvColumnMapping
+from mate.sdk.ingest.parquet_coerce import to_datetime_robust
 
 AUTODETECT_CANDIDATES: dict[str, list[str]] = {
     "case_id": ["case_id", "case", "case concept name", "trace_id", "id"],

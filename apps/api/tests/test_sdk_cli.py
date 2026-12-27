@@ -63,6 +63,46 @@ def test_new_without_panel_has_no_frontend(tmp_path: Path) -> None:
 def test_generated_module_tests_pass(tmp_path: Path) -> None:
     assert main(["new", MOD, "--dir", str(tmp_path)]) == 0
     assert main(["test", MOD, "--dir", str(tmp_path), "-q", "-p", "no:cacheprovider"]) == 0
+    # A folder works too, wherever it lives (`make test ID=x` keeps using the id form).
+    assert main(["test", str(tmp_path / MOD), "-q", "-p", "no:cacheprovider"]) == 0
+
+
+def test_validate_prints_notes_without_failing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["new", MOD, "--panel", "--dir", str(tmp_path)]) == 0
+    manifest = tmp_path / MOD / "manifest.yaml"
+    manifest.write_text(re.sub(r"^sdk:.*\n", "", manifest.read_text(), flags=re.M))
+    capsys.readouterr()
+    assert main(["validate", str(tmp_path / MOD)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"ok   {MOD}")
+    assert "no `sdk:` range" in out
+    assert "manifest.yaml:" in out and "TODO left: description: TODO" in out
+    assert "HOW_TO_USE.md:" in out
+    assert "as an upload: Panels and widgets (TSX) are not loaded" in out
+
+
+def test_sdk_range_must_fit_the_installed_sdk(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mate.sdk import __version__
+
+    assert main(["new", MOD, "--dir", str(tmp_path)]) == 0
+    manifest = tmp_path / MOD / "manifest.yaml"
+    text = manifest.read_text()
+    assert 'sdk: ">=0.3,<1.0"' in text
+
+    manifest.write_text(text.replace(">=0.3,<1.0", ">=1.0"))
+    capsys.readouterr()
+    assert main(["validate", str(tmp_path / MOD)]) == 1
+    out = capsys.readouterr().out
+    assert f"Module '{MOD}'" in out and "needs mate-sdk >=1.0" in out
+    assert f"installed SDK is {__version__}" in out
+
+    manifest.write_text(text.replace(">=0.3,<1.0", "newer than 1"))
+    assert main(["validate", str(tmp_path / MOD)]) == 1
+    assert "not a version range" in capsys.readouterr().out
 
 
 def test_new_refuses_to_overwrite(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

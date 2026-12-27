@@ -45,8 +45,12 @@ from mate.api.jobs.runtime import JobRuntime, load_persisted_concurrency, set_jo
 from mate.api.jobs.supervisor import get_child_supervisor
 from mate.api.middleware import UsageTrackingMiddleware
 from mate.api.modules import CapabilityRegistry, ModuleLoader, set_module_loader
+from mate.api.modules.feedback import prune_feedback
 from mate.api.modules.hot_reload import HotReload, sweep_stale_workdirs
-from mate.api.modules.install_jobs import register_module_install_handlers
+from mate.api.modules.install_jobs import (
+    register_module_install_handlers,
+    restore_interrupted_installs,
+)
 from mate.api.modules.processing import ModuleProcessingCoordinator, set_coordinator
 from mate.api.modules.sandbox import uploads_active
 from mate.api.modules.subprocess_host import SubprocessHostError
@@ -76,8 +80,8 @@ _RETENTION_INTERVAL_SECONDS = 24 * 60 * 60
 
 
 async def _retention_loop() -> None:
-    """Periodically prune expired analytics rows + terminal jobs, withdraw datasets
-    past their retention date.
+    """Periodically prune expired analytics rows, terminal jobs and old module feedback,
+    withdraw datasets past their retention date.
 
     The prunes no-op when their retention window is unset (forever); a deployment that
     keeps everything pays nothing. Errors are swallowed so a transient DB hiccup
@@ -97,6 +101,10 @@ async def _retention_loop() -> None:
                     removed = await prune_old_jobs(session, job_retention_days)
                     if removed:
                         log.info("retention.jobs_pruned", jobs=removed)
+            async with sm() as session:
+                forgotten = await prune_feedback(session)
+                if forgotten:
+                    log.info("retention.feedback_pruned", messages=forgotten)
             async with sm() as session:
                 withdrawn = await disable_expired(session)
                 if withdrawn:
@@ -346,6 +354,7 @@ async def lifespan(app: FastAPI):
     )
     set_module_loader(loader)
     register_module_install_handlers(runtime, loader)
+    await restore_interrupted_installs(loader.uploaded_modules_dir)
 
     # S3 mode with upload on: re-materialise any *owned* upload whose source is
     # missing locally (fresh VM), before the loader discovers modules. Nothing at

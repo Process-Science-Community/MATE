@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2
+
+- The card help no longer says that running cases are excluded and that medians are used. Every case counts: a running or cancelled case is measured up to its last event, and nights and waiting are included. Bottlenecks use the average time until the next event.
+- The page no longer shows a Lead time tile, because it was the same number as Avg cycle time. The Lead time card figure stays and is now labelled "Lead time (same as avg cycle)".
+- The page heading "Critical bottlenecks" is now "Slowest steps compared with the others".
+
 ## 1.0.1
 
 - After a filter was applied to the log, the page could keep showing the figures of the unfiltered log. They are computed again now.

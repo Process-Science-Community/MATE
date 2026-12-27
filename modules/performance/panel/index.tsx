@@ -11,7 +11,6 @@ import {
   Layers3,
   Route,
   TrendingUp,
-  Workflow,
   Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -119,7 +118,7 @@ export function PerformancePanel({ logId }: { logId: string; moduleId: string })
           value={kpis.data ? formatDuration(kpis.data.summary.avg_cycle_time_s) : null}
           loading={kpis.isLoading}
           subline="average start → finish"
-          info="How long a case takes from its first to its last recorded event, averaged across all cases. A few very slow cases can pull this number up."
+          info="How long a case takes from its first to its last recorded event, averaged across all cases. Nights, waiting and cancelled cases are included, and a case still running counts up to its latest event. A few very slow cases can pull this number up."
         />
         <KpiCard
           icon={Gauge}
@@ -127,7 +126,7 @@ export function PerformancePanel({ logId }: { logId: string; moduleId: string })
           value={kpis.data ? formatDuration(kpis.data.summary.median_cycle_time_s) : null}
           loading={kpis.isLoading}
           subline="half of cases are faster"
-          info="Half of all cases finish within this time. Unlike the average, it is barely affected by rare, very slow cases — often the more 'typical' duration."
+          info="Half of all cases finish within this time. Unlike the average, it is barely affected by rare, very slow cases — often the more 'typical' duration. Nights, waiting and cancelled cases are included."
         />
         <KpiCard
           icon={Activity}
@@ -136,14 +135,6 @@ export function PerformancePanel({ logId }: { logId: string; moduleId: string })
           loading={kpis.isLoading}
           subline="90% of cases under"
           info="90% of cases finish within this time; only the slowest 10% take longer. A realistic 'worst case' for most of your cases."
-        />
-        <KpiCard
-          icon={Workflow}
-          title="Lead time"
-          value={kpis.data ? formatDuration(kpis.data.summary.lead_time_s) : null}
-          loading={kpis.isLoading}
-          subline="first → last event"
-          info="End-to-end time a case spends in the process, from its first to its last recorded event, averaged across cases — including waiting between steps."
         />
       </div>
 
@@ -186,7 +177,7 @@ export function PerformancePanel({ logId }: { logId: string; moduleId: string })
         <CardContent className="space-y-3">
           <div className="flex items-baseline justify-between gap-3">
             <div className="flex items-center gap-1.5">
-              <h3 className="text-sm font-semibold">Critical bottlenecks</h3>
+              <h3 className="text-sm font-semibold">Slowest steps compared with the others</h3>
               <InfoHint label="What counts as a bottleneck?">
                 <p>
                   A bottleneck is an activity where cases spend unusually long compared to the

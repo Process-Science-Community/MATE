@@ -14,7 +14,7 @@ requests. There is no second module repository.
 | How | Pull request into `modules/` | *Modules → Install a module* |
 | Runs | Inside the platform, with its rights | In the sandbox: no network, no secrets, no database |
 | Checked by | CI and a maintainer | Automatic scan. An administrator before others get it |
-| Available to | Everyone, after the next deploy | The uploader. Everyone after approval |
+| Available to | Everyone, after the next deploy | The uploader. After approval every account can add it |
 | Can use | Everything | Python, case-centric logs, `layout.json` pages ([limits](../modules/README.md#11-distribution)) |
 | Good for | Finished modules | Trying something out, sharing a prototype |
 
@@ -25,9 +25,32 @@ They do not go through this process or the sandbox: the administrator who instal
 for it. An Ocelescope plugin becomes a module of its own, available to everyone.
 
 For an upload, the same blocking findings stop the installation, and a dependency that is
-reported as malware does too. The uploader asks for the release on the module's page. An
+reported as malware does too. The uploader asks for the review on the module's page. An
 administrator reads the code and the report under *Admin → Modules* and applies the
-requirements below as far as they fit a prototype. The approval counts for that version only.
+requirements below as far as they fit a prototype.
+
+### Available is not recommended
+
+Approving an upload says it is safe to run. It then appears for every account under
+*Modules → Add modules*, and nobody gets it without adding it. The switch *Recommended* in
+*Admin → Modules* is a second decision: every account gets the module, new ones too.
+
+The approval counts for that version only. When the uploader installs a new one, it is checked
+like the first and then **waits**: the approved version keeps running for everyone who has the
+module. The administrator sees which files are new or changed. Approving swaps the version for
+everyone and keeps the recommendation; if it does not start, the old one is put back. Rejecting
+leaves the approved version. Withdrawing an approval takes the module away from everyone but the
+uploader, and is the way to stop a module at once.
+
+### Feedback
+
+Everyone who has a module can write feedback on its page. The uploader reads the text, the module
+version, whether a filter was active and the day. Administrators also see the account and delete
+abuse. Feedback goes after 365 days, and with the module. For a module from this repository only
+administrators receive it, because no account is linked to its author.
+
+Before the first partner uses this, the operator has to settle the legal basis and name the
+feedback in the privacy policy.
 
 ## From idea to release
 
@@ -110,7 +133,32 @@ the commit and release the old code under a new number. Every version stays in t
 history, `git log -- modules/<id>/CHANGELOG.md` finds it.
 
 Results are stored with the version that computed them. After an update Mate marks them as
-outdated and computes them again when someone opens the module.
+outdated and computes them again when someone opens the module. The last line of a module page
+and the ⓘ of a dashboard card show that version, the time and the state of the log.
+
+## Deprecation rule
+
+The SDK (`mate-sdk`, `mate.sdk.__version__`) has its own version. A module's `sdk:` range in
+`manifest.yaml` names the SDK versions it was written for. The platform skips a module whose
+range does not contain the installed SDK, and says so in its load errors; `mate-module
+validate` reports the same.
+
+Module authors rely on four things: a name in `mate.sdk.__all__`, a documented name in
+`mate.sdk.testing`, an attribute of `ModuleContext`, and a key of `manifest.yaml`. Each of them
+follows this rule:
+
+1. It is announced as deprecated in a minor release: the SDK README and the docs name it and
+   its replacement.
+2. It is removed no earlier than two minor releases **and** six months after that announcement.
+   Both must have passed.
+3. From 1.0 on, a removal happens only in a major release.
+
+Everything else is internal and can change in any release: modules such as `mate.sdk.ingest`,
+`mate.sdk.run` and `mate.sdk.upload`, and anything whose name starts with an underscore.
+
+CI enforces what it can. `apps/api/tests/test_sdk_surface.py` holds the recorded list of public
+names and fails when one disappears; adding a name means adding it there. Nothing is deprecated
+today, so there is no warning machinery yet: build it with the first deprecation.
 
 ## Problems after the merge
 

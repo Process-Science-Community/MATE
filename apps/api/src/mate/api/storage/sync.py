@@ -105,6 +105,20 @@ def hydrate_dir_sync(local_dir: Path) -> None:
         log.error("storage.hydrate_failed", dir=str(local_dir), error=str(exc))
 
 
+def hydrate_existing_sync(local_dir: Path) -> None:
+    """:func:`hydrate_dir_sync` for a dir that may never have been written: when there is
+    no copy anywhere, nothing is created or remembered."""
+    if not is_s3():
+        return
+    try:
+        if not local_dir.exists() and not s3.prefix_nonempty(rel_key(local_dir)):
+            return
+    except s3.StorageError as exc:
+        log.error("storage.hydrate_failed", dir=str(local_dir), error=str(exc))
+        return
+    hydrate_dir_sync(local_dir)
+
+
 def hydrate_original_sync(local_dir: Path) -> None:
     """Fetch only a log's retained ``original.*`` upload (S3 mode).
 

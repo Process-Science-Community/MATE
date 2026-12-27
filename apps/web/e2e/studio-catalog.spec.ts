@@ -144,6 +144,8 @@ test("the scaffolded widget template renders its output", async ({ page }) => {
 
 test("an entry without compatible data is a Needs data placeholder", async ({ page }) => {
   await openStudio(page, TABLE_MODULE);
+  // Its own layout loads after the stage; addEntry counts the cards that are there.
+  await expect(page.locator("[data-grid-id]").first()).toBeVisible();
   await addEntry(page, "Petri net");
   const card = page.locator('[data-viz-id="petri-net"][data-viz-state="needs-data"]');
   await expect(card).toBeVisible();

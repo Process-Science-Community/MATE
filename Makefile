@@ -102,7 +102,7 @@ ci: ## Run every CI lane locally (the full suite)
 ci-plan: ## Show which CI lanes the diff vs $(BASE) selects, and why
 	@python3 scripts/ci/run_lanes.py --base $(BASE) --dry-run
 
-ci-static: ## Lane: ruff, format, module manifests + guides + versions + scan, pyright ratchet, CI tests
+ci-static: ## Lane: ruff, format, module manifests + guides + versions + scan, pyright ratchet, CI tests, SDK wheel proof
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run --extra dev mate-module validate
@@ -110,6 +110,7 @@ ci-static: ## Lane: ruff, format, module manifests + guides + versions + scan, p
 	uv run --extra dev python scripts/ci/module_checks.py --base $(BASE)
 	uv run --extra dev pytest scripts/ci/test_plan.py scripts/ci/test_module_checks.py -q -p no:cacheprovider
 	uv run --extra dev python scripts/ci/pyright_ratchet.py
+	python3 scripts/ci/sdk_wheel_proof.py
 
 API_TESTS ?= apps/api/tests
 ci-api: ## Lane: API test suite, parallel (-n auto); API_TESTS="file ..." narrows it

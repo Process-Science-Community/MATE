@@ -201,6 +201,8 @@ on the user's own machine, not in the Hub's own server process.
       of the one log the caller may read, and takes back JSON.
 - [x] Scan before the installation, wheels only, packages checked against osv.dev.
       Private to the uploader until an admin approves (`modules/reviews.py`).
+- [x] Approved means every account can add it; recommending it to all is a second step.
+      New versions of an approved module wait for review while the old one runs (2026-12-27).
 - [ ] Frontend bundles isolated (sandboxed iframe or a separate origin) instead
       of `new Function` on the app origin. Until then uploads have no TSX panel, only
       `layout.json`.
@@ -238,6 +240,7 @@ on the user's own machine, not in the Hub's own server process.
 | 2026-11-19 | Datasets are used by copy, not by reference | 579 MB XES became 18 MB Parquet, so copies are cheap and every owner check keeps working ([`dataset-hub-plan.md`](./dataset-hub-plan.md)). |
 | 2026-11-18 | Unpublished modules run locally (lite mode) | Same model as HF `trust_remote_code`. |
 | 2026-12-26 | Upload comes back: scan, then private in the sandbox, for everyone only after an admin approved it | Trying out a module must not need a pull request and a deploy. Supersedes "delete the upload code later" below. Still off by default: an operator turns it on together with the sandbox container. |
+| 2026-12-27 | Approval makes a module available, *Recommended* gives it to everyone; an update of an approved module waits for its own approval | One switch did both, and a new version went back to private for everyone who used it. |
 | 2026-11-18 | Disable now, delete the upload code later (superseded 2026-12-26) | Disabling closes the hole immediately; deletion touches about 40 places across API, web, tests and docs. |
 
 ## 7. Open operational items from the 2026-11-18 session
@@ -250,11 +253,13 @@ role. Everyone else is tracked, including admins, and cannot opt out.
 - [ ] **Inform students before the case study** (GDPR Art. 13); for research
       use, consent and the university's data-protection/ethics process. Decision
       for the chair, not code.
-- [ ] Add a visible tracking notice for `force` mode (today the privacy step and
-      Settings → Privacy are hidden and nothing is shown).
-- [ ] Fix the privacy text: `settings/privacy/page.tsx` says the id is "not tied
-      to any account" and data stays in local SQLite; on the hosted instance
-      events carry `user_id` (joins to email) and live in Postgres.
+- [x] Add a visible tracking notice for `force` mode: Settings → Privacy now
+      stays visible under `force` and says what is recorded, that tracking is
+      required, and the retention period. The onboarding privacy step is still
+      hidden under `force`, so this is a notice in Settings, not one at first login.
+- [x] Fix the privacy text. Settings → Privacy and the onboarding step say that
+      events are stored on this installation's server together with the account and
+      that administrators can export them; an exempt account is told it is not tracked.
 - [ ] Add a privacy policy page (none exists).
 - [ ] Retention: data is kept forever by default (`retention_days` is per user
       and unset).

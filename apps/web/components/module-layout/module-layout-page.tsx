@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DashboardCanvas, type AddStarter } from "@/components/dashboards/dashboard-canvas";
 import { LogFilterProvider } from "@/components/processes/log-filter";
+import { ResourceNotice } from "@/components/modules/module-about";
+import { ModuleOriginLine } from "@/components/modules/module-origin";
 import { ModuleRunGate } from "@/components/processes/module-run-gate";
 import { PageParamsProvider } from "@/lib/module-layout/page-params";
 import { getModulePanel } from "@/lib/module-panels";
@@ -87,7 +89,9 @@ export function ModuleLayoutPage({
     // `X-FF-Event-Filter` header. Modules opt out via `frontend.log_filter`.
     <LogFilterProvider logId={logId} enabled={mod.supports_log_filter}>
       <PageParamsProvider>
+        {!edit && mod.evaluates_resources && <ResourceNotice />}
         <PageBody logId={logId} mod={mod} layout={layout} edit={edit} />
+        {!edit && <ModuleOriginLine logId={logId} mod={mod} />}
       </PageParamsProvider>
     </LogFilterProvider>
   );

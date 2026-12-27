@@ -67,6 +67,7 @@ MANIFEST = """\
 id: {id}
 name: {id}
 version: 0.1.0
+sdk: '>=0.3,<1.0'
 category: other
 requirements:
   event_log:

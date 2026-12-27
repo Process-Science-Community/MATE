@@ -142,6 +142,10 @@ async def test_declare_uploaded_module_default_seeds_all_users(admin_client: Asy
         json={"approve": True, "content_hash": review["content_hash"]},
     )
     assert resp.status_code == 200, resp.text
+    assert resp.json()["is_default"] is False  # approving only makes it available
+    resp = await admin_client.put(
+        "/api/v1/admin/modules/extra_mod/default", json={"is_default": True}
+    )
     row = resp.json()
     assert row["is_bundled"] is False
     assert row["is_default"] is True

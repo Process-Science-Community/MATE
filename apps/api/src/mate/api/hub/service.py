@@ -28,7 +28,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.auth.dependencies import CurrentUser, may_curate_datasets
 from mate.api.auth.ownership import get_owned_event_log
-from mate.api.config import get_settings
 from mate.api.db.models import (
     EventLog,
     HubDataset,
@@ -42,10 +41,9 @@ from mate.api.hub.gate import source_dataset_for
 from mate.api.hub.licenses import get_license, license_dict
 from mate.api.hub.stats import build_stats_and_preview
 from mate.api.ingest.storage import log_paths
-from mate.api.modules.cache import ResultCache
+from mate.api.modules.cache import ResultCache, result_dir
 from mate.api.modules.installs import user_module_ids
 from mate.api.modules.loader import ModuleLoader
-from mate.api.path_segments import safe_segment
 from mate.api.schemas.event_logs import EventLogDetail, PublishedDatasetRef, SourceDataset
 from mate.api.schemas.hub_datasets import (
     DatasetCreate,
@@ -190,16 +188,6 @@ def license_out(ds: HubDataset) -> LicenseOut:
 # ── canonical results ──────────────────────────────────────────────────────
 
 
-def _results_dir(user_id: str, log_id: str, module_id: str):  # -> Path
-    # Not ResultCache(...).dir: its constructor mkdirs, and probing must not
-    # create empty dirs for every module in the curator's tree.
-    return (
-        get_settings().module_results_dir_for(user_id)
-        / safe_segment(log_id, "log id")
-        / safe_segment(module_id, "module id")
-    )
-
-
 async def canonical_candidates(
     session: AsyncSession, loader: ModuleLoader, log_row: EventLog, curator: CurrentUser
 ) -> dict[str, dict[str, Any]]:
@@ -229,7 +217,7 @@ async def canonical_candidates(
             or (run.module_version is not None and run.module_version != version)
         ):
             continue
-        dir_ = _results_dir(curator.id, log_row.id, mid)
+        dir_ = result_dir(curator.id, log_row.id, mid)
         await storage_sync.hydrate_dir(dir_)
         files = await asyncio.to_thread(storage.result_files, dir_)
         if not files:
@@ -250,7 +238,7 @@ async def _ineligible_reason(
         return "not installed"
     if not loader.has_precompute(mid):
         return "only results of modules that precompute on import can be published"
-    if not storage.result_files(_results_dir(curator.id, log_row.id, mid)):
+    if not storage.result_files(result_dir(curator.id, log_row.id, mid)):
         return "no results on this log"
     return "results are not fresh (run the module on the current data first)"
 
@@ -317,13 +305,13 @@ async def publish(
 
     await storage_sync.hydrate_log(curator.id, src.id)
     for mid in chosen:
-        await storage_sync.hydrate_dir(_results_dir(curator.id, src.id, mid))
+        await storage_sync.hydrate_dir(result_dir(curator.id, src.id, mid))
 
     ds_id, rev_id = uuid7_str(), uuid7_str()
     rev_dir, nbytes, sha = await asyncio.to_thread(
         storage.snapshot_into_revision,
         log_paths(src.id, curator.id),
-        {m: _results_dir(curator.id, src.id, m) for m in chosen},
+        {m: result_dir(curator.id, src.id, m) for m in chosen},
         ds_id,
         1,
     )

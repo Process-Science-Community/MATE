@@ -451,6 +451,10 @@ class Manifest(BaseModel):
     id: str
     name: str
     version: str
+    # The mate-sdk versions this module was written for, a PEP 440 range such as
+    # ">=0.3,<1.0". Absent = any. Checked against the installed SDK by
+    # `mate.sdk.versioning.sdk_problem`; an older platform ignores the key.
+    sdk: str | None = None
     category: ModuleCategory
     description: str | None = None
     # Optional longer "what you can do with this module" text, shown in the
@@ -552,6 +556,20 @@ class Manifest(BaseModel):
                 "author names."
             )
         return data
+
+    @model_validator(mode="after")
+    def _validate_sdk_range(self) -> Self:
+        if self.sdk is not None:
+            from packaging.specifiers import InvalidSpecifier, SpecifierSet
+
+            try:
+                SpecifierSet(self.sdk)
+            except InvalidSpecifier as exc:
+                raise ModuleManifestError(
+                    f"Manifest `sdk: {self.sdk!r}` is not a version range ({exc}). "
+                    'Write it like ">=0.3,<1.0".'
+                ) from exc
+        return self
 
     @model_validator(mode="after")
     def _validate_id(self) -> Self:

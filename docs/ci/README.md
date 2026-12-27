@@ -22,7 +22,7 @@ pull_request ─► plan ──► static ─┐
 
 | Lane | `make` target | What it proves | Local time (4 cores) |
 |---|---|---|---|
-| `static` | `ci-static` | ruff lint + format, module manifests, `HOW_TO_USE.md` guides, module versions + security scan (`module_checks.py`, rules in [`MODULE_REVIEW.md`](../MODULE_REVIEW.md)), planner tests, pyright ratchet | 25 s |
+| `static` | `ci-static` | ruff lint + format, module manifests, `HOW_TO_USE.md` guides, module versions + security scan (`module_checks.py`, rules in [`MODULE_REVIEW.md`](../MODULE_REVIEW.md)), planner tests, pyright ratchet, SDK wheel proof | 23 s, of which the proof 9 s |
 | `api` | `ci-api` | `apps/api/tests` (1129 tests on 2026-12-26), parallel via pytest-xdist | 62 s (176 s serial), measured with 981 tests |
 | `postgres` | `ci-postgres` | the whole API suite on PostgreSQL 16, production's database: real migrations instead of `create_all`, real transactions. Needs Docker, starts its own container. Runs with `api`, unless that was narrowed to named files | 60 s, `api` on the same machine (8 cores) 32 s; both about 80 s with `-n 4` |
 | `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s, measured with 16 suites (19 on 2026-12-26) |
@@ -30,6 +30,18 @@ pull_request ─► plan ──► static ─┐
 | `jvm` | `ci-jvm` | `make jvm` (incl. SDK unit tests) + cross-runtime conformance, on JDK 21 | see §6 |
 
 CI runs exactly the `make ci-*` targets, so a local run is the same check.
+
+**SDK wheel proof** (`scripts/ci/sdk_wheel_proof.py`, the last step of `ci-static`, so
+`make check-changed` runs it too). It builds the `mate-sdk` wheel, installs `mate-sdk[test]` into a
+clean venv outside the repository and runs `mate-module new`, `validate`, `test` and `run` there.
+Nothing else shows that the SDK works without the monorepo: a file missing from the wheel, a
+dependency or an extra that is not declared. Measured 2026-12-27, local, warm uv cache: the
+proof takes 9 s (build 0.2, install 0.1, `test` 7.5, `run` 0.4); with an empty uv cache 18.5 s
+(install 9.3). `make ci-static` goes from 13 s to 22.5 s. Correctness: the only check of the
+wheel. Feedback time: static stays far below the `api` lane, so the critical path does not move.
+Compute: +9 to 19 runner-seconds per `static` run, no new job. Shortcut: it runs whenever
+`static` runs (any Python change), not only for SDK changes; a path rule for it would save about
+9 s per run and is one more thing to keep right.
 
 | Event | What runs |
 |---|---|

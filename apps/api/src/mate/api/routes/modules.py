@@ -33,7 +33,7 @@ from mate.api.db.session import SessionDep
 from mate.api.db.upsert import upsert_insert
 from mate.api.hub.gate import ensure_log_usable
 from mate.api.jobs.runtime import get_job_runtime
-from mate.api.modules import ModuleLoader, get_module_loader
+from mate.api.modules import ModuleLoader, feedback, get_module_loader
 from mate.api.modules.availability import Availability
 from mate.api.modules.cards import (
     MODEL_LOCK_SENTINEL,
@@ -56,9 +56,11 @@ from mate.api.modules.defaults import (
     get_admin_default_ids,
     get_excluded_default_ids,
 )
+from mate.api.modules.feedback import AuthorFeedback, FeedbackBody
 from mate.api.modules.guides import has_guide, read_guide
 from mate.api.modules.install_jobs import JOB_TYPE_UPLOAD
 from mate.api.modules.installs import (
+    record_install,
     seed_default_modules,
     user_module_ids,
     user_owns_module,
@@ -67,11 +69,12 @@ from mate.api.modules.reviews import ReviewPayload, require_review, review_paylo
 from mate.api.modules.sandbox import is_sandboxed, sandbox_mode, uploads_active
 from mate.api.modules.uninstall import uninstall_for_user
 from mate.api.policy import SCOPE_CARD, resolve
+from mate.api.schemas.common import UtcDateTime
 from mate.api.schemas.event_logs import LogModel
 from mate.api.sharing import user_can_access_log_module
 from mate.sdk.layout import LAYOUT_FILENAME
 from mate.sdk.layout import ModuleLayout as FileModuleLayout
-from mate.sdk.manifest import Artifact, Source
+from mate.sdk.manifest import Artifact, Manifest, Source
 from mate.sdk.module import SubModule
 
 # UserSetting key holding the per-user record of which default module ids have
@@ -177,6 +180,13 @@ async def reconcile_user_default_modules(
     await _reconcile_default_modules(session, user_id, effective_defaults)
 
 
+def _evaluates_resources(manifest: Manifest) -> bool:
+    """Whether the module cannot work without `resource`, so it is about the individual
+    people or machines behind the events. shortcut: a module that only uses the column
+    when it is there is not marked; needs a declaration in the manifest."""
+    return "resource" in manifest.requirements.event_log.required_columns
+
+
 class ModuleSummary(BaseModel):
     id: str
     name: str
@@ -190,12 +200,17 @@ class ModuleSummary(BaseModel):
     # Optional named links (max 20) - repo, dataset, demo, released model.
     artifacts: list[Artifact] = Field(default_factory=list)
     license: str | None = None
+    # Search terms from the manifest, not shown.
+    keywords: list[str] = Field(default_factory=list)
+    evaluates_resources: bool = False
     provides: list[str]
     consumes: list[str]
     has_frontend: bool
     # Uploaded here rather than shipped with the platform: runs in the sandbox, and
     # `GET /modules/{id}/review` has its scan report and approval state.
     is_uploaded: bool = False
+    # An account uploaded it and still exists, so feedback has an author to reach.
+    has_author: bool = False
     # Whether the module ships a `HOW_TO_USE.md` (the topbar's "How to use"
     # panel). Compulsory for new modules; false only for a module that was
     # installed before the rule - `GET /modules/{id}/guide` serves the text.
@@ -274,6 +289,11 @@ async def list_modules(
         select(ModuleConfig.module_id, ModuleConfig.enabled).where(ModuleConfig.user_id == user.id)
     )
     enabled_map: dict[str, bool] = {module_id: enabled for module_id, enabled in rows.all()}
+    with_author = set(
+        await session.scalars(
+            select(ModuleReview.module_id).where(ModuleReview.uploader_id.is_not(None))
+        )
+    )
 
     return [
         ModuleSummary(
@@ -286,10 +306,13 @@ async def list_modules(
             source=list(m.source),
             artifacts=list(m.artifacts),
             license=m.license,
+            keywords=list(m.keywords),
+            evaluates_resources=_evaluates_resources(m),
             provides=list(m.provides),
             consumes=list(m.consumes),
             has_frontend=bool(m.frontend.panel),
             is_uploaded=_is_uploaded(loader, m.id),
+            has_author=m.id in with_author,
             has_guide=_has_guide(loader, m.id),
             supports_log_filter=_has_page(loader, m.id, bool(m.frontend.panel))
             and m.frontend.log_filter,
@@ -301,6 +324,86 @@ async def list_modules(
         )
         for m in manifests
     ]
+
+
+class CatalogModule(BaseModel):
+    """A module the caller can add. No uploader or reviewer name."""
+
+    id: str
+    name: str
+    version: str
+    category: str
+    description: str | None = None
+    keywords: list[str] = Field(default_factory=list)
+    # Reviewed upload, runs in the sandbox. False: ships with the platform.
+    is_uploaded: bool
+    is_recommended: bool
+    reviewed_at: UtcDateTime | None = None
+    # Declared by the author, not checked.
+    is_confidential_safe: bool = False
+    evaluates_resources: bool = False
+
+
+async def _catalog(
+    session: AsyncSession, loader: ModuleLoader, user_id: str
+) -> list[CatalogModule]:
+    """Loaded modules *user_id* does not have and may add: approved uploads, and what
+    ships with the platform unless an admin withheld it."""
+    owned = await user_module_ids(session, user_id)
+    withheld = await get_excluded_default_ids(session)
+    recommended = loader.default_module_ids | await get_admin_default_ids(session)
+    approved = {
+        r.module_id: r
+        for r in await session.scalars(
+            select(ModuleReview).where(ModuleReview.status == "approved")
+        )
+    }
+    found: list[CatalogModule] = []
+    for m in loader.manifests():
+        if m.id in owned or _submodule(loader, m.id) is not None:
+            continue
+        uploaded = _is_uploaded(loader, m.id)
+        if m.id in withheld and not uploaded:
+            continue
+        review = approved.get(m.id) if uploaded else None
+        if review is None and (uploaded or m.id not in loader.default_module_ids):
+            continue
+        found.append(
+            CatalogModule(
+                id=m.id,
+                name=m.name,
+                version=m.version,
+                category=m.category,
+                description=m.description,
+                keywords=list(m.keywords),
+                is_uploaded=uploaded,
+                is_recommended=m.id in recommended,
+                reviewed_at=review.reviewed_at if review is not None else None,
+                is_confidential_safe=m.is_confidential_safe,
+                evaluates_resources=_evaluates_resources(m),
+            )
+        )
+    return sorted(found, key=lambda m: m.name.lower())
+
+
+@router.get("/catalog", response_model=list[CatalogModule])
+async def list_catalog(session: SessionDep, user: CurrentUserDep) -> list[CatalogModule]:
+    """What the caller can add to their account."""
+    return await _catalog(session, get_module_loader(), user.id)
+
+
+@router.post("/{module_id}/add", status_code=status.HTTP_204_NO_CONTENT)
+async def add_from_catalog(module_id: str, session: SessionDep, user: CurrentUserDep) -> None:
+    """Add a module from the catalogue to the caller's own account. ``DELETE`` removes it."""
+    loader = get_module_loader()
+    async with await loader.id_lock(module_id):  # an admin may be withdrawing it
+        if module_id not in {m.id for m in await _catalog(session, loader, user.id)}:
+            raise HTTPException(status_code=404, detail=f"Module {module_id!r} cannot be added.")
+        await record_install(session, user.id, module_id, source="catalog")
+        await session.commit()
+    await loader.bus.publish(
+        "module.installed", {"id": module_id, "source": "catalog", "user_id": user.id}
+    )
 
 
 class DashboardCard(BaseModel):
@@ -782,7 +885,28 @@ async def get_module_review(
     ships with the platform."""
     await _assert_owns_module(session, user.id, module_id)
     row = await session.get(ModuleReview, module_id)
-    return review_payload(row) if row is not None else None
+    return review_payload(row, user.id) if row is not None else None
+
+
+@router.post("/{module_id}/feedback", status_code=status.HTTP_204_NO_CONTENT)
+async def send_feedback(
+    module_id: str, body: FeedbackBody, session: SessionDep, user: CurrentUserDep
+) -> None:
+    """Send a message about a module to its uploader and the admins."""
+    await _assert_owns_module(session, user.id, module_id)
+    await feedback.store(session, module_id, user.id, body)
+    await session.commit()
+
+
+@router.get("/{module_id}/feedback", response_model=list[AuthorFeedback])
+async def read_feedback(
+    module_id: str, session: SessionDep, user: CurrentUserDep
+) -> list[AuthorFeedback]:
+    """What others wrote, for the person who uploaded the module. Without names."""
+    review = await session.get(ModuleReview, module_id)
+    if review is None or review.uploader_id != user.id:
+        raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not yours.")
+    return await feedback.for_author(session, module_id)
 
 
 class ReviewRequestBody(BaseModel):
@@ -803,7 +927,7 @@ async def request_module_review(
     row.status = "requested"
     row.request_note = body.note
     await session.commit()
-    return review_payload(row)
+    return review_payload(row, user.id)
 
 
 class ModuleLayoutPayload(BaseModel):

@@ -16,7 +16,7 @@ const CHOICES = [
     value: "in" as const,
     title: "Help improve the platform",
     description:
-      "Share which pages you visit and which features you use. Nothing leaves your computer.",
+      "Record which pages you visit and which features you use.",
     icon: BarChart3,
   },
   {
@@ -72,9 +72,9 @@ export function PrivacyStep() {
       <div className="space-y-2 text-center">
         <h1 className="text-3xl font-semibold tracking-tight">Privacy</h1>
         <p className="text-sm text-muted-foreground">
-          May we collect anonymous usage events so we can see which features
-          are useful? Nothing ever leaves your machine - everything stays in
-          your local database.
+          May this installation record how you use it, so we can see which
+          features are useful? The events are stored on its server together
+          with your account, and administrators can export them.
         </p>
       </div>
 
@@ -120,9 +120,8 @@ export function PrivacyStep() {
       </div>
 
       <p className="text-center text-[11px] text-muted-foreground">
-        We never capture form values, AI chat content, file names, or URL query
-        parameters. See <code>/settings/privacy</code> for the full list and to
-        export or wipe your data.
+        See <code>/settings/privacy</code> for the full list of what is
+        recorded, to switch parts of it off, and to export or wipe your data.
       </p>
     </div>
   );

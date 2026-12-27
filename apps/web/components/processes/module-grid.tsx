@@ -41,6 +41,15 @@ function CardEmpty(props: React.ComponentProps<typeof EmptyState>) {
   );
 }
 
+/** Whether a module matches what was typed: name, description or manifest keywords. */
+export function matchesModule(
+  m: { name: string; description: string | null; keywords: string[] },
+  query: string,
+): boolean {
+  const text = [m.name, m.description ?? "", ...m.keywords].join(" ").toLowerCase();
+  return text.includes(query.trim().toLowerCase());
+}
+
 // Module search. Rendered by the process detail view inside the tab row
 // (Overview/Events/…), so it's a standalone controlled component; ModuleGrid
 // consumes the same `query`.
@@ -105,7 +114,7 @@ export function ModuleGrid({
     const out = new Map<string, ModuleSummary[]>();
     for (const c of CATEGORIES) out.set(c.id, []);
     for (const m of modules ?? []) {
-      if (q && !`${m.name} ${m.description ?? ""}`.toLowerCase().includes(q)) continue;
+      if (!matchesModule(m, query)) continue;
       if (confidentialOnly && !m.is_confidential_safe) continue;
       if (!showDisabled && m.enabled === false) continue;
       if (
@@ -123,7 +132,7 @@ export function ModuleGrid({
       bucket.sort((a, b) => Number(openable(b)) - Number(openable(a)));
     }
     return out;
-  }, [modules, confidentialOnly, showUnavailable, showDisabled, q]);
+  }, [modules, confidentialOnly, showUnavailable, showDisabled, query]);
 
   const visibleCount = useMemo(
     () => [...grouped.values()].reduce((n, bucket) => n + bucket.length, 0),

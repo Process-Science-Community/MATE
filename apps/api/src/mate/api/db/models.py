@@ -372,6 +372,8 @@ class ModuleReview(Base):
 
     ``private`` -> ``requested`` -> ``approved`` | ``rejected``. Only an approved module
     may reach anyone but its uploader; uploading a new version starts over at ``private``.
+    A new version of an *approved* module waits in ``pending_json`` instead, and the
+    approved one keeps running until an admin decides.
     """
 
     __tablename__ = "module_reviews"
@@ -391,6 +393,32 @@ class ModuleReview(Base):
     )
     uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # `reviews.PendingVersion`.
+    pending_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+
+class ModuleFeedback(Base):
+    """What someone wrote about a module, for its uploader and the admins.
+
+    Holds exactly what the sender saw before sending, plus account and time. Never a log
+    id, a field name, a filter value or an error text.
+    """
+
+    __tablename__ = "module_feedback"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    module_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    module_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    sender_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    data_revision: Mapped[int | None] = mapped_column(Integer)
+    filter_active: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    computed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+
+    __table_args__ = (Index("ix_module_feedback_module_sender", "module_id", "sender_id"),)
 
 
 class ModuleLayout(Base):

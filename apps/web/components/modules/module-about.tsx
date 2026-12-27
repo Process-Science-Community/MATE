@@ -28,6 +28,8 @@ export interface ModuleAboutProps {
   artifacts?: ManifestArtifact[] | null;
   license?: string | null;
   version?: string | null;
+  /** Shows {@link ResourceNotice}. */
+  evaluatesResources?: boolean;
   className?: string;
 }
 
@@ -81,6 +83,16 @@ export function ModuleAboutInfo({ name, className, ...content }: ModuleAboutProp
   );
 }
 
+/** For a module that cannot work without `resource` (`ModuleSummary.evaluates_resources`). */
+export function ResourceNotice() {
+  return (
+    <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400">
+      This module analyses individual resources. If these are people, clarify before use whether
+      that is allowed.
+    </p>
+  );
+}
+
 /**
  * Body of the module "About" popover — header, what-you-can-do, cited sources,
  * artifact links, and the version · license footer. Split out so it can render
@@ -92,6 +104,7 @@ export function ModuleAboutContent({
   about,
   license,
   version,
+  evaluatesResources,
   ...credits
 }: Omit<ModuleAboutProps, "name" | "className">) {
   const meta = [version ? `v${version}` : null, license].filter(Boolean).join(" · ");
@@ -114,6 +127,8 @@ export function ModuleAboutContent({
           <p className="text-xs leading-relaxed text-foreground/90">{about}</p>
         </div>
       )}
+
+      {evaluatesResources && <ResourceNotice />}
 
       {(sourceList.length > 0 || artifactList.length > 0) && (
         <div className="space-y-2 border-t border-white/10 pt-2.5 text-xs">

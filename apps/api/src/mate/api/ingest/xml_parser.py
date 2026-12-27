@@ -319,7 +319,7 @@ def _parse_as_xes(
     mapping we return is purely informational so the import job's `meta.json`
     is round-trippable.
     """
-    from mate.api.ingest.xes import parse_xes
+    from mate.sdk.ingest.xes import parse_xes
 
     rows, xes_detected = parse_xes(
         path,

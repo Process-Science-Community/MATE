@@ -1,6 +1,6 @@
 # How to use Performance
 
-Performance shows how fast your process runs and where cases lose time. You get throughput, cycle-time and lead-time figures, a histogram of how long cases take, and a table of the activities where cases spend unusually long.
+Performance shows how fast your process runs and where cases lose time. You get throughput and cycle-time figures, a histogram of how long cases take, and a table of the activities where cases spend unusually long.
 
 ## When to use it
 
@@ -28,15 +28,14 @@ The top row has four tiles taken from the process itself: **Cases** (process ins
 
 ### The KPI strip
 
-Five tiles show the speed figures. Each has an info icon with its definition.
+Four tiles show the speed figures. Each has an info icon with its definition.
 
 - **Throughput**: cases per day on average, over the full time span of the log. It is the number of cases divided by the days between the first and the last event, shown with one decimal as `cases/day`. Higher means more volume gets through.
 - **Avg cycle time**: how long a case takes from its first to its last recorded event, averaged across all cases. A few very slow cases pull it up.
 - **Median cycle**: half of all cases finish within this time. It is barely affected by rare, very slow cases, so it is often the more typical duration.
 - **P90 cycle**: 90% of cases finish within this time; only the slowest 10% take longer. A realistic worst case for most of your cases.
-- **Lead time**: the end-to-end time a case spends in the process, from its first to its last recorded event, averaged across cases, including waiting between steps. This module calculates it exactly like **Avg cycle time**, so the two tiles always show the same value.
 
-Cycle time is wall-clock time, so it includes every wait. Every case counts: a case that is still running is measured up to its latest event, and a case with a single event has a cycle time of zero. Durations are rounded for display, and a `~` marks the rounding, for example `~3 d 4 h`.
+Cycle time is wall-clock time, so it includes every wait, every night and every cancelled case. Every case counts: a case that is still running is measured up to its latest event, and a case with a single event has a cycle time of zero. Durations are rounded for display, and a `~` marks the rounding, for example `~3 d 4 h`.
 
 ### Cycle time distribution
 
@@ -44,7 +43,7 @@ A histogram of the cases' cycle times. Each bar counts the cases whose cycle tim
 
 Dashed vertical lines mark the **median**, **p90** and **p95**: half, 90% and 95% of the cases are faster. A line is drawn on the first bar whose labelled time is at or above the value, and when two of them land on the same bar they share one line and one label, for example `median · p90`. Because the ranges are equally wide, one very slow case stretches the axis and squeezes most cases into the first few bars.
 
-### Critical bottlenecks
+### Slowest steps compared with the others
 
 The table lists the activities where cases spend unusually long, slowest first. The time measured is the time spent at an activity: the gap from one of its events to the next event of the same case. It covers the work and the wait before the next step. The last event of a case has no next event, so it is left out. An activity is listed when its average time spent is at least the median plus 1.5 times the interquartile range (IQR) of the average time spent across all activities, a standard outlier rule.
 
@@ -60,9 +59,9 @@ Click a row to highlight it, and click it again to remove the highlight; nothing
 
 ### Dashboard cards
 
-Cards follow the filters of their dashboard, so their figures can differ from this page, which has no filter bar. Each card has an info icon with a short explanation and an arrow (**Open in module**) that opens this page.
+Lead time is the same number as **Avg cycle time**, which is why the page shows it only once. Cards follow the filters of their dashboard, so their figures can differ from this page, which has no filter bar. Each card has an info icon with a short explanation and an arrow (**Open in module**) that opens this page.
 
-- **Performance KPIs**: up to eight tiles: Cases, Events, Variants, Throughput, Avg cycle, Median cycle, P90 cycle and Lead time, defined as above. Until you choose, a card shows all eight. The **Figures** list in the card's settings has one checkbox per tile and starts with P90 cycle time and Lead time unticked, and once you change any box the card shows exactly the ticked tiles. Clicking a tile opens this page.
+- **Performance KPIs**: up to eight tiles: Cases, Events, Variants, Throughput, Avg cycle, Median cycle, P90 cycle and Lead time (labelled "Lead time (same as avg cycle)"), defined as above. Until you choose, a card shows all eight. The **Figures** list in the card's settings has one checkbox per tile and starts with P90 cycle time and Lead time unticked, and once you change any box the card shows exactly the ticked tiles. Clicking a tile opens this page.
 - **Bottlenecks**: horizontal bars for the activities flagged as bottlenecks, longest average time spent first. Hover a bar for its **Avg time spent**. **Activities shown** (3 to 20, default 8) sets how many bars appear, and fewer appear when fewer activities are flagged. Clicking a bar opens that activity's view. An empty card reads "No bottlenecks detected."
 - **Activity throughput**: vertical bars for the most frequent activities, counted in events, so an activity that occurs several times in a case counts each time. **Activities shown** (3 to 25, default 10) sets how many. Clicking a bar opens that activity's view.
 

@@ -16,7 +16,8 @@ last step fails or is cancelled, the version that ran before is put back.
 
 When another user already owns a byte-identical module under the same id, the handler
 instead reuses the loaded code and just records this user's ownership
-(content-addressed sharing - see `_check_id`).
+(content-addressed sharing - see `_check_id`). A new version of an approved module is
+vetted like any other and then waits for review (`_stage`); `approve_staged` puts it in.
 """
 
 from __future__ import annotations
@@ -27,15 +28,17 @@ import tarfile
 import tempfile
 import zipfile
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from mate.api.config import get_settings
 from mate.api.db.engine import get_sessionmaker
-from mate.api.db.models import Job
+from mate.api.db.models import Job, ModuleReview
 from mate.api.jobs.runtime import JobHandle, JobRuntime
 from mate.api.modules.content_hash import (
     module_content_hash,
@@ -43,7 +46,16 @@ from mate.api.modules.content_hash import (
     write_content_hash,
 )
 from mate.api.modules.installs import module_owned_by_other, record_install
-from mate.api.modules.reviews import installed_packages, record_upload, scan_packages
+from mate.api.modules.reviews import (
+    PendingVersion,
+    approve_pending,
+    drop_pending_dirs,
+    installed_packages,
+    pending_dir,
+    record_upload,
+    require_review,
+    scan_packages,
+)
 from mate.api.modules.sandbox import (
     install_dependencies,
     require_sandboxable,
@@ -70,8 +82,10 @@ log = structlog.get_logger(__name__)
 JOB_TYPE_UPLOAD = "modules.upload"
 
 Step = Callable[[int, str, str], Awaitable[None]]
+Action = Literal["replace", "share", "stage"]
 
 _STAGING = ".staging-"
+_PREVIOUS = f"{_STAGING}previous-"  # the version being replaced, until the database agrees
 _MAX_UNPACKED_BYTES = 200 * 1024**2
 _MAX_FILES = 5000
 
@@ -96,11 +110,27 @@ def register_module_install_handlers(runtime: JobRuntime, loader: ModuleLoader) 
     if JOB_TYPE_UPLOAD in runtime._handlers:  # type: ignore[attr-defined]
         return
     for leftover in loader.uploaded_modules_dir.glob(f"{_STAGING}*"):  # a crash mid-install
-        shutil.rmtree(leftover, ignore_errors=True)
+        if not leftover.name.startswith(_PREVIOUS):  # `restore_interrupted_installs`
+            shutil.rmtree(leftover, ignore_errors=True)
     # No install job survives a restart, so nothing will read these archives again.
     for archive in (get_settings().data_dir / "module-uploads").glob("upload-*"):
         archive.unlink(missing_ok=True)
     runtime.register(JOB_TYPE_UPLOAD, _install_from_upload(loader))
+
+
+async def restore_interrupted_installs(uploaded_modules_dir: Path) -> None:
+    """Undo a version swap the process died in, before anything is loaded: unless the
+    database names the new version, it was never approved and the old one goes back."""
+    for previous in uploaded_modules_dir.glob(f"{_PREVIOUS}*"):
+        target = previous.with_name(previous.name.removeprefix(_PREVIOUS))
+        async with get_sessionmaker()() as session:
+            review = await session.get(ModuleReview, target.name)
+        if review is None or read_content_hash(target) != review.content_hash:
+            log.warning("modules.install.swap_undone", module_id=target.name)
+            shutil.rmtree(target, ignore_errors=True)
+            previous.rename(target)
+        else:
+            shutil.rmtree(previous, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -129,19 +159,27 @@ def _install_from_upload(loader: ModuleLoader):
             content_hash = await asyncio.to_thread(module_content_hash, inner)
             lock = await loader.id_lock(manifest.id)
             async with lock:
-                shared = await _share(loader, handle.user_id, manifest, content_hash)
-            if not shared:
+                action = await _share(loader, handle.user_id, manifest, content_hash)
+            if action != "share":
                 # Not under the lock: the author decides how long this takes, and an
                 # admin's decision or an uninstall must not wait for it.
                 report = await _vet(inner, manifest, step)
                 await step(85, "installing", "Installing")
                 async with lock:
-                    # Again: the running version may have been approved for everyone since.
-                    if not await _share(loader, handle.user_id, manifest, content_hash):
-                        await _replace(
+                    # Again: the running version may have been approved since.
+                    action = await _share(loader, handle.user_id, manifest, content_hash)
+                    if action == "stage":
+                        await _stage(inner, manifest, content_hash, report)
+                    elif action == "replace":
+                        await _install_new(
                             loader, inner, manifest, content_hash, handle.user_id, report
                         )
-            await step(100, "ready", "Module installed")
+            done = "Module installed"
+            if action == "stage":
+                done = (
+                    f"Version {manifest.version} waits for review. The approved one keeps running."
+                )
+            await step(100, "ready", done)
             handle.payload["module_id"] = manifest.id
             await handle.bus.publish(
                 "module.installed",
@@ -166,15 +204,81 @@ async def _drop_cancelled_archives() -> None:
             Path(payload["archive_path"]).unlink(missing_ok=True)
 
 
-async def _share(loader: ModuleLoader, user_id: str, manifest: Manifest, staged_hash: str) -> bool:
-    """Grant *user_id* the byte-identical module another user already has; ``False`` if
-    there is none. The caller holds the id's lock."""
-    if not await _check_id(loader, user_id, manifest, staged_hash):
-        return False
+async def _share(
+    loader: ModuleLoader, user_id: str, manifest: Manifest, staged_hash: str
+) -> Action:
+    """Grant *user_id* the byte-identical module that is already there, if there is one.
+    Returns what the upload is. The caller holds the id's lock."""
+    action = await _check_id(loader, user_id, manifest, staged_hash)
+    if action != "share":
+        return action
     if manifest.id not in loader.loaded:  # it failed to start earlier; its review stands
         await loader.load_one(loader.uploaded_modules_dir / manifest.id, manifest)
     await _record_owner(user_id, manifest.id, "upload")
-    return True
+    return action
+
+
+async def _stage(
+    inner: Path, manifest: Manifest, content_hash: str, report: dict[str, Any]
+) -> None:
+    """Put a vetted new version of an approved module aside until an admin decides. A
+    version staged before is replaced. The caller holds the id's lock."""
+    target = pending_dir(manifest.id, content_hash)
+    shutil.rmtree(target, ignore_errors=True)
+    shutil.move(str(inner), str(target))
+    write_content_hash(target, content_hash)
+    # Nothing runs from here. The check gave its worker's group access, and a later worker of
+    # another module can get the same one; starting the version sets the rights again.
+    target.chmod(0o700)
+    try:
+        async with get_sessionmaker()() as session:
+            row = await require_review(session, manifest.id)
+            row.pending_json = PendingVersion(
+                version=manifest.version,
+                content_hash=content_hash,
+                report=report,
+                uploaded_at=datetime.now(UTC),
+            ).model_dump(mode="json")
+            await _finish(session.commit())
+    except Exception:
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+    drop_pending_dirs(manifest.id, keep=target)
+
+
+async def approve_staged(
+    loader: ModuleLoader,
+    module_id: str,
+    pending: PendingVersion,
+    *,
+    note: str | None,
+    reviewer_id: str,
+) -> None:
+    """Swap the staged version in for everyone who has the module. If it does not start,
+    the approved version is put back. The caller holds the id's lock."""
+    staged = pending_dir(module_id, pending.content_hash)
+    if read_content_hash(staged) != pending.content_hash:
+        raise HTTPException(
+            status_code=409,
+            detail="The waiting files are not the version in this report. "
+            "The module has to be uploaded again.",
+        )
+    # A copy: a version that fails to start stays there to be looked at.
+    work = Path(tempfile.mkdtemp(prefix=_STAGING, dir=loader.uploaded_modules_dir))
+    work.chmod(0o711)
+    try:
+        inner = work / module_id
+        await asyncio.to_thread(shutil.copytree, staged, inner)
+
+        async def record(session: AsyncSession) -> None:
+            row = await require_review(session, module_id)
+            approve_pending(row, pending, note=note, reviewer_id=reviewer_id)
+
+        manifest = Manifest.load_yaml(inner / "manifest.yaml")
+        await _replace(loader, inner, manifest, pending.content_hash, record)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    drop_pending_dirs(module_id)
 
 
 async def _finish(work: Coroutine[Any, Any, None]) -> None:
@@ -192,7 +296,7 @@ async def _finish(work: Coroutine[Any, Any, None]) -> None:
         raise cancelled
 
 
-async def _replace(
+async def _install_new(
     loader: ModuleLoader,
     inner: Path,
     manifest: Manifest,
@@ -200,10 +304,33 @@ async def _replace(
     user_id: str,
     report: dict[str, Any],
 ) -> None:
+    """Install a vetted upload for its uploader alone."""
+
+    async def record(session: AsyncSession) -> None:
+        await record_upload(
+            session,
+            manifest=manifest,
+            content_hash=content_hash,
+            user_id=user_id,
+            report=report,
+        )
+        await record_install(session, user_id, manifest.id, "upload")
+
+    await _replace(loader, inner, manifest, content_hash, record)
+
+
+async def _replace(
+    loader: ModuleLoader,
+    inner: Path,
+    manifest: Manifest,
+    content_hash: str,
+    record: Callable[[AsyncSession], Awaitable[None]],
+) -> None:
     """Install a vetted module over the version that is there, or leave that one in place.
-    The caller holds the id's lock."""
+    *record* writes the database side in the same transaction. The caller holds the id's
+    lock."""
     target = loader.uploaded_modules_dir / manifest.id
-    previous = target.with_name(f"{_STAGING}previous-{manifest.id}")
+    previous = target.with_name(f"{_PREVIOUS}{manifest.id}")
     shutil.rmtree(previous, ignore_errors=True)
     if target.exists():
         target.rename(previous)
@@ -235,14 +362,7 @@ async def _replace(
         write_content_hash(target, content_hash)
         await loader.load_one(target, manifest)
         async with get_sessionmaker()() as session:
-            await record_upload(
-                session,
-                manifest=manifest,
-                content_hash=content_hash,
-                user_id=user_id,
-                report=report,
-            )
-            await record_install(session, user_id, manifest.id, "upload")
+            await record(session)
             await _finish(commit(session))
     except BaseException:  # a cancelled job, too
         if not committed:  # once the database names the new version, its files stay
@@ -256,6 +376,12 @@ async def _vet(folder: Path, manifest: Manifest, step: Step) -> dict[str, Any]:
     problems = check_module(folder)
     if problems:
         raise ModuleManifestError("The module is not valid:\n" + "\n".join(problems))
+    if manifest.sdk is None:
+        # Uploads installed before the field existed keep running without it.
+        raise ModuleManifestError(
+            "manifest.yaml has no `sdk` range. Add the mate-sdk versions the module was "
+            'tested with, for example `sdk: ">=0.3,<1.0"`.'
+        )
     sandboxed = sandbox_manifest(manifest)
     notes = require_sandboxable(manifest)
 
@@ -389,21 +515,19 @@ def _read_staged_manifest(staging: Path) -> tuple[Path, Manifest]:
 
 async def _check_id(
     loader: ModuleLoader, user_id: str, manifest: Manifest, staged_hash: str
-) -> bool:
-    """Whether the byte-identical module is already installed under this id by another
-    owner, so that the caller only records this user's ownership. This is
-    content-addressed sharing: module code is shared under a single id, so two users
-    can co-own the *same* code, but two *different* code bodies can't coexist.
+) -> Action:
+    """What an upload under this id is. Module code is shared under a single id, so two
+    users can co-own the *same* code, but two *different* code bodies can't coexist:
 
-    Rejections:
-    - an id that collides with a built-in default (uploads must never shadow repo
-      code);
-    - an id owned by another user whose on-disk content *differs* from this upload
-      (or can't be verified) - the uploader must rename. Once an id is co-owned,
-      this also blocks the original owner from changing its code out from under the
-      co-owners. An approved module is co-owned by everyone: an admin withdraws it first.
+    - ``replace``: the id is free, or only *user_id* has the module and it is not
+      approved. The upload takes its place.
+    - ``share``: the byte-identical module is there already; the caller only records
+      ownership.
+    - ``stage``: a new version of an approved module by the person who uploaded it. It
+      waits for review, and nobody who has the module is affected.
 
-    Re-uploading an id the same user solely owns replaces it.
+    Anything else is refused: an id that collides with a built-in default (uploads must
+    never shadow repo code), and different code under an id that others use.
     """
     if manifest.id in loader.default_module_ids:
         raise ModuleManifestError(
@@ -411,16 +535,20 @@ async def _check_id(
             "overwritten by an upload. Choose a different id."
         )
     async with get_sessionmaker()() as session:
-        if not await module_owned_by_other(session, user_id, manifest.id):
-            return False
-    if read_content_hash(loader.uploaded_modules_dir / manifest.id) != staged_hash:
-        raise ModuleManifestError(
-            f"Module id {manifest.id!r} is already used by a different module owned by "
-            "another user. Shared module code can't diverge under one id - rename yours "
-            "(change `id` in manifest.yaml). If it is your own approved module, ask an "
-            "administrator to withdraw it, then upload the new version."
-        )
-    return True
+        shared = await module_owned_by_other(session, user_id, manifest.id)
+        review = await session.get(ModuleReview, manifest.id)
+    approved = review is not None and review.status == "approved"
+    if not shared and not approved:
+        return "replace"
+    if read_content_hash(loader.uploaded_modules_dir / manifest.id) == staged_hash:
+        return "share"
+    if review is not None and approved and review.uploader_id == user_id:
+        return "stage"
+    raise ModuleManifestError(
+        f"Module id {manifest.id!r} is already used by a different module owned by "
+        "another user. Shared module code can't diverge under one id - rename yours "
+        "(change `id` in manifest.yaml)."
+    )
 
 
 def _resolve_archive_root(staging: Path) -> Path:

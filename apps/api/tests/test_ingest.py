@@ -260,7 +260,7 @@ def test_to_datetime_robust_mixed_precision() -> None:
     whole-second and fractional-second stamps must NOT NaT the rest."""
     import pandas as pd
 
-    from mate.api.ingest.parquet_coerce import to_datetime_robust
+    from mate.sdk.ingest.parquet_coerce import to_datetime_robust
 
     series = pd.Series(
         [
@@ -307,3 +307,47 @@ async def test_csv_mixed_timestamp_precision_keeps_all_rows(client: AsyncClient)
     assert detail["cases_count"] == 2
     schema = detail.get("detected_schema") or {}
     assert schema.get("rows_dropped_invalid_timestamp") == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "content_type"),
+    [
+        ("sample_log.csv", "text/csv"),
+        ("costs.csv", "text/csv"),
+        ("sample.xes", "application/xml"),
+    ],
+)
+async def test_run_loads_a_log_like_the_import_job(
+    client: AsyncClient, tmp_path: Path, name: str, content_type: str
+) -> None:
+    """`mate-module run` and the platform import share one normalisation: the frame a module
+    gets locally has the columns, dtypes and rows that events.parquet holds."""
+    import pandas as pd
+
+    from mate.api.ingest.storage import log_paths
+    from mate.sdk import testing
+    from mate.sdk.run import load_log
+
+    from .conftest import TEST_USER_ID
+
+    if name == "costs.csv":  # one unreadable cost must not turn the column into text
+        source = tmp_path / name
+        source.write_text(
+            "case_id,activity,timestamp,end_timestamp,cost\n"
+            "1,a,2026-01-01T10:00:00,2026-01-01T10:30:00,12.5\n"
+            "1,b,2026-01-01T11:00:00,,n/a\n"
+        )
+    elif name.endswith(".csv"):
+        source = Path(testing.__file__).parent / "data" / name
+    else:
+        source = FIXTURES / name
+    resp = await client.post(
+        "/api/v1/event-logs", files={"file": (name, source.read_bytes(), content_type)}
+    )
+    assert resp.status_code == 202, resp.text
+    await _wait_until_ready(client, resp.json()["log_id"])
+
+    imported = pd.read_parquet(log_paths(resp.json()["log_id"], TEST_USER_ID).events)
+    local, _ = load_log(source, {})
+    pd.testing.assert_frame_equal(local, imported)

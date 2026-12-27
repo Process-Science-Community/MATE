@@ -33,6 +33,7 @@ import structlog
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import Version
 
+from mate.sdk import __version__ as SDK_VERSION  # noqa: N812
 from mate.sdk.manifest import Manifest
 
 log = structlog.get_logger(__name__)
@@ -106,6 +107,10 @@ def _sdk_project_root() -> Path:
 
     # .../packages/module-sdk-py/src/mate/sdk/__init__.py -> packages/module-sdk-py
     return Path(mate.sdk.__file__).resolve().parents[3]
+
+
+def _sdk_install_command(venv_dir: Path) -> list[str]:
+    return ["uv", "pip", "install", "--python", str(venv_dir), str(_sdk_project_root())]
 
 
 def _synthesise_pyproject(
@@ -225,6 +230,14 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
         # skips the module). Rebuild instead of skipping into a broken worker.
         sdk_ok = not is_subprocess or (site / "mate" / "sdk").exists()
         if site.exists() and venv_python.exists() and version_ok and sdk_ok:
+            if is_subprocess and not (site / f"mate_sdk-{SDK_VERSION}.dist-info").exists():
+                # Only the SDK moved on. The worker must run the version the manifest's
+                # `sdk` range was checked against. On failure the old copy still works.
+                rc, out = await _run(_sdk_install_command(venv_dir))
+                if rc != 0:
+                    log.warning(
+                        "modules.installer.sdk_update_failed", module_id=manifest.id, output=out
+                    )
             log.debug("modules.installer.skip_unchanged", module_id=manifest.id)
             return site
 
@@ -262,9 +275,7 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
         # platform across the process/ABI boundary - install them natively into
         # the worker venv (the SDK requires-python is >=3.12, so it installs on
         # any selected interpreter).
-        rc, out = await _run(
-            ["uv", "pip", "install", "--python", str(venv_dir), str(_sdk_project_root())]
-        )
+        rc, out = await _run(_sdk_install_command(venv_dir))
         if rc != 0:
             log.error("modules.installer.sdk_install_failed", module_id=manifest.id, output=out)
             return None

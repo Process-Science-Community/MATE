@@ -234,7 +234,7 @@ cancel sentinel (§8) - that is the cooperative cancellation poll point.
 | `ctx.cache.get` | `key`: string | cache envelope (below) |
 | `ctx.cache.set` | `key`: string, `value`: cache envelope | null |
 | `ctx.cache.exists` | `key`: string | bool |
-| `ctx.cache.is_current` | `key`: string | bool: the entry exists and was computed on the log's current data |
+| `ctx.cache.is_current` | `key`: string | bool: the entry exists and was computed on the log's current data by the installed module version |
 | `ctx.cache.delete` | `key`: string | null |
 | `ctx.registry.call` | `capability`: string, `kwargs`: object | any JSON |
 | `ctx.progress.update` | `current`: number, `message`: string?, `total`: number?, `stage`: string? | null |

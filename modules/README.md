@@ -4,6 +4,20 @@ This is the practical guide for building a module. For the platform-level ration
 
 ---
 
+## Quick start
+
+```
+pip install "./packages/module-sdk-py[test]"               # Python 3.12; the SDK is not published yet
+mate-module new my_module                                  # writes modules/my_module
+mate-module run modules/my_module                          # lists the routes with their parameters
+mate-module run modules/my_module /summary top=3           # runs one on the bundled sample log
+mate-module run modules/my_module /summary --log events.csv --case id --activity step --timestamp at
+```
+
+`run` calls the route in your process, with the same log normalisation as the platform's importer, and prints the result as JSON. There is no sandbox, no filter and no other module there, so a run does not prove that the module works hosted. `--log` takes `.csv`, `.xes` and `.xes.gz`. A module folder from someone else runs with your rights, and a log that belongs to a partner must not be passed on for local runs. Details: [§10](#10-testing).
+
+---
+
 ## 1. What a module is
 
 A module is a self-contained folder under `modules/<folder>/`. The platform discovers it on startup, installs its declared dependencies into the folder itself, registers its routes / event handlers / jobs, and renders its frontend panel on the per-process page (`/processes/{logId}/modules/{moduleId}`).
@@ -99,6 +113,7 @@ Every field is validated by the SDK ([`packages/module-sdk-py/src/mate/sdk/manif
 id: my_module                       # lowercase snake_case, globally unique
 name: My Module                     # human-readable
 version: 0.1.0
+sdk: ">=0.3,<1.0"                   # the mate-sdk versions it was written for (PEP 440); see below
 category: foundation                # foundation | attribute | external_input | advanced | comparison | other
 description: One-line summary shown on the module card.
 source: []                          # optional – cited works; also artifacts: (see below)
@@ -164,6 +179,7 @@ Rules:
 - A package cannot appear in both `dependencies.python.packages` and `dependencies.python.inherit` – pick one.
 - A cycle or a missing hard dependency in `requirements.modules` drops the affected modules and everything that depends on them, with an error in the log. The rest boot.
 - If two folders declare the same `id`, the first one found is loaded and the other is skipped with a warning. `modules/` wins over uploaded modules, those over installed packages.
+- `sdk` is a PEP 440 range of the mate-sdk versions the module was tested with (`mate-module new` writes it). A platform whose SDK is outside the range skips that module with the reason in its load errors, and `mate-module validate` reports the same. A malformed range makes the manifest invalid. Without the key any SDK fits, which only bundled modules and uploads installed before this key existed may do: a new upload needs it. An older platform ignores the key.
 - `datasets:` is the old name of `outputs:` and is rejected ("`datasets:` was renamed to `outputs:`"); rename the key, the entries keep their shape.
 
 `inherit` exists so process-mining modules don't reinstall pandas/numpy/pm4py per module – those weigh hundreds of MB. Anything listed under `packages` goes into your own `.venv`.
@@ -421,7 +437,7 @@ if not await ctx.cache.is_current("kpis"):
 return await ctx.cache.get("kpis")
 ```
 
-`is_current(key)` is false when there is no entry, and when the log's data changed (reimport/remap, a committed filter, a cell edit) after the context that wrote it was made. `exists(key)` only looks for the entry. For MATE AI, AI guidance and MCP an entry that is not current does not exist: `get` returns `None` in the context your `guidance_payload` gets. A run that started before a data change cannot overwrite or delete an entry made after it.
+`is_current(key)` is false when there is no entry, when the log's data changed (reimport/remap, a committed filter, a cell edit) after the context that wrote it was made, and when another version of your module wrote it. `exists(key)` only looks for the entry. For MATE AI, AI guidance and MCP an entry that is not current does not exist: `get` returns `None` in the context your `guidance_payload` gets. A run that started before a data change cannot overwrite or delete an entry made after it.
 
 What the platform clears for you: when the log's data changes (reimport/remap, a committed filter, a cell edit) it empties this module's cache **before re-running its precompute** – but only for modules that have a precompute and were already computed on the log (see *Precompute* below). Changing a **dataset setting** (see `ctx.config`) also empties it and re-runs an existing precompute, unless every changed key says `ui.invalidates: false` – on the log's own Settings tab, on the owner's "Dataset defaults" (for every log that inherits them) and when an admin locks or changes the module's configuration card. It does **not** watch per-user (non-dataset) config, and a module without a precompute gets no clearing on data changes: check `is_current`, and put everything else your result depends on (config values, granularity…) into the cache *key*. Keys starting with `__` are reserved for the platform (the stored AI guidance) – never write them.
 
@@ -626,7 +642,7 @@ widgets:
     help:
       what: Which activities take longest, ranked by median duration.
       read: Longer bars are slower. The number is the median, not the mean.
-      computed: Median over completed cases only; in-flight cases are excluded.
+      computed: Average time to the next event, over all cases.
       docs_url: https://…                                 # optional
 
     # Per-card options. Same JSON-Schema dialect as a module's config_schema.
@@ -862,11 +878,23 @@ def test_summary() -> None:
 - `build_test_context(log=None, *, log_id=None, module_id=..., user_id=..., config=None, workdir=None)`: `ctx.event_log` serves the log through pandas / duckdb / polars / pm4py; `ctx.cache` is in memory; `ctx.progress` and `ctx.bus` record their calls (`RecordingProgress.calls`, `RecordingBus.events`); `ctx.registry` knows no other module; `ctx.run_in_process` runs in a thread; `ctx.config` carries `config`. Object-centric logs are not faked (`ctx.object_log` is `None`).
 - `load_module(folder)`: imports `<folder>/module.py` as the package `mate_mod_<id>` (relative imports work) and returns an instance; it checks the class id against the manifest.
 
-Run them from the repo root:
+Run them with `mate-module test <folder>`, which accepts any module folder (also outside a checkout) and passes extra arguments to pytest. In this repository `make test ID=my_module` does the same for `modules/my_module`. `pip install "mate-sdk[test]"` brings pytest, pandas, pyarrow, DuckDB and lxml; pm4py and polars stay your own dependency.
+
+To call a route on a log of your own instead of the sample, use `mate-module run`:
 
 ```
-make test ID=my_module        # = uv run --extra dev mate-module test my_module
+mate-module run modules/my_module                       # routes, their parameters, types and defaults
+mate-module run modules/my_module /summary top=3        # key=value per parameter, checked against the handler's types
+mate-module run modules/my_module POST:/recount         # a method prefix; GET wins when several share a path
+mate-module run modules/my_module /summary --log events.xes.gz
+mate-module run modules/my_module /summary --log events.csv --case id --activity step --timestamp at
+mate-module run modules/my_module /summary --config top_default=5
 ```
+
+- The log is a `.csv`, `.xes` or `.xes.gz` and is normalised by the same code as the platform's import (`mate.sdk.ingest`, internal). A CSV is read comma-separated and as text. If the case, activity or timestamp column was only guessed, `run` stops and names the three flags.
+- Parameters are stricter than on the server: an unknown name or a missing required one is an error, values are checked against the handler's annotations, and a model or list is written as JSON. A `@job` route runs directly and prints the keys it cached.
+- Before a `GET` route it runs the module's job-backed `@on_event("log.imported")` handler, as the hosted page does. Object-centric and JVM modules, and logs below the manifest's `required_columns`, `min_events` or `min_cases`, are refused.
+- The result is JSON on stdout (NaN is an error, as in the API); notes and warnings go to stderr, exit status 1 on failure. After the run it warns for each cache value that is not JSON or exceeds 32 MB: that works as a reviewed module and fails as an upload.
 
 ---
 
@@ -875,7 +903,7 @@ make test ID=my_module        # = uv run --extra dev mate-module test my_module
 A module ships in one of three ways:
 
 1. **Bundled default** – commit the folder under `modules/`. Every user is seeded with it on first login.
-2. **Archive upload** – pack the folder as `.zip`, `.tar`, `.tar.gz` or `.tgz` and import it at *Modules → Install a module* (`/modules/import`, `POST /api/v1/modules/install`, at most 50 MB, 200 MB unpacked). For trying something out without a pull request. The module is validated, scanned, given its dependencies and started once; only then does it replace an earlier version, in `data/uploaded_modules/<id>/`. It is private to you. *Request release for everyone* on its page asks an administrator, who reads the code and the scan report under *Admin → Modules*. A new version starts private again, and an approved module must be withdrawn before you can change it.
+2. **Archive upload** – pack the folder as `.zip`, `.tar`, `.tar.gz` or `.tgz` and import it at *Modules → Install a module* (`/modules/import`, `POST /api/v1/modules/install`, at most 50 MB, 200 MB unpacked). For trying something out without a pull request. The module is validated, scanned, given its dependencies and started once; only then does it replace an earlier version, in `data/uploaded_modules/<id>/`. It is private to you. *Ask for review* on its page asks an administrator, who reads the code and the scan report under *Admin → Modules*. Once approved, every account can add it under *Modules → Add modules*. A new version of an approved module waits for its own review while the approved one keeps running; a new version of any other upload replaces it at once and is private.
 
    An uploaded module runs in the **sandbox**, whatever its manifest says, also after the approval. The same code works there and as a bundled module if it stays within these limits:
 
@@ -892,7 +920,7 @@ A module ships in one of three ways:
    Upload needs `MODULE_UPLOAD_ENABLED=true` and the sandbox container ([`docs/DEPLOY.md`](../docs/DEPLOY.md) §4b-3); it is off by default. Another user's module with the same id is rejected unless the upload is byte-identical.
 3. **Python package** – publish a package exposing a `mate.modules` entry point whose value is the package name; the package folder must hold `manifest.yaml` next to `__init__.py`. The platform discovers it without copying files into `modules/`. A folder under `modules/` with the same id wins. Entry-point modules are not hot-reloaded.
 
-Run `make validate` before shipping. What a reviewer checks, how the version is raised and the way from issue to release: [`docs/MODULE_REVIEW.md`](../docs/MODULE_REVIEW.md). Every module in this folder: [`CATALOG.md`](./CATALOG.md).
+Run `make validate` (or `mate-module validate <folder>`) before shipping; its `note:` lines do not fail it, they list a TODO left in `manifest.yaml` or `HOW_TO_USE.md`, a missing `sdk:` range and each reason the module would not run unchanged as an upload. What a reviewer checks, how the version is raised and the way from issue to release: [`docs/MODULE_REVIEW.md`](../docs/MODULE_REVIEW.md). Every module in this folder: [`CATALOG.md`](./CATALOG.md).
 
 ---
 

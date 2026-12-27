@@ -640,15 +640,15 @@ Settings live in client-side zustand stores (`useUi`, [apps/web/lib/stores/ui.ts
 
 #### 7.6.2 Modules (`/modules`)
 
-A list of the user's **installed** modules, grouped by category, each with an **enable/disable `Switch`** and a link to its page. *Restore defaults* re-adds removed bundled modules, *Install a module* opens `/modules/import`. An administrator can lock a module's configuration for everyone; the switch is then frozen.
+A list of the user's **installed** modules, grouped by category, each with an **enable/disable `Switch`** and a link to its page. A search covers names, descriptions and keywords. *Add modules* lists what the user does not have: bundled modules and approved uploads. *Restore defaults* re-adds removed bundled modules, *Install a module* opens `/modules/import`. An administrator can lock a module's configuration for everyone; the switch is then frozen.
 
 Each module's page (`/modules/{moduleId}`) shows:
 
 - **AI models:** only for modules that declare `ai_models`.
 - **Configuration:** the module's `config_schema` rendered as a form. User-scoped values are saved to `module_configs`; the dataset-scoped ones appear as *Dataset defaults* (§5.10).
 - **Logs:** a live tail of `ctx.logger.*` lines, streamed over `GET /api/v1/events` subscribed to `module.log.*` and filtered client-side by `payload.module_id`. The loader wraps every `ctx.logger` call to also publish onto that topic ([apps/web/components/settings/module-logs-tail.tsx](../apps/web/components/settings/module-logs-tail.tsx)).
-- **Release** (uploaded modules): the review state and *Request release for everyone*.
-- **Danger zone:** uninstall. It removes the module for this user. The shared folder is deleted only when the last owner removes it, and never for bundled modules.
+- **Uploaded module** (uploads only): the review state, *Ask for review*, a new version that waits, and for its uploader the feedback received.
+- **Danger zone:** uninstall. It removes the module for this user. The shared folder is deleted only when the last owner removes it, and never for bundled or approved modules.
 
 ##### Uploading a module (`/modules/import`)
 

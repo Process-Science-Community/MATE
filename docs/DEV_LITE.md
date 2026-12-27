@@ -144,6 +144,9 @@ make lite MODULES=my_module,other_module
    (`sample_log`, `build_test_context`, `load_module`, see
    [modules/README.md §10](../modules/README.md#10-testing)). To debug a test,
    open a file of the module in VS Code and run **Python: module tests**.
+   To see a route answer on a log file without the platform, run
+   `uv run mate-module run modules/my_module /summary --log events.csv`
+   (no sandbox, filters or other modules: [modules/README.md §10](../modules/README.md#10-testing)).
 5. **Validate.** `make validate` checks the manifest, the guide and
    `layout.json` (rules under [Validation](#validation)). Exit code 1 on any
    problem.

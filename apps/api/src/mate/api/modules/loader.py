@@ -30,7 +30,7 @@ import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Annotated, Any, cast, get_type_hints
+from typing import Annotated, Any, NoReturn, cast, get_type_hints
 
 import structlog
 from fastapi import APIRouter, FastAPI, Header, HTTPException
@@ -47,7 +47,7 @@ from mate.api.hub.gate import ensure_external_ai_allowed, ensure_log_usable
 from mate.api.jobs.runtime import JobHandle, JobRuntime
 from mate.api.modules.availability import Availability
 from mate.api.modules.availability import evaluate as evaluate_availability
-from mate.api.modules.cache import DataVersion, ResultCache
+from mate.api.modules.cache import DataVersion, ResultCache, filter_variant
 from mate.api.modules.content_hash import module_content_hash
 from mate.api.modules.discovery import DiscoveredModule, discover, keep_only, topo_sort
 from mate.api.modules.event_filters import FILTER_OPS
@@ -82,6 +82,7 @@ from mate.sdk.decorators import (
 )
 from mate.sdk.manifest import Manifest
 from mate.sdk.module import Module, SubModule
+from mate.sdk.versioning import sdk_problem
 
 log = structlog.get_logger(__name__)
 
@@ -708,6 +709,8 @@ class ModuleLoader:
         """Install, start and bind one module, unmounted. If any of it fails or is
         cancelled, nothing of the module stays behind but its entry in `load_errors`."""
         try:
+            if (problem := sdk_problem(d.manifest)) is not None:
+                raise ModuleInstallError(problem)
             await self._materialize(d)
             instance = await self._instantiate(d)
             loaded = LoadedModule(
@@ -1404,7 +1407,16 @@ class ModuleLoader:
                     filter_override=filter_override,
                     is_admin=ADMIN_ROLE in user.roles,
                 )
-                return await self._invoke_handler(handler, ctx, **kwargs)
+                try:
+                    return await self._invoke_handler(handler, ctx, **kwargs)
+                except HTTPException:
+                    raise
+                except Exception as exc:
+                    # Decided by what the handler touched, not by the exception: a worker
+                    # sends back only a message.
+                    if (problem := _log_problem(ctx, loaded.manifest, exc)) is None:
+                        raise
+                    raise HTTPException(status_code=422, detail=problem) from exc
 
             _endpoint.__signature__ = _build_endpoint_signature(extras)  # type: ignore[attr-defined]
         else:
@@ -2104,10 +2116,7 @@ class ModuleLoader:
         cache_variant: str | None = None
         if filter_override is not None:
             active_filter = filter_override
-            digest = hashlib.sha1(
-                json.dumps(filter_override, sort_keys=True, default=str).encode()
-            ).hexdigest()
-            cache_variant = digest[:16]
+            cache_variant = filter_variant(filter_override)
 
         # The sanctioned cross-log accessor (ctx.open_event_log). Modules that
         # compare logs need a *second* EventLogAccess; minting it here keeps the
@@ -2189,6 +2198,7 @@ class ModuleLoader:
                     variant=cache_variant,
                     data_version=data_version,
                     current_only=current_results_only or restrict_event_log,
+                    module_version=self.run_version(self.cache_owner(module_id)),
                 )
                 if log_id
                 else _UnboundCache()
@@ -2211,26 +2221,57 @@ class ModuleLoader:
         )
 
 
+def _log_problem(ctx: ModuleContext, manifest: Manifest, exc: Exception) -> str | None:
+    """Why a handler that failed had no usable log: none was named, or one of the other
+    kind. ``None`` when the log is not the reason."""
+    # `ctx.object_log` is None then, so there is nothing that could remember the access.
+    no_objects = (
+        manifest.requirements.event_log.log_model == "object_centric"
+        and ctx.object_log is None
+        and "NoneType" in str(exc)
+    )
+    if not ctx.log_id:
+        unbound = (ctx.event_log, ctx.cache)
+        if no_objects or any(getattr(part, "touched", False) for part in unbound):
+            return "This route needs a log: add ?log_id=<id>."
+        return None
+    if getattr(ctx.event_log, "touched", False):
+        return f"{manifest.name} needs a case-centric log. This one is object-centric."
+    if no_objects:
+        return f"{manifest.name} needs an object-centric log. This one is case-centric."
+    return None
+
+
 class _UnboundEventLog:
-    """Placeholder used when a route handler isn't scoped to a specific log."""
+    """Placeholder used when a route handler isn't scoped to a specific log. Remembers
+    that the handler asked for one (``_log_problem``)."""
+
+    touched = False
+
+    def _refuse(self) -> NoReturn:
+        self.touched = True
+        raise RuntimeError("This handler isn't scoped to a log_id.")
 
     async def __aenter__(self):
-        raise RuntimeError("This handler isn't scoped to a log_id.")
+        self._refuse()
 
     async def __aexit__(self, *exc):
         return None
 
     async def pandas(self):  # type: ignore[no-untyped-def]
-        raise RuntimeError("This handler isn't scoped to a log_id.")
+        self._refuse()
 
     async def polars(self):
-        raise RuntimeError("This handler isn't scoped to a log_id.")
+        self._refuse()
 
     async def pm4py(self):
-        raise RuntimeError("This handler isn't scoped to a log_id.")
+        self._refuse()
 
     async def duckdb_fetch(self, *_, **__):
-        raise RuntimeError("This handler isn't scoped to a log_id.")
+        self._refuse()
+
+    async def materialize_parquet(self):
+        self._refuse()
 
 
 class _RestrictedEventLog:
@@ -2287,10 +2328,13 @@ class _RestrictedEventLog:
 
 
 class _UnboundCache:
+    touched = False
+
     async def get(self, *_):
         return None
 
     async def set(self, *_):
+        self.touched = True
         raise RuntimeError("This handler isn't scoped to a log_id.")
 
     async def exists(self, *_):

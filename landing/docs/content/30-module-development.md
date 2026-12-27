@@ -273,6 +273,7 @@ config_schema:                      # renders the settings form
 | Field | Notes |
 | --- | --- |
 | `id` | Lowercase snake_case, globally unique, must match the class attribute in `module.py`. |
+| `sdk` | The `mate-sdk` versions the module was written for, for example `">=0.3,<1.0"`. Required for an upload. A module whose range does not match is not loaded, and *Admin → Modules* says why. |
 | `category` | Where the card sits in the grid: `foundation`, `attribute`, `external_input`, `advanced`, `comparison`, `other`. |
 | `about` | Longer plain-language text for the info box; falls back to `description`. |
 | `requirements.event_log` | The availability gate: log model, columns, minimum events and cases. |
@@ -786,6 +787,7 @@ Name tests as expectations.
 
 | Make target | `mate-module` equivalent | Does |
 | --- | --- | --- |
+| — | `uv run mate-module run modules/my_module /summary top=5 --log my.csv` | Calls one route without a server and prints its JSON. Without `--log` it uses a small sample; without a route it lists them. No sandbox, no filters, no other modules. |
 | `make test ID=my_module` | `uv run mate-module test my_module` | Runs `modules/my_module/tests`; the CLI passes extra arguments to pytest. |
 | `make validate` | `uv run mate-module validate [folders]` | Checks manifest, version, widget files, `HOW_TO_USE.md` and `layout.json`; exit `1` on any problem. |
 | — | `uv run mate-module scan [folders]` | Static security scan; exit `1` on a blocking finding. CI runs it too. |
@@ -809,10 +811,10 @@ Validating the manifest and the guide first is deliberate: they are the cheapest
 | Channel | Input | Best for |
 | --- | --- | --- |
 | Pull request | The folder under `modules/` | The default channel for shared instances: reviewed, versioned, shipped with the next deploy. |
-| Upload | A `.zip`, `.tar`, `.tar.gz`, or `.tgz` of the folder | Trying something out and sharing a prototype. Scanned, then run in a sandbox without network, private until an administrator approves it. Python, case-centric logs and `layout.json` pages only. Off unless the operator set up the sandbox. |
+| Upload | A `.zip`, `.tar`, `.tar.gz`, or `.tgz` of the folder | Trying something out and sharing a prototype. Scanned, then run in a sandbox without network, private until an administrator approves it, then available to every account. Python, case-centric logs and `layout.json` pages only. Off unless the operator set up the sandbox. |
 | Installed package | A package exposing the `mate.modules` entry point | Modules shipped through your own infrastructure — discovery picks it up at boot; the UI has no registry browser. |
 
-What a reviewer checks, the scan findings and the way from proposal to release are in [`docs/MODULE_REVIEW.md`](https://github.com/Process-Science-Community/MATE/blob/main/docs/MODULE_REVIEW.md). For an upload, *Request release for everyone* on the module's page asks an administrator, who reads the code and the scan report under **Admin → Modules**. A new version starts private again.
+What a reviewer checks, the scan findings and the way from proposal to release are in [`docs/MODULE_REVIEW.md`](https://github.com/Process-Science-Community/MATE/blob/main/docs/MODULE_REVIEW.md). For an upload, *Ask for review* on the module's page asks an administrator, who reads the code and the scan report under **Admin → Modules**. After approval everyone can add the module under **Add modules**. A new version of an approved module waits for its own approval, and the approved one keeps running until then.
 
 Install runs as a job and rolls back cleanly on failure. Git-URL and registry channels are specified in `docs/INSTRUCTIONS.md` but not implemented yet. Package an archive with the manifest, `module.py`, `HOW_TO_USE.md`, `CHANGELOG.md`, tests and `layout.json` — exclude `.venv/`, `.dist/`, `node_modules/`, and large model files (those belong in `model_store`). An archive without a valid `HOW_TO_USE.md` is rejected before anything is written; the install job's error lists what is wrong.
 
@@ -820,7 +822,7 @@ Install runs as a job and rolls back cleanly on failure. Git-URL and registry ch
 
 `version:` is `MAJOR.MINOR.PATCH`, and every version needs an entry in `CHANGELOG.md`; CI checks both. Removing or changing an output, widget, setting, route or topic is a major change, adding one is minor, everything else a patch. Before 1.0.0 a breaking change raises the minor number. If old and new results should not be compared, raise the major number even when the interface stays the same.
 
-Precomputed results are stored with the version that produced them. After an update they are marked outdated and computed again when someone opens the module. A module that computes inline on a cache miss has no such run: version its cache keys. Renaming a `config_schema` property orphans stored values, so add the new name and read both for one release.
+Precomputed results are stored with the version that produced them. After an update they are marked outdated and computed again when someone opens the module. A module that computes inline on a cache miss has no such run: ask `ctx.cache.is_current(key)`, which is false for a result of another module version. Renaming a `config_schema` property orphans stored values, so add the new name and read both for one release.
 
 ## Author checklist
 

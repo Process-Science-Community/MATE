@@ -1119,6 +1119,11 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
   <span class="j-key">&quot;row_index&quot;</span><span class="j-pun">:</span> <span class="j-num">25</span><span class="j-pun">,</span>
   <span class="j-key">&quot;new_row_index&quot;</span><span class="j-pun">:</span> <span class="j-num">25</span><span class="j-pun">,</span>
   <span class="j-key">&quot;header&quot;</span><span class="j-pun">:</span> <span class="j-pun">{</span><span class="j-ell">…</span><span class="j-pun">}</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Log data</td><td><span class="mchip m-get">GET</span><code>/event-logs/{log_id}/modules/{module_id}/origin</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;module_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;module_name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;module_version&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;data_revision&quot;</span><span class="j-pun">:</span> <span class="j-num">5</span><span class="j-pun">,</span> <span class="j-ell">…</span>
 <span class="j-pun">}</span></pre></td></tr><tr><td>Log data</td><td><span class="mchip m-get">GET</span><code>/event-logs/{log_id}/module-runs</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
   <span class="j-pun">{</span>
     <span class="j-key">&quot;module_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
@@ -1311,7 +1316,14 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 <span class="j-pun">]</span></pre></td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/install/status</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
   <span class="j-key">&quot;enabled&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span><span class="j-pun">,</span>
   <span class="j-key">&quot;detail&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span>
-<span class="j-pun">}</span></pre></td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/readme</code></td><td>—</td><td><code>200</code> <code>null</code></td></tr><tr><td>Modules</td><td><span class="mchip m-delete">DELETE</span><code>/modules/{module_id}</code></td><td>—</td><td><code>204</code> —</td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/{module_id}/assets/{asset_path}</code></td><td>—</td><td><code>200</code> <code>null</code></td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/{module_id}/config</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/readme</code></td><td>—</td><td><code>200</code> <code>null</code></td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/catalog</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
+  <span class="j-pun">{</span>
+    <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;version&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;category&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+  <span class="j-pun">}</span>
+<span class="j-pun">]</span></pre></td></tr><tr><td>Modules</td><td><span class="mchip m-delete">DELETE</span><code>/modules/{module_id}</code></td><td>—</td><td><code>204</code> —</td></tr><tr><td>Modules</td><td><span class="mchip m-post">POST</span><code>/modules/{module_id}/add</code></td><td>—</td><td><code>204</code> —</td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/{module_id}/assets/{asset_path}</code></td><td>—</td><td><code>200</code> <code>null</code></td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/{module_id}/config</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
   <span class="j-key">&quot;config&quot;</span><span class="j-pun">:</span> <span class="j-lit">null</span><span class="j-pun">,</span>
   <span class="j-key">&quot;enabled&quot;</span><span class="j-pun">:</span> <span class="j-lit">true</span><span class="j-pun">,</span>
   <span class="j-key">&quot;controlled_by_admin&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span><span class="j-pun">,</span>
@@ -1344,7 +1356,20 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
   <span class="j-key">&quot;overrides&quot;</span><span class="j-pun">:</span> <span class="j-lit">null</span><span class="j-pun">,</span>
   <span class="j-key">&quot;editable&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span><span class="j-pun">,</span>
   <span class="j-key">&quot;locked&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span>
-<span class="j-pun">}</span></pre></td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/{module_id}/guide</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/{module_id}/feedback</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
+  <span class="j-pun">{</span>
+    <span class="j-key">&quot;text&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;module_version&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;filter_active&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;day&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;2026-12-27&quot;</span>
+  <span class="j-pun">}</span>
+<span class="j-pun">]</span></pre></td></tr><tr><td>Modules</td><td><span class="mchip m-post">POST</span><code>/modules/{module_id}/feedback</code></td><td><pre class="jblock"><span class="j-pun">{</span>
+  <span class="j-key">&quot;text&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;module_version&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;data_revision&quot;</span><span class="j-pun">:</span> <span class="j-num">5</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;filter_active&quot;</span><span class="j-pun">:</span> <span class="j-lit">false</span><span class="j-pun">,</span>
+  <span class="j-key">&quot;computed_at&quot;</span><span class="j-pun">:</span> <span class="j-lit">null</span>
+<span class="j-pun">}</span></pre></td><td><code>204</code> —</td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/{module_id}/guide</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
   <span class="j-key">&quot;module_id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
   <span class="j-key">&quot;markdown&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span>
 <span class="j-pun">}</span></pre></td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/{module_id}/layout</code></td><td>—</td><td><code>200</code> <code>{&quot;layout&quot;:null}</code></td></tr><tr><td>Modules</td><td><span class="mchip m-put">PUT</span><code>/modules/{module_id}/layout</code></td><td><code>?log_id=018f2c9a…</code> · <code>{&quot;layout&quot;:null}</code></td><td><code>200</code> <code>{&quot;layout&quot;:null}</code></td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/{module_id}/manifest</code></td><td>—</td><td><code>200</code> <code>null</code></td></tr><tr><td>Modules</td><td><span class="mchip m-get">GET</span><code>/modules/{module_id}/review</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
@@ -1869,7 +1894,14 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
   <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
   <span class="j-key">&quot;version&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
   <span class="j-key">&quot;category&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
-<span class="j-pun">}</span></pre></td></tr><tr><td>Admin</td><td><span class="mchip m-post">POST</span><code>/admin/modules/{module_id}/installs</code></td><td><code>{&quot;user_id&quot;:&quot;018f2c9a…&quot;}</code></td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
+<span class="j-pun">}</span></pre></td></tr><tr><td>Admin</td><td><span class="mchip m-get">GET</span><code>/admin/modules/{module_id}/feedback</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
+  <span class="j-pun">{</span>
+    <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;sender&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;text&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;module_version&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
+  <span class="j-pun">}</span>
+<span class="j-pun">]</span></pre></td></tr><tr><td>Admin</td><td><span class="mchip m-delete">DELETE</span><code>/admin/modules/{module_id}/feedback/{feedback_id}</code></td><td>—</td><td><code>204</code> —</td></tr><tr><td>Admin</td><td><span class="mchip m-post">POST</span><code>/admin/modules/{module_id}/installs</code></td><td><code>{&quot;user_id&quot;:&quot;018f2c9a…&quot;}</code></td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
   <span class="j-key">&quot;id&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;018f2c9a…&quot;</span><span class="j-pun">,</span>
   <span class="j-key">&quot;name&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;nightly import&quot;</span><span class="j-pun">,</span>
   <span class="j-key">&quot;version&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>
@@ -1895,8 +1927,9 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
   <span class="j-key">&quot;category&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span> <span class="j-ell">…</span>
 <span class="j-pun">}</span></pre></td></tr><tr><td>Admin</td><td><span class="mchip m-get">GET</span><code>/admin/modules/{module_id}/source</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">[</span>
   <span class="j-pun">{</span>
-    <span class="j-key">&quot;path&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;/data/inbox&quot;</span><span class="j-pun">,</span>
-    <span class="j-key">&quot;size&quot;</span><span class="j-pun">:</span> <span class="j-num">25</span>
+    <span class="j-key">&quot;path&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;module.py&quot;</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;size&quot;</span><span class="j-pun">:</span> <span class="j-num">25</span><span class="j-pun">,</span>
+    <span class="j-key">&quot;change&quot;</span><span class="j-pun">:</span> <span class="j-lit">null</span>
   <span class="j-pun">}</span>
 <span class="j-pun">]</span></pre></td></tr><tr><td>Admin</td><td><span class="mchip m-get">GET</span><code>/admin/modules/{module_id}/source/{path}</code></td><td>—</td><td><code>200</code> <pre class="jblock"><span class="j-pun">{</span>
   <span class="j-key">&quot;text&quot;</span><span class="j-pun">:</span> <span class="j-str">&quot;…&quot;</span><span class="j-pun">,</span>

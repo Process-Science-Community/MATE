@@ -150,6 +150,28 @@ async def test_install_subprocess_uses_spec_and_folds_inherit(tmp_path: Path, mo
     assert ":" not in (tmp_path / ".installed-hash").read_text().strip()
 
 
+@pytest.mark.asyncio
+async def test_a_kept_venv_gets_the_new_sdk(tmp_path: Path, monkeypatch) -> None:
+    """The platform checks a manifest's `sdk` range against its own SDK, so the worker must
+    not go on with the copy from before the platform update."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", _fake_run_factory(calls))
+    m = _manifest(packages=["foo"], isolation="subprocess")
+    site = await install_module(tmp_path, m)
+    assert site is not None
+    (site / "mate" / "sdk").mkdir(parents=True)
+    (site / "mate_sdk-0.0.1.dist-info").mkdir()
+
+    calls.clear()
+    assert await install_module(tmp_path, m) == site
+    assert calls == [installer._sdk_install_command(tmp_path / ".venv")]
+
+    (site / f"mate_sdk-{installer.SDK_VERSION}.dist-info").mkdir()
+    calls.clear()
+    assert await install_module(tmp_path, m) == site
+    assert calls == []
+
+
 def test_subprocess_stubs_carry_job_event_route_metadata() -> None:
     """The v1 'Sperre' is gone: a SubprocessModule rebuilds @route/@job/@on_event
     decorator metadata on its stubs so the loader binds them like an in_process

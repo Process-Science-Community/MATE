@@ -10,7 +10,7 @@ import { ColumnFilter } from "@/components/processes/events-tab/column-filter";
 import { cn } from "@/lib/cn";
 import type { ColumnSpec, FilterEntry, FilterOp } from "@/lib/api-types";
 
-const OP_LABEL: Record<FilterOp, string> = {
+export const OP_LABEL: Record<FilterOp, string> = {
   contains: "contains",
   equals: "=",
   gte: "≥",

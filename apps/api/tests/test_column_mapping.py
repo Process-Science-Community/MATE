@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 from httpx import AsyncClient
 
-from mate.api.ingest.mapping import (
+from mate.sdk.ingest.mapping import (
     apply_roles,
     dedupe_case_insensitive_columns,
     resolve_roles,

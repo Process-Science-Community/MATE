@@ -219,17 +219,31 @@ Modules are the platform's capabilities. The **Module Settings** page in the sid
 
 | Element | Detail |
 | --- | --- |
+| Search | Filters by name, description, and keywords, over your modules and the ones you can add. |
 | Row | Name, version, description, a *Configure* link, and the enable switch. Modules are grouped under category headings. |
 | Enable switch | Turns the module on or off for your account; disabled modules disappear from grids and dashboards. |
 | Configure | Opens the module's page with its settings form. |
 | Restore defaults | Re-adds the default modules you removed. |
+| Add modules | The modules you do not have: ones that ship with the platform and uploads an administrator approved. *Add* puts one into your account only. |
 | Install a module | Upload an archive — `.zip`, `.tar`, `.tar.gz`, or `.tgz`. |
 
 Installation runs as a job: unpack, validate, scan the code, install its dependencies, start it once. A failed install names the reason and leaves the earlier version in place. No restart is needed. If import is turned off on your platform, the page explains the alternatives.
 
-A module you uploaded carries an *Uploaded* badge and is private to you. The **Uploaded module** card on its page shows the status (*Private*, *Review requested*, *Approved* or *Not approved*), the scan report and *Request release for everyone*: an administrator reads the code and decides. After the approval everyone has the module. A new version starts private again.
+A module you uploaded carries an *Uploaded* badge and is private to you. The **Uploaded module** card on its page shows the status (*Private*, *Review requested*, *Approved* or *Not approved*), the scan report and *Ask for review*: an administrator reads the code and decides. After the approval every account can add the module under *Add modules*. If you upload a new version then, it waits for its own review, and the approved version keeps running for everyone until it is decided.
 
 An uploaded module always runs in a sandbox, also after the approval: it has no network and sees only the event log it is opened with. This works for Python modules on case-centric logs whose page is a `layout.json`.
+
+*Reviewed* means an administrator checked that the module is safe to run. It says nothing about its results.
+
+## Where a result comes from
+
+The last line of a module page names the module version that computed the stored result, the time, and the state of your log's data (its *data revision*, which goes up with every import, edit, and committed filter). Dashboard cards show the same under ⓘ. If the module or the log changed since, the line says so. *Copy origin* gives you the text for a report, with the literature behind the method. The name of the log and the values of the filter are left out unless you tick them. Settings and page controls are not recorded, and the log is not archived; use a published dataset if others must be able to repeat the analysis.
+
+## Feedback on a module
+
+*Send feedback*, next to the origin, sends a short text about the module. The dialog lists everything that is sent before you send it. The person who uploaded the module sees your text, the module version, whether a filter was active, and the day, but not who you are. Administrators also see your account. Do not enter names, case numbers, or figures from your log. Nobody can reply there, and feedback is deleted after 365 days. If you uploaded a module, you read its feedback on the module's page.
+
+Some modules evaluate individual resources, for example `actor_performance`. MATE says so on the module: if the resources are people, clarify first whether you may do that.
 
 The module detail page shows an About popover (description, longer *about*, cited works, artifacts), the *Provides*/*Consumes* lists, the configuration forms, a live tail of that module's log lines, and the *Uninstall* action in its danger zone.
 

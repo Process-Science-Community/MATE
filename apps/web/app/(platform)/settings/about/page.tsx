@@ -43,6 +43,7 @@ type DiagnosticsVersions = {
   pm4py?: string | null;
   sqlalchemy?: string | null;
   fastapi?: string | null;
+  mate_sdk?: string | null;
   sqlite?: string | null;
 };
 
@@ -223,6 +224,7 @@ export default function AboutPage() {
                 <Info label="pm4py" value={versions?.pm4py} />
                 <Info label="SQLite" value={versions?.sqlite} />
                 <Info label="FastAPI" value={versions?.fastapi} />
+                <Info label="Module SDK" value={versions?.mate_sdk} />
               </dl>
             </div>
           )}

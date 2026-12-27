@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mate-sdk"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Module SDK for Mate – public API for module authors."
 requires-python = ">=3.12"
 readme = "README.md"
@@ -13,10 +13,26 @@ dependencies = [
     "pydantic>=2.7",
     "pyyaml>=6.0",
     "structlog>=24.1",
+    "packaging>=24.0",
+]
+
+# What `mate-module test` and `mate-module run` need beyond the base install. pm4py and
+# polars stay the module author's own choice.
+[project.optional-dependencies]
+test = [
+    "pytest>=8.3",
+    "pandas>=2.2",
+    "pyarrow>=17.0",
+    "duckdb>=1.1",
+    "lxml>=5.2",
 ]
 
 [project.scripts]
 mate-module = "mate.sdk.cli:main"
+
+# The version lives in one place: `__version__` in src/mate/sdk/__init__.py.
+[tool.hatch.version]
+path = "src/mate/sdk/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mate"]

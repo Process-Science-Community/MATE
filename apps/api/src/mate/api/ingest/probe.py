@@ -10,7 +10,7 @@ format, the same three questions:
 3. which canonical role does each column most likely play - and how confident
    is that guess.
 
-(3) deliberately runs through :func:`mate.api.ingest.mapping.resolve_roles`,
+(3) deliberately runs through :func:`mate.sdk.ingest.mapping.resolve_roles`,
 the exact resolver the import job uses, so what the user confirms in the wizard
 is what the import actually does. ``quality`` (``exact`` / ``fuzzy`` /
 ``fallback``) is what the UI renders as its confidence chip.
@@ -30,7 +30,7 @@ import pandas as pd
 import structlog
 
 from mate.api.ingest.compression import decompressed
-from mate.api.ingest.mapping import resolve_roles
+from mate.sdk.ingest.mapping import resolve_roles
 
 log = structlog.get_logger(__name__)
 
@@ -108,7 +108,7 @@ def probe_staged(path: Path, source_format: str) -> ProbeResult:
 def _sample_frame(path: Path, source_format: str) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Read a bounded sample of `path` into a frame + per-format extras."""
     if source_format in {"xes", "xes.gz"}:
-        from mate.api.ingest.xes import sample_xes
+        from mate.sdk.ingest.xes import sample_xes
 
         rows = sample_xes(path, max_traces=MAX_SAMPLE_TRACES, max_events=MAX_SAMPLE_EVENTS)
         return pd.DataFrame(rows), {}
@@ -130,7 +130,7 @@ def _sample_frame(path: Path, source_format: str) -> tuple[pd.DataFrame, dict[st
         from mate.api.ingest.xml_parser import is_xes_like, sample_xml_events
 
         if is_xes_like(path):
-            from mate.api.ingest.xes import sample_xes
+            from mate.sdk.ingest.xes import sample_xes
 
             rows = sample_xes(path, max_traces=MAX_SAMPLE_TRACES, max_events=MAX_SAMPLE_EVENTS)
             return pd.DataFrame(rows), {}

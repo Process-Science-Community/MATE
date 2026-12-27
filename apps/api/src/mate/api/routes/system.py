@@ -38,6 +38,7 @@ from mate.api.modules.installs import user_module_ids
 from mate.api.modules.sandbox import is_sandboxed
 from mate.api.system.log_buffer import LOG_RING_MAXLEN, recent_log_lines
 from mate.api.system.metrics import SystemResourcesOut, get_resource_sampler
+from mate.sdk import __version__ as sdk_version
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/system", tags=["system"])
@@ -155,6 +156,7 @@ class DiagnosticsVersionsOut(BaseModel):
     pm4py: str | None
     sqlalchemy: str | None
     fastapi: str | None
+    mate_sdk: str
     sqlite: str
 
 
@@ -246,6 +248,7 @@ def _diagnostics_versions() -> DiagnosticsVersionsOut:
         pm4py=_pkg_version("pm4py"),
         sqlalchemy=_pkg_version("SQLAlchemy"),
         fastapi=_pkg_version("fastapi"),
+        mate_sdk=sdk_version,
         sqlite=sqlite3.sqlite_version,
     )
 

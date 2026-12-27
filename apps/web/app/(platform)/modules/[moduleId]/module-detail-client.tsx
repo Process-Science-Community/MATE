@@ -20,7 +20,7 @@ import {
   type ConfigSchema,
 } from "@/components/modules/module-config-form";
 import { ModuleReviewCard } from "@/components/modules/module-review";
-import { ModuleAboutInfo } from "@/components/modules/module-about";
+import { ModuleAboutInfo, ResourceNotice } from "@/components/modules/module-about";
 import { splitByScope } from "@/components/schema-form/types";
 import {
   AlertDialog,
@@ -53,6 +53,7 @@ import type { AiProvider } from "@/lib/ai-queries";
 import {
   useModuleConfig,
   useModuleManifest,
+  useModules,
   useRecreateModuleIndex,
   useUninstallModule,
   useUpdateModuleConfig,
@@ -100,6 +101,8 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
   const { data: cfg } = useModuleConfig(moduleId);
   const { data: manifest, isLoading: manifestLoading, isError: manifestError } =
     useModuleManifest(moduleId);
+  const { data: modules } = useModules(null);
+  const summary = modules?.find((s) => s.id === moduleId);
   const uninstall = useUninstallModule();
   const update = useUpdateModuleConfig();
   const recreateIndex = useRecreateModuleIndex(moduleId);
@@ -169,6 +172,7 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
         license: (manifest.license as string | null) ?? null,
         provides: (manifest.provides as string[]) ?? [],
         consumes: (manifest.consumes as string[]) ?? [],
+        evaluatesResources: summary?.evaluates_resources ?? false,
       }
     : null;
 
@@ -298,6 +302,7 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
                 artifacts={m.artifacts}
                 license={m.license}
                 version={m.version}
+                evaluatesResources={m.evaluatesResources}
               />
             </CardTitle>
             <div className="flex items-center gap-2 shrink-0">
@@ -321,6 +326,7 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
         </CardHeader>
         <CardContent className="space-y-4 text-sm">
           {m.description && <p className="text-muted-foreground">{m.description}</p>}
+          {m.evaluatesResources && <ResourceNotice />}
           <Section label="Provides" items={m.provides.length ? m.provides : ["–"]} />
           <Section label="Consumes" items={m.consumes.length ? m.consumes : ["–"]} />
         </CardContent>
@@ -528,9 +534,9 @@ export function ModuleDetailClient({ moduleId }: { moduleId: string }) {
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <p className="text-muted-foreground">
-            Removes the module from your account. Default modules can be brought
-            back with <span className="font-medium text-foreground">Restore defaults</span>;
-            custom uploads are deleted from disk once no one else has them installed.
+            Removes the module from your account. You can add it again under
+            Modules. Only an upload that was never approved is deleted from the server once
+            nobody has it.
           </p>
           <AlertDialog>
             <AlertDialogTrigger asChild>
