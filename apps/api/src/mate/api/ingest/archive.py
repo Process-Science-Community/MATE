@@ -173,8 +173,11 @@ def member_format(path: str) -> str | None:
     # Runtime import: detect.py imports this module.
     from mate.api.ingest.detect import detect_format
 
+    name = member_basename(path)
+    if name.lower().endswith(".txt"):
+        return None  # a README far more often than a log
     try:
-        return detect_format(member_basename(path))
+        return detect_format(name)
     except ValueError:
         return None
 

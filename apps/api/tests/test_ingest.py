@@ -228,7 +228,7 @@ async def test_json_probe_endpoint(client: AsyncClient) -> None:
 async def test_unsupported_format_415(client: AsyncClient) -> None:
     resp = await client.post(
         "/api/v1/event-logs",
-        files={"file": ("notes.txt", b"hello", "text/plain")},
+        files={"file": ("notes.docx", b"hello", "application/octet-stream")},
     )
     assert resp.status_code == 415
 

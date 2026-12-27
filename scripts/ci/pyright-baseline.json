@@ -7,7 +7,6 @@
  "apps/api/src/mate/api/duckdb/pool.py": 5,
  "apps/api/src/mate/api/events/bus.py": 1,
  "apps/api/src/mate/api/ingest/aggregation.py": 66,
- "apps/api/src/mate/api/ingest/csv_parser.py": 8,
  "apps/api/src/mate/api/ingest/detect.py": 1,
  "apps/api/src/mate/api/ingest/xml_parser.py": 3,
  "apps/api/src/mate/api/jobs/runtime.py": 7,
@@ -24,7 +23,6 @@
  "apps/api/src/mate/api/routes/ai_guidance.py": 12,
  "packages/module-sdk-py/src/mate/sdk/context.py": 10,
  "packages/module-sdk-py/src/mate/sdk/decorators.py": 39,
- "packages/module-sdk-py/src/mate/sdk/ingest/mapping.py": 1,
  "packages/module-sdk-py/src/mate/sdk/ingest/parquet_coerce.py": 17,
  "packages/module-sdk-py/src/mate/sdk/ingest/xes.py": 2
 }

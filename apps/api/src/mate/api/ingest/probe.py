@@ -21,7 +21,6 @@ copy, so a multi-GB gzipped XES probes in the same time as a small CSV.
 
 from __future__ import annotations
 
-import csv as csv_module
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,17 +29,17 @@ import pandas as pd
 import structlog
 
 from mate.api.ingest.compression import decompressed
+from mate.api.ingest.csv_parser import read_table
+from mate.api.ingest.text_format import detect_csv_format
 from mate.sdk.ingest.mapping import resolve_roles
+from mate.sdk.ingest.parquet_coerce import date_order, to_datetime_robust
 
 log = structlog.get_logger(__name__)
 
-# How much of the source we look at. Deliberately small: the probe runs inline
-# in the upload request, and role resolution converges long before this.
-MAX_SAMPLE_EVENTS = 200
+# How much of the source we look at. Deliberately small: the probe runs inline in the upload
+# request. The same rows decide on the roles at import (`mapping._SAMPLE_ROWS`).
+MAX_SAMPLE_EVENTS = 1000
 MAX_SAMPLE_TRACES = 200
-# Delimiter sniffing reads a text prefix only.
-_CSV_SNIFF_BYTES = 64 * 1024
-_CSV_DELIMITERS = ",;\t|"
 # Sample values are UI hints - long free-text cells get cut.
 _SAMPLE_VALUE_CHARS = 60
 _SAMPLES_PER_COLUMN = 3
@@ -53,6 +52,9 @@ class ProbeColumnStat:
     name: str
     coverage: float
     samples: list[str]
+    first_date: str | None = None
+    date_order_ambiguous: bool = False
+    has_time: bool = True
 
 
 @dataclass
@@ -66,6 +68,9 @@ class ProbeResult:
     delimiter: str | None = None
     event_element: str | None = None
     event_path: str | None = None
+    encoding: str | None = None
+    encoding_guessed: bool = False
+    lines_above_header: int = 0
 
 
 def probe_staged(path: Path, source_format: str) -> ProbeResult:
@@ -85,9 +90,7 @@ def probe_staged(path: Path, source_format: str) -> ProbeResult:
     if frame.empty and not list(frame.columns):
         return ProbeResult(
             needs_mapping=True,
-            delimiter=extras.get("delimiter"),
-            event_element=extras.get("event_element"),
-            event_path=extras.get("event_path"),
+            **extras,
         )
 
     columns = [str(c) for c in frame.columns]
@@ -99,9 +102,7 @@ def probe_staged(path: Path, source_format: str) -> ProbeResult:
         roles=resolved["roles"],
         quality=resolved["quality"],
         events_sampled=len(frame),
-        delimiter=extras.get("delimiter"),
-        event_element=extras.get("event_element"),
-        event_path=extras.get("event_path"),
+        **extras,
     )
 
 
@@ -114,15 +115,20 @@ def _sample_frame(path: Path, source_format: str) -> tuple[pd.DataFrame, dict[st
         return pd.DataFrame(rows), {}
 
     if source_format == "csv":
-        delimiter = sniff_delimiter(path)
-        frame = pd.read_csv(
-            path,
-            sep=delimiter,
-            dtype=str,
-            keep_default_na=False,
-            nrows=MAX_SAMPLE_EVENTS,
-        )
-        return frame, {"delimiter": delimiter}
+        fmt = detect_csv_format(path)
+        frame = read_table(path, fmt, nrows=MAX_SAMPLE_EVENTS)
+        if len(frame.columns) < 3:
+            raise ValueError(
+                f"Only {len(frame.columns)} column(s) found: {', '.join(frame.columns)}. An event "
+                "log needs at least three (case, activity, time), separated by commas, "
+                "semicolons, tabs or |."
+            )
+        return frame, {
+            "delimiter": fmt.delimiter,
+            "encoding": fmt.encoding.label,
+            "encoding_guessed": fmt.encoding.guessed,
+            "lines_above_header": fmt.skip_lines,
+        }
 
     if source_format == "xml":
         # A XES-shaped .xml is parsed by the XES parser at import time, so probe
@@ -146,30 +152,6 @@ def _sample_frame(path: Path, source_format: str) -> tuple[pd.DataFrame, dict[st
     raise ValueError(f"Source format {source_format!r} cannot be probed.")
 
 
-def sniff_delimiter(path: Path) -> str:
-    """Best-effort CSV delimiter from a text prefix; falls back to a comma.
-
-    The client can't do this itself for compressed uploads, and a wrong
-    delimiter collapses the whole file into a single column - which the wizard
-    would then happily offer as the case_id.
-    """
-    try:
-        with path.open("r", encoding="utf-8", errors="ignore", newline="") as fh:
-            head = fh.read(_CSV_SNIFF_BYTES)
-    except OSError:
-        return ","
-    if not head.strip():
-        return ","
-    try:
-        return csv_module.Sniffer().sniff(head, delimiters=_CSV_DELIMITERS).delimiter
-    except csv_module.Error:
-        # Sniffer gives up on single-column files and other degenerate inputs;
-        # pick whichever candidate appears most often on the header line.
-        header = head.splitlines()[0] if head.splitlines() else ""
-        best = max(_CSV_DELIMITERS, key=header.count)
-        return best if header.count(best) else ","
-
-
 def _column_stat(frame: pd.DataFrame, column: str) -> ProbeColumnStat:
     series = frame[column]
     total = max(len(series), 1)
@@ -187,11 +169,30 @@ def _column_stat(frame: pd.DataFrame, column: str) -> ProbeColumnStat:
         if len(samples) >= _SAMPLES_PER_COLUMN:
             break
 
+    dates = _dates(series)
     return ProbeColumnStat(
         name=str(column),
         coverage=round(len(present) / total, 3),
         samples=samples,
+        **dates,
     )
+
+
+def _dates(series: Any) -> dict[str, Any]:
+    """How the import will read the column, if it holds dates."""
+    filled = series[series.notna() & (series.astype("str").str.strip() != "")]
+    # A look at a few first: most columns of a wide table are not dates.
+    for part in (filled.head(20), filled):
+        parsed = to_datetime_robust(part, utc=True)
+        if part.empty or parsed.notna().mean() < 0.7:
+            return {}
+    readable = to_datetime_robust(filled, utc=True).dropna()
+    order = date_order(filled)
+    return {
+        "first_date": readable.iloc[0].isoformat(),
+        "date_order_ambiguous": order is not None and order.ambiguous,
+        "has_time": bool((readable != readable.dt.normalize()).any()),
+    }
 
 
 def _as_text(value: Any) -> str:
@@ -206,5 +207,4 @@ __all__ = [
     "ProbeColumnStat",
     "ProbeResult",
     "probe_staged",
-    "sniff_delimiter",
 ]

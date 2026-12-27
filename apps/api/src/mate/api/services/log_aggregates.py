@@ -35,7 +35,7 @@ from mate.api.events import get_event_bus
 from mate.api.ingest.compression import DecompressionLimitError, human_bytes
 from mate.api.ingest.detect import detect_format, original_extension, sniff_format
 from mate.api.ingest.dispatch import IMPORT_JOB_TYPE
-from mate.api.ingest.storage import log_paths
+from mate.api.ingest.storage import LogPaths, log_paths
 from mate.api.jobs.runtime import JobRuntime
 from mate.api.modules.event_filters import quote_ident as _quote_ident
 from mate.api.modules.event_filters import validate_filters
@@ -68,6 +68,7 @@ from mate.api.schemas.ocel_data import OcelObjectTypeEntry, OcelOverview
 from mate.api.storage import admission
 from mate.api.storage import sync as storage_sync
 from mate.api.uuid7 import uuid7_str
+from mate.sdk.ingest.mapping import ALL_ROLES, REQUIRED_ROLES
 
 log = structlog.get_logger(__name__)
 
@@ -991,6 +992,41 @@ async def import_log_from_url(
     return log_id, job_id
 
 
+def _retained_upload(paths: LogPaths, source_format: str) -> Path:
+    # Kept under its real suffix (`original.csv.gz`, `original.jsonocel`), not always the format's.
+    path = paths.original_for(source_format)
+    located = path if path.exists() else paths.find_original()
+    if located is None or not located.exists():
+        raise HTTPException(
+            status_code=409,
+            detail="The uploaded file is no longer on the server. Import it again as a new process.",
+        )
+    return located
+
+
+def _saved_settings(paths: LogPaths) -> tuple[dict[str, Any] | None, str | None]:
+    """How the log was read the last time: the format's mapping and the OCEL flavor."""
+    try:
+        meta = json.loads(paths.meta.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None, None
+    if not isinstance(meta, dict):
+        return None, None
+    mapping, flavor = meta.get("mapping"), meta.get("ocel_flavor")
+    return (
+        mapping if isinstance(mapping, dict) else None,
+        flavor if isinstance(flavor, str) else None,
+    )
+
+
+# The roles that are part of a format's mapping (`CsvColumnMapping` and the like).
+_MAPPING_ROLES = tuple(r for r in ALL_ROLES if r in CsvColumnMapping.model_fields)
+
+
+def _mapping_payload(source_format: str, mapping: dict[str, Any] | None) -> dict[str, Any]:
+    return {f"{f}_mapping": mapping if source_format == f else None for f in ("csv", "xml", "json")}
+
+
 def reimport_preflight(row: EventLog) -> str:
     """The re-import 409 guards; returns the (narrowed) source format."""
     if row.dataset_revision_id is not None:
@@ -1038,37 +1074,18 @@ async def reimport_log(
     # the log dir back before locating it (no-op in local mode).
     await storage_sync.hydrate_log(user_id, log_id)
     await storage_sync.hydrate_original(user_id, log_id)
-    # OCEL stores its upload under the real suffix (jsonocel/xmlocel/sqlite), not
-    # original.ocel - locate by glob so re-import works for every format.
-    original_path = paths.original_for(source_format)
-    if not original_path.exists():
-        located = paths.find_original()
-        if located is None:
-            raise HTTPException(
-                status_code=409,
-                detail="Original upload is missing on disk - cannot re-run import.",
-            )
-        original_path = located
+    original_path = _retained_upload(paths, source_format)
 
-    saved_mapping: dict[str, Any] | None = None
     # OCEL reader flavor is content-detected at first import; recover it from
     # meta so re-import picks the same pm4py reader (the .json/.xml suffix alone
     # is not enough to distinguish OCEL json from OCEL xml).
-    ocel_flavor: str | None = None
-    if paths.meta.exists():
-        try:
-            meta = json.loads(paths.meta.read_text())
-            if isinstance(meta, dict):
-                mapping = meta.get("mapping")
-                saved_mapping = mapping if isinstance(mapping, dict) else None
-                flavor = meta.get("ocel_flavor")
-                ocel_flavor = flavor if isinstance(flavor, str) else None
-        except (OSError, json.JSONDecodeError):
-            saved_mapping = None
-
-    csv_mapping_data = saved_mapping if source_format == "csv" else None
-    xml_mapping_data = saved_mapping if source_format == "xml" else None
-    json_mapping_data = saved_mapping if source_format == "json" else None
+    saved_mapping, ocel_flavor = _saved_settings(paths)
+    column_roles = row.column_roles
+    if row.mapping_needs_review:
+        # Nobody has confirmed these columns: guess again and keep asking for a review.
+        column_roles = None
+        if saved_mapping is not None:
+            saved_mapping |= {r: "" if r in REQUIRED_ROLES else None for r in _MAPPING_ROLES}
 
     # The counts stay: they describe the data that is there until the import has
     # succeeded, and still do if it fails (`ingest/dispatch.py:_settle_unfinished`).
@@ -1086,9 +1103,8 @@ async def reimport_log(
             "source_format": source_format,
             "ocel_flavor": ocel_flavor,
             "original_path": str(original_path),
-            "csv_mapping": csv_mapping_data,
-            "xml_mapping": xml_mapping_data,
-            "json_mapping": json_mapping_data,
+            **_mapping_payload(source_format, saved_mapping),
+            "column_roles": column_roles,
         },
     )
     log.info("event_log.reimport_started", log_id=log_id, job_id=job_id)
@@ -1121,7 +1137,7 @@ def validate_remap_roles(row: EventLog, roles: dict[str, str]) -> None:
     schema = row.detected_schema if isinstance(row.detected_schema, dict) else {}
     known = schema.get("source_columns") or schema.get("columns")
     if isinstance(known, list) and known:
-        unknown = sorted({c for c in roles.values() if c not in known})
+        unknown = sorted({c for c in roles.values() if c and c not in known})
         if unknown:
             raise HTTPException(
                 status_code=422,
@@ -1147,11 +1163,7 @@ async def remap_log(
     # Pull the retained upload back from S3 if the local cache is cold.
     await storage_sync.hydrate_log(user_id, log_id)
     await storage_sync.hydrate_original(user_id, log_id)
-    original_path = paths.original_for(source_format)
-    if not original_path.exists():
-        raise HTTPException(
-            status_code=409, detail="Original upload is missing on disk - cannot re-map."
-        )
+    original_path = _retained_upload(paths, source_format)
 
     validate_remap_roles(row, roles)
 
@@ -1159,10 +1171,17 @@ async def remap_log(
     row.error = None
     await session.commit()
 
-    # The explicit `column_roles` override is authoritative - applied centrally
-    # in dispatch over the freshly re-parsed columns - so we deliberately don't
-    # pass the previous csv/xml mapping (which would re-trigger the parser's own
-    # rename and fight the override).
+    # The roles are the user's; how the file is written (delimiter, event element, date
+    # format) stays as it was.
+    mapping, _ = _saved_settings(paths)
+    if mapping is not None:
+        # A log of an older version lists its mapped columns under the names of their roles.
+        known = (row.detected_schema or {}).get("source_columns") or []
+        roles = {
+            role: str(mapping[column]) if mapping.get(column) not in (None, "", *known) else column
+            for role, column in roles.items()
+        }
+        mapping |= {r: "" if r in REQUIRED_ROLES else None for r in _MAPPING_ROLES}
     job_id = await runtime.submit(
         type_=IMPORT_JOB_TYPE,
         user_id=user_id,
@@ -1172,8 +1191,7 @@ async def remap_log(
             "log_id": log_id,
             "source_format": source_format,
             "original_path": str(original_path),
-            "csv_mapping": None,
-            "xml_mapping": None,
+            **_mapping_payload(source_format, mapping),
             "column_roles": roles,
         },
     )

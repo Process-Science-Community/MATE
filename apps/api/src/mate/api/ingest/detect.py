@@ -48,7 +48,7 @@ def _detect_inner(lower: str) -> str | None:
     """Classify an (already compression-stripped) lowercase filename."""
     if lower.endswith(".xes"):
         return "xes"
-    if lower.endswith(".csv"):
+    if lower.endswith((".csv", ".tsv", ".txt")):  # Excel's "Unicode Text" is a .txt
         return "csv"
     if lower.endswith(".jsonocel") or lower.endswith(".xmlocel"):
         return "ocel"
@@ -61,6 +61,21 @@ def _detect_inner(lower: str) -> str | None:
     if lower.endswith(".json"):
         return "json"
     return None
+
+
+_EXCEL_SUFFIXES = (".xlsx", ".xls", ".xlsm", ".xlsb", ".ods")
+
+
+def _unsupported(filename: str) -> ValueError:
+    if filename.lower().endswith(_EXCEL_SUFFIXES):
+        return ValueError(
+            f"{filename!r} is a spreadsheet. Open it, save the sheet with the events as "
+            '"CSV UTF-8" (File → Save As), and import that file.'
+        )
+    return ValueError(
+        f"{filename!r} is not a file type MATE can read. Export the events as CSV, XES, XML, "
+        "JSON or OCEL and import that file."
+    )
 
 
 def detect_format(filename: str) -> str:
@@ -85,7 +100,7 @@ def detect_format(filename: str) -> str:
     if algo is None:
         fmt = _detect_inner(lower)
         if fmt is None:
-            raise ValueError(f"Unsupported file extension: {filename!r}")
+            raise _unsupported(filename)
         return fmt
     fmt = _detect_inner(inner)
     if fmt is not None:
@@ -117,6 +132,8 @@ def original_extension(filename: str, source_format: str) -> str:
         "xes.gz",
         "xes",
         "csv",
+        "tsv",
+        "txt",
         "jsonocel",
         "xmlocel",
         "ocelsqlite",
