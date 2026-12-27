@@ -298,6 +298,42 @@ async def test_an_on_demand_module_computes_and_only_its_cached_result_is_read(
             assert ei.value.code == "conflict"
 
 
+async def test_an_output_the_precompute_leaves_out_is_computed_when_asked_for(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery only precomputes the process map; its models must still be readable."""
+    from tests.test_modules_loader import _seed_sample_log
+
+    class _Coordinator:
+        async def ensure(self, *_args: Any) -> list[Any]:
+            return [SimpleNamespace(module_id="mcpan_part_mod", status="ready")]
+
+    class _Module:
+        @sdk_route.get("/net")
+        async def net(self, ctx: Any) -> Any:
+            if (cached := await ctx.cache.get("net")) is None:
+                async with ctx.event_log as log:
+                    cached = {"items": [{"events": len(await log.pandas())}]}
+                await ctx.cache.set("net", cached)
+            return cached
+
+    monkeypatch.setattr(analysis, "get_coordinator", _Coordinator)
+    log_id = await _seed_sample_log(client)
+    await _seed_log(log_id)  # consent
+    manifest = Manifest(
+        id="mcpan_part_mod",
+        name="Partly on demand",
+        version="0.0.1",
+        category="other",
+        outputs=[OutputEntry(id="net", shape="table", route="/net")],
+    )
+    async with _fake_module("mcpan_part_mod", _Module(), manifest=manifest):
+        out = await analysis.get_module_output_data(
+            _ctx(_principal()), module_id="mcpan_part_mod", output_id="net", log_id=log_id
+        )
+    assert out["output"]["data"]["rows"][0]["events"] > 0
+
+
 async def test_an_account_that_never_opened_the_web_app_has_the_default_modules(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

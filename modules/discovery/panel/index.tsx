@@ -193,11 +193,11 @@ function PetriTab({ logId }: { logId: string }) {
   const { thresholds, set: setThresholds, editable, hint } = useMiningThresholds();
   const noiseThreshold = thresholds?.noiseThreshold ?? null;
 
-  const alpha = useDiscoveryPetriAlpha(logId);
-  const alphaPlus = useDiscoveryPetriAlphaPlus(logId);
-  const inductive = useDiscoveryPetriInductive(logId);
-  const imf = useDiscoveryPetriImf(logId, noiseThreshold);
-  // Opt-in: only fetch (and thus compute) ILP once the user selects it.
+  // Asking is what mines a model, so only the selected one is asked for.
+  const alpha = useDiscoveryPetriAlpha(logId, algo === "alpha");
+  const alphaPlus = useDiscoveryPetriAlphaPlus(logId, algo === "alpha-plus");
+  const inductive = useDiscoveryPetriInductive(logId, algo === "inductive");
+  const imf = useDiscoveryPetriImf(logId, noiseThreshold, algo === "imf");
   const ilp = useDiscoveryPetriIlp(logId, algo === "ilp");
 
   const q = algo === "alpha" ? alpha
@@ -233,8 +233,8 @@ function ProcessTreeTab({ logId }: { logId: string }) {
   const { thresholds, set: setThresholds, editable, hint } = useMiningThresholds();
   const noiseThreshold = thresholds?.noiseThreshold ?? null;
 
-  const inductive = useDiscoveryProcessTree(logId);
-  const imf = useDiscoveryProcessTreeImf(logId, noiseThreshold);
+  const inductive = useDiscoveryProcessTree(logId, algo === "inductive");
+  const imf = useDiscoveryProcessTreeImf(logId, noiseThreshold, algo === "imf");
 
   const q = algo === "imf" ? imf : inductive;
   const shown = useSticky(q.data);

@@ -13,8 +13,8 @@ Discovery mines your event log into process models. It shows how cases actually 
 
 - The log must be case-centric, with `case_id`, `activity` and `timestamp` columns, at least 50 events and at least 2 cases. Otherwise the module's card in the process's module list shows an **Unavailable** badge and cannot be opened; hover the card to read the reason.
 - Nothing else is needed: no model to upload, no API key and no external service. Every model is mined from your events inside MATE.
-- MATE computes Discovery the first time you open it for a log (an administrator can have it run right after every import instead). While it runs you see "Computing Discovery…" with a progress bar and a **Cancel** button. The run happens once; next time it is instant. A failed or cancelled run is reported on the page with a **Retry** or **Run** button.
-- Everything else is mined when you first choose it: the ILP Miner, IM Infrequent at a noise threshold other than 0.2, the Heuristics Net at thresholds other than its defaults, the BPMN **Frequency filter** above 0, and the Backbone and Layered DFG layouts. The ILP Miner is refused on logs with more than 30 distinct activities or more than 5,000 cases.
+- MATE counts the DFG the first time you open Discovery for a log (an administrator can have it run right after every import instead). That takes about a second even on a large log. While it runs you see "Computing Discovery…" and a **Cancel** button. The run happens once; next time it is instant. A failed or cancelled run is reported on the page with a **Retry** or **Run** button.
+- Everything else is mined when you first open its view or choose its algorithm, and kept afterwards. The Petri net, process tree and BPMN diagram of the Inductive Miner are mined together, so opening one prepares the other two. On a log with hundreds of different activities a miner can take minutes, the Alpha Miner far longer; you can use the other views meanwhile. The ILP Miner is refused on logs with more than 30 distinct activities or more than 5,000 cases.
 
 ## Settings
 
@@ -173,7 +173,7 @@ The module also offers the outputs **Directly-follows graph**, **Petri net**, **
 - An activity's count on the DFG, its **Events** figure in the details and the bars of the Activity frequency card come from the graph: they count the times another activity follows it, raised to the number of cases that start or end with it when that is higher. For an activity that both ends some cases and is followed by others, they are lower than its number of events. Performance counts events exactly.
 - Long activity names are cut at 32 characters on Petri net, process tree and heuristics net nodes. The DFG wraps them over two lines and shows the full name on hover.
 - A filter bar above the panel limits every view to the matching events (column filters and a time range). It is temporary: reloading the page clears it.
-- The first BPMN run on a large log can take a minute; the result is cached afterwards.
+- The first run of a miner on a large log can take a minute; the result is cached afterwards. If you leave a view while its model is mined, the work goes on for up to ten minutes, unless you open another view that has to be mined.
 - Discovery describes the process; it does not check it against a model. For that, upload a reference model in Conformance Checking.
 
 ## Method

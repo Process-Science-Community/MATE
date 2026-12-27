@@ -78,15 +78,9 @@ def test_none_on_empty_cache() -> None:
     assert asyncio.run(DiscoveryModule().guidance_payload(_Ctx())) is None  # type: ignore[arg-type]
 
 
-def test_payload_from_cached_dfg_and_petri() -> None:
+def test_payload_from_cached_dfg() -> None:
     ctx = _Ctx()
     ctx.cache.data["dfg"] = _dfg(20)
-    ctx.cache.data["petri_net_inductive"] = {
-        "kind": "petri_net",
-        "places": [{"id": "p0"}, {"id": "p1"}],
-        "transitions": [{"id": "t0"}],
-        "arcs": [{"id": "p0__t0"}, {"id": "t0__p1"}],
-    }
 
     payload = asyncio.run(DiscoveryModule().guidance_payload(ctx))  # type: ignore[arg-type]
 
@@ -102,18 +96,19 @@ def test_payload_from_cached_dfg_and_petri() -> None:
     # Start-activity map trimmed to the top 10 of the 12 seeded.
     assert len(pm["start_activities"]) == 10
     assert pm["end_activities"] == {"act19": 42}
-    assert payload["petri_net_inductive"] == {"places": 2, "transitions": 1, "arcs": 2}
     # Compact + JSON-serializable (this is what the guidance route ships to the LLM).
     assert len(json.dumps(payload)) < 4096
 
 
-def test_petri_only_cache_still_yields_payload() -> None:
+def test_opening_a_model_does_not_change_the_payload() -> None:
+    """A stored interpretation is outdated once the payload differs, and models are mined
+    when their view is opened."""
     ctx = _Ctx()
-    ctx.cache.data["petri_net_inductive"] = {"places": [], "transitions": [], "arcs": []}
+    ctx.cache.data["dfg"] = _dfg()
+    before = asyncio.run(DiscoveryModule().guidance_payload(ctx))  # type: ignore[arg-type]
+    ctx.cache.data["petri_net_inductive"] = {"places": [{"id": "p0"}], "transitions": []}
 
-    payload = asyncio.run(DiscoveryModule().guidance_payload(ctx))  # type: ignore[arg-type]
-
-    assert payload == {"petri_net_inductive": {"places": 0, "transitions": 0, "arcs": 0}}
+    assert asyncio.run(DiscoveryModule().guidance_payload(ctx)) == before  # type: ignore[arg-type]
 
 
 def test_guidance_prompts_defined() -> None:

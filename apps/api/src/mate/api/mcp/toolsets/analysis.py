@@ -102,7 +102,7 @@ async def _compute_outputs(
     output_id: str | None = None,
     params: dict[str, Any] | None = None,
 ) -> str | None:
-    """Fill the cache of a module without a precompute, the way opening its page does.
+    """Fill the cache with what the precompute leaves out, the way opening the page does.
 
     Runs the routes behind its declared outputs (or only *output_id*) with access to the log
     and drops what they return: the caller reads the result through the data wall
@@ -553,7 +553,7 @@ async def get_module_output_data(
             row = await ensure_owned_log(session, log_id, p.user.id)
             await _ensure_installed(session, p.user.id, module_id)
             attribution = await _attribution(session, row)
-        precomputed = await _require_computed(p.user.id, log_id, module_id)
+        await _require_computed(p.user.id, log_id, module_id)
         try:
             loader = get_module_loader()
         except HTTPException as exc:
@@ -575,8 +575,7 @@ async def get_module_output_data(
             try:
                 envelope = await _read()
             except PermissionError:
-                if precomputed:
-                    raise
+                # Not stored: the module has no precompute, or mines this result on demand.
                 reason = await _compute_outputs(p.user.id, log_id, module_id, output_id, params)
                 envelope = await _read()
         except PermissionError as exc:

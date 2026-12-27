@@ -2,7 +2,7 @@
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
-import { api, rawFetch } from "@/lib/api";
+import { ApiError, api, rawFetch } from "@/lib/api";
 import type {
   BpmnData,
   DfgData,
@@ -14,6 +14,22 @@ import type {
 } from "./types";
 
 const STALE_TIME = 30_000;
+
+/**
+ * For the models that are mined when their view is opened, which can take minutes on a
+ * log with many activities. A proxy may give up on such a request, but the server goes on
+ * and asking again joins the same computation, so keep asking for up to `MAX_ASKS`
+ * cut-off requests. An answer (the miner failed, the log is too big) is final.
+ */
+const MAX_ASKS = 30;
+// 0: no response arrived.
+const CUT_OFF = [0, 502, 503, 504];
+const MINED = {
+  staleTime: STALE_TIME,
+  retry: (count: number, error: unknown) =>
+    count < MAX_ASKS && error instanceof ApiError && CUT_OFF.includes(error.status),
+  retryDelay: 5_000,
+};
 
 function discoveryUrl(path: string, logId: string, params: Record<string, string | number | undefined> = {}): string {
   const search = new URLSearchParams({ log_id: logId });
@@ -35,80 +51,91 @@ export function useDiscoveryDfg(logId: string, variantPct?: number) {
   });
 }
 
-export function useDiscoveryPetriAlpha(logId: string) {
+export function useDiscoveryPetriAlpha(logId: string, enabled = true) {
   return useQuery<PetriNetData>({
     queryKey: ["modules", "discovery", "petri-alpha", logId],
-    queryFn: () => api<PetriNetData>(discoveryUrl("/petri-net/alpha", logId)),
-    enabled: Boolean(logId),
-    staleTime: STALE_TIME,
+    queryFn: ({ signal }) => api<PetriNetData>(discoveryUrl("/petri-net/alpha", logId), { signal }),
+    enabled: Boolean(logId) && enabled,
+    ...MINED,
   });
 }
 
-export function useDiscoveryPetriInductive(logId: string) {
+export function useDiscoveryPetriInductive(logId: string, enabled = true) {
   return useQuery<PetriNetData>({
     queryKey: ["modules", "discovery", "petri-inductive", logId],
-    queryFn: () => api<PetriNetData>(discoveryUrl("/petri-net/inductive", logId)),
-    enabled: Boolean(logId),
-    staleTime: STALE_TIME,
+    queryFn: ({ signal }) => api<PetriNetData>(discoveryUrl("/petri-net/inductive", logId), { signal }),
+    enabled: Boolean(logId) && enabled,
+    ...MINED,
   });
 }
 
-export function useDiscoveryProcessTree(logId: string) {
+export function useDiscoveryProcessTree(logId: string, enabled = true) {
   return useQuery<ProcessTreeData>({
     queryKey: ["modules", "discovery", "process-tree", logId],
-    queryFn: () => api<ProcessTreeData>(discoveryUrl("/process-tree", logId)),
-    enabled: Boolean(logId),
-    staleTime: STALE_TIME,
+    queryFn: ({ signal }) => api<ProcessTreeData>(discoveryUrl("/process-tree", logId), { signal }),
+    enabled: Boolean(logId) && enabled,
+    ...MINED,
   });
 }
 
-export function useDiscoveryPetriAlphaPlus(logId: string) {
+export function useDiscoveryPetriAlphaPlus(logId: string, enabled = true) {
   return useQuery<PetriNetData>({
     queryKey: ["modules", "discovery", "petri-alpha-plus", logId],
-    queryFn: () => api<PetriNetData>(discoveryUrl("/petri-net/alpha-plus", logId)),
-    enabled: Boolean(logId),
-    staleTime: STALE_TIME,
+    queryFn: ({ signal }) => api<PetriNetData>(discoveryUrl("/petri-net/alpha-plus", logId), { signal }),
+    enabled: Boolean(logId) && enabled,
+    ...MINED,
   });
 }
 
-// ILP is opt-in: it never runs on mount alongside the other miners. The LP
-// solve per causal relation is heavy (and has OOM-crashed when run eagerly),
-// so the caller passes `enabled` only once the user explicitly selects it.
 export function useDiscoveryPetriIlp(logId: string, enabled: boolean) {
   return useQuery<PetriNetData>({
     queryKey: ["modules", "discovery", "petri-ilp", logId],
-    queryFn: () => api<PetriNetData>(discoveryUrl("/petri-net/ilp", logId)),
+    queryFn: ({ signal }) => api<PetriNetData>(discoveryUrl("/petri-net/ilp", logId), { signal }),
     enabled: Boolean(logId) && enabled,
-    staleTime: STALE_TIME,
+    ...MINED,
   });
 }
 
-export function useDiscoveryPetriImf(logId: string, noiseThreshold: number | null) {
+export function useDiscoveryPetriImf(
+  logId: string,
+  noiseThreshold: number | null,
+  enabled = true,
+) {
   return useQuery<PetriNetData>({
     queryKey: ["modules", "discovery", "petri-imf", logId, noiseThreshold],
-    queryFn: () =>
-      api<PetriNetData>(discoveryUrl("/petri-net/imf", logId, { noise_threshold: noiseThreshold })),
-    enabled: Boolean(logId) && noiseThreshold !== null,
-    staleTime: STALE_TIME,
+    queryFn: ({ signal }) =>
+      api<PetriNetData>(
+        discoveryUrl("/petri-net/imf", logId, { noise_threshold: noiseThreshold }),
+        { signal },
+      ),
+    enabled: Boolean(logId) && enabled && noiseThreshold !== null,
+    ...MINED,
   });
 }
 
-export function useDiscoveryProcessTreeImf(logId: string, noiseThreshold: number | null) {
+export function useDiscoveryProcessTreeImf(
+  logId: string,
+  noiseThreshold: number | null,
+  enabled = true,
+) {
   return useQuery<ProcessTreeData>({
     queryKey: ["modules", "discovery", "process-tree-imf", logId, noiseThreshold],
-    queryFn: () =>
-      api<ProcessTreeData>(discoveryUrl("/process-tree/imf", logId, { noise_threshold: noiseThreshold })),
-    enabled: Boolean(logId) && noiseThreshold !== null,
-    staleTime: STALE_TIME,
+    queryFn: ({ signal }) =>
+      api<ProcessTreeData>(
+        discoveryUrl("/process-tree/imf", logId, { noise_threshold: noiseThreshold }),
+        { signal },
+      ),
+    enabled: Boolean(logId) && enabled && noiseThreshold !== null,
+    ...MINED,
   });
 }
 
 export function useDiscoveryPrefixTree(logId: string) {
   return useQuery<PrefixTreeData>({
     queryKey: ["modules", "discovery", "prefix-tree", logId],
-    queryFn: () => api<PrefixTreeData>(discoveryUrl("/prefix-tree", logId)),
+    queryFn: ({ signal }) => api<PrefixTreeData>(discoveryUrl("/prefix-tree", logId), { signal }),
     enabled: Boolean(logId),
-    staleTime: STALE_TIME,
+    ...MINED,
   });
 }
 
@@ -125,16 +152,17 @@ export function useDiscoveryBpmn(
 ) {
   return useQuery<BpmnData>({
     queryKey: bpmnQueryKey(logId, algo, noiseThreshold),
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       api<BpmnData>(
         discoveryUrl(
           "/bpmn",
           logId,
           algo === "imf" ? { algo, noise_threshold: noiseThreshold } : { algo },
         ),
+        { signal },
       ),
     enabled: Boolean(logId),
-    staleTime: STALE_TIME,
+    ...MINED,
   });
 }
 
@@ -221,15 +249,16 @@ export function useDiscoveryHeuristicsNet(
 ) {
   return useQuery<DfgData>({
     queryKey: ["modules", "discovery", "heuristics-net", logId, thresholds],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       api<DfgData>(
         discoveryUrl("/heuristics-net", logId, {
           dependency_threshold: thresholds.dependency_threshold,
           and_threshold: thresholds.and_threshold,
           loop_two_threshold: thresholds.loop_two_threshold,
         }),
+        { signal },
       ),
     enabled: Boolean(logId) && enabled,
-    staleTime: STALE_TIME,
+    ...MINED,
   });
 }

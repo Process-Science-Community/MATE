@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0
+
+- The page opens with the process map after a moment, also on very large logs. It used to wait until every model was mined, which took minutes on logs with many activities.
+- The other models are mined when you open their view. The Petri net, process tree and BPMN diagram of the Inductive Miner are mined together, once.
+- A model that was mined while the log's data changed is mined again instead of being shown.
+- The AI interpretation is based on the process map alone, not on the size of the Petri net.
+- The figures and models are the same as before.
+
 ## 1.1.3
 
 - Computes the first time you open it for a log, no longer right after every import. An administrator can switch that back on.
