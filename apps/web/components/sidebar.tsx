@@ -30,6 +30,7 @@ import { datasetsListPath, queryKeys } from "@/lib/query-keys";
 import { api } from "@/lib/api";
 import type { DatasetPage } from "@/lib/api-types";
 import { useUi } from "@/lib/stores/ui";
+import { useSidebarPinned } from "@/lib/use-sidebar-pinned";
 import { Button } from "@/components/ui/button";
 import { MateLogo } from "@/components/mate-logo";
 import { LegalLinks } from "@/components/legal/legal-links";
@@ -117,7 +118,7 @@ const DEV_NAV: NavItem[] = [
 ];
 
 export function Sidebar({ isAdmin = false }: { isAdmin?: boolean }) {
-  const pinned = useUi((s) => s.sidebarPinned);
+  const pinned = useSidebarPinned();
   const togglePinned = useUi((s) => s.toggleSidebarPinned);
   // Transient hover-peek: ephemeral (never persisted). In auto mode the panel
   // expands while the cursor is over it and retracts when it leaves.

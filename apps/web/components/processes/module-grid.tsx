@@ -213,8 +213,8 @@ export function ModuleGrid({
             q
               ? "No installed module matches your search. Try a different term or clear the filter."
               : confidentialOnly
-                ? "Confidential mode is on and none of your installed modules are marked safe for it. Turn off confidential mode or import a confidential-safe module."
-                : "All of your installed modules are disabled or incompatible with this process, and your view settings hide them. Import another module or adjust your installed modules."
+                ? "Confidential mode is on and none of your installed modules are marked safe for it. Turn off confidential mode, or add a module that is."
+                : "All of your installed modules are disabled or incompatible with this process, and your view settings hide them. Choose which modules you use, or change the view settings."
           }
           primaryAction={
             q ? (
@@ -224,9 +224,9 @@ export function ModuleGrid({
               </Button>
             ) : (
               <Button asChild className="cursor-pointer gap-2">
-                <Link href="/modules/import">
+                <Link href="/modules">
                   <Plus className="h-4 w-4" />
-                  Import module
+                  Choose modules
                 </Link>
               </Button>
             )

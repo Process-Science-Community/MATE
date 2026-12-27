@@ -14,7 +14,7 @@ import {
   type LiveJob,
 } from "@/lib/stores/jobs";
 import { useCancelJob } from "@/lib/queries";
-import { useUi } from "@/lib/stores/ui";
+import { useSidebarPinned } from "@/lib/use-sidebar-pinned";
 
 export function JobsDock() {
   const active = useJobsStore(useShallow(selectActiveJobs));
@@ -22,7 +22,7 @@ export function JobsDock() {
   const setOpen = useJobsStore((s) => s.setDrawerOpen);
   // Follow the sidebar's persistent layout footprint, not its hover-peek:
   // auto mode keeps a w-14 rail (peek overlays content), pinned takes w-56.
-  const collapsed = !useUi((s) => s.sidebarPinned);
+  const collapsed = !useSidebarPinned();
   const [hover, setHover] = useState(false);
   const cancel = useCancelJob();
 
