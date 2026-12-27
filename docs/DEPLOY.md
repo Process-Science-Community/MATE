@@ -84,7 +84,7 @@ so the per-port CORS and `/etc/hosts` Keycloak hacks from the local setup are go
   `scripts/deploy.env` (copy `scripts/deploy.env.example`); `scripts/deploy.sh`
   sources that file and refuses to run without it.
 - Docker Engine + Compose v2 (≥ 2.24 for the `!reset`/`!override` merge tags) on the VM.
-- The cert files present at `$TLS_CERT_DIR/{fullchain,privkey}.pem` and readable by the Docker daemon (root) – they are, by default. Certbot auto-renews them; Caddy re-reads on restart.
+- The cert files present at `$TLS_CERT_DIR/{fullchain,privkey}.pem` and readable by the Docker daemon (root) – they are, by default. Certbot auto-renews them; a hook that `infra/install-ops.sh` installs makes Caddy read the new ones.
 
 > **Image size note:** the api image bakes a Temurin 21 JRE (~150 MB layer) for
 > JVM modules (`runtime: {kind: jvm}`, see `modules/PROTOCOL.md`). First pull
@@ -673,6 +673,25 @@ It goes one version back, without a build, and chooses the way for the database:
 | The migration refuses to be undone, or Keycloak's image changed | It stops and says so. `--rollback --restore-dump` loads the dump: **everything entered since the deployment is lost.** |
 
 In every case it dumps the databases first. Files in `data/` are never rolled back.
+
+### Once: an installation from before 2026-12-27
+
+Its containers ran as root, its passwords were not checked, and it has no off-site backup. In
+this order; steps 1 to 3 on the VM:
+
+1. `cd ~/mate && cut -d= -f1 .env` lists the names in `.env`. Add what §4 requires and is
+   missing: `MATE_UID` (`id -u`) and `MATE_GID` (`id -g`) in any case.
+2. Is `APP_DB_PASSWORD` or `KEYCLOAK_DB_PASSWORD` missing, a default or shorter than 12
+   characters? [Rotate it](#rotating-a-database-password). The same for
+   `KEYCLOAK_ADMIN_PASSWORD`: in the admin console first, then in `.env`.
+3. With the profile `graph` or `prom`: set `NEO4J_PASSWORD` or `MATE_PROM_TOKEN`, and lower the
+   api's memory limit (§4a).
+4. Copy `data/` somewhere else, or let IT take a snapshot of the machine: the first start
+   changes the owner of its files, and there is no backup yet.
+5. On the laptop: `./scripts/deploy.sh --dry-run`, then `./scripts/deploy.sh`. It names every
+   setting that is still wrong before it stops anything.
+6. On the VM: `sudo apt install -y restic && sudo ./infra/install-ops.sh`, then the
+   [backup](#backup) from its step 1, and `sudo scripts/monitor.sh test`.
 
 ### By hand
 
