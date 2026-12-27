@@ -333,7 +333,8 @@ The public addresses are set in `docker-compose.prod.yml`, so they don't belong 
 
 ### Rotating a database password
 
-A database keeps the password it was created with. Tell it the new one, then `.env`:
+A database keeps the password it was created with. A deployment gives it the one in `.env`, so
+changing `.env` before one is enough. Without a deployment, tell it the new one, then `.env`:
 
 ```bash
 new=$(openssl rand -hex 24)
@@ -344,8 +345,7 @@ $DC up -d
 ```
 
 Between the second and the last command the platform keeps its open connections but cannot open
-new ones, so do it in one go. An installation from before 2026-12-27 may run with the defaults
-`mate` and `keycloak`; it has to do this once, before the next deployment.
+new ones, so do it in one go.
 
 ### Who owns the files
 
@@ -363,18 +363,21 @@ converted by its first start; nothing has to be done by hand. It stops with a me
   once, and nothing is recorded for it before the answer.
 - **First start.** Usage events older than `USAGE_RETENTION_DAYS` are deleted, and content in
   the remaining old events (texts, labels, typed values) is removed. This runs in the
-  background, in batches, and cannot be undone: export the old events before updating if you need them.
+  background, in batches, and cannot be undone. `./scripts/deploy.sh --prepare` exports them before
+  ([Once](#once-an-installation-from-before-2026-12-27)).
 - **`SECRETS_ENCRYPTION_KEY`.** Keys stored in plain text by older versions are encrypted at
-  the first start that has it. Keep a copy outside the server: without it they are lost and
+  the first start that has it; while it is empty or the wrong one, the start logs how many keys are
+  in plain text or unreadable (`secrets.…`). Keep a copy outside the server: without it they are lost and
   users have to enter them again. To replace it, set `NEW,OLD`, restart, then remove `OLD`.
   Backups made before still hold the plain keys until they expire. An older MATE version
-  cannot read encrypted keys, so after a rollback AI keys have to be entered again.
+  cannot read encrypted keys, see [Once](#once-an-installation-from-before-2026-12-27).
 - **Operator.** `/legal/imprint` and `/legal/privacy` mark empty fields, and administrators
   see a warning. Both texts describe what the software does; have them reviewed legally.
 - **Deleted accounts** disappear from database backups when those expire
   (`BACKUP_RETENTION_DAYS`, 60, must cover the `BACKUP_KEEP_*` values in `/etc/mate/ops.env`:
-  8 weekly backups by default). After
-  restoring a backup, delete the accounts again that were deleted since.
+  8 weekly backups by default). A restored backup or dump does not bring them back: every deletion
+  is also a line (time, account id) in `data/deleted-accounts.txt`, and the start deletes those
+  accounts again. Lines are kept for 90 days, so no backup may be older (`BACKUP_KEEP_MONTHLY`).
 
 ## 4a. Resource limits & multi-tenant fairness (optional)
 
@@ -707,7 +710,8 @@ What it deploys is `origin/main`, never your local state, and it never pushes. I
 another branch, uncommitted changes, and a commit whose `CI gate` is not green. Then, on the VM:
 
 1. It checks `.env` against the new version and builds the images from a separate checkout,
-   tagged with the commit. The platform still runs; if anything fails here, nothing has changed.
+   tagged with the commit, and lets the new api read its settings. The platform still runs; if
+   anything fails here, nothing has changed.
 2. It waits up to 10 minutes for running jobs (`DEPLOY_WAIT_JOBS_SECONDS`), or fails.
    `--interrupt-jobs` does not wait: running jobs end as failed. Queued imports go on after
    the restart in any case.
@@ -738,25 +742,30 @@ In every case it dumps the databases first. Files in `data/` are never rolled ba
 
 ### Once: an installation from before 2026-12-27
 
-Its containers ran as root, its passwords were not checked, and it has no off-site backup. In
-this order; steps 1 to 4 on the VM:
+Its containers ran as root, its passwords were not checked, it has no off-site backup, and the
+first start of the new version **deletes data for good**: usage events older than 90 days, text
+in the remaining ones, and finished jobs older than 90 days. In this order:
 
-1. `cd ~/mate && cut -d= -f1 .env` lists the names in `.env`. Add what §4 requires and is
-   missing: `MATE_UID` (`id -u`) and `MATE_GID` (`id -g`) in any case.
-2. Is `APP_DB_PASSWORD` or `KEYCLOAK_DB_PASSWORD` missing, a default or shorter than 12
-   characters? [Rotate it](#rotating-a-database-password). The same for
-   `KEYCLOAK_ADMIN_PASSWORD`: in the admin console first, then in `.env`.
-3. Add `SECRETS_ENCRYPTION_KEY` and the `OPERATOR_*` and `PRIVACY_CONTACT` values, and remove
-   `JOB_RETENTION_DAYS=0`. Old usage events are deleted at the first start: read
-   [Privacy settings](#privacy-settings) and export them before if you need them.
-4. With the profile `graph` or `prom`: set `NEO4J_PASSWORD` or `MATE_PROM_TOKEN`, and lower the
-   api's memory limit (§4a).
-5. Copy `data/` somewhere else, or let IT take a snapshot of the machine: the first start
-   changes the owner of its files, and there is no backup yet.
-6. On the laptop: `./scripts/deploy.sh --dry-run`, then `./scripts/deploy.sh`. It names every
-   setting that is still wrong before it stops anything.
-7. On the VM: `sudo apt install -y restic && sudo ./infra/install-ops.sh`, then the
+1. **Copy first.** Let IT take a snapshot of the machine, or copy `~/mate/data` somewhere else:
+   the first start changes the owner of every file, and there is no backup yet.
+2. **On the laptop: `./scripts/deploy.sh --prepare`.** It restarts nothing and can run again. It
+   exports the usage history to `.backup/deploy/usage-*.dump` on the VM (personal data: move it to
+   where it may be kept, or delete it; `pg_restore` reads it), says how many finished jobs would go
+   (`JOB_RETENTION_DAYS=0` keeps them) and writes what is missing or a known default into `.env`:
+   `MATE_UID`, `MATE_GID`, `SECRETS_ENCRYPTION_KEY`, new passwords, `USER_TRACKING_ONBOARDING=on`.
+   The old file is next to the export. From here until step 5 no `docker compose up` on the VM.
+3. **On the VM: fill in what it lists** in `~/mate/.env`: the `OPERATOR_*` and `PRIVACY_CONTACT`
+   values, and whatever it could not do. With the profile `graph` or `prom` also lower the api's
+   memory limit (§4a). Copy `SECRETS_ENCRYPTION_KEY` into the team's password store.
+4. On the laptop: `./scripts/deploy.sh --dry-run` names every setting that is still wrong.
+5. `./scripts/deploy.sh`. It dumps both databases before it switches and gives them their new
+   passwords. The dumps in `.backup/deploy/` hold the old usage data too; the second deployment
+   after this one removes them.
+6. On the VM: `sudo apt install -y restic && sudo ./infra/install-ops.sh`, then the
    [backup](#backup) from its step 1, and `sudo scripts/monitor.sh test`.
+
+After a rollback saved AI keys do not work until the next upgrade, because the older version
+cannot read encrypted ones; whoever needs one before enters it again.
 
 ### By hand
 
@@ -1235,6 +1244,12 @@ swaps. What was there stays as `data.before-restore-<time>` and as the databases
 `keycloak_old`; delete the folder when you have checked the result. Without `--replace` it
 refuses an instance that holds data.
 
+**Accounts deleted since that backup** are deleted again at the start, with their files and their
+Keycloak account (log: `user_deletion.repeated`; a warning there names what to remove by hand).
+Only deletions after the last backup of a machine that is lost are unknown: at most a day. To
+bring an account back on purpose: `--no-start`, remove its line from
+`data/deleted-accounts.txt`, then `$DC up -d`.
+
 **Restore drill.** CI restores a backup on a clean stack for every change to these files and to
 the migrations (`scripts/ci/backup_drill.py`, `make ci-ops-docker`) and compares every row and
 every file. That does not test *your* target and password: twice a year, restore the newest
@@ -1254,7 +1269,7 @@ once a day while it lasts, and when it is over:
 | Jobs | 5 failed within an hour (types only, no titles) |
 | Disk | 80 % full |
 | Certificate | the one Caddy serves ends within 14 days |
-| Backup | the last good one is older than 26 hours |
+| Backup | it failed, was killed (the api is resumed then), or the last good one is older than 26 hours |
 
 Limits and addresses are in `/etc/mate/ops.env`. Try it: `sudo scripts/monitor.sh test`; the
 current state: `sudo scripts/monitor.sh status`.

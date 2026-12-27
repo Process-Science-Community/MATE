@@ -102,6 +102,8 @@ Migrations run on API boot (`alembic upgrade head`), so a deploy migrates itself
 
 A rollback also handles the database: the newer version undoes its own migration, or, if it never became ready, the dump from before is loaded. When a migration cannot be undone it stops, and `--rollback --restore-dump` loads the dump at the price of everything entered since. Files under `data/` are never rolled back.
 
+An installation from before 2026-12-27 needs `./scripts/deploy.sh --prepare` once, before its first update: that update deletes old usage events and finished jobs, and asks for settings the older version did not have. The steps are in [`docs/DEPLOY.md`](https://github.com/Process-Science-Community/MATE/blob/main/docs/DEPLOY.md#once-an-installation-from-before-2026-12-27).
+
 `docker compose down -v` is not a rollback: it deletes the app database and the Keycloak database.
 
 # Configuration
@@ -238,7 +240,7 @@ In S3 mode the bucket already holds the authoritative event data; the platform a
 
 :::steps
 1. **On a new machine**, clone the repository, install Docker, restic and jq, and put `ops.env` and `restic-password` back into `/etc/mate/`.
-2. **Restore**: `sudo scripts/restore.sh` takes the newest snapshot, `--snapshot <id>` another one (`sudo scripts/backup.sh list`). It compares every table with its dump before it replaces anything. An instance that holds data needs `--replace`; its former state stays as `data.before-restore-<time>` and in the databases `mate_old` and `keycloak_old`.
+2. **Restore**: `sudo scripts/restore.sh` takes the newest snapshot, `--snapshot <id>` another one (`sudo scripts/backup.sh list`). It compares every table with its dump before it replaces anything. An instance that holds data needs `--replace`; its former state stays as `data.before-restore-<time>` and in the databases `mate_old` and `keycloak_old`. Accounts deleted since that backup are deleted again when the platform starts.
 3. **Verify**: sign in, open a process, run one module, check the storage gauge.
 :::
 
@@ -345,6 +347,9 @@ Symptoms by area, with the cause that most often explains them.
 | A realm change has no effect | The JSON imports only into an empty database. |
 | Disk grows without bound with S3 configured | No cache budget, or the reaper is still in dry-run. |
 | Uploads fail with `507` | The bucket quota is reached. |
+| People read "The database does not answer right now" (`503`) | The database is stopped or restarting. Waiting jobs go on by themselves when it is back. |
+| People read "The sign-in service does not answer right now" (`503`) | Keycloak is down and the API has not seen its signing keys since its start. Who is signed in otherwise stays signed in. |
+| Saved AI keys are gone | `SECRETS_ENCRYPTION_KEY` was changed or lost. The start logs `secrets.unreadable`; with the old key back they work again. |
 | Everything 500s after a deploy | A migration failed on boot — check `docker compose logs api` around the alembic step. |
 | Job updates never arrive, the page works otherwise | Something in the proxy chain buffers `text/event-stream`. |
 
