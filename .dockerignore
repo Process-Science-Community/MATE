@@ -35,3 +35,15 @@ data
 .vscode
 .idea
 *.log
+
+# Not part of any image: the manual, papers, sample logs, dumps and the production realm.
+landing
+docs
+papers
+simulated_data
+data.before-restore-*
+.backup
+infra/keycloak/realm-prod
+**/tests
+**/.gradle
+**/coverage
