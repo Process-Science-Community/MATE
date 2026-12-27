@@ -207,6 +207,8 @@ OCEL logs swap the middle tabs for **Objects**, **Events**, and **Relationships*
 
 The variants tab filters by activity and minimum case count, sorts by cases, duration, or recency, and shows each variant's share of all cases. Opening a variant gives its sequence, a duration histogram, attribute breakdowns, and the list of its cases. The activities tab lists each activity with its event count and lets you set a display name used across the app.
 
+**Download CSV** on either tab saves every row that matches the current filter, not only the page you see. Values are raw, for use in a script: durations in seconds, shares as fractions, dates in ISO format, a variant's activities as a JSON list. Table cards on dashboards have the same download below the table, and every graph has **Download as image** in its toolbar.
+
 ## Cross-module navigation
 
 Wherever a module renders an activity or a variant, the label links into the matching view, carrying the standard drill parameters (`activity`, `case`, `variant`, `object_type`, `ts_from`/`ts_to`, `view`, `metric`; `from`/`to` name the two ends of a graph edge). That is what makes a chart a starting point rather than an endpoint.
@@ -394,7 +396,7 @@ Card filtering is deliberately not per card: filtering belongs to the board or t
 | Revoke | Owner | Immediate. |
 | Join a team | Admin-managed | Teams are the sharing unit; without one, the dialog says so. |
 
-A shared board opens read-only — no palette, no inspector — but readers can still apply their own filters without changing what the owner saved. **Export** writes a portable JSON snapshot with placements, layout keys, and settings but no dashboard or database ids, so it can be imported into another account or installation.
+A shared board opens read-only: no palette, no inspector, no filters. If the owner filtered it, readers are told that the figures do not cover the full log. **Export** writes a portable JSON snapshot with placements, layout keys, and settings but no dashboard or database ids, so it can be imported into another account or installation.
 
 # MATE AI
 

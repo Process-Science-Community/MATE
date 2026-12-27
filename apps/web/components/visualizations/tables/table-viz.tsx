@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Download, Search } from "lucide-react";
 
 import {
   Table,
@@ -12,6 +12,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
+import { toCsv } from "@/lib/csv";
+import { saveCsv } from "@/lib/download";
 import { formatNumber } from "@/lib/format";
 import type { ColumnSpec, VizComponentProps } from "@/lib/visualizations/types";
 import { VizEmpty } from "@/components/visualizations/viz-shell";
@@ -27,6 +29,7 @@ function compare(a: unknown, b: unknown): number {
   return String(a).localeCompare(String(b), undefined, { numeric: true });
 }
 
+type Row = Record<string, unknown>;
 type Sort = { col: string; dir: "asc" | "desc" } | null;
 
 interface ColumnView {
@@ -127,6 +130,15 @@ export function TableViz({ output, options }: VizComponentProps) {
       s?.col !== col ? { col, dir: "asc" } : s.dir === "asc" ? { col, dir: "desc" } : null,
     );
 
+  const download = () =>
+    saveCsv(
+      toCsv(
+        table.columns.map((c) => ({ header: c.id, value: (r: Row) => r[c.id] })),
+        sorted,
+      ),
+      "table.csv",
+    );
+
   const render = (v: ColumnView, value: unknown): ReactNode => {
     if (value == null || value === "") return "";
     if (Array.isArray(value)) return isObjectList(value) ? formatAs(value) : <SequenceChips items={value} />;
@@ -217,16 +229,25 @@ export function TableViz({ output, options }: VizComponentProps) {
         </Table>
         {sorted.length === 0 && <VizEmpty message="No rows match." />}
       </div>
-      {(pages > 1 || output.meta?.truncated) && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 px-2 py-1 text-[11px] text-muted-foreground">
-          <span>
-            {pages > 1
-              ? `${formatNumber(current * pageSize + 1)}–${formatNumber(current * pageSize + rows.length)} of ${formatNumber(sorted.length)}`
-              : `${formatNumber(sorted.length)} rows`}
-            {output.meta?.truncated && " (source truncated)"}
-          </span>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 px-2 py-1 text-[11px] text-muted-foreground">
+        <span>
+          {pages > 1
+            ? `${formatNumber(current * pageSize + 1)}–${formatNumber(current * pageSize + rows.length)} of ${formatNumber(sorted.length)}`
+            : `${formatNumber(sorted.length)} rows`}
+          {output.meta?.truncated && " (source truncated)"}
+        </span>
+        <span className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="Download these rows as CSV"
+            title="Download these rows as CSV"
+            onClick={download}
+            className="cursor-pointer rounded p-0.5 hover:bg-muted"
+          >
+            <Download className="h-3.5 w-3.5" />
+          </button>
           {pages > 1 && (
-            <span className="flex items-center gap-1">
+            <>
               <button
                 type="button"
                 aria-label="Previous page"
@@ -245,10 +266,10 @@ export function TableViz({ output, options }: VizComponentProps) {
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
-            </span>
+            </>
           )}
-        </div>
-      )}
+        </span>
+      </div>
     </div>
   );
 }

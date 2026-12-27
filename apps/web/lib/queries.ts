@@ -87,7 +87,7 @@ export function useEventLog(id: string | null) {
       // The poll is only a safety net – the SSE bus (jobs-provider.tsx) already
       // invalidates the ["event-logs"] prefix on log.ready / job.completed, so
       // a relaxed cadence costs nothing when the stream is healthy.
-      return data.status === "importing" || data.status === "processing" ? 2500 : false;
+      return data.status === "importing" || data.status === "processing" ? 5000 : false;
     },
   });
 }
@@ -902,6 +902,23 @@ export function useVariants(logId: string, params: VariantsListParams) {
     placeholderData: (prev) => prev,
     staleTime: 30_000,
   });
+}
+
+const VARIANTS_EXPORT_PAGE = 200; // the most the API hands out at once
+
+/** Every variant the current filters match, in the current order (for a download). */
+export async function fetchAllVariants(
+  logId: string,
+  params: VariantsListParams,
+): Promise<VariantsPage["rows"]> {
+  const rows: VariantsPage["rows"] = [];
+  for (;;) {
+    const page = await api<VariantsPage>(
+      variantsPath(logId, { ...params, offset: rows.length, limit: VARIANTS_EXPORT_PAGE }),
+    );
+    rows.push(...page.rows);
+    if (page.rows.length === 0 || rows.length >= page.total) return rows;
+  }
 }
 
 export function useVariant(logId: string, variantId: string | null) {

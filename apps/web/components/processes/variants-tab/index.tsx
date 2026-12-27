@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Download, Search } from "lucide-react";
 
 import {
   Table,
@@ -16,12 +16,15 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { useVariants, type VariantsListParams } from "@/lib/queries";
+import { fetchAllVariants, useVariants, type VariantsListParams } from "@/lib/queries";
 import type { EventLogDetail } from "@/lib/api-types";
 import { formatDuration, formatNumber, formatRelative } from "@/lib/format";
 import { displayActivities, getActivityRenameMap } from "@/lib/activity-rename";
 import { variantHref } from "@/lib/dashboards/drill";
 import { cn } from "@/lib/cn";
+import { toCsv } from "@/lib/csv";
+import { fileSlug, saveCsv } from "@/lib/download";
+import { toastError } from "@/lib/toast";
 import { DEFAULT_VARIANTS_SORT, PROCESS_PAGE_SIZE } from "@/lib/query-keys";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 
@@ -87,6 +90,34 @@ export function VariantsTab({ logId, log }: { logId: string; log: EventLogDetail
     setPage(0);
   };
 
+  const [downloading, setDownloading] = useState(false);
+  const onDownload = async () => {
+    setDownloading(true);
+    try {
+      const rows = await fetchAllVariants(logId, params);
+      const csv = toCsv(
+        [
+          { header: "rank", value: (v) => v.rank },
+          { header: "variant_id", value: (v) => v.variant_id },
+          // JSON, because an activity name may contain any separator.
+          { header: "activities", value: (v) => JSON.stringify(v.activities) },
+          { header: "cases", value: (v) => v.case_count },
+          { header: "share_of_cases", value: (v) => v.case_pct },
+          { header: "avg_duration_seconds", value: (v) => v.avg_duration_seconds },
+          { header: "median_duration_seconds", value: (v) => v.median_duration_seconds },
+          { header: "first_seen", value: (v) => v.first_seen },
+          { header: "last_seen", value: (v) => v.last_seen },
+        ],
+        rows,
+      );
+      saveCsv(csv, `${fileSlug(log.name)}-variants.csv`);
+    } catch (err) {
+      toastError(`Download failed: ${(err as Error).message}`);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   if (isError) {
     return (
       <div className="rounded-lg border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
@@ -102,6 +133,7 @@ export function VariantsTab({ logId, log }: { logId: string; log: EventLogDetail
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder="Variant contains activity…"
+            aria-label="Variant contains activity"
             className="pl-8 h-9"
             value={activityQuery}
             onChange={(e) => {
@@ -114,6 +146,7 @@ export function VariantsTab({ logId, log }: { logId: string; log: EventLogDetail
           type="number"
           min={1}
           placeholder="Min cases"
+          aria-label="Minimum number of cases"
           className="h-9 w-32"
           value={minCases}
           onChange={(e) => {
@@ -121,6 +154,16 @@ export function VariantsTab({ logId, log }: { logId: string; log: EventLogDetail
             setPage(0);
           }}
         />
+        <Button
+          variant="outline"
+          size="sm"
+          className="ml-auto cursor-pointer"
+          onClick={() => void onDownload()}
+          disabled={downloading || !data?.total}
+        >
+          <Download className="mr-1.5 h-3.5 w-3.5" />
+          {downloading ? "Preparing…" : "Download CSV"}
+        </Button>
       </div>
 
       <div className="rounded-lg border">
