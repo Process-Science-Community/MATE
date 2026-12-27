@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from module_checks import check_scan, check_versions
+from module_checks import check_scan, check_vendored, check_versions
 
 from mate.sdk.scan import scan_module, versioned_files
 
@@ -199,3 +199,16 @@ def test_scan_reads_a_git_ignored_module(repo: Path) -> None:
     (folder / "module.py").write_text("import mate.api\n")
     found = scan_module(folder, versioned_files(folder))
     assert [f.rule for f in found] == ["platform-internals"]
+
+
+def test_a_copy_that_drifted_from_its_source_is_a_problem(tmp_path: Path) -> None:
+    modules = tmp_path / "modules"
+    for name in ("a", "b"):
+        (modules / name).mkdir(parents=True)
+        (modules / name / "core.py").write_text("X = 1\n")
+    group = [("a/core.py", "b/core.py")]
+    assert check_vendored(tmp_path, group) == []
+    (modules / "b" / "core.py").write_text("X = 2\n")
+    assert "modules/b/core.py differs" in check_vendored(tmp_path, group)[0]
+    (modules / "b" / "core.py").unlink()
+    assert "modules/b/core.py is missing" in check_vendored(tmp_path, group)[0]

@@ -1,4 +1,4 @@
-"""Tests for the CI planner (scripts/ci/plan.py). Run: `make ci-plan-test`.
+"""Tests for the CI planner (scripts/ci/plan.py) and what the runner reports.
 
 The planner decides which checks a PR skips, so it is guarded like product code:
 each rule has a case here, unknown input must widen to the full suite, and the
@@ -25,7 +25,9 @@ from plan import (
     REPO,
     _match,
     plan_for,
+    summary_markdown,
 )
+from run_lanes import failures_in
 
 MODS = ["discovery", "conformance", "pcomp"]
 
@@ -35,13 +37,48 @@ def lanes(*files: str) -> set[str]:
 
 
 def test_docs_only_runs_nothing() -> None:
-    assert lanes("docs/DEPLOY.md", "README.md", "papers/x.pdf", "landing/index.html") == set()
+    assert lanes("docs/DEPLOY.md", "README.md", "CITATION.cff", "landing/index.html") == set()
+    assert lanes("data/demo/users/demo-user/event_logs/x/events.parquet") == set()
 
 
 def test_unknown_path_forces_full() -> None:
     p = plan_for(["some/new/thing.toml"], MODS)
     assert p.full and set(p.lanes) == set(LANES) and set(p.modules) == set(MODS)
     assert p.unknown == ["some/new/thing.toml"]
+
+
+def test_data_outside_the_demo_folder_is_still_unknown() -> None:
+    assert plan_for(["data/demo.csv"], MODS).full
+
+
+def test_the_readable_plan_stays_short_and_says_what_it_leaves_out() -> None:
+    p = plan_for([f"new/{i:03}.bin" for i in range(400)], MODS)
+    text = summary_markdown(p)
+    assert len(text) < 2000
+    assert "Unknown paths (400" in text and "+395 more" in text and "new/000.bin" in text
+    assert len(p.to_json()["unknown_paths"]) == 400  # type: ignore[arg-type]
+
+
+def test_a_failed_lane_is_reported_by_what_failed() -> None:
+    log = """..F.
+ERROR    asyncio:base_events.py:1 a captured log line
+FAILED apps/api/tests/test_a.py::test_b[x y] - assert 1 == 2
+ERROR apps/api/tests/test_c.py
+F401 unused
+  --> apps/api/src/mate/api/x.py:3:8
+components/a.tsx(3,5): error TS2322: no
+::error file=apps/api/src/y.py::pyright errors rose 1 -> 2
+1 failed in 3s
+"""
+    assert failures_in(log) == [
+        "FAILED apps/api/tests/test_a.py::test_b[x y] - assert 1 == 2",
+        "ERROR apps/api/tests/test_c.py",
+        "F401 unused",
+        "apps/api/src/mate/api/x.py:3:8",
+        "components/a.tsx(3,5): error TS2322: no",
+        "apps/api/src/y.py::pyright errors rose 1 -> 2",
+    ]
+    assert failures_in("something\nmake: *** [ci-web] Error 1\n")[-1].startswith("make: ***")
 
 
 @pytest.mark.parametrize(

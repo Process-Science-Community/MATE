@@ -8,6 +8,7 @@ For each module the diff touches (merge-base of BASE and HEAD vs. the working tr
     the public contract demands (mate.sdk.versioning);
   * the new version has an entry in the module's CHANGELOG.md.
 For every module: no blocking finding in the security scan (mate.sdk.scan).
+Files that several modules carry as copies are still identical (VENDORED).
 And modules/CATALOG.md is up to date (`make catalog`).
 
 Tests, docs and dotfiles do not ship behaviour, so changing only them needs no version.
@@ -45,6 +46,20 @@ KNOWN_FINDINGS = {
     # Reads cv4cdd's cache through mate.api instead of a capability.
     ("concept_drift_explainer", "platform-internals"),
 }
+
+# Modules cannot import each other, so these files exist as copies: the first path is the
+# source, the others must equal it byte for byte. To let a copy go its own way, remove it
+# here and say in its docstring how it differs.
+VENDORED = (
+    ("complexity/complexity_core.py", "complexity_over_time/complexity_core.py"),
+    ("complexity_v2/metrics_core.py", "complexity_v2_over_time/metrics_core.py"),
+    (
+        "complexity/panel/info-hint.tsx",
+        "complexity_over_time/panel/info-hint.tsx",
+        "complexity_v2/panel/info-hint.tsx",
+        "complexity_v2_over_time/panel/info-hint.tsx",
+    ),
+)
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -150,11 +165,32 @@ def check_scan(repo: Path) -> tuple[list[str], list[str]]:
         folder = manifest.parent
         for finding in scan_module(folder, versioned_files(folder)):
             line = f"{folder.name}: {finding}"
-            if finding.severity == "block" and (folder.name, finding.rule) not in KNOWN_FINDINGS:
+            if finding.severity == "block" and (folder.name, finding.rule) in KNOWN_FINDINGS:
+                report.append(line.replace(": BLOCK ", ": KNOWN ", 1))
+            elif finding.severity == "block":
                 problems.append(line)
             else:
                 report.append(line)
     return problems, report
+
+
+def check_vendored(repo: Path, groups: Sequence[Sequence[str]] = VENDORED) -> list[str]:
+    problems: list[str] = []
+    for source, *copies in groups:
+        original = repo / "modules" / source
+        if not original.is_file():
+            problems.append(f"modules/{source} is missing, but VENDORED names it as a source")
+            continue
+        for copy in copies:
+            path = repo / "modules" / copy
+            if not path.is_file():
+                problems.append(f"modules/{copy} is missing, but VENDORED names it as a copy")
+            elif path.read_bytes() != original.read_bytes():
+                problems.append(
+                    f"modules/{copy} differs from its source modules/{source}; "
+                    "make the same change in both"
+                )
+    return problems
 
 
 def check_catalog(repo: Path) -> list[str]:
@@ -177,7 +213,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: cannot compare with {args.base!r}: {exc.stderr.strip()}", file=sys.stderr)
         return 1
     blocked, report = check_scan(REPO)
-    problems += blocked + check_catalog(REPO)
+    problems += blocked + check_vendored(REPO) + check_catalog(REPO)
 
     changed = changed_modules(REPO, git("merge-base", args.base, "HEAD", cwd=REPO).strip())
     review = [line for line in report if line.split(":")[0] in changed]
