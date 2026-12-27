@@ -391,9 +391,20 @@ if __name__ == "__main__":
         OVERRIDE_FILE = Path(tmp) / "override.yml"
         OVERRIDE_FILE.write_text(OVERRIDE)
         dockerfile = str(ROOT / "apps/api/Dockerfile")
-        subprocess.run(
-            ["docker", "build", "-q", "-f", dockerfile, "-t", IMAGE, str(ROOT)], check=True
-        )
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        build = ["docker", "build", "-q", "-f", dockerfile, "-t", IMAGE]
+        subprocess.run([*build, "--build-arg", f"MATE_COMMIT={commit}", str(ROOT)], check=True)
+        # A cited result names the commit of the image; without the argument it says "unknown".
+        tell = "from mate.api.build import build_commit; print(build_commit())"
+        said = subprocess.run(
+            ["docker", "run", "--rm", IMAGE, "python", "-c", tell],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        assert said == commit, f"the image says it was built from {said!r}, not {commit}"
         try:
             compose("up", "-d", "check-api")
             wait_for("the API", lambda: request("GET", "/health"))

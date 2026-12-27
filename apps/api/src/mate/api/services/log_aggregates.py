@@ -37,6 +37,7 @@ from mate.api.ingest.detect import detect_format, original_extension, sniff_form
 from mate.api.ingest.dispatch import IMPORT_JOB_TYPE
 from mate.api.ingest.storage import log_paths
 from mate.api.jobs.runtime import JobRuntime
+from mate.api.modules.event_editing import EDITED_BEFORE_COPY, cells_edited
 from mate.api.modules.event_filters import quote_ident as _quote_ident
 from mate.api.modules.event_filters import validate_filters
 from mate.api.modules.event_log_access import EventLogAccess, file_identity
@@ -123,8 +124,7 @@ async def require_ready_ocel(log_id: str, session: AsyncSession, user_id: str) -
         raise HTTPException(
             status_code=409,
             detail=(
-                "This is a case-centric log; the /ocel/* endpoints apply only to "
-                "object-centric (OCEL) logs."
+                "This is a case-centric log; object types exist only in object-centric (OCEL) logs."
             ),
         )
     return row
@@ -335,7 +335,11 @@ async def variant_rows(
     sort_col, _, direction = sort.partition(":")
     direction = (direction or "desc").lower()
     if sort_col not in VARIANT_SORTS:
-        raise HTTPException(status_code=422, detail=f"Unknown variants sort: {sort_col!r}.")
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown variants sort: {sort_col!r}. Use one of {', '.join(VARIANT_SORTS)}, with "
+            "':asc' or ':desc' behind it.",
+        )
     if direction not in {"asc", "desc"}:
         raise HTTPException(status_code=422, detail="sort direction must be asc/desc.")
 
@@ -1235,7 +1239,11 @@ async def duplicate_log(session: AsyncSession, src: EventLog, user_id: str) -> E
                 relations_count=src.relations_count,
                 date_min=src.date_min,
                 date_max=src.date_max,
-                detected_schema=src.detected_schema,
+                detected_schema=(
+                    {**(src.detected_schema or {}), EDITED_BEFORE_COPY: True}
+                    if await cells_edited(session, src)
+                    else src.detected_schema
+                ),
                 column_roles=src.column_roles,
                 mapping_needs_review=src.mapping_needs_review,
                 description=src.description,

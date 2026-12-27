@@ -317,6 +317,7 @@ PUBLIC_URL=https://mate.example.org TLS_CERT_DIR=/etc/letsencrypt/live/<host nam
 Then start the stack:
 
 ```bash
+export MATE_COMMIT=$(git rev-parse HEAD)   # named in cited results
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 

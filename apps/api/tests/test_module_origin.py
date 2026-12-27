@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +14,16 @@ import pytest
 from httpx import AsyncClient
 
 from mate.api.auth.dependencies import CurrentUser, get_current_user
+from mate.api.build import build_commit
 from mate.api.ingest.storage import log_paths
 from mate.api.modules import get_module_loader
-from mate.api.modules.cache import DataVersion, ResultCache, result_dir
+from mate.api.modules.cache import (
+    DataVersion,
+    ResultCache,
+    module_software,
+    result_dir,
+    software_versions,
+)
 from mate.api.storage import sync
 
 from .conftest import TEST_USER_ID
@@ -241,6 +249,7 @@ async def test_the_method_names_the_settings_of_the_result_not_the_current_ones(
     assert [r["key"] for r in out["results"]] == ["count"]
     assert "Settings: k = 5." in out["text"]
     assert out["software"]["mate"] and out["software"]["pm4py"] in out["text"]
+    assert out["software"]["commit"] == build_commit() and build_commit() in out["text"]
     assert any("server" in line for line in out["not_recorded"])
 
     # The file is recognisable, its name is not in it unless asked for.
@@ -269,6 +278,21 @@ async def test_the_method_names_the_settings_of_the_result_not_the_current_ones(
         assert ("register order" in resp.text) is asked
 
 
+def test_the_build_names_its_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The image's build argument wins; a tag like "latest" is no commit; a checkout asks git."""
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    for given, told in ((commit, commit), ("latest", "unknown"), ("", "unknown")):
+        build_commit.cache_clear()
+        monkeypatch.setenv("MATE_COMMIT", given)
+        assert build_commit() == told
+    monkeypatch.delenv("MATE_COMMIT")
+    build_commit.cache_clear()
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True
+    )
+    assert head.returncode != 0 or build_commit().removesuffix("-dirty") == head.stdout.strip()
+
+
 @pytest.mark.asyncio
 async def test_a_route_that_needs_a_log_says_so(client_with_sample_mod: AsyncClient) -> None:
     base = "/api/v1/modules/sample_mod"
@@ -276,3 +300,47 @@ async def test_a_route_that_needs_a_log_says_so(client_with_sample_mod: AsyncCli
     assert missing.status_code == 422
     assert "log_id" in missing.json()["detail"]
     assert (await client_with_sample_mod.get(f"{base}/ping")).status_code == 200
+
+
+def test_a_module_is_cited_with_its_own_libraries(tmp_path: Path) -> None:
+    """A subprocess module with pandas 2 was cited with the platform's pandas 3."""
+    for name in ("pandas-2.2.2", "Some_Method-1.4", "not_asked_for-9.9"):
+        (tmp_path / f"{name}.dist-info").mkdir()
+    platform = software_versions()
+    declared = ["pandas>=2,<3", "some-method @ git+https://example.org/x.git"]
+
+    apart = module_software(tmp_path, declared, own_process=True)
+    assert (apart["pandas"], apart["some-method"]) == ("2.2.2", "1.4")
+    assert apart["commit"] == platform["commit"]
+    assert "pm4py" not in apart and "not-asked-for" not in apart
+
+    # In the API's process both copies can be the one that computed.
+    shared = module_software(tmp_path, declared, own_process=False)
+    assert shared["pandas"] == platform["pandas"]
+    assert shared["pandas (module's own)"] == "2.2.2"
+
+
+@pytest.mark.asyncio
+async def test_only_an_edited_log_is_cited_as_edited(client_with_sample_mod: AsyncClient) -> None:
+    """Every log with a committed filter was cited as "cells were edited", and a duplicate
+    of an edited log as the unchanged file."""
+    client = client_with_sample_mod
+    log_id = await _seed_sample_log(client)
+    base = "/api/v1/event-logs"
+
+    async def edited(log: str) -> bool:
+        out = (await client.get(f"{base}/{log}/modules/sample_mod/origin/method")).json()
+        assert ("Cells were edited" in out["text"]) is out["log"]["edited"]
+        return out["log"]["edited"]
+
+    committed = await client.put(f"{base}/{log_id}/active-filter", json={"filter": FILTER})
+    assert committed.status_code == 200, committed.text
+    assert not await edited(log_id)
+
+    patched = await client.patch(
+        f"{base}/{log_id}/events/0", json={"field": "activity", "value": "something else"}
+    )
+    assert patched.status_code == 200, patched.text
+    assert await edited(log_id)
+    copy = (await client.post(f"{base}/{log_id}/duplicate")).json()["id"]
+    assert await edited(copy)

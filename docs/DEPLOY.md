@@ -600,6 +600,7 @@ $DC exec api python -m mate.api.storage.migration to_s3   # copy-only, re-runnab
 ## 5. Bring it up
 
 ```bash
+export MATE_COMMIT=$(git rev-parse HEAD)   # named in cited results; `make up` and deploy.sh do this
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 docker compose logs -f api      # first boot installs module deps – up to ~10 min (cv4cdd pulls TensorFlow)
 ```

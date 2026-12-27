@@ -13,6 +13,7 @@ import contextlib
 import hashlib
 import json
 import platform
+import re
 import shutil
 import threading
 import zlib
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from mate.api import __version__
+from mate.api.build import build_commit
 from mate.api.config import get_settings
 from mate.api.path_segments import safe_segment
 from mate.api.storage import eviction
@@ -42,14 +44,50 @@ if TYPE_CHECKING:
     from mate.api.db.models import EventLog
 
 
+_RESULT_LIBRARIES = ("pm4py", "duckdb", "pandas", "numpy")
+_DIST_INFO = re.compile(r"([A-Za-z0-9._]+)-([A-Za-z0-9.+!_]+)\.dist-info")
+
+
+def _canonical(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 @lru_cache(maxsize=1)
 def software_versions() -> dict[str, str]:
-    """What this process computes with, besides the module: MATE, Python and the libraries
-    whose version can change a result."""
-    versions = {"mate": __version__, "python": platform.python_version()}
-    for name in ("pm4py", "duckdb", "pandas", "numpy"):
+    """What this process computes with, besides the module: MATE and its commit, Python and
+    the libraries whose version can change a result."""
+    versions = {
+        "mate": __version__,
+        "commit": build_commit(),
+        "python": platform.python_version(),
+    }
+    for name in _RESULT_LIBRARIES:
         with contextlib.suppress(metadata.PackageNotFoundError):
             versions[name] = metadata.version(name)
+    return versions
+
+
+def module_software(
+    site_packages: Path, packages: list[str], *, own_process: bool
+) -> dict[str, str]:
+    """`software_versions` for a module with its own packages.
+
+    A module in its own process computes with its own pandas, not with the platform's. One
+    in the API's process can meet both (`ctx.run_in_process` prefers its own), so both are
+    named. Reads folder names only: the packages of an upload are not trusted."""
+    installed: dict[str, str] = {}
+    if site_packages.is_dir():
+        for entry in site_packages.iterdir():
+            if found := _DIST_INFO.fullmatch(entry.name):
+                installed[_canonical(found[1])] = found[2]
+    versions = dict(software_versions())
+    if own_process:
+        for name in _RESULT_LIBRARIES:
+            versions.pop(name, None)
+    declared = [m[0] for p in packages if (m := re.match(r"[A-Za-z0-9._-]+", p.strip()))]
+    for name in dict.fromkeys(map(_canonical, (*_RESULT_LIBRARIES, *declared))):
+        if (version := installed.get(name)) is not None and versions.get(name) != version:
+            versions[f"{name} (module's own)" if name in versions else name] = version
     return versions
 
 
@@ -72,7 +110,7 @@ class Stamp(NamedTuple):
     revision: int
     module_version: str | None = None
     computed_at: datetime | None = None
-    # The analysis settings (`dataset_config.recorded_settings`) and `software_versions`. For
+    # The analysis settings (`dataset_config.recorded_settings`) and `module_software`. For
     # the reader only: neither makes a result outdated.
     settings: dict[str, Any] | None = None
     software: dict[str, str] | None = None
@@ -135,9 +173,11 @@ class ResultCache:
         current_only: bool = False,
         module_version: str | None = None,
         settings: dict[str, Any] | None = None,
+        software: dict[str, str] | None = None,
     ) -> None:
         self._data_version = data_version
         self._settings = settings
+        self._software = software
         self._module_version = module_version
         # For readers that cannot ask (an AI prompt): an outdated entry does not exist.
         self._current_only = current_only
@@ -217,7 +257,7 @@ class ResultCache:
                         self._module_version,
                         datetime.now(UTC).replace(microsecond=0),
                         self._settings,
-                        software_versions(),
+                        self._software or software_versions(),
                     )
                     stamp.write_text(made.dump())
             storage_sync.persist_dir_sync(self.dir)

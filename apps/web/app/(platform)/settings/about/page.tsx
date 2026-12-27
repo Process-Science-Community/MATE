@@ -61,6 +61,7 @@ type DiagnosticsLogs = {
 
 type Diagnostics = {
   platform_version?: string;
+  commit?: string;
   python?: string;
   is_admin?: boolean;
   system?: DiagnosticsSystem;
@@ -140,7 +141,8 @@ export default function AboutPage() {
         </CardHeader>
         <CardContent className="space-y-4 text-sm">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Stat label="Version" value={data?.platform_version ?? "0.1.1"} />
+            <Stat label="Version" value={data?.platform_version ?? "—"} />
+            <Stat label="Commit" value={data?.commit ?? "—"} />
             <Stat label="License" value="MIT" />
           </div>
           <LegalLinks />

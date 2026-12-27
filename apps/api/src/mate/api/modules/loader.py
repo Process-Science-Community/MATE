@@ -29,6 +29,7 @@ import sys
 import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast, get_type_hints
 
@@ -49,7 +50,7 @@ from mate.api.jobs.slots import ComputeTicket
 from mate.api.modules import config_secrets
 from mate.api.modules.availability import Availability
 from mate.api.modules.availability import evaluate as evaluate_availability
-from mate.api.modules.cache import DataVersion, ResultCache, filter_variant
+from mate.api.modules.cache import DataVersion, ResultCache, filter_variant, module_software
 from mate.api.modules.content_hash import module_content_hash
 from mate.api.modules.dataset_config import (
     apply_dataset_config,
@@ -176,6 +177,19 @@ class LoadedModule:
     @property
     def manifest(self) -> Manifest:
         return self.discovered.manifest
+
+    @cached_property
+    def software(self) -> dict[str, str]:
+        """The versions the module's results are computed with."""
+        python = self.manifest.dependencies.python
+        folder = self.discovered.folder
+        return module_software(
+            venv_site_packages(folder),
+            python.packages,
+            own_process=python.isolation == "subprocess"
+            or self.manifest.runtime.kind == "jvm"
+            or is_sandboxed(folder),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2294,6 +2308,7 @@ class ModuleLoader:
                     current_only=current_results_only or restrict_event_log,
                     module_version=self.run_version(self.cache_owner(module_id)),
                     settings=settings,
+                    software=running.software if running is not None else None,
                 )
                 if log_id
                 else _UnboundCache()

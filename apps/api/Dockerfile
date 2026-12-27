@@ -82,6 +82,11 @@ USER 1000:1000
 
 EXPOSE 8000
 
+# Which source this image was built from, for "About" and cited results. This far down because
+# it changes with every commit and rebuilds every layer below it.
+ARG MATE_COMMIT=unknown
+ENV MATE_COMMIT=${MATE_COMMIT}
+
 # `exec` so uvicorn replaces the shell as the container's main process: without
 # it a non-interactive `sh` sits in front as the signal target, ignores the
 # SIGTERM `docker stop` / `compose down` sends (PID 1 has no default handler),
