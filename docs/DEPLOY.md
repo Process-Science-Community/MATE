@@ -314,7 +314,7 @@ How it is built and how to change it: `infra/keycloak/themes/README.md`.
 
 ## 3. cv4cdd model (optional)
 
-The model (~0.5 GB) is not in the repo. Upload it as a `.tar.zst` archive on the
+The model (~0.5 GB) is not in the repo. As an administrator, upload it as a `.tar.zst` archive on the
 settings page of **CV4CDD - Concept Drift Detection** (module page → Configure →
 *Detection model*). It is unpacked into `modules/cv4cdd/model/` on the host and
 shared by all accounts; each account selects which model it uses. No extra mount is
@@ -382,6 +382,38 @@ On a shared box set `MAX_OFFLOADS_PER_USER` **below** `MODULE_PROCESS_POOL_SIZE`
 single user can hold every offload slot, and cap `DUCKDB_THREADS` / `DUCKDB_MEMORY_LIMIT`
 so one query can't monopolise cores or RAM. Leaving them unset keeps single-tenant
 behaviour (no per-user throttling).
+
+### Storage and request limits
+
+On by default, also in production. Every variable is in `.env.example`; a change needs
+`$DC up -d api`.
+
+| What | Default | What the user gets |
+|---|---|---|
+| Disk space and event logs per user (`USER_STORAGE_QUOTA_BYTES`, `USER_MAX_EVENT_LOGS`) | 5 GiB, 100 logs | `507` with the numbers. Admin → Users → a user sets other limits for that account. |
+| Free space on the data volume (`STORAGE_MIN_FREE_BYTES`) | 5 GiB, at most a tenth of the volume | `507` for imports and calculations. Reading and deleting keep working. |
+| One event log upload (`MAX_UPLOAD_BYTES`) | 2 GiB | `413` |
+| Body of any other request (`MAX_REQUEST_BYTES`) | 10 MiB; module archives and module routes 50 MiB | `413` |
+| Requests per user and minute (`RATE_LIMIT_*`) | 1200 in all, 60 imports, 30 AI, 20 exports | `429` with `Retry-After` |
+| Module uploads and new API tokens per user and hour | 60 and 20 | `429` with `Retry-After` |
+| Requests without a login, per address and minute | 600 | `429` with `Retry-After` |
+
+- Limits count per account, so a class behind one university address does not share them.
+  Only requests without a valid login count per address.
+- `TRUSTED_PROXY_HOPS` says whose address that is. The prod overlay sets 1: Caddy replaces
+  `X-Forwarded-For` with the address it sees, which is the university's proxy, so all
+  requests without a login share one budget. To tell clients apart, let Caddy trust that
+  proxy (`trusted_proxies`) and set 2 in the same change. 2 without it is wrong.
+- A body limit in Caddy must be slightly above these values, or users get Caddy's bare `413`.
+- The counters live in the API process: correct for exactly one api replica.
+
+### Content Security Policy
+
+The web app sends an enforced policy with a fresh nonce per page (`apps/web/lib/csp.ts`);
+Caddy adds none to it. Scripts need the nonce, so injected markup cannot run code. Styles keep
+`'unsafe-inline'`, because the graph and chart libraries position elements with style
+attributes. A new external address that the browser should call must be added there. The
+static landing page has the report-only policy from the `Caddyfile`.
 
 ## 4b. Graph sidecar (Neo4j, optional)
 

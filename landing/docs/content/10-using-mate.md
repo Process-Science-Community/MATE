@@ -52,6 +52,9 @@ The checklist mirrors the real job: *Uploading file*, *Reading columns*, *Readin
 
 Fixable problems are repaired rather than rejected — case-insensitive duplicate columns are merged, values are coerced to their column type, timestamps normalised — and the count of fixes is reported. A module that fails is marked and never affects the log.
 
+> [!NOTE]
+> Every account has a storage limit and a maximum number of event logs. The import page shows how much of it you use, and *Settings → General* shows what uses the space. Module results count too. If you need more, delete logs or ask an admin.
+
 ## After the import
 
 | Action | Where | Effect |
