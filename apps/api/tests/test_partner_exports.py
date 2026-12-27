@@ -301,6 +301,13 @@ def test_error_says_where_and_what_to_do(content: str, says: str, tmp_path: Path
         _build(path, tmp_path, csv_mapping=mapping)
 
 
+def test_a_file_without_events_is_refused_before_the_mapping(tmp_path: Path) -> None:
+    path = tmp_path / "x.csv"
+    path.write_text("case;activity;timestamp\n")
+    with pytest.raises(ValueError, match="no events"):
+        probe_staged(path, "csv")
+
+
 def test_a_role_the_user_left_empty_is_not_guessed() -> None:
     columns = ["case_id", "activity", "timestamp", "Amount"]
     assert resolve_roles(columns).roles["cost"] == "Amount"

@@ -123,6 +123,8 @@ def _sample_frame(path: Path, source_format: str) -> tuple[pd.DataFrame, dict[st
                 "log needs at least three (case, activity, time), separated by commas, "
                 "semicolons, tabs or |."
             )
+        if frame.empty:
+            raise ValueError("The file has a header line but no events. Export it again with rows.")
         return frame, {
             "delimiter": fmt.delimiter,
             "encoding": fmt.encoding.label,

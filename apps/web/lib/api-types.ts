@@ -55,6 +55,12 @@ export interface ProbeColumn {
   /** Fraction of sampled rows carrying a non-empty value (0–1). */
   coverage: number;
   samples: string[];
+  /** Set if the column holds dates: the first one as the import will read it (UTC). */
+  first_date?: string | null;
+  /** The values do not tell whether 03/04 is in March or in April. */
+  date_order_ambiguous?: boolean;
+  /** False if every date is at midnight. */
+  has_time?: boolean;
 }
 
 /** Result of staging an upload: the bytes are on the server (referenced by
@@ -78,6 +84,11 @@ export interface LogProbeResponse {
   delimiter: string | null;
   event_element: string | null;
   event_path: string | null;
+  /** Text encoding of a CSV file, and whether that had to be guessed. */
+  encoding?: string | null;
+  encoding_guessed?: boolean;
+  /** Lines above the header that are left out (a report title, "sep=;"). */
+  lines_above_header?: number;
 }
 
 /** One file inside an uploaded archive. */

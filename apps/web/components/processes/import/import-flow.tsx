@@ -34,6 +34,8 @@ import {
 } from "@/components/processes/import/file-step";
 import { ImportProgress } from "@/components/processes/import/import-progress";
 import {
+  columnRolesFor,
+  dateOrderOpen,
   hasLowConfidence,
   initialMapping,
   MappingStep,
@@ -211,7 +213,7 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
       const resp = await importer.mutateAsync({
         stagingToken: probe.staging_token,
         name: name || probe.filename || undefined,
-        columnRoles: probe.needs_mapping ? mapping.roles : undefined,
+        columnRoles: columnRolesFor(probe, mapping),
         ...parserMappingFor(probe, mapping),
       });
       track(EV.PROCESS_IMPORT_FINISHED, { source: "file", format: probe.source_format, ok: true });
@@ -239,7 +241,11 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
   }, [mapping, track]);
 
   const canImport = Boolean(
-    confirmed && mapping && (!probe?.needs_mapping || missingRequiredRoles(mapping).length === 0),
+    confirmed &&
+      probe &&
+      mapping &&
+      (!probe.needs_mapping ||
+        (missingRequiredRoles(mapping).length === 0 && !dateOrderOpen(probe, mapping))),
   );
 
   const enter = useMemo(

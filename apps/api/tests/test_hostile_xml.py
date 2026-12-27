@@ -91,6 +91,7 @@ async def test_a_staged_file_cannot_open_other_files_on_the_server(
     secret = session_data_dir / "secret.txt"
     secret.write_text(SECRET)
     dtd = f'<!ENTITY % f SYSTEM "{secret.as_uri()}"><!ENTITY % w "<!ENTITY x \'%f;\'>">%w;'
+    dtd += "\n<!-- a second line: a CSV without events is refused -->\n"
     staged = await client.post("/api/v1/event-logs/stage", files={"file": ("a.csv", dtd)})
     token = staged.json()["staging_token"]
     (path,) = (session_data_dir / "staging").glob(f"*/{token}/original*")

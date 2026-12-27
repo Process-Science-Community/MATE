@@ -19,10 +19,15 @@ import type { EventLogColumnOverrides, EventLogDetail } from "@/lib/api-types";
 import { useUpdateEventLog } from "@/lib/queries";
 import { formatDateRange, formatRelative } from "@/lib/format";
 
+import { ImportNotes } from "@/components/processes/import-notes";
+
 import { SectionShell } from "./general-section";
 
 interface DetectedSchema {
   columns?: unknown;
+  /** Text encoding of a CSV file, and whether the file left it open. */
+  encoding?: string;
+  encoding_guessed?: boolean;
   row_count?: unknown;
 }
 
@@ -62,7 +67,7 @@ export function SchemaSection({ logId, log }: { logId: string; log: EventLogDeta
   return (
     <SectionShell
       title="Source & schema"
-      description="Where this log came from and what's inside it."
+      description="Where this log came from and what's inside it. Times are shown as the file states them; a time with a UTC offset is converted to UTC."
     >
       <dl className="mb-5 grid gap-y-2 gap-x-6 text-sm sm:grid-cols-2">
         <DetailRow label="Source format" value={log.source_format ?? "–"} />
@@ -72,7 +77,16 @@ export function SchemaSection({ logId, log }: { logId: string; log: EventLogDeta
           value={log.imported_at ? formatRelative(log.imported_at) : "–"}
         />
         <DetailRow label="Date range" value={formatDateRange(log.date_min, log.date_max)} />
+        {detected?.encoding && (
+          <DetailRow
+            label="Text encoding"
+            value={`${detected.encoding}${detected.encoding_guessed ? " (guessed)" : ""}`}
+          />
+        )}
       </dl>
+      <div className="mb-5 empty:hidden">
+        <ImportNotes log={log} />
+      </div>
 
       {columns.length > 0 ? (
         <>

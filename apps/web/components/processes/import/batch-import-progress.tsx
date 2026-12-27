@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Check, Circle, Loader2, X } from "lucide-react";
 
+import { ImportNotes } from "@/components/processes/import-notes";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/cn";
@@ -101,6 +102,7 @@ function ImportRow({ item }: { item: QueuedImport }) {
         >
           {detail}
         </div>
+        {isReady && <ImportNotes log={log} />}
         {!isFailed && !isReady && active && (
           <Progress
             value={active.pct ?? undefined}
