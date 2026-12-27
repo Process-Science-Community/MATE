@@ -228,7 +228,7 @@ function TokensCard({ info }: { info: McpInfo | undefined }) {
       setCreated(result);
       setName("");
       setScopes(new Set());
-      toast.success("Token created – copy it now, it won't be shown again.");
+      toast.success("Token created – copy it now, it won’t be shown again.");
     } catch (err) {
       toast.error(`Couldn't create token: ${errMessage(err)}`);
     }
@@ -280,7 +280,7 @@ function TokensCard({ info }: { info: McpInfo | undefined }) {
 
         {created && (
           <div className="space-y-2 rounded-md border border-primary/40 bg-primary/5 p-3">
-            <p className="text-sm font-medium">Copy your new token now — it won't be shown again.</p>
+            <p className="text-sm font-medium">Copy your new token now — it won’t be shown again.</p>
             <div className="flex items-center gap-2">
               <code className="flex-1 truncate rounded bg-muted px-2 py-1 text-xs">{created.token}</code>
               <Button size="sm" onClick={() => void copy(created.token, "Token")}>

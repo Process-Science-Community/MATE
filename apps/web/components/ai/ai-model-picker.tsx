@@ -135,7 +135,10 @@ export function AiModelPicker({
     }
   };
 
-  const allModels: ModelInfo[] = modelsQuery.data?.models ?? [];
+  const allModels = useMemo<ModelInfo[]>(
+    () => modelsQuery.data?.models ?? [],
+    [modelsQuery.data],
+  );
 
   const displayedModels = useMemo(() => {
     if (!preferEmbeddingModels) return allModels;

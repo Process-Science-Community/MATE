@@ -253,7 +253,7 @@ export function ComplexityV2OverTimePanel({ logId }: { logId: string; moduleId: 
   // Keep the metric selection valid as the available metric keys change.
   // Functional update + identity short-circuit avoids a render loop on the
   // fresh `[]` ref.
-  const metricKeys = q.data?.metric_keys ?? [];
+  const metricKeys = useMemo(() => q.data?.metric_keys ?? [], [q.data]);
   useEffect(() => {
     if (metricKeys.length === 0) return;
     setSelectedKpis((prev) => {

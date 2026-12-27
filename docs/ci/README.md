@@ -26,7 +26,7 @@ pull_request ─► plan ──► static ─┐
 | `api` | `ci-api` | `apps/api/tests` (1129 tests on 2026-12-26), parallel via pytest-xdist | 62 s (176 s serial), measured with 981 tests |
 | `postgres` | `ci-postgres` | the whole API suite on PostgreSQL 16, production's database: real migrations instead of `create_all`, real transactions. Needs Docker, starts its own container. Runs with `api`, unless that was narrowed to named files | 60 s, `api` on the same machine (8 cores) 32 s; both about 80 s with `-n 4` |
 | `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s, measured with 16 suites (19 on 2026-12-26) |
-| `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel + a check that their Tailwind classes compile | 5-17 s |
+| `web` | `ci-web` | npm audit of what ships ([`web_audit.py`](../../scripts/ci/web_audit.py): fails on a critical/high advisory with a fix older than 7 days, warns if npm does not answer) + ESLint for `apps/web` and the module panels + `tsc --noEmit` + esbuild of every module panel + a check that their Tailwind classes compile | 12-25 s, of which the audit 1 s and ESLint 5 s |
 | `jvm` | `ci-jvm` | `make jvm` (incl. SDK unit tests) + cross-runtime conformance, on JDK 21 | see §6 |
 
 CI runs exactly the `make ci-*` targets, so a local run is the same check.
@@ -204,8 +204,6 @@ three times as long as on SQLite.
   guard module code. Ruff does.
 - **No Docker build check.** Dockerfile and compose changes run test lanes only; no image is built.
   An image build on `main`/schedule is a candidate if image breakage shows up.
-- **No ESLint gate.** `next lint` has no config. Add one (prefer a non-interactive flat
-  config) before gating on it.
 - **Module suites run on the platform env**, so module-only dependencies make tests
   skip. Running each suite in its materialised module venv would close that gap. Closed
   for `ocelescope_bridge`, whose tests need its own runtime: with `CI` set they install it

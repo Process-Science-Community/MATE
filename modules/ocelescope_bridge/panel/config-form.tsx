@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -384,18 +384,15 @@ function UnionField({
   const keysOf = (s: JsonSchema) => Object.keys(s.properties ?? {});
   const current = (value ?? {}) as Value;
   // The variant whose fields best match the current value.
-  const active = useMemo(() => {
-    let best = 0;
-    let bestScore = -1;
-    resolved.forEach((s, i) => {
-      const score = keysOf(s).filter((k) => k in current).length;
-      if (score > bestScore) {
-        best = i;
-        bestScore = score;
-      }
-    });
-    return best;
-  }, [resolved, current]);
+  let active = 0;
+  let bestScore = -1;
+  resolved.forEach((s, i) => {
+    const score = keysOf(s).filter((k) => k in current).length;
+    if (score > bestScore) {
+      active = i;
+      bestScore = score;
+    }
+  });
 
   useEffect(() => {
     if (value === undefined && resolved[0]) onChange(defaultsFor(resolved[0], ctx.root));

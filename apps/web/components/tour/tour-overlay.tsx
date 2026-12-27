@@ -147,6 +147,7 @@ function TourRunner() {
   // Measure the rendered card (offset size → ignores the entrance transform) and
   // reposition when it changes; the body text length varies per step so the card
   // height does too. Guarded so the setState doesn't loop.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- measures after every render; the guard ends the loop
   useLayoutEffect(() => {
     const el = tipRef.current;
     if (!el) return;

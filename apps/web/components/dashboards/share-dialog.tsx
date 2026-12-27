@@ -113,7 +113,7 @@ export function ShareDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>Share "{dashboardName}"</DialogTitle>
+          <DialogTitle>Share “{dashboardName}”</DialogTitle>
           <DialogDescription>
             Give other members read-only access to this dashboard.
           </DialogDescription>
@@ -124,7 +124,7 @@ export function ShareDialog({
           <Skeleton className="h-10 w-full" />
         ) : (targets.data ?? []).length === 0 ? (
           <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">
-            You're not in any team yet. Ask an admin to add you to a team – you can then share
+            You’re not in any team yet. Ask an admin to add you to a team – you can then share
             with your teammates.
           </p>
         ) : (
