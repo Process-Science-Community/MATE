@@ -2,12 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { Position, type Edge, type Node } from "@xyflow/react";
-import ELK from "elkjs/lib/elk.bundled.js";
 
 import { VizEmpty } from "@/components/visualizations/viz-shell";
 import { CanvasShell } from "@/components/visualizations/canvases/shared/canvas-shell";
 
-const elk = new ELK();
+// 1.4 MB of layout engine: its own chunk, fetched while the card's data is on its way.
+const elkReady = import("elkjs/lib/elk.bundled.js").then((m) => new m.default());
+elkReady.catch(() => null); // reported by the layout() call that awaits it
 
 export type FlowDirection = "LR" | "TB";
 
@@ -17,6 +18,7 @@ const size = (n: Node, key: "width" | "height", d: number): number =>
 async function layout(nodes: Node[], edges: Edge[], direction: FlowDirection) {
   const ids = new Set(nodes.map((n) => n.id));
   const kept = edges.filter((e) => ids.has(e.source) && ids.has(e.target));
+  const elk = await elkReady;
   const res = await elk.layout({
     id: "root",
     layoutOptions: {

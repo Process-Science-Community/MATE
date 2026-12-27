@@ -4,9 +4,11 @@ import type { WidgetPropSchema } from "@/lib/dashboard-queries";
 import type { VizSpec } from "@/lib/visualizations/types";
 
 import { TreeViz } from "../tree/tree-viz";
-import { TreeDiagramViz } from "../tree/tree-diagram";
-import { PetriNetViz } from "./petri-net";
-import { ProcessMapViz } from "./process-map";
+import { lazyViz } from "../lazy-viz";
+
+const TreeDiagramViz = lazyViz(() => import("../tree/tree-diagram").then((m) => m.TreeDiagramViz));
+const PetriNetViz = lazyViz(() => import("./petri-net").then((m) => m.PetriNetViz));
+const ProcessMapViz = lazyViz(() => import("./process-map").then((m) => m.ProcessMapViz));
 
 const DIRECTION: WidgetPropSchema = {
   type: "string",
