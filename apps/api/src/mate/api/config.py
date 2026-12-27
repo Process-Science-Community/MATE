@@ -23,6 +23,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        hide_input_in_errors=True,  # it can be a secret, and errors end up in logs
     )
 
     data_dir: Path = Field(default=Path("data"), description="Bind-mounted persistent data root.")

@@ -57,7 +57,7 @@ class Vm:
         self.git(tmp, "init", "-q", "--bare", "-b", "main", str(self.origin))
         self.git(tmp, "clone", "-q", str(self.origin), str(self.laptop))
         self.git(self.laptop, "switch", "-qc", "main")
-        for name in ("deploy.sh", "deploy-remote.sh", "lib/ops.sh"):
+        for name in ("deploy.sh", "deploy-remote.sh", "prepare-upgrade.sh", "lib/ops.sh"):
             target = self.laptop / "scripts" / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / "scripts" / name, target)
@@ -199,7 +199,7 @@ def test_refuses_before_it_connects(
     assert not (vm.tmp / "ssh.log").exists()
 
 
-@pytest.mark.parametrize("step", ["config", "preflight", "build"])
+@pytest.mark.parametrize("step", ["config", "preflight", "build", "settings"])
 def test_a_failure_before_the_switch_stops_nothing(vm: Vm, step: str) -> None:
     vm.commit("0002")
     # The live files are fine: only the new version refuses.
@@ -218,6 +218,51 @@ def test_dry_run_reports_and_changes_nothing(vm: Vm) -> None:
     assert vm.untouched()
     assert not any("build" in c.split() for c in vm.docker["log"])
     assert vm.git(vm.vm, "rev-parse", "HEAD") == vm.first
+
+
+def test_prepare_makes_an_old_installation_ready_and_loses_nothing(vm: Vm) -> None:
+    vm.commit("0002")
+    (vm.vm / ".env").write_text(
+        "TLS_CERT_DIR=/certs\nAPP_DB_PASSWORD=mate\nUSER_TRACKING_ONBOARDING=force\n"
+        "AUTH_SECRET=a-real-secret-of-this-machine\nPUBLIC=kept"  # no newline at the end
+    )
+    vm.change(lambda s: s.update(old_usage=7))
+    result = vm.deploy("--prepare")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert vm.untouched()
+
+    text = (vm.vm / ".env").read_text()
+    env = dict(line.split("=", 1) for line in text.splitlines())
+    assert env["PUBLIC"] == "kept" and env["AUTH_SECRET"] == "a-real-secret-of-this-machine"
+    assert env["USER_TRACKING_ONBOARDING"] == "on", "force would track objectors after a rollback"
+    assert env["MATE_UID"] == str(os.getuid())
+    new = [k for k in env if k.endswith(("PASSWORD", "SECRET", "KEY")) and k != "AUTH_SECRET"]
+    assert len(new) == 5 and all(len(env[k]) >= 32 for k in new)
+    assert not [k for k in new if env[k] in result.stdout + result.stderr], "a secret in the log"
+    assert (vm.vm / ".env").stat().st_mode & 0o077 == 0
+    for name in ("OPERATOR_EMAIL", "PRIVACY_CONTACT", "deletes 7 events"):
+        assert name in result.stdout
+    record = vm.vm / ".backup/deploy"
+    assert len(list(record.glob("usage-*.dump"))) == 1
+    assert "APP_DB_PASSWORD=mate\n" in next(record.glob("env-*")).read_text()
+
+    assert vm.deploy("--prepare").returncode == 0
+    assert (vm.vm / ".env").read_text() == text, "a second run changes nothing"
+
+    # The databases learn their new passwords while nothing uses them.
+    assert vm.deploy().returncode == 0
+    assert vm.docker["sql"] == [
+        f"alter user mate password '{env['APP_DB_PASSWORD']}';",
+        f"alter user keycloak password '{env['KEYCLOAK_DB_PASSWORD']}';",
+    ]
+
+
+def test_prepare_never_writes_a_keycloak_password_that_keycloak_refused(vm: Vm) -> None:
+    vm.change(lambda s: s["fail"].append("kcadm"))
+    result = vm.deploy("--prepare")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "KEYCLOAK_ADMIN_PASSWORD" not in (vm.vm / ".env").read_text()
+    assert "KEYCLOAK_ADMIN_PASSWORD: change it in the Keycloak admin console" in result.stdout
 
 
 def test_running_jobs_are_waited_for_or_interrupted_on_request(vm: Vm) -> None:

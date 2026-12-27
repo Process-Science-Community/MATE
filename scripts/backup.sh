@@ -47,9 +47,10 @@ finish() {
   trap - EXIT
   unfreeze
   rm -rf "${MATE_DIR:?}/$SET_DIR"
+  rm -f "$STATE_DIR/backup-pid"
   release_lock
   if ((started && code)); then
-    alert "backup FAILED (exit $code). Last good backup: $(last_success_text). See: journalctl -u mate-backup" || true
+    alert "backup FAILED: ${REASON:-exit $code}. Last good backup: $(last_success_text). See: journalctl -u mate-backup" || true
     ping_url "${BACKUP_PING_URL:-}" /fail
   fi
   exit "$code"
@@ -85,6 +86,7 @@ snapshot() { # snapshot <seconds> <tag> <path...>; prints restic's output on fai
 run() {
   mkdir -p "$STATE_DIR"
   take_lock
+  echo $$ > "$STATE_DIR/backup-pid"   # if this process is killed, monitor.sh cleans up and tells
   trap finish EXIT
   trap 'exit 130' INT TERM
   started=1
@@ -158,6 +160,7 @@ check() {
 case "${1:-}" in
   run) run ;;
   check) check ;;
+  age) last_success_text ;;
   list) require_target; restic snapshots --host "$HOST" --tag "$TAG" ;;
   *) sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

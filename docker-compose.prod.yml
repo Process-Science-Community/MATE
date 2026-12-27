@@ -42,6 +42,7 @@ services:
       KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set it in .env - see docs/DEPLOY.md}
       KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?set it in .env - see docs/DEPLOY.md}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set it in .env - see docs/DEPLOY.md}
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-}
       # Compose fills in variables of inactive profiles too, so these cannot use `:?`.
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-}
       MATE_PROM_TOKEN: ${MATE_PROM_TOKEN:-}

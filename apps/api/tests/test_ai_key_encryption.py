@@ -168,11 +168,38 @@ async def test_without_a_server_key_nothing_is_stored_in_plain_text(
     assert await _usable_key() == KEY
 
 
-def test_a_short_server_key_is_refused() -> None:
+async def test_the_start_tells_the_operator_about_unprotected_and_unreadable_keys(
+    server_key: Any,
+) -> None:
+    from structlog.testing import capture_logs
+
+    async def warnings() -> dict[str, int]:
+        with capture_logs() as logs:
+            assert await _protect() == 0
+        assert KEY not in str(logs)
+        return {entry["event"]: entry["keys"] for entry in logs if "keys" in entry}
+
+    await _store({"openai": {"api_key": KEY}})
+    old = server_key("")
+    assert await warnings() == {"secrets.stored_in_plain_text": 1}
+    server_key(old)
+    assert await _protect() == 1
+    assert await warnings() == {}
+    server_key(OTHER_SECRET)
+    assert await warnings() == {"secrets.unreadable": 1}
+
+
+def test_a_short_server_key_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     from pydantic import SecretStr, ValidationError
 
     from mate.api.config import Settings
 
     with pytest.raises(ValidationError) as caught:
         Settings(secrets_encryption_key=SecretStr("change-me"))
+    assert "change-me" not in str(caught.value)
+    # The way it really comes in: the error of a refused start is in the container's log.
+    monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "change-me")
+    with pytest.raises(ValidationError) as caught:
+        Settings()
+    assert "at least 32 characters" in str(caught.value)
     assert "change-me" not in str(caught.value)

@@ -112,13 +112,22 @@ if command == "ps":
 if command == "run":
     if "preflight" in rest:
         done(1 if fails("preflight") else 0)
+    if "python" in rest:  # the api image checking its settings
+        done(1 if fails("settings") else 0)
     if fails("downgrade"):
         done(1)
     state["db"]["schema"] = rest[-1]
     done()
 if command == "exec":
-    service, tool, options = rest[1], rest[2], rest[3:]
+    while rest[0].startswith("-"):
+        rest = rest[2:] if rest[0] == "-e" else rest[1:]
+    service, tool, options = rest[0], rest[1], rest[2:]
+    if tool == "bash":  # kcadm in the keycloak container
+        done(1 if fails("kcadm") else 0)
     name = {"app-db": "db", "keycloak-db": "kcdb"}[service]
+    if tool == "psql" and "-c" not in options and not any(o.endswith("c") for o in options):
+        state["sql"] = [*state.get("sql", []), sys.stdin.read().strip()]
+        done()
     if tool == "pg_dump":
         done(1 if fails("dump") else 0, json.dumps(state[name]))
     if tool == "pg_restore":
@@ -139,6 +148,8 @@ if command == "exec":
             if jobs["ends_after"] < 0:
                 jobs["running"] = 0
         done(0, jobs["running"] if "running" in sql else 0)
+    if "analytics_events" in sql:
+        done(0, state.get("old_usage", 0))
     if "relname" in sql:
         done(0, f"users {len(state[name + '_new']['users'])}")
     if sql.endswith("_new rename to " + sql.split()[-1]):

@@ -3,6 +3,7 @@
 # Deploy the main branch to the VM, or go back one version. Run it on your laptop, connected
 # to the dev VPN (docs/DEPLOY.md, "Updating a running deployment").
 #
+#   ./scripts/deploy.sh --prepare        # once, for an installation from before 2026-12-27
 #   ./scripts/deploy.sh --dry-run        # all checks, and what would happen; changes nothing
 #   ./scripts/deploy.sh                  # deploy
 #   ./scripts/deploy.sh --rollback       # back to the version before
@@ -26,11 +27,12 @@ die() { echo "✗ $*" >&2; exit 1; }
 action=deploy interrupt=0 restore_dump=0
 while (($#)); do
   case "$1" in
+    --prepare) action=prepare ;;
     --dry-run) action=dry-run ;;
     --rollback) action=rollback ;;
     --interrupt-jobs) interrupt=1 ;;
     --restore-dump) restore_dump=1 ;;
-    *) sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
   shift
 done
@@ -64,7 +66,7 @@ program() {
     "${DEPLOY_DIR:-~/mate}" "$action" "$sha" "$interrupt" "$restore_dump" "${DEPLOY_WAIT_JOBS_SECONDS:-600}"
   # shellcheck disable=SC2016  # expanded there, not here
   echo 'case "$MATE_DIR" in "~/"*) MATE_DIR="$HOME/${MATE_DIR#??}" ;; esac'
-  cat "$here/lib/ops.sh" "$here/deploy-remote.sh"
+  cat "$here/lib/ops.sh" "$here/prepare-upgrade.sh" "$here/deploy-remote.sh"
 }
 if [[ "$DEPLOY_HOST" == local ]]; then
   program | bash -s
@@ -72,7 +74,7 @@ else
   program | ssh -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" bash -s
 fi
 
-if [[ "$action" == dry-run ]]; then exit 0; fi
+if [[ "$action" == dry-run || "$action" == prepare ]]; then exit 0; fi
 url="${DEPLOY_PUBLIC_URL:-https://mate.uni-muenster.de}/health/ready"
 for _ in 1 2 3 4 5 6; do
   if curl -fsS -m 10 -o /dev/null "$url" 2> /dev/null; then echo "✔ $url answers"; exit 0; fi

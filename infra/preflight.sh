@@ -43,9 +43,20 @@ if [ "${PREFLIGHT_SECRETS:-0}" = 1 ]; then
   # Only needed where the optional services run.
   case ",${COMPOSE_PROFILES:-}," in *,graph,*) check_secret NEO4J_PASSWORD "${NEO4J_PASSWORD:-}" ;; esac
   case ",${COMPOSE_PROFILES:-}," in *,prom,*) check_secret MATE_PROM_TOKEN "${MATE_PROM_TOKEN:-}" ;; esac
+  if [ -z "${SECRETS_ENCRYPTION_KEY:-}" ]; then
+    echo "preflight: note: without SECRETS_ENCRYPTION_KEY nobody can save an AI key, and older ones stay in plain text"
+  fi
+  # Several, comma-separated, while one is being replaced. The api refuses a short one.
+  rest="${SECRETS_ENCRYPTION_KEY:-},"
+  while [ -n "$rest" ]; do
+    key="$(printf %s "${rest%%,*}" | tr -d ' ')"; rest="${rest#*,}"
+    if [ -n "$key" ] && [ "${#key}" -lt 32 ]; then
+      complain "SECRETS_ENCRYPTION_KEY is shorter than 32 characters (openssl rand -base64 32)"
+    fi
+  done
   if [ "$bad" = 1 ]; then
-    echo "preflight: not starting. Set the values above in .env (openssl rand -hex 24); a database" >&2
-    echo "preflight: that already exists needs the new password too: docs/DEPLOY.md, \"Rotating a database password\"." >&2
+    echo "preflight: not starting. Set the values above in .env (openssl rand -hex 24). A new" >&2
+    echo "preflight: password for a database that already exists: docs/DEPLOY.md, \"Rotating a database password\"." >&2
     exit 1
   fi
 fi

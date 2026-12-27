@@ -8,6 +8,9 @@
 #     --replace    the target already holds data: set it aside and restore anyway
 #     --no-start   leave the web, api and proxy stopped afterwards
 #
+# Accounts deleted since the set was taken are deleted again at the start. To bring one back on
+# purpose: --no-start, remove its line from data/deleted-accounts.txt, start.
+#
 # Order: download and verify everything, load both databases next to the live ones and
 # compare every table with its dump, then swap. Until the swap the instance is unchanged.
 # What was there stays as data.before-restore-<time> and the databases <name>_old.
@@ -25,7 +28,7 @@ while (($#)); do
     --snapshot) snapshot="${2:?--snapshot needs an id}"; shift ;;
     --replace) replace=1 ;;
     --no-start) start=0 ;;
-    *) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
   shift
 done
@@ -49,6 +52,12 @@ log "    $(cat "$work/.backup/set/set.json")"
 commit="$(sed -n 's/.*"commit": "\([^"]*\)".*/\1/p' "$work/.backup/set/set.json")"
 if [[ "$(repo_git rev-parse HEAD 2>/dev/null)" != "$commit" ]]; then
   log "    note: the set was taken with commit $commit. Newer code migrates it at the start; older code cannot read it"
+fi
+
+# The newest set knows of more deleted accounts than an older one does.
+if [[ "$snapshot" != latest ]]; then
+  restic dump --host "$HOST" --tag mate-set latest data/deleted-accounts.txt \
+    > "$work/newest-deleted-accounts.txt" 2> /dev/null < /dev/null || true
 fi
 
 if [[ ! -f .env ]]; then
@@ -90,6 +99,14 @@ mv "$work/data" data
 chmod 755 data
 if [[ -d "$work/modules" ]]; then cp -a "$work/modules/." modules/; fi
 [[ "$(find data -type f | wc -l | tr -d ' ')" == "$expected_files" ]] || die "files are missing in data/"
+# Accounts deleted after this set was taken: the api deletes them again when it starts.
+list=deleted-accounts.txt
+cat "data/$list" "data.before-restore-$stamp/$list" "$work/newest-$list" 2> /dev/null \
+  | LC_ALL=C sort -u > "$work/$list" || true
+if [[ -s "$work/$list" ]]; then
+  cat "$work/$list" > "data/$list"
+  if [[ $EUID -eq 0 ]]; then chown "$(stat -c %u:%g data)" "data/$list"; fi
+fi
 
 # Rows and files must belong together: every log that is ready has its folder.
 missing=0 logs=0

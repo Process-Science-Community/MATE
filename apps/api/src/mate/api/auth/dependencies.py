@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api import rate_limit
 from mate.api.auth.deleted_accounts import ensure_not_in_progress, signed_in_before_deletion
-from mate.api.auth.jwks import get_signing_key
+from mate.api.auth.jwks import KeycloakAwayError, get_signing_key
 from mate.api.auth.sandbox_flag import sync_sandbox_flag
 from mate.api.config import get_settings
 from mate.api.db.models import User
@@ -100,6 +100,13 @@ async def _decode_token(token: str) -> dict[str, object]:
 
     try:
         key = await get_signing_key(kid)
+    except KeycloakAwayError as exc:
+        # Not a 401: the web app would tell people that their session has expired.
+        raise HTTPException(
+            status_code=503,
+            detail="The sign-in service does not answer right now. Please try again in a moment.",
+            headers={"Retry-After": "10"},
+        ) from exc
     except Exception as exc:
         raise _UNAUTH from exc
 
@@ -110,6 +117,7 @@ async def _decode_token(token: str) -> dict[str, object]:
             algorithms=["RS256"],
             audience=settings.keycloak_audience,
             issuer=settings.keycloak_issuer,
+            leeway=10,  # the clocks of Keycloak and this server differ a little
             options={"require": ["exp", "iat", "sub", "aud", "iss"]},
         )
     except jwt.PyJWTError as exc:

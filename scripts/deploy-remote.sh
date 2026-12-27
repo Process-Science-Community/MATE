@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # The part of a deployment that runs on the VM. scripts/deploy.sh pipes it there, behind its
-# settings and scripts/lib/ops.sh; it is not meant to be run by hand.
+# settings, scripts/lib/ops.sh and scripts/prepare-upgrade.sh; it is not meant to be run by hand.
 #
 # Everything that can fail does so before the platform stops: the settings are checked with the
 # NEW compose files and the images are built from a separate checkout. Then: wait for jobs,
@@ -97,8 +97,19 @@ wait_ready() {
   done
 }
 
-switch_to() { # switch_to <sha>: files, images, start
+# A database keeps the password it was created with, whatever .env says later. Over stdin, so
+# the password is in no process list.
+set_db_password() { # set_db_password <service> <name> <key in .env>
+  local password; password="$(dotenv "$3")"
+  [[ -n "$password" ]] || return 0
+  printf "alter user %s password '%s';\n" "$2" "${password//\'/\'\'}" \
+    | compose exec -T "$1" psql -U "$2" -d "$2" -v ON_ERROR_STOP=1 -q > /dev/null
+}
+
+switch_to() { # switch_to <sha>: files, passwords, images, start
   local from; from="$(repo_git rev-parse HEAD)"
+  set_db_password app-db mate APP_DB_PASSWORD || return 1
+  set_db_password keycloak-db keycloak KEYCLOAK_DB_PASSWORD || return 1
   repo_git reset --quiet --hard "$1" || return 1
   use_images "$1" || return 1
   compose up -d --no-build < /dev/null || return 1
@@ -168,6 +179,11 @@ deploy() {
 
   log "3/6 building the images"
   new_compose build < /dev/null || die "the build failed. Nothing was changed"
+  # Only the api itself knows all its settings. It would refuse them at its start, when the
+  # platform is already down.
+  new_compose run --rm --no-deps -T --name "mate-settings-$$" api \
+    python -c "from mate.api.config import get_settings; get_settings()" < /dev/null \
+    || die "the new version does not accept a setting in .env (above). Nothing was changed"
   # The images that run now, under their version, to be able to go back.
   local name service image
   for name in "${IMAGES[@]}"; do
@@ -277,6 +293,7 @@ main() {
   case "$ACTION" in
     deploy | dry-run) deploy ;;
     rollback) rollback ;;
+    prepare) prepare_upgrade ;;
     *) die "unknown action $ACTION" ;;
   esac
 }

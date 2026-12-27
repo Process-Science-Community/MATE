@@ -8,6 +8,7 @@ registered.
 from __future__ import annotations
 
 import asyncio
+import errno
 import faulthandler
 import logging
 import shutil
@@ -23,21 +24,28 @@ from datetime import UTC, datetime, timedelta
 # /process-tree routes.
 sys.setrecursionlimit(10_000)
 
+import asyncpg
 import structlog
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from mate.api import __version__
 from mate.api.ai_config import protect_stored_keys
+from mate.api.auth.keycloak_admin import get_keycloak_admin
 from mate.api.config import get_settings
-from mate.api.db.engine import dispose_engine, get_sessionmaker
+from mate.api.db.engine import dispose_engine, get_sessionmaker, is_database_away
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
 from mate.api.duckdb.pool import get_duckdb_pool
 from mate.api.events import EventBus, set_event_bus
-from mate.api.ingest.dispatch import register_import_handler, settle_interrupted_imports
+from mate.api.ingest.dispatch import (
+    register_import_handler,
+    settle_interrupted_imports,
+    sweep_import_staging,
+)
 from mate.api.ingest.watch import scan_watch
 from mate.api.jobs.runtime import JobRuntime, load_persisted_concurrency, set_job_runtime
 from mate.api.jobs.supervisor import get_child_supervisor
@@ -59,6 +67,7 @@ from mate.api.services.analytics_objects import ObjectRef
 from mate.api.services.retention import retention_loop
 from mate.api.services.sample_content import seed_from_settings as seed_sample_content
 from mate.api.services.usage_recorder import record_server_event, server_event_writer_loop
+from mate.api.services.user_deletion import repeat_deletions
 from mate.api.shutdown import install_signal_observer, mark_shutting_down
 from mate.api.storage import get_storage_settings
 from mate.api.storage.db_backup import backup_sync, db_backup_loop
@@ -303,6 +312,7 @@ async def lifespan(app: FastAPI):
     runtime = JobRuntime(settings, bus=bus)
     register_import_handler(runtime)
     set_job_runtime(runtime)
+    await asyncio.to_thread(sweep_import_staging)
     await runtime.start()
 
     registry = CapabilityRegistry()
@@ -348,6 +358,13 @@ async def lifespan(app: FastAPI):
             structlog.get_logger("api.startup").info("secrets.protected", modules=protected)
     except Exception:
         structlog.get_logger("api.startup").exception("secrets.protect_failed")
+
+    # Accounts a restored backup brought back. Before their jobs go on and before the first
+    # request; after the modules, which clean up after an account themselves.
+    try:
+        await repeat_deletions(get_sessionmaker(), runtime, loader, get_keycloak_admin())
+    except Exception:
+        structlog.get_logger("api.startup").exception("user_deletion.repeat_failed")
 
     # Lazy module processing: a log is `ready` as soon as it is parsed, and this
     # coordinator tracks each module's precompute run per log (`log_module_runs`).
@@ -514,6 +531,27 @@ async def _module_worker_unavailable(_: Request, exc: Exception) -> JSONResponse
     return JSONResponse({"detail": str(exc)}, status_code=503)
 
 
+async def _server_trouble(_: Request, exc: Exception) -> JSONResponse:
+    """The database is restarting or the disk is full: say so, instead of a bare 500. Any
+    other error of these types is a bug and stays a 500."""
+    if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        structlog.get_logger("api").error("disk.full", error=str(exc))
+        return JSONResponse(
+            {
+                "detail": "The server has no storage left, so nothing was saved. Please tell its operator."
+            },
+            status_code=507,
+        )
+    if not is_database_away(exc):
+        raise exc
+    structlog.get_logger("api").warning("database.away", error=str(exc))
+    return JSONResponse(
+        {"detail": "The database does not answer right now. Please try again in a moment."},
+        status_code=503,
+        headers={"Retry-After": "5"},
+    )
+
+
 async def _ready(request: Request, response: Response) -> ReadyResponse:
     """Can the API do its work? Which check failed is in the log and, for admins, in
     GET /api/v1/system/readiness; an anonymous caller only gets yes or no."""
@@ -540,6 +578,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.add_exception_handler(SubprocessHostError, _module_worker_unavailable)
+    for error in (OSError, SQLAlchemyError, asyncpg.PostgresError):
+        app.add_exception_handler(error, _server_trouble)
     # Added first, so it runs inside CORS: the browser can read its refusals.
     app.add_middleware(RequestGuardMiddleware)
     app.add_middleware(

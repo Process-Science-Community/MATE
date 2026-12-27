@@ -33,11 +33,12 @@ import structlog
 from sqlalchemy import case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mate.api.config import get_settings
 from mate.api.db.models import EventLog, Job
 from mate.api.ingest.build import BuiltLog, ProgressFn, Source, build_log
 from mate.api.ingest.compression import detect_compression
 from mate.api.ingest.storage import log_paths
-from mate.api.jobs.runtime import JobHandle, JobRuntime, OffloadKilledError
+from mate.api.jobs.runtime import INTERRUPTED, JobHandle, JobRuntime, OffloadKilledError
 from mate.api.schemas.common import utc_isoformat
 from mate.api.storage import sync as storage_sync
 from mate.api.storage.admission import ensure_within_limits
@@ -360,6 +361,17 @@ async def _settle_unfinished(session: AsyncSession, payload: dict[str, Any], rea
     )
 
 
+def sweep_import_staging() -> int:
+    """At start, before any import runs: remove what killed imports had written so far.
+    It counts toward its owner's storage limit."""
+    left = list(get_settings().users_dir.glob(f"*/event_logs/*/{_STAGING_PREFIX}*"))
+    for folder in left:
+        shutil.rmtree(folder, ignore_errors=True)
+    if left:
+        log.info("ingest.staging_removed", folders=len(left))
+    return len(left)
+
+
 async def settle_interrupted_imports(session: AsyncSession) -> None:
     """At start: settle the logs whose import went down with the previous process."""
     waiting = set(
@@ -373,9 +385,24 @@ async def settle_interrupted_imports(session: AsyncSession) -> None:
         )
     )
     waiting -= {payload.get("log_id") for payload in active}
+    # Older versions left a log "importing" also when its import failed for a reason.
+    reasons: dict[str, str] = {}
+    if waiting:
+        failed = await session.execute(
+            select(Job.payload_json, Job.error)
+            .where(Job.type == IMPORT_JOB_TYPE, Job.status == "failed")
+            .order_by(Job.created_at)
+        )
+        reasons = {
+            payload.get("log_id"): error
+            for payload, error in failed
+            if error and error not in (INTERRUPTED, "Worker terminated before job completed.")
+        }
     for log_id in waiting:
         await _settle_unfinished(
-            session, {"log_id": log_id}, "The import was interrupted. Import the file again."
+            session,
+            {"log_id": log_id},
+            reasons.get(log_id, "The import was interrupted. Import the file again."),
         )
     await session.commit()
     if waiting:
@@ -395,4 +422,6 @@ def register_import_handler(runtime: JobRuntime) -> None:
 __all__ = [
     "IMPORT_JOB_TYPE",
     "register_import_handler",
+    "settle_interrupted_imports",
+    "sweep_import_staging",
 ]
