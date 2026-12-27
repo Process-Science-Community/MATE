@@ -161,6 +161,17 @@ def test_preflight_rejects_every_published_default() -> None:
         assert out.returncode == 1 and name in out.stderr, f"{name}={value} was accepted"
 
 
+def test_preflight_and_the_api_agree_on_the_encryption_key(prod: dict[str, Any]) -> None:
+    """The api refuses a short one at its start, when the old version is already stopped."""
+    assert "SECRETS_ENCRYPTION_KEY" in prod["preflight"]["environment"]
+    good, short = "k" * 32, "too-short"
+    for value, code in ((good, 0), (f"{good},{good}", 0), (short, 1), (f"{good}, {short}", 1)):
+        out = preflight(**SECRETS, SECRETS_ENCRYPTION_KEY=value)
+        assert out.returncode == code, value
+        assert short not in out.stdout + out.stderr
+    assert "note: without SECRETS_ENCRYPTION_KEY" in preflight(**SECRETS).stdout
+
+
 @pytest.fixture(scope="module")
 def bootstrapped(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """infra/bootstrap-vm.sh in a fresh checkout, stopped before it needs a server."""
