@@ -20,7 +20,9 @@ import json
 from dataclasses import dataclass
 
 import structlog
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mate.api.auth import (
@@ -33,6 +35,7 @@ from mate.api.config import get_settings
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import User
 from mate.api.mcp.scopes import effective_scopes, scopes_from_oauth_claims
+from mate.api.rate_limit import check_anonymous
 
 log = structlog.get_logger("mcp.audit")
 SCOPE_PRINCIPAL_KEY = "mate_principal"
@@ -133,6 +136,16 @@ class MCPAuthMiddleware:
 
         if principal is None:
             log.info("mcp.rejected", reason="unauthenticated", client=_client(scope))
+            try:
+                check_anonymous(HTTPConnection(scope))
+            except HTTPException as exc:
+                await _send_json(
+                    send,
+                    429,
+                    {"error": "rate_limited", "detail": exc.detail},
+                    extra_headers=[(b"retry-after", (exc.headers or {})["Retry-After"].encode())],
+                )
+                return
             await _send_json(
                 send,
                 401,

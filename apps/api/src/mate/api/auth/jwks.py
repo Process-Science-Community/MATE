@@ -35,6 +35,8 @@ class _Cache:
 _cache = _Cache()
 _lock = asyncio.Lock()
 _FAILURE_BACKOFF_SECONDS = 5.0
+# A new signing key is accepted at the latest this long after the last fetch.
+_MIN_REFETCH_SECONDS = 10.0
 
 
 async def _fetch_jwks() -> dict[str, Any]:
@@ -82,6 +84,12 @@ async def get_signing_key(kid: str) -> Any:
         now = time.monotonic()
         if kid in _cache.keys and (now - _cache.fetched_at) < settings.keycloak_jwks_ttl_seconds:
             return _cache.keys[kid]
+
+        # A `kid` we do not know is either a rotated key or made up. Anyone can make one up,
+        # so it may not send every such request to Keycloak.
+        fresh = (now - _cache.fetched_at) < settings.keycloak_jwks_ttl_seconds
+        if _cache.keys and fresh and (now - _cache.fetched_at) < _MIN_REFETCH_SECONDS:
+            raise jwt.InvalidKeyError(f"No JWKS entry for kid={kid!r}")
 
         # Bounded back-off so a Keycloak outage doesn't drive a retry storm.
         if _cache.last_failure_at and (now - _cache.last_failure_at) < _FAILURE_BACKOFF_SECONDS:

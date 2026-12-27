@@ -44,6 +44,7 @@ from mate.api.jobs.maintenance import prune_old_jobs
 from mate.api.jobs.runtime import JobRuntime, load_persisted_concurrency, set_job_runtime
 from mate.api.jobs.supervisor import get_child_supervisor
 from mate.api.middleware import UsageTrackingMiddleware
+from mate.api.middleware.request_guard import RequestGuardMiddleware
 from mate.api.modules import CapabilityRegistry, ModuleLoader, set_module_loader
 from mate.api.modules.feedback import prune_feedback
 from mate.api.modules.hot_reload import HotReload, sweep_stale_workdirs
@@ -557,12 +558,15 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.add_exception_handler(SubprocessHostError, _module_worker_unavailable)
+    # Added first, so it runs inside CORS: the browser can read its refusals.
+    app.add_middleware(RequestGuardMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_methods=["*"],
         allow_headers=["*"],
         allow_credentials=True,
+        expose_headers=["Retry-After"],
     )
     # Times a curated allowlist of business operations and records them as
     # server-side analytics events (transparent to streaming responses).

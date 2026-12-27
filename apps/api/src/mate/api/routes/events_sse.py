@@ -38,6 +38,7 @@ from fastapi.responses import StreamingResponse
 
 from mate.api.auth import CurrentUserDep
 from mate.api.events import get_event_bus
+from mate.api.rate_limit import open_stream
 from mate.api.schemas.common import utc_isoformat
 from mate.api.shutdown import is_shutting_down
 
@@ -122,4 +123,6 @@ async def stream_events(
                 with contextlib.suppress(BaseException):
                     await nxt
 
-    return StreamingResponse(_gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
+    return StreamingResponse(
+        open_stream(user.id, _gen()), media_type="text/event-stream", headers=_SSE_HEADERS
+    )
