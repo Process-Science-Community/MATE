@@ -477,6 +477,9 @@ async def export_event_log_xes(
 
 # Column order for the CSV export. ``properties`` is the variable per-event dict;
 # it's flattened to a single JSON-string column so the header stays fixed.
+# A spreadsheet runs a cell that starts like this as a formula, and every account chooses
+# paths and names that end up in this file.
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 _CSV_COLUMNS = (
     "id",
     "user_id",
@@ -603,6 +606,8 @@ async def export_events_csv(
             value = d.get(col)
             if col == "properties":
                 out.append("" if value is None else json.dumps(value, default=str))
+            elif isinstance(value, str) and value[:1] in _FORMULA_START:
+                out.append(f"'{value}")
             else:
                 out.append("" if value is None else str(value))
         return out
