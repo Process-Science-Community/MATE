@@ -108,7 +108,7 @@ export function GaugeViz({ output, options }: VizComponentProps) {
   const frac = Math.max(0, Math.min(1, (m.value - min) / (max - min || 1)));
   const data = [{ name: m.label, value: frac * 100, fill: CHART_COLORS[0] }];
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <RadialBarChart innerRadius="68%" outerRadius="100%" data={data} startAngle={90} endAngle={-270}>
         <PolarAngleAxis type="number" domain={[0, 100]} tick={false} />
         <RadialBar dataKey="value" background cornerRadius={8} />
@@ -141,7 +141,7 @@ export function RadialBarViz({ output, options }: VizComponentProps) {
   return (
     <div className="flex h-full w-full flex-col gap-1">
       <div className="min-h-0 flex-1">
-        <ResponsiveContainer width="100%" height="100%">
+        <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
           <RadialBarChart innerRadius="20%" outerRadius="100%" data={data}>
             <PolarAngleAxis type="number" domain={[min, max]} tick={false} />
             <RadialBar dataKey="value" cornerRadius={4} />
@@ -178,7 +178,7 @@ export function RadarViz({ output, mapping }: VizComponentProps) {
   }
   const data = table.rows.slice(0, 12).map((r) => ({ name: String(r[cat] ?? ""), value: Number(r[val]) || 0 }));
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <RadarChart data={data} cx="50%" cy="50%" outerRadius="65%">
         <PolarGrid className="stroke-border/40" />
         <PolarAngleAxis dataKey="name" tick={{ fontSize: 10 }} className="text-muted-foreground" />
@@ -204,7 +204,7 @@ export function FunnelViz({ output, mapping }: VizComponentProps) {
     .slice(0, 10)
     .map((d, i) => ({ ...d, fill: CHART_COLORS[i % CHART_COLORS.length] }));
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       {/* Room on the right for the stage labels. */}
       <FunnelChart margin={{ top: 4, right: 110, bottom: 4, left: 4 }}>
         <Tooltip formatter={(v) => numFmt(v)} contentStyle={{ fontSize: 12 }} />
@@ -244,7 +244,7 @@ export function TreemapViz({ output, mapping }: VizComponentProps) {
     .slice(0, 30);
   if (!data.length) return <VizEmpty />;
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <Treemap data={data} dataKey="size" stroke="var(--background)" isAnimationActive={false}>
         <Tooltip formatter={(v) => numFmt(v)} contentStyle={{ fontSize: 12 }} />
       </Treemap>
@@ -266,7 +266,7 @@ export function BubbleViz({ output, mapping }: VizComponentProps) {
   const fmtOf = (id: string) => (v: unknown) => formatValue(v, columnFormat(cols, id));
   const byName = new Map([x, y, size].map((id) => [labelOf(cols, id), fmtOf(id)]));
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <ScatterChart margin={{ top: 8, right: 16, bottom: 4, left: 4 }}>
         <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" />
         <XAxis type="number" dataKey={x} name={labelOf(cols, x)} tickFormatter={fmtOf(x)} width={48} {...AXIS} />

@@ -70,6 +70,7 @@ export const DashboardCard = memo(function DashboardCard({
   editing,
   schema,
   chrome = DEFAULT_CARD_CHROME,
+  name,
   description,
   help,
   drillHref,
@@ -84,6 +85,8 @@ export const DashboardCard = memo(function DashboardCard({
   editing: boolean;
   schema: WidgetConfigSchema | null | undefined;
   chrome?: CardChrome;
+  /** The card's own name from the catalog, shown until the user sets a title. */
+  name?: string;
   /** The widget/output's manifest description, surfaced via the header ⓘ.
    * Resolved from the catalog by the canvas (a placed item doesn't store it). */
   description?: string | null;
@@ -104,7 +107,7 @@ export const DashboardCard = memo(function DashboardCard({
 }) {
   const isViz = item.kind === "viz";
   const isElement = isElementKind(item.kind);
-  const title = item.title || (isViz ? "Visualization" : item.widget_id) || "Card";
+  const title = item.title || name || (isViz ? "Visualization" : item.widget_id) || "Card";
   // The module behind the card: the widget's, or that of the viz card's output.
   const moduleId = isElement ? undefined : isViz ? item.output_ref?.module_id : item.module_id;
   const showOrigin = Boolean(logId && moduleId);
@@ -117,7 +120,7 @@ export const DashboardCard = memo(function DashboardCard({
     !!board && (board.columnFilters.length > 0 || board.timeFilters.length > 0);
   // Only a widget card has a module view behind it to open; viz cards and
   // layout elements get a null href from the canvas, so hide the button.
-  const canDrill = !item.kind || item.kind === "widget";
+  const canDrill = isOwner && (!item.kind || item.kind === "widget");
   // Don't let a drag begin when the user interacts with header controls.
   const stopDrag = (e: React.MouseEvent | React.PointerEvent) => e.stopPropagation();
 
@@ -140,7 +143,7 @@ export const DashboardCard = memo(function DashboardCard({
           variant="ghost"
           size="icon"
           aria-label={`Remove ${item.title || "text"}`}
-          className="absolute right-1 top-1 h-5 w-5 bg-card/80 text-muted-foreground opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover/text:opacity-100"
+          className="absolute right-1 top-1 h-5 w-5 bg-card/80 text-muted-foreground opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover/text:opacity-100 [@media(hover:none)]:opacity-100"
           onMouseDown={stopDrag}
           onPointerDown={stopDrag}
           onClick={onRemove}
@@ -188,7 +191,7 @@ export const DashboardCard = memo(function DashboardCard({
               <button
                 type="button"
                 aria-label={`About ${title}`}
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                 onMouseDown={stopDrag}
                 onPointerDown={stopDrag}
               >
@@ -233,7 +236,7 @@ export const DashboardCard = memo(function DashboardCard({
                 <Link
                   href={drillHref}
                   aria-label={`${drillLabel}: ${title}`}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                   onMouseDown={stopDrag}
                   onPointerDown={stopDrag}
                 >

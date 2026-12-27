@@ -80,16 +80,7 @@ function pickedLog(member: ArchiveMember): PickedLog {
   };
 }
 
-/** The server's own words, without the `API 413:` prefix a toast would carry. */
 function errorText(err: unknown): string {
-  if (err instanceof ApiError) {
-    const body = err.detail;
-    const inner =
-      body && typeof body === "object" && "detail" in body
-        ? (body as { detail: unknown }).detail
-        : body;
-    if (typeof inner === "string" && inner) return inner;
-  }
   return err instanceof Error && err.message ? err.message : "Something went wrong.";
 }
 

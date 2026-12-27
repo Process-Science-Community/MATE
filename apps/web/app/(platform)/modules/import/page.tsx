@@ -8,7 +8,7 @@ import { FileDown, GitPullRequest, Laptop, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { PageContainer } from "@/components/page";
-import { ApiError, api, rawFetch } from "@/lib/api";
+import { api, errorFromResponse, rawFetch } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { downloadBlob } from "@/lib/download";
 import { toastError } from "@/lib/toast";
@@ -146,16 +146,7 @@ function UploadTab({
       const fd = new FormData();
       fd.append("file", f);
       const res = await rawFetch("/api/v1/modules/install", { method: "POST", body: fd });
-      if (!res.ok) {
-        const text = await res.text();
-        let detail: unknown = text;
-        try {
-          detail = JSON.parse(text);
-        } catch {
-          /* keep as text */
-        }
-        throw new ApiError(res.status, detail);
-      }
+      if (!res.ok) throw await errorFromResponse(res);
       return (await res.json()) as { job_id: string };
     },
     onSuccess: (r) => onInstalled(r.job_id),

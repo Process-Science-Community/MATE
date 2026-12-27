@@ -1,5 +1,13 @@
 import { QueryClient } from "@tanstack/react-query";
 
+const MAX_RETRY_WAIT_MS = 10_000;
+
+/** The wait a 503 asked for in `Retry-After` (see `ApiError`), in ms. */
+function retryAfterMs(err: unknown): number | null {
+  const seconds = (err as { retryAfter?: number | null } | null)?.retryAfter;
+  return typeof seconds === "number" ? seconds * 1000 : null;
+}
+
 /**
  * The app's QueryClient defaults. `staleTime` is > 0 on purpose: a hover or
  * route prefetch (`lib/client-prefetch.ts`) must still be fresh when the page
@@ -15,8 +23,13 @@ export function makeQueryClient(): QueryClient {
           // Don't retry on 4xx – they're our fault, not the network's.
           const status = (err as { status?: number } | null)?.status;
           if (status && status >= 400 && status < 500) return false;
+          // A server that asks for a long pause gets it: show its message instead of
+          // keeping the page on a skeleton.
+          if ((retryAfterMs(err) ?? 0) > MAX_RETRY_WAIT_MS) return false;
           return count < 2;
         },
+        retryDelay: (count, err) =>
+          retryAfterMs(err) ?? Math.min(1000 * 2 ** count, MAX_RETRY_WAIT_MS),
       },
     },
   });

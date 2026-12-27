@@ -231,9 +231,10 @@ export default function AdminJobsPage() {
               />
             </div>
             <select
+              aria-label="Job type"
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value)}
-              className="cursor-pointer rounded-md border border-border bg-surface px-2 py-1.5 text-sm"
+              className="max-w-full cursor-pointer rounded-md border border-border bg-surface px-2 py-1.5 text-sm"
             >
               <option value="">All types</option>
               {types.map((t) => (
@@ -245,7 +246,7 @@ export default function AdminJobsPage() {
             <select
               value={groupBy}
               onChange={(e) => setGroupBy(e.target.value as GroupBy)}
-              className="cursor-pointer rounded-md border border-border bg-surface px-2 py-1.5 text-sm"
+              className="max-w-full cursor-pointer rounded-md border border-border bg-surface px-2 py-1.5 text-sm"
               aria-label="Group by"
             >
               <option value="user">Group by user</option>
@@ -520,7 +521,7 @@ function JobsTable({
   // Actions, plus Owner/Event-log when not grouped away.
   const colCount = 4 + (hideOwner ? 0 : 1) + (hideLog ? 0 : 1);
   return (
-    <div className="overflow-x-auto rounded-md border border-border">
+    <div className="relative overflow-x-auto rounded-md border border-border">
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-border bg-muted/40 text-left text-xs text-muted-foreground">

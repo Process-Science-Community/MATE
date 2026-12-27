@@ -8,7 +8,7 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PanelSkeleton } from "@/components/skeletons";
 import { cn } from "@/lib/cn";
-import { formatDuration } from "@/lib/format";
+import { formatDuration, plainReason } from "@/lib/format";
 import { jobProgress, stageLabel } from "@/lib/job-progress";
 import { useRunModule, useModuleRunGate, type RunGate } from "@/lib/module-run-queries";
 import { useCancelJob, useModuleNames } from "@/lib/queries";
@@ -117,7 +117,7 @@ function GateStatus({
           compact={compact}
           icon={<AlertTriangle className="h-4 w-4 text-destructive" />}
           title={`${moduleName(gate.moduleId)} could not be computed`}
-          detail={gate.error ?? undefined}
+          detail={gate.error ? plainReason(gate.error) : undefined}
           action={retry}
         />
       );

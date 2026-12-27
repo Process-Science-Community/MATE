@@ -40,7 +40,11 @@ export function TimeAreaChart({
   tipFormat: (v: number) => string;
 }) {
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer
+      width="100%"
+      height="100%"
+      initialDimension={{ width: 1, height: 1 }}
+    >
       <AreaChart data={history} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
         <XAxis
           dataKey="ts"
@@ -87,7 +91,11 @@ export function BreakdownDonut({
   format: (v: number) => string;
 }) {
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer
+      width="100%"
+      height="100%"
+      initialDimension={{ width: 1, height: 1 }}
+    >
       <PieChart>
         <Pie
           data={slices}

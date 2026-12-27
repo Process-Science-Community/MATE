@@ -46,7 +46,8 @@
   --secondary-foreground: oklch(0.205 0 0);
 
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  /* 4.5:1 on --muted and on the sidebar surface, not only on white. */
+  --muted-foreground: oklch(0.52 0 0);
 
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
@@ -660,4 +661,11 @@ html[data-ff-splash-done] #ff-splash-boot {
   .ff-splash-glow-anim {
     animation: none;
   }
+}
+
+/* Toasts: sonner's own colours are 3 to 4.3:1 on their tints, small text needs 4.5:1. */
+[data-sonner-toaster][data-sonner-theme="light"] {
+  --error-text: hsl(360 100% 36%);
+  --success-text: hsl(140 100% 23%);
+  --warning-text: hsl(31 92% 30%);
 }

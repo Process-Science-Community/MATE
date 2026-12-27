@@ -41,6 +41,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { CardGridSkeleton } from "@/components/skeletons";
 import { PageContainer, PageHeader, PageActions } from "@/components/page";
 import { cn } from "@/lib/cn";
@@ -84,7 +85,7 @@ const MODEL_OPTIONS: {
 export function DashboardList() {
   const router = useProgressRouter();
   const qc = useQueryClient();
-  const { data: dashboards, isLoading } = useDashboards();
+  const { data: dashboards, isLoading, isError, error, refetch } = useDashboards();
   const { data: sharedWithMe } = useSharedWithMe();
   // No team → per-card Share buttons render disabled with a "join a team"
   // tooltip instead of opening a dialog that can't share with anyone.
@@ -117,8 +118,8 @@ export function DashboardList() {
       const dash = await create.mutateAsync({ name, log_model: model });
       onCreateOpenChange(false);
       router.push(`/dashboards/${dash.id}`);
-    } catch {
-      toast.error("Could not create dashboard");
+    } catch (e) {
+      toast.error(`Could not create the dashboard: ${(e as Error).message}`);
     }
   };
 
@@ -135,8 +136,8 @@ export function DashboardList() {
       });
       setTemplatesOpen(false);
       router.push(`/dashboards/${dash.id}`);
-    } catch {
-      toast.error("Could not create dashboard");
+    } catch (e) {
+      toast.error(`Could not create the dashboard: ${(e as Error).message}`);
     } finally {
       setTemplatePendingId(null);
     }
@@ -151,18 +152,24 @@ export function DashboardList() {
         log_model?: LogModel;
         items?: DashboardItem[];
         settings?: CanvasSettings;
-      };
+      } | null;
+      // Any JSON file parses; only a dashboard has a list of cards.
+      if (!Array.isArray(doc?.items)) throw new SyntaxError("no cards");
       const dash = await importDash.mutateAsync({
         name: doc.name,
         description: doc.description ?? null,
         log_model: doc.log_model,
-        items: Array.isArray(doc.items) ? doc.items : [],
+        items: doc.items,
         settings: doc.settings ? canvasSettings(doc.settings) : undefined,
       });
       toast.success("Dashboard imported");
       router.push(`/dashboards/${dash.id}`);
-    } catch {
-      toast.error("Invalid dashboard file");
+    } catch (e) {
+      toast.error(
+        e instanceof SyntaxError
+          ? `${file.name} is not a dashboard export (.json).`
+          : `Could not import the dashboard: ${(e as Error).message}`,
+      );
     }
   };
 
@@ -171,8 +178,8 @@ export function DashboardList() {
     try {
       await del.mutateAsync(deleteId);
       toast.success("Dashboard deleted");
-    } catch {
-      toast.error("Could not delete dashboard");
+    } catch (e) {
+      toast.error(`Could not delete the dashboard: ${(e as Error).message}`);
     } finally {
       setDeleteId(null);
     }
@@ -210,6 +217,13 @@ export function DashboardList() {
 
       {isLoading ? (
         <CardGridSkeleton count={6} />
+      ) : isError ? (
+        <ErrorState
+          error={error}
+          what="your dashboards"
+          onRetry={() => void refetch()}
+          back={null}
+        />
       ) : !dashboards || dashboards.length === 0 ? (
         <EmptyState
           icon={LayoutDashboard}
@@ -246,7 +260,7 @@ export function DashboardList() {
               <CardHeader className="pb-2">
                 <div className="flex items-start justify-between gap-2">
                   <CardTitle className="truncate text-base">{d.name}</CardTitle>
-                  <div className="relative z-10 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                  <div className="relative z-10 flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
                     <NoTeamShareGate noTeam={noTeam}>
                       <Button
                         type="button"
@@ -375,6 +389,7 @@ export function DashboardList() {
             autoFocus
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
+            aria-label="Dashboard name"
             placeholder="e.g. Throughput overview"
             onKeyDown={(e) => {
               if (e.key === "Enter") void onCreate();

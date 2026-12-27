@@ -9,6 +9,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { DotPattern } from "@/components/glass/dot-pattern";
 import { ModuleCard } from "@/components/processes/module-card";
 import { useModules } from "@/lib/queries";
@@ -95,7 +96,7 @@ export function ModuleGrid({
   query: string;
   onQueryChange: (value: string) => void;
 }) {
-  const { data: modules, isLoading, isError } = useModules(logId);
+  const { data: modules, isLoading, isError, error, refetch } = useModules(logId);
   const confidentialOnly = useUi((s) => s.confidentialOnly);
   const showUnavailable = useUi((s) => s.showUnavailableModules);
   const showDisabled = useUi((s) => s.showDisabledModules);
@@ -174,11 +175,7 @@ export function ModuleGrid({
 
   if (isError) {
     return (
-      <EmptyState
-        icon={FileBox}
-        title="Couldn't load modules"
-        description="The module loader is offline or failed to start. Check the API logs."
-      />
+      <ErrorState error={error} what="the modules" onRetry={() => void refetch()} back={null} />
     );
   }
 
@@ -186,13 +183,13 @@ export function ModuleGrid({
     return (
       <EmptyState
         icon={FileBox}
-        title="No modules installed"
-        description="v1 ships with no modules. Install one to enable analytics on this process."
+        title="No modules in your workspace"
+        description="Modules are the analyses you run on a process. Add the ones you need from the catalogue."
         primaryAction={
           <Button asChild className="cursor-pointer gap-2">
-            <Link href="/modules/import">
+            <Link href="/modules">
               <Plus className="h-4 w-4" />
-              Import module
+              Add modules
             </Link>
           </Button>
         }
@@ -246,7 +243,7 @@ export function ModuleGrid({
                   <h2 className="text-xs font-semibold uppercase tracking-wider text-foreground/70">
                     {c.label}
                   </h2>
-                  <span className="text-[10px] text-muted-foreground/60">({bucket.length})</span>
+                  <span className="text-[10px] text-muted-foreground">({bucket.length})</span>
                 </div>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                   {bucket.map((m, i) => (

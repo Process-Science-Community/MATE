@@ -7,6 +7,7 @@ import { Ban, FileBox } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { PageContainer } from "@/components/page";
 import { PanelSkeleton } from "@/components/skeletons";
 import { ModuleLayoutPage } from "@/components/module-layout/module-layout-page";
@@ -29,7 +30,7 @@ export default function ModulePage() {
     prefetchModulePanel(moduleId);
   }, [moduleId]);
 
-  const { data: modules, isLoading, isError, error } = useModules(logId);
+  const { data: modules, isLoading, isError, error, refetch } = useModules(logId);
   // Fetched in parallel with the module list. A failed fetch (e.g. an API
   // without the endpoint) counts as "no layout", not as an error.
   const layoutQuery = useModuleLayout(moduleId);
@@ -68,11 +69,14 @@ export default function ModulePage() {
   }
   if (isError) {
     return (
-      <EmptyState
-        icon={FileBox}
-        title="Couldn't load module"
-        description="The module loader is offline or failed to start."
-      />
+      <PageContainer>
+        <ErrorState
+          error={error}
+          what="this module"
+          onRetry={() => void refetch()}
+          back={{ href: `/processes/${logId}`, label: "Back to the process" }}
+        />
+      </PageContainer>
     );
   }
   if (!mod) {
@@ -83,7 +87,12 @@ export default function ModulePage() {
         description="It may not be installed or may have failed to load."
         primaryAction={
           <Button asChild className="cursor-pointer">
-            <Link href="/modules/import">Install a module</Link>
+            <Link href={`/processes/${logId}`}>Back to the process</Link>
+          </Button>
+        }
+        secondaryAction={
+          <Button asChild variant="outline" className="cursor-pointer">
+            <Link href="/modules">See your modules</Link>
           </Button>
         }
       />

@@ -18,14 +18,18 @@ import { cn } from "@/lib/cn";
 import { SectionShell } from "./general-section";
 
 export function QualitySection({ logId }: { logId: string }) {
-  const { data, isLoading } = useDataQuality(logId);
+  const { data, isLoading, error } = useDataQuality(logId);
 
   return (
     <SectionShell
       title="Data quality"
       description="Per-column completeness - click a row to see only events with missing values for that column."
     >
-      {isLoading || !data ? (
+      {error && !data ? (
+        <p role="alert" className="text-sm text-destructive">
+          Could not check the data quality. {error.message}
+        </p>
+      ) : isLoading || !data ? (
         <div className="space-y-2">
           {Array.from({ length: 4 }).map((_, i) => (
             <Skeleton key={i} className="h-7 w-full" />

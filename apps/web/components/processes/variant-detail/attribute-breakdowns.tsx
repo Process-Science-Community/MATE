@@ -40,7 +40,7 @@ export function AttributeBreakdowns({ breakdowns }: { breakdowns: AttributeBreak
                     ? <span className="italic text-muted-foreground">empty</span>
                     : String(entry.value)}
                 </span>
-                <span className="tabular-nums text-muted-foreground/70 ml-2 shrink-0">
+                <span className="tabular-nums text-muted-foreground ml-2 shrink-0">
                   {formatNumber(entry.count)}
                 </span>
               </li>

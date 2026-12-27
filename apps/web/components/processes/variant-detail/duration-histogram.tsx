@@ -40,7 +40,7 @@ export function DurationHistogram({ counts, edges }: DurationHistogramProps) {
 
   return (
     <div className="h-48 w-full">
-      <ResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
           <XAxis dataKey="label" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
           <YAxis tick={{ fontSize: 10 }} allowDecimals={false} width={28} />

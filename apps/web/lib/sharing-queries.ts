@@ -88,10 +88,11 @@ export const sharingKeys = {
 
 // ── User-facing ─────────────────────────────────────────────────────────────
 
-export function useSharedWithMe() {
+export function useSharedWithMe(enabled = true) {
   return useQuery({
     queryKey: sharingKeys.sharedWithMe(),
     queryFn: () => api<SharedDashboard[]>("/api/v1/sharing/shared-with-me"),
+    enabled,
   });
 }
 

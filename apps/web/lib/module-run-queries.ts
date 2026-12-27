@@ -25,7 +25,7 @@ const IN_FLIGHT = new Set<ModuleRunState["status"]>(["queued", "running"]);
 
 /** The bus is lossy (a full subscriber queue drops its oldest event), so while a
  *  run is in flight we also poll, and a missed `module_run.updated` self-heals. */
-const POLL_MS = 2500;
+const POLL_MS = 10_000;
 
 const anyInFlight = (states: ModuleRunState[] | undefined) =>
   !!states?.some((s) => IN_FLIGHT.has(s.status));

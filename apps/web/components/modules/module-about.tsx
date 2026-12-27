@@ -150,7 +150,7 @@ export function ModuleAboutContent({
                   <div className="font-medium text-foreground/90">{s.title}</div>
                 )}
                 {/* Full reference string, quotable as-is. */}
-                <p className="text-[10px] leading-relaxed text-muted-foreground/80">
+                <p className="text-[10px] leading-relaxed text-muted-foreground">
                   {s.fullCitation}
                 </p>
               </div>

@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from "next/navigation";
 import { Gauge, Inbox, Split } from "lucide-react";
 
 import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PageContainer } from "@/components/page";
@@ -26,7 +27,7 @@ export default function ActivityDetailPage() {
   const name = useSearchParams().get("name");
 
   const { data: log } = useEventLog(logId);
-  const { data: detail, isLoading, isError, error } = useActivityDetail(logId, name);
+  const { data: detail, isLoading, isError, error, refetch } = useActivityDetail(logId, name);
   const { data: cases } = useActivityCases(logId, name);
   const { data: modules } = useModules(logId);
 
@@ -51,16 +52,14 @@ export default function ActivityDetailPage() {
 
   if (isError || !detail) {
     return (
-      <EmptyState
-        icon={Inbox}
-        title="Activity not found"
-        description={(error as Error)?.message ?? "It may have been renamed by an edit."}
-        primaryAction={
-          <Button asChild variant="outline">
-            <Link href={`/processes/${logId}?tab=activities`}>Open activities</Link>
-          </Button>
-        }
-      />
+      <PageContainer>
+        <ErrorState
+          error={error}
+          what="this activity"
+          onRetry={() => void refetch()}
+          back={{ href: `/processes/${logId}?tab=activities`, label: "All activities" }}
+        />
+      </PageContainer>
     );
   }
 

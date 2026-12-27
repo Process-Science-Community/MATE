@@ -302,7 +302,7 @@ export function ColumnFilter({
           {showAdvanced && (
             <div className="grid grid-cols-2 gap-2">
               <Select value={op} onValueChange={(v) => setOp(v as FilterOp)}>
-                <SelectTrigger className="h-8 text-sm">
+                <SelectTrigger className="h-8 text-sm" aria-label="Condition">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -316,7 +316,7 @@ export function ColumnFilter({
               {showValueInput &&
                 (column.type === "enum" && column.enum_values ? (
                   <Select value={opValue} onValueChange={setOpValue}>
-                    <SelectTrigger className="h-8 text-sm">
+                    <SelectTrigger className="h-8 text-sm" aria-label="Value">
                       <SelectValue placeholder="Pick…" />
                     </SelectTrigger>
                     <SelectContent>

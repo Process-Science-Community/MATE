@@ -171,6 +171,10 @@ export function ModelStoreCard({
 
         {modelsQ.isLoading ? (
           <Skeleton className="h-20 w-full" />
+        ) : modelsQ.error && !modelsQ.data ? (
+          <p role="alert" className="py-6 text-center text-xs text-destructive">
+            Could not load the installed models. {modelsQ.error.message}
+          </p>
         ) : models.length === 0 ? (
           <p className="rounded-md border border-dashed py-6 text-center text-xs text-muted-foreground">
             No models installed yet. Upload a {accept} archive to get started.

@@ -10,7 +10,7 @@ function ErrorContent({ message, description }: { message: string; description?:
       <div className="min-w-0 flex-1 space-y-1">
         <span className="block break-words">{message}</span>
         {description && (
-          <pre className="whitespace-pre-wrap break-words font-mono text-[11px] opacity-80">
+          <pre className="whitespace-pre-wrap break-words font-mono text-[11px]">
             {description}
           </pre>
         )}

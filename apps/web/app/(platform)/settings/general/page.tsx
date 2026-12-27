@@ -62,7 +62,7 @@ export default function GeneralSettingsPage() {
             <RadioGroup
               value={mounted ? theme : "system"}
               onValueChange={setTheme}
-              className="flex gap-3"
+              className="flex flex-wrap gap-3"
             >
               {(["light", "dark", "system"] as const).map((t) => (
                 <Label

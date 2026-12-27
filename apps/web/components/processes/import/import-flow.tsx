@@ -23,7 +23,6 @@ import {
   useImportEventLog,
   useStageUpload,
 } from "@/lib/queries";
-import { toastError } from "@/lib/toast";
 import { aiMappingRequest, mergeAiSuggestions } from "@/components/processes/import/ai-mapping";
 import { ArchiveImport, type ArchiveStep } from "@/components/processes/import/archive-import";
 import {
@@ -98,7 +97,7 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
   // drives the live stages; this is what gives us the final counts.
   const { data: log } = useEventLog(phase === "running" ? logId : null);
 
-  const { stages, finished, failed } = useImportStages({
+  const { stages, job, finished, failed } = useImportStages({
     uploadPct: stage.progress,
     probing: stage.isPending && (stage.progress ?? 0) >= 100,
     staged: probe !== null,
@@ -177,9 +176,9 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
         const base = initialMapping(result);
         setMapping(base);
         setAiSuggested(new Set());
-        // The step always needs the explicit confirmation click, even when
-        // every role matched exactly.
-        setConfirmed(false);
+        // A mapping always needs the explicit confirmation click, even when every
+        // role matched exactly. An object-centric log has no mapping to confirm.
+        setConfirmed(!result.needs_mapping);
         setPhase("mapping");
 
         // Best-effort AI second opinion, but only where the resolver was
@@ -189,11 +188,10 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
           void suggestWithAi(result, base);
         }
       } catch (err: unknown) {
-        const message = (err as Error).message || "Upload failed";
-        setError(message);
+        setError(`${picked.name}: ${(err as Error).message || "The upload failed."}`);
         setPhase("idle");
         setFile(null);
-        toastError(`Could not read that file: ${message}`);
+        setName("");
       }
     },
     [aiConfigured, stage, suggestWithAi, track],
@@ -221,7 +219,6 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
       const message = (err as Error).message || "Import failed";
       track(EV.PROCESS_IMPORT_FINISHED, { source: "file", format: probe.source_format, ok: false });
       setError(message);
-      toastError(`Import failed: ${message}`);
     }
   }, [importer, mapping, name, onSuccess, probe, track]);
 
@@ -258,6 +255,9 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
           // The archive step has its own Cancel: it knows which bytes it staged.
           busy={phase === "uploading" || phase === "archive" || importer.isPending}
         />
+      )}
+      {phase === "idle" && !file && error && (
+        <ImportError title="This file could not be imported" message={error} />
       )}
       {phase === "idle" && !file && <SampleDataHint />}
 
@@ -324,10 +324,7 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
                 />
 
                 {error && (
-                  <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>{error}</span>
-                  </div>
+                  <ImportError title="The import could not be started" message={error} />
                 )}
 
                 <div className="flex justify-end gap-2 border-t border-border pt-4">
@@ -355,7 +352,7 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
                 <ImportProgress
                   stages={stages}
                   fileName={probe?.filename ?? file?.name ?? "Event log"}
-                  error={failed ? (log?.error ?? "The import job failed.") : error}
+                  error={failed ? (job?.error ?? log?.error ?? "The import did not finish.") : error}
                   log={finished ? (log ?? null) : null}
                   logId={logId}
                   onRetry={reset}
@@ -365,6 +362,21 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
           </motion.div>
         )}
       </AnimatePresence>
+    </div>
+  );
+}
+
+function ImportError({ title, message }: { title: string; message: string }) {
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm"
+    >
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden />
+      <div className="min-w-0 space-y-0.5">
+        <p className="font-medium">{title}</p>
+        <p className="break-words text-muted-foreground">{message}</p>
+      </div>
     </div>
   );
 }

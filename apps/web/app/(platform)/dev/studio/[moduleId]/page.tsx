@@ -247,7 +247,7 @@ export default function StudioPage() {
           <div className="ml-2 flex items-center gap-1.5">
             <span className="text-xs text-muted-foreground">Log</span>
             <Select value={logId} onValueChange={setLogId}>
-              <SelectTrigger className="h-8 w-48 text-xs">
+              <SelectTrigger className="h-8 w-48 text-xs" aria-label="Event log">
                 <SelectValue placeholder="Select event log" />
               </SelectTrigger>
               <SelectContent>

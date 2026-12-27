@@ -168,7 +168,7 @@ export function AiModelPicker({
             }
             disabled={disabled}
           >
-            <SelectTrigger className="text-xs">
+            <SelectTrigger className="text-xs" aria-label="Provider">
               <SelectValue placeholder="Choose a provider" />
             </SelectTrigger>
             <SelectContent>
@@ -214,7 +214,7 @@ export function AiModelPicker({
             }
             disabled={disabled || !value.provider || !configured.has(value.provider)}
           >
-            <SelectTrigger className="text-xs">
+            <SelectTrigger className="text-xs" aria-label="Model">
               <SelectValue
                 placeholder={
                   value.provider

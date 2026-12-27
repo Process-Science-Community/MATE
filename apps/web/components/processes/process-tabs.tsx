@@ -67,7 +67,7 @@ export function ProcessTabs({
                   "rounded px-1 py-px text-[10px] font-medium tabular-nums transition-colors",
                   active
                     ? "bg-primary/10 text-primary"
-                    : "bg-muted text-muted-foreground/80 group-hover:text-foreground/70",
+                    : "bg-muted text-muted-foreground group-hover:text-foreground/70",
                 )}
               >
                 {formatNumber(item.count as number)}

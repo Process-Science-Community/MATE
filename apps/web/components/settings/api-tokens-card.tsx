@@ -61,7 +61,6 @@ async function copy(text: string, label: string): Promise<void> {
 }
 
 function errMessage(err: unknown): string {
-  if (err instanceof ApiError && typeof err.detail === "string") return err.detail;
   return (err as Error)?.message ?? "unknown error";
 }
 
@@ -183,6 +182,7 @@ function McpServerCard({ info, loading }: { info: McpInfo | undefined; loading: 
                   </p>
                 </div>
                 <Switch
+                  aria-label="Allow external data access"
                   checked={consent.data?.consented ?? false}
                   disabled={setConsent.isPending}
                   onCheckedChange={(v) =>
@@ -377,6 +377,7 @@ function AdminCard() {
             </p>
           </div>
           <Switch
+            aria-label="MCP enabled"
             checked={cfg.data.enabled}
             disabled={!cfg.data.boot_enabled || update.isPending}
             onCheckedChange={(v) =>
@@ -398,6 +399,7 @@ function AdminCard() {
             </p>
           </div>
           <Switch
+            aria-label="Read-only mode"
             checked={cfg.data.boot_read_only || cfg.data.read_only}
             disabled={cfg.data.boot_read_only || update.isPending}
             onCheckedChange={(v) =>
@@ -420,7 +422,7 @@ function AdminCard() {
                 .catch((e) => toast.error(errMessage(e)))
             }
           >
-            <SelectTrigger className="w-48">
+            <SelectTrigger className="w-48" aria-label="Who may create tokens">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

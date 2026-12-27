@@ -458,13 +458,15 @@ export function DashboardCanvas({
   const drillHrefFor = useCallback(
     (it: DashboardItem): string | null => {
       if ((it.kind && it.kind !== "widget") || !it.module_id) return null;
+      // A share covers the board, not the log behind it: the module page would be a 404.
+      if (!isOwner) return null;
       return resolveDrillHref({
         moduleId: it.module_id,
         logId,
         manifestDrill: cardMetaFor(it)?.drill,
       });
     },
-    [logId, cardMetaFor],
+    [logId, cardMetaFor, isOwner],
   );
   const { data: outputCatalog } = useOutputCatalog();
   const descriptionFor = useMemo(() => {
@@ -1201,11 +1203,12 @@ export function DashboardCanvas({
                 logId={logId}
                 editing={false}
                 schema={schemaFor(it)}
+                name={cardMetaFor(it)?.title}
                 description={descriptionFor(it)}
                 help={cardMetaFor(it)?.help}
                 drillHref={drillHrefFor(it)}
                 drillLabel={drillLabel(cardMetaFor(it)?.drill)}
-                onDrill={drillFor(it.i)}
+                onDrill={isOwner ? drillFor(it.i) : undefined}
                 isOwner={isOwner}
                 chrome={settings.chrome}
                 onUpdate={() => {}}
@@ -1286,11 +1289,12 @@ export function DashboardCanvas({
                   logId={logId}
                   editing={editing}
                   schema={schemaFor(it)}
+                  name={cardMetaFor(it)?.title}
                   description={descriptionFor(it)}
                   help={cardMetaFor(it)?.help}
                   drillHref={drillHrefFor(it)}
                   drillLabel={drillLabel(cardMetaFor(it)?.drill)}
-                  onDrill={drillFor(it.i)}
+                  onDrill={isOwner ? drillFor(it.i) : undefined}
                   isOwner={isOwner}
                   chrome={settings.chrome}
                   onUpdate={h?.onUpdate ?? (() => {})}

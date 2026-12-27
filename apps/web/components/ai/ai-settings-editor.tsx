@@ -278,13 +278,7 @@ export function AiSettingsEditor({
       setModels((m) => ({ ...m, [provider]: res.models }));
       toast.success(`Fetched ${res.models.length} model${res.models.length === 1 ? "" : "s"}`);
     } catch (e) {
-      const msg =
-        e instanceof ApiError
-          ? typeof e.detail === "object" && e.detail !== null
-            ? JSON.stringify(e.detail)
-            : String(e.detail)
-          : (e as Error).message;
-      toastError(`Could not fetch models: ${msg}`);
+      toastError(`Could not fetch models: ${(e as Error).message}`);
     } finally {
       setBusyProvider(null);
     }
@@ -651,7 +645,7 @@ function ModelSelectCard({
           onValueChange={(v) => onChange(v === "__none" ? null : v)}
           disabled={disabled}
         >
-          <SelectTrigger className="text-xs">
+          <SelectTrigger className="text-xs" aria-label="Default model">
             <SelectValue placeholder="Choose a model" />
           </SelectTrigger>
           <SelectContent>
@@ -717,7 +711,7 @@ function ClassifierModelCard({
           onValueChange={(v) => onChange(v === "__default" ? null : v)}
           disabled={disabled}
         >
-          <SelectTrigger className="text-xs">
+          <SelectTrigger className="text-xs" aria-label="Model for the intent check">
             <SelectValue placeholder="Same as default model" />
           </SelectTrigger>
           <SelectContent>
@@ -840,7 +834,7 @@ function SystemPromptCard({
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-base">System prompt</CardTitle>
           <div className="flex items-center gap-2">
             <input
