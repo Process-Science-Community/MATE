@@ -23,13 +23,14 @@ import {
   useImportEventLog,
   useStageUpload,
 } from "@/lib/queries";
+import { formatBytes, importProblem, useStorageQuota } from "@/lib/quota-queries";
 import { toastError } from "@/lib/toast";
 import { aiMappingRequest, mergeAiSuggestions } from "@/components/processes/import/ai-mapping";
 import { ArchiveImport, type ArchiveStep } from "@/components/processes/import/archive-import";
 import {
   displayNameFor,
   DropZone,
-  formatBytes,
+  ImportLimits,
   SampleDataHint,
 } from "@/components/processes/import/file-step";
 import { ImportProgress } from "@/components/processes/import/import-progress";
@@ -157,9 +158,15 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
     [aiMapping],
   );
 
+  const { data: quota } = useStorageQuota();
   const onDrop = useCallback(
     async (picked: File) => {
       setError(null);
+      const problem = importProblem(quota, picked);
+      if (problem) {
+        toastError(problem);
+        return;
+      }
       setFile(picked);
       setName((current) => current || displayNameFor(picked.name));
       setPhase("uploading");
@@ -196,7 +203,7 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
         toastError(`Could not read that file: ${message}`);
       }
     },
-    [aiConfigured, stage, suggestWithAi, track],
+    [aiConfigured, quota, stage, suggestWithAi, track],
   );
 
   const submit = useCallback(async () => {
@@ -259,7 +266,12 @@ export function ImportFlow({ onSuccess }: ImportFlowProps = {}) {
           busy={phase === "uploading" || phase === "archive" || importer.isPending}
         />
       )}
-      {phase === "idle" && !file && <SampleDataHint />}
+      {phase === "idle" && !file && (
+        <>
+          <ImportLimits />
+          <SampleDataHint />
+        </>
+      )}
 
       <AnimatePresence mode="wait" initial={false}>
         {phase === "archive" && archive && (

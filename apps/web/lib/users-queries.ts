@@ -82,6 +82,16 @@ export interface AdminUserDetail {
   analytics_sessions: number;
   analytics_events: number;
   storage_bytes: number | null;
+  storage_limit: StorageLimit;
+}
+
+/** `custom_*`: what an admin set (null = the default applies, 0 = no limit).
+ * `max_*`: what is in force (null = no limit). */
+export interface StorageLimit {
+  max_bytes: number | null;
+  max_logs: number | null;
+  custom_max_bytes: number | null;
+  custom_max_logs: number | null;
 }
 
 export interface DeleteUserResponse {
@@ -122,5 +132,36 @@ export function useDeleteUser() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: sharingKeys.adminUsers() });
     },
+  });
+}
+
+export function useSetStorageLimit(userId: string) {
+  const qc = useQueryClient();
+  const key = ["admin", "user-detail", userId];
+  return useMutation({
+    mutationFn: (body: { max_bytes: number | null; max_logs: number | null }) =>
+      api<StorageLimit>(`/api/v1/admin/users/${encodeURIComponent(userId)}/storage-limit`, {
+        method: "PUT",
+        json: body,
+      }),
+    onMutate: async (body) => {
+      await qc.cancelQueries({ queryKey: key });
+      const prev = qc.getQueriesData<AdminUserDetail>({ queryKey: key });
+      qc.setQueriesData<AdminUserDetail>({ queryKey: key }, (old) =>
+        old && {
+          ...old,
+          storage_limit: {
+            ...old.storage_limit,
+            custom_max_bytes: body.max_bytes,
+            custom_max_logs: body.max_logs,
+          },
+        },
+      );
+      return { prev };
+    },
+    onError: (_e, _body, ctx) => {
+      ctx?.prev.forEach(([k, data]) => qc.setQueryData(k, data));
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: key }),
   });
 }
