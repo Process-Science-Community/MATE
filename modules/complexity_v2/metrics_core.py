@@ -205,7 +205,7 @@ METRIC_DEFS: list[dict[str, str]] = [
         "name": "Lempel-Ziv Complexity",
         "category": "Variation",
         "source": "Pentland (2003)",
-        "description": "LZ76 phrases over the time-ordered activity stream.",
+        "description": "LZ78 phrases over the time-ordered activity stream.",
     },
     {
         "key": "n_unique_seq",
@@ -522,8 +522,8 @@ def n_ties(states: dict[int, State]) -> int:
 # ── Lempel-Ziv complexity ─────────────────────────────────────────────────────
 
 
-def _lz76_phrases(codes: Sequence[int]) -> int:
-    """LZ76 phrase count via an incremental trie - O(n) total instead of the
+def _lz78_phrases(codes: Sequence[int]) -> int:
+    """LZ78 phrase count via an incremental trie - O(n) total instead of the
     O(n·k) tuple-slice hashing of the previous ``seq[i:i+k] in seen`` scan.
 
     Identical parse: every phrase extends an already-seen phrase by one
@@ -553,7 +553,7 @@ def _lz76_phrases(codes: Sequence[int]) -> int:
 
 def lempel_ziv_complexity(df: pd.DataFrame, *, prep: _Prep | None = None) -> int:
     p = _get_prep(df, prep)
-    return _lz76_phrases(p.stream_act.tolist())
+    return _lz78_phrases(p.stream_act.tolist())
 
 
 # ── Variant / DF-pattern helpers ──────────────────────────────────────────────

@@ -143,11 +143,32 @@ async def test_install_subprocess_uses_spec_and_folds_inherit(tmp_path: Path, mo
     # `inherit` names are installed into the venv (no shared interpreter to inherit from).
     assert '"foo"' in pyproject
     assert '"pandas"' in pyproject
+    # `ctx.event_log.pandas()` failed with "No module named 'pyarrow'" on the first call.
+    assert '"pyarrow' in pyproject
     # The SDK is installed into the worker venv so the worker can import
     # mate.sdk (+ its deps) under its own interpreter.
     assert any("module-sdk-py" in part for c in calls for part in c)
     # subprocess cache key is not host-salted.
     assert ":" not in (tmp_path / ".installed-hash").read_text().strip()
+
+
+@pytest.mark.asyncio
+async def test_a_changed_dependency_reaches_the_install(tmp_path: Path, monkeypatch) -> None:
+    """`uv` installs what `pyproject.toml` says. The file written for the first install used to
+    stay, so a package added to the manifest later was reported as installed and was missing."""
+    monkeypatch.setattr(installer, "_run", _fake_run_factory([]))
+    pyproject = tmp_path / "pyproject.toml"
+
+    await install_module(tmp_path, _manifest(packages=["foo==1"], isolation="subprocess"))
+    await install_module(tmp_path, _manifest(packages=["foo==2", "bar"], isolation="subprocess"))
+    assert '"foo==2"' in pyproject.read_text()
+    assert '"bar"' in pyproject.read_text()
+    assert "foo==1" not in pyproject.read_text()
+
+    # The author's own file is theirs.
+    pyproject.write_text("[project]\nname = 'mine'\n")
+    await install_module(tmp_path, _manifest(packages=["foo==3"], isolation="subprocess"))
+    assert pyproject.read_text() == "[project]\nname = 'mine'\n"
 
 
 @pytest.mark.asyncio

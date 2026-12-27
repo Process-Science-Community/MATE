@@ -68,7 +68,7 @@ Other confirmed gaps, independent of upload:
 | Module asset/bundle route has no ownership check | `routes/modules.py` (`/{module_id}/assets/{asset_path:path}`) | Unchanged. It serves only reviewed bundles: an upload's `.dist/` is deleted when it is unpacked and never built. |
 | `events.py` is always imported in-process | `modules/loader.py:_register_module_events`, called from `_instantiate` | Open for repository modules, also with `isolation: subprocess`. Never for uploads. |
 | Install runs `uv pip install` of manifest-declared packages | `modules/installer.py` (`install_module`) | Open for repository modules. Uploads install wheels only (`--no-build`), so no package code runs at install time. |
-| Module frontend bundles run via `new Function` in the browser | `apps/web/lib/module-panels.tsx:89`, `module-widgets.tsx:95` | Open. Uploads get no TSX bundle for this reason. |
+| Module frontend bundles run in the page, with the user's session | `apps/web/lib/run-bundle.ts` | Open for repository modules: a script element with the page's nonce, no longer `new Function`. Uploads get no TSX bundle for this reason. |
 | Module config (may hold AI API keys) is sent to workers | `modules/ctx_rpc.py` (`build_ctx_meta`) | Open for repository modules. An upload gets its own settings, but `ai_models` is removed from its manifest. |
 | Entry-point packages (`mate.modules`) are a second code-loading path | `modules/discovery.py:126` | Still there. Operator-only (needs a pip install on the server). |
 | Archive extraction has no size or zip-bomb cap | `modules/install_jobs.py` | Closed: 200 MB unpacked, 5000 files. |
@@ -205,8 +205,7 @@ on the user's own machine, not in the Hub's own server process.
       plan and decisions in [`module-model-plan.md`](./module-model-plan.md).
 - [x] Opt-in modules: `default_enabled: false` in the manifest; used by
       `prom_bridge` and `ocelescope_bridge`. Rest: `actor_performance` has no such
-      flag (in production it is withheld by an admin setting), and AI guidance
-      ignores the flag (`routes/ai_guidance.py:160` falls back to `True`).
+      flag (in production it is withheld by an admin setting).
 - [x] Users can download their own event logs (`routes/event_logs.py:download_original`),
       so they can test modules locally on real data.
 - [ ] Module card and dataset card spec (fields in §4.7), validated by
@@ -232,10 +231,11 @@ on the user's own machine, not in the Hub's own server process.
 - [x] Approved means every account can add it; recommending it to all is a second step.
       New versions of an approved module wait for review while the old one runs (2026-12-27).
 - [ ] Frontend bundles isolated (sandboxed iframe or a separate origin) instead
-      of `new Function` on the app origin. Until then uploads have no TSX panel, only
+      of a script on the app origin. Until then uploads have no TSX panel, only
       `layout.json`.
 - [ ] OCEL, AI models, network access on request, and JVM modules in the sandbox.
-- [ ] Per-user quotas and failing modules suspended. Today the container's memory,
+- [ ] Per-user quotas for computing and failing modules suspended (storage, uploads and
+      open connections have limits per account since 2026-12-27). Today the container's memory,
       CPU and process limits are shared by all uploads; jobs have the platform-wide
       `JOB_EXECUTION_TIMEOUT_SECONDS`, plain routes have no limit of their own.
 - [ ] Then: community modules from external repositories, pinned by commit, and a
@@ -301,8 +301,7 @@ before anything is recorded and can change the answer under Settings → Privacy
   - visualisation interaction (pan, zoom, selection);
   - dashboard building (react-grid-layout moves are invisible);
   - exports;
-  - `page_leave` / dwell time (the name exists in `apps/web/lib/analytics/events.ts`,
-    nothing emits it);
+  - `page_leave` / dwell time;
   - batches dropped on network errors without retry.
 - Data export for analysis: `/admin/export` (XES, CSV, NDJSON, OCEL 2.0), the XES
   case can be session or user.
@@ -383,7 +382,8 @@ pagination, CORS reflection, MCP scopes and PAT privilege, AI key read-back.
       server-side Keycloak calls use `KEYCLOAK_INTERNAL_URL`, and `auth.ts`
       passes the authorization endpoint explicitly so Auth.js runs no discovery
       against the public hostname.
-- [ ] API, web and proxy containers run as root inside the container.
+- [ ] The proxy container runs as root inside the container, with one capability
+      (`NET_BIND_SERVICE`). API and web run as uid 1000 since 2026-12-27.
 - [x] CSP is enforced with a nonce per page (`apps/web/lib/csp.ts`); module
       bundles run through `lib/run-bundle.ts` instead of `new Function`.
 - [x] SSRF guard: requests connect to the address that was checked

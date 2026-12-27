@@ -278,10 +278,10 @@ def test_affinity_matches_bruteforce():
 # ── Lempel-Ziv: trie parse == naive slice-hash parse ──────────────────────────
 
 
-def test_lz76_matches_naive_parse():
+def test_lz78_matches_naive_parse():
     import random
 
-    from modules.complexity_v2.metrics_core import _lz76_phrases
+    from modules.complexity_v2.metrics_core import _lz78_phrases
 
     def naive(seq: tuple[int, ...]) -> int:
         n = len(seq)
@@ -300,7 +300,7 @@ def test_lz76_matches_naive_parse():
     rng = random.Random(5)
     for _ in range(20):
         seq = tuple(rng.randint(0, 2) for _ in range(rng.randint(0, 200)))
-        assert _lz76_phrases(seq) == naive(seq)
+        assert _lz78_phrases(seq) == naive(seq)
 
 
 # ── Robustness: NaT timestamps & JSON-safety ──────────────────────────────────

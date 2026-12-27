@@ -10,7 +10,13 @@ platform's pandas + scipy.
 from __future__ import annotations
 
 import io
+import random
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
 
+import numpy as np
 import pandas as pd
 import pytest
 from modules.agentsimulator import adapter, metrics
@@ -533,3 +539,24 @@ def test_cycle_time_distribution_distance_ranks_like_the_dropped_package():
     # A degenerate (empty) trial simulation can never win the ranking.
     assert cycle_time_distribution_distance(real, pd.DataFrame()) == float("inf")
     assert cycle_time_distribution_distance(pd.DataFrame(), real) == float("inf")
+
+
+def test_a_run_can_be_repeated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The simulator draws from the global generators: unseeded, REDD of one log was 14.6 h
+    in one run and 11.4 h in the next."""
+    drawn: list[tuple[float, float]] = []
+
+    class AgentSimulator:
+        def __init__(self, params: dict[str, Any]) -> None: ...
+
+        def execute_pipeline(self) -> None:
+            drawn.append((random.random(), float(np.random.rand())))
+
+    upstream = ModuleType("source.agent_simulator")
+    upstream.AgentSimulator = AgentSimulator  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "source", ModuleType("source"))
+    monkeypatch.setitem(sys.modules, "source.agent_simulator", upstream)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    for _ in range(2):
+        adapter._run_inprocess(tmp_path, {}, tmp_path / "log")  # pyright: ignore[reportPrivateUsage]
+    assert drawn[0] == drawn[1]

@@ -24,12 +24,13 @@ from mate.api.db.models import Job
 from mate.api.events import get_event_bus
 from mate.api.jobs.runtime import get_job_runtime
 from mate.api.mcp.core import MCPContext, authz, confirm_preview, guarded
-from mate.api.mcp.errors import CODE_CONFLICT, from_http_exception, tool_error
+from mate.api.mcp.errors import CODE_CONFLICT, CODE_INVALID, from_http_exception, tool_error
 from mate.api.mcp.pagination import clamp_limit, decode_cursor, page_envelope
 from mate.api.mcp.registry import mcp_tool
 from mate.api.mcp.scopes import SCOPE_JOBS_CONTROL, SCOPE_JOBS_READ
 from mate.api.schemas.jobs import JobDetail
 
+_STATUSES = ("queued", "running", "paused", "completed", "failed", "cancelled")
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 _TERMINAL_TOPICS = frozenset({"job.completed", "job.failed", "job.cancelled"})
 # Idle-tick cadence inside wait_for_job. The bus queue is bounded (oldest
@@ -73,6 +74,8 @@ async def list_jobs(
     ``event_log.import``. ``next_cursor`` goes into ``cursor`` for the next page.
     """
     p = await authz(ctx, SCOPE_JOBS_READ)
+    if status and status not in _STATUSES:
+        raise tool_error(CODE_INVALID, f"status must be one of {', '.join(_STATUSES)}")
     offset = decode_cursor(cursor)
     size = clamp_limit(limit)
 

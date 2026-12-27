@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.4
+
+- After a filter was applied to the log or a cell was edited, the process map and every other model could keep showing the earlier data. They are computed again now.
+- The number on an activity in the process map counts all of its events. It was too low for an activity that ends some cases and not others.
+
 ## 1.1.3
 
 - Computes the first time you open it for a log, no longer right after every import. An administrator can switch that back on.

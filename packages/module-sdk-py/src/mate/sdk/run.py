@@ -27,6 +27,7 @@ import typing
 import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -267,6 +268,8 @@ def load_log(path: Path | None, roles: dict[str, str]) -> tuple[Any, str]:
     note = f"read {len(frame)} events; columns used: {used}"
     if info.rows_dropped_invalid_timestamp:
         note += f"; dropped {info.rows_dropped_invalid_timestamp} rows with an unreadable timestamp"
+    if info.rows_dropped_missing_case:
+        note += f"; dropped {info.rows_dropped_missing_case} rows without a case"
     return frame, note
 
 
@@ -299,6 +302,26 @@ def _precompute_handlers(module: Module) -> list[Any]:
         if sub is not None and sub.topic == "log.imported" and get_job_spec(fn) is not None:
             found.append(getattr(module, name))
     return found
+
+
+def _other_versions(manifest: Manifest) -> list[str]:
+    """Declared packages this process has in another version: the module ran without its own
+    environment, so the figures can differ from the hosted ones."""
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    out: list[str] = []
+    for spec in manifest.dependencies.python.packages:
+        try:
+            wanted = Requirement(spec)
+            here = metadata.version(wanted.name)
+        except (InvalidRequirement, metadata.PackageNotFoundError):
+            continue
+        if not wanted.specifier.contains(here, prereleases=True):
+            out.append(
+                f"ran with {wanted.name} {here}, the manifest asks for {wanted.specifier}: "
+                "install that version here to get the hosted result."
+            )
+    return out
 
 
 def _warn_cache(cache: dict[str, Any]) -> None:
@@ -411,6 +434,8 @@ async def _run(args: Any) -> int:
         except (ValueError, TypeError) as exc:
             raise UserError(f"the result is not JSON the API could return: {exc}") from exc
         print(text)
+        for difference in _other_versions(manifest):
+            _say(difference)
         _say("no sandbox, no filters, no other modules: this does not prove it works hosted.")
         return 0
     finally:

@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -138,23 +139,26 @@ def _decode_sides(raw: str) -> list[dict[str, Any]]:
     return sides
 
 
-def _events_mtime(access: Any) -> float:
+def _rows_served(access: Any) -> str:
+    """Which rows a side's view serves: the state of its file and the filter in force.
+    `is_current` watches the page's own log only, and a filter committed on another log
+    changes neither that log's file nor a side that inherits it."""
     path = getattr(access, "events_path", None)
-    if not isinstance(path, Path):
-        return 0.0
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return 0.0
+    changed = 0
+    if isinstance(path, Path):
+        with contextlib.suppress(OSError):
+            changed = path.stat().st_mtime_ns
+    applied = json.dumps(getattr(access, "active_filter", None), sort_keys=True, default=str)
+    return f"{changed}:{applied}"
 
 
-def _cache_key(prefix: str, sides: list[dict[str, Any]], mtimes: list[float]) -> str:
-    """Cache identity = every side's (log, filter) plus its parquet mtime.
+def _cache_key(prefix: str, sides: list[dict[str, Any]], served: list[str]) -> str:
+    """Cache identity = every side's (log, filter) plus the rows its view serves.
 
     The filter is part of the key, so the same log compared under two different
     filters occupies two distinct entries instead of colliding on one.
     """
-    sig = "|".join(f"{_side_key(s)}:{m:.0f}" for s, m in zip(sides, mtimes, strict=False))
+    sig = "|".join(f"{_side_key(s)}:{r}" for s, r in zip(sides, served, strict=True))
     digest = hashlib.sha1(sig.encode()).hexdigest()[:16]
     return f"{prefix}__{digest}"
 
@@ -325,7 +329,7 @@ class ProcessComparisonModule(Module):
         if len(sides) < 2:
             raise HTTPException(status_code=422, detail="Select at least two views to compare.")
         accessors = await self._resolve(ctx, sides)
-        key = _cache_key(prefix, sides, [_events_mtime(a) for a in accessors])
+        key = _cache_key(prefix, sides, [_rows_served(a) for a in accessors])
         cached = await self._cache_get(ctx, key)
         if cached is not None:
             return cached
@@ -351,7 +355,7 @@ class ProcessComparisonModule(Module):
         if len(sides) != 2:
             raise HTTPException(status_code=422, detail="This view compares exactly two views.")
         accessors = await self._resolve(ctx, sides)
-        key = _cache_key(prefix, sides, [_events_mtime(a) for a in accessors])
+        key = _cache_key(prefix, sides, [_rows_served(a) for a in accessors])
         cached = await self._cache_get(ctx, key)
         if cached is not None:
             return cached

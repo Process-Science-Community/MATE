@@ -42,7 +42,7 @@ A changed value applies to the next run. Saving does not start one, and earlier 
 | Setting | Default | What it changes |
 | --- | --- | --- |
 | Conformance technique | Token-based replay | The technique used when a request does not name one: the dashboard cards and the MATE AI summary. The panel always starts on Token-based replay and sends its own choice. |
-| Conforming-trace threshold | 1.0 | A case counts as conforming when its fitness is at or above this value (0 to 1 in steps of 0.05). It sets the **Conforming traces** tile. |
+| Conforming-trace threshold | 1.0 | A case counts as conforming when its fitness is at or above this value (0 to 1 in steps of 0.05). At 1.0 it must also contain no activity that the model does not have. It sets the **Conforming traces** tile. |
 | Precision – max events | 150000 | Above this many events the token-replay precision is skipped (0 to 5000000). Set 0 to always compute it. |
 | Alignments – max cases | 2000 | Alignments are refused above this many cases (100 to 100000). |
 | Alignments – max variants | 300 | Alignments are refused above this many distinct variants (50 to 20000). |
@@ -51,13 +51,13 @@ A changed value applies to the next run. Saving does not start one, and earlier 
 
 ### The label notice
 
-An amber notice reading "Activity names don't fully line up" appears when the model and the log disagree about activity names. It lists the model tasks that never occur in the log, which always show as deviations, and the log activities that are not in the model. Check it first: a naming problem is the most common reason for a result that looks alarmingly bad. Rename the tasks in the model or the activities in the log to make them match.
+An amber notice reading "Activity names don't fully line up" appears when the model and the log disagree about activity names. It lists the model tasks that never occur in the log, which always show as deviations, and the log activities that are not in the model, every event of which counts as a deviation. Check it first: a naming problem is the most common reason for a result that looks alarmingly bad. Rename the tasks in the model or the activities in the log to make them match.
 
 ### The four tiles
 
-- **Fitness**: how much of the recorded behaviour the model can replay, up to 100%. With token replay it combines the tokens the replay had to add and the tokens it left over; with alignments it is the alignment-based fitness.
+- **Fitness**: how much of the recorded behaviour the model can replay, up to 100%. With token replay it combines the tokens the replay had to add and the tokens it left over; with alignments it is the alignment-based fitness. Token replay passes over activities the model does not have, so they do not lower this figure; alignments do count them.
 - **Precision**: how little behaviour the model allows beyond what happened. A high fitness with a low precision means a permissive model, not a clean process. When precision is skipped, the tile shows "–" and says why.
-- **Conforming traces**: the share of cases with a fitness at or above the threshold.
+- **Conforming traces**: the share of cases with a fitness at or above the threshold and, at the default threshold of 1.0, without activities the model does not have.
 - **Deviations**: the number of steps where the recorded process differs from the reference model, either because an activity happened that the model does not allow or because a required activity was skipped. Hover the tile for the same definition.
 
 ### Deviations on the model
@@ -74,7 +74,7 @@ A bar chart of the ten activities with the most deviations. It is left out when 
 
 Two tabs under the explanation of a deviation.
 
-- **By activity**: one row per activity with **Deviations**, **Cases** (the cases with at least one deviation there) and a severity bar relative to the worst activity. An activity that occurs in the log links to its activity view, and a model task that never occurs shows the "not in log" badge. With alignments two more columns split the deviations into **In log, not in model** and **In model, skipped in log**. Token replay does not make that split.
+- **By activity**: one row per activity with **Deviations**, **Cases** (the cases with at least one deviation there) and a severity bar relative to the worst activity. An activity that occurs in the log links to its activity view, a model task that never occurs shows the "not in log" badge, and a log activity the model does not have shows "not in model". With alignments two more columns split the deviations into **In log, not in model** and **In model, skipped in log**. Token replay does not make that split.
 - **By variant**: one row per sequence of activities in the log, the most frequent first, with its number of steps, **Cases**, **Avg fitness** with three decimals and **Deviations**. Click a row to expand the sequence, and use the arrow that appears on hover to open the variant view.
 
 ### Dashboard cards
@@ -90,7 +90,7 @@ The module also offers the outputs **Conformance KPIs** and **Per-activity devia
 
 - Start with token replay. It is fast. Alignments give more precise diagnostics but can take very long on large or varied logs, so MATE refuses them above the limits in the settings. Then the run fails with "Alignments refused: log has N cases and M variants", and you can switch the technique or raise the limits.
 - On a large log the precision is skipped above the event limit, and fitness and deviations are still computed. Raise **Precision – max events** to compute it anyway, at the cost of memory.
-- A token-replay deviation is counted at the model task where the replay had trouble, and an alignment deviation at the activity that was added or skipped, so the two techniques do not give identical counts.
+- A token-replay deviation is counted at the model task where the replay had trouble or at an activity the model does not have, and an alignment deviation at the activity that was added or skipped, so the two techniques do not give identical counts.
 - Only labelled tasks are matched. Gateways and events of the model are not coloured.
 - A check says how the log relates to the model, not which of them is right. Look at the deviating variants before you change the model or the process.
 - To see how the process actually runs before you check it, use Discovery.

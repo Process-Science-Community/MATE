@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3
+
+- A filter applied to the other log is followed. The comparison used to keep the figures of the unfiltered log.
+- The number on an activity in the process map counts all of its events. It was too low for an activity that ends some cases and not others.
+- Variants with the same difference always appear in the same order.
+
 ## 1.0.2
 
 - Reads only the columns it needs, so large logs need less memory. The results are the same as before.

@@ -12,6 +12,7 @@ from httpx import AsyncClient
 
 import mate.sdk
 import mate.sdk.testing
+from mate.api.build import build_commit
 from mate.sdk.context import ModuleContext
 from mate.sdk.manifest import Manifest
 
@@ -72,7 +73,10 @@ def test_no_public_name_disappears() -> None:
 
 
 @pytest.mark.asyncio
-async def test_diagnostics_names_the_sdk_version(client: AsyncClient) -> None:
+async def test_diagnostics_names_the_sdk_version_and_the_build(client: AsyncClient) -> None:
     """A rejected upload says which SDK the platform has; so does the support blob."""
     body = (await client.get("/api/v1/system/diagnostics")).json()
     assert body["versions"]["mate_sdk"] == mate.sdk.__version__
+    assert body["commit"] == build_commit()
+    # Everyone may ask /health, and an exact build helps an attacker more than a visitor.
+    assert "commit" not in (await client.get("/health")).json()

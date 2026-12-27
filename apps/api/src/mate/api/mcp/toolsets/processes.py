@@ -76,6 +76,8 @@ def _process_row(r: EventLog, source: SourceDatasetInfo | None = None) -> dict[s
         "date_max": utc_isoformat(r.date_max) if r.date_max else None,
         "folder_id": r.folder_id,
         "mapping_needs_review": r.mapping_needs_review,
+        # The counts and dates above are of the whole log.
+        "filter_active": bool(r.active_filter),
         "created_at": utc_isoformat(r.created_at),
     }
 
@@ -219,7 +221,8 @@ async def list_processes(
 @mcp_tool(toolset="processes", scope=SCOPE_PROCESSES_READ, idempotent=True)
 async def get_process(ctx: MCPContext, log_id: str) -> dict[str, Any]:
     """Everything about one process except its data: status, counts, dates, column roles,
-    the committed filter and the detected columns.
+    the committed filter and the detected columns. Counts and dates are of the whole log,
+    also when ``active_filter`` is set.
     """
     p = await authz(ctx, SCOPE_PROCESSES_READ)
 
@@ -261,7 +264,7 @@ async def get_activities(ctx: MCPContext, log_id: str) -> dict[str, Any]:
 async def get_activity(ctx: MCPContext, log_id: str, name: str) -> dict[str, Any]:
     """One activity in depth: event/case counts + shares, occurrences per case,
     start/end-of-case role, first/last seen, and the variants containing it
-    (exact membership). ``name`` is the raw activity name."""
+    (exact membership). ``name``: exactly as in get_activities."""
     p = await authz(ctx, SCOPE_PROCESSES_READ)
 
     async def _impl() -> dict[str, Any]:

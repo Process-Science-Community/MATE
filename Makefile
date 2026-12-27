@@ -66,11 +66,13 @@ modules: ## List every module: id, version, name, runtime, UI
 validate: ## Validate every module (manifest, HOW_TO_USE, layout.json)
 	uv run --extra dev mate-module validate
 
+# What the api image says it was built from (apps/api/src/mate/api/build.py).
+COMMIT = MATE_COMMIT="$$(git describe --always --dirty --abbrev=40 --exclude='*' 2>/dev/null)"
 up: checkenv ## docker compose up (production-style images); DEV=1 adds the dev overlay (--reload, next dev)
 ifneq ($(filter 1 yes true,$(DEV)),)
-	docker compose -f docker-compose.yml -f compose.dev.yml up --build
+	$(COMMIT) docker compose -f docker-compose.yml -f compose.dev.yml up --build
 else
-	docker compose up -d --build
+	$(COMMIT) docker compose up -d --build
 endif
 
 down: ## Stop the compose stack

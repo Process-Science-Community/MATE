@@ -2,6 +2,7 @@
 
 ## 1.0.3
 
+- After a filter was applied to the log or a cell was edited, the result of the earlier data is no longer shown. The page asks for a new run.
 - Reads only the columns it needs, so large logs need less memory. The results are the same as before.
 
 ## 1.0.2

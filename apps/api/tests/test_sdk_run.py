@@ -202,6 +202,19 @@ def test_run_precomputes_before_get_runs_jobs_and_warns_about_uploads(
     assert "fails as an upload" in err
 
 
+def test_run_names_a_declared_version_it_did_not_use(
+    probe: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The module runs without its own environment: pinned to one version, it silently gave
+    the figures of another."""
+    manifest = probe / "manifest.yaml"
+    text = manifest.read_text()
+    assert "packages: []" in text
+    manifest.write_text(text.replace("packages: []", 'packages: ["pytest==1.0", "pydantic>=2"]'))
+    code, _, err = _run(capsys, str(probe), "/same")
+    assert code == 0 and "the manifest asks for ==1.0" in err and "pydantic" not in err
+
+
 def test_run_separates_a_failing_module_from_a_failing_call(
     probe: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

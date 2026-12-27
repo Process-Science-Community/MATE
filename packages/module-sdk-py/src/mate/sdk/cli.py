@@ -37,7 +37,11 @@ from pathlib import Path
 from typing import Any
 
 from mate.sdk.errors import ModuleManifestError
-from mate.sdk.guide import _module_dirs, check_guide  # pyright: ignore[reportPrivateUsage]
+from mate.sdk.guide import (
+    NO_SETTINGS_SENTENCE,
+    _module_dirs,  # pyright: ignore[reportPrivateUsage]
+    check_guide,
+)
 from mate.sdk.layout import LAYOUT_FILENAME, ModuleLayout
 from mate.sdk.manifest import Manifest
 from mate.sdk.run import run_command
@@ -395,6 +399,10 @@ def module_notes(folder: Path) -> list[str]:
             for n, ln in enumerate(lines, 1)
             if "TODO" in ln
         ]
+    guide = folder / "HOW_TO_USE.md"
+    settings = ", ".join(_properties(manifest.config_schema))
+    if settings and guide.is_file() and NO_SETTINGS_SENTENCE in guide.read_text("utf-8", "replace"):
+        notes.append(f"HOW_TO_USE.md says it has no settings, `config_schema` declares {settings}.")
     limits = upload_limits(manifest)
     notes += [f"as an upload: {reason}" for reason in [*limits.blockers, *limits.notes]]
     return notes

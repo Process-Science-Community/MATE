@@ -2,6 +2,7 @@
 
 ## 1.0.3
 
+- The Lempel-Ziv measure is named after the parsing it uses, LZ78. The texts said LZ76, a different count. The figure is unchanged.
 - Reads only the columns it needs, so large logs need less memory. The figures are the same as before.
 
 ## 1.0.2

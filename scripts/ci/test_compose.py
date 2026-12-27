@@ -77,6 +77,14 @@ def test_the_local_stack_needs_no_configuration(tree: Path, files: tuple[str, ..
     assert out.returncode == 0, out.stderr
 
 
+def test_a_deployed_image_knows_its_commit(tree: Path) -> None:
+    """scripts/deploy-remote.sh names the images after the commit and passes nothing else."""
+    out = compose(tree, PROD, TLS_CERT_DIR="/certs", MATE_IMAGE_TAG="c0ffee1234567", **SECRETS)
+    assert out.returncode == 0, out.stderr
+    built = json.loads(out.stdout)["services"]["api"]["build"]["args"]
+    assert built["MATE_COMMIT"] == "c0ffee1234567"
+
+
 @pytest.mark.parametrize("missing", [*SECRETS, "TLS_CERT_DIR"])
 def test_production_does_not_start_without(tree: Path, missing: str) -> None:
     env = {**SECRETS, "TLS_CERT_DIR": "/certs"}

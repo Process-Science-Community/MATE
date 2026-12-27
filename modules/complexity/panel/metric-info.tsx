@@ -113,7 +113,7 @@ export const METRIC_INFO: Record<string, MetricInfo> = {
   lempel_ziv: {
     title: "Lempel-Ziv Complexity",
     text:
-      "Number of distinct sub-sequences (LZ76 phrases) needed to describe the event stream without repetition (Pentland, 2003). Repetitive behavior compresses into few phrases; random-looking behavior needs many.",
+      "Number of distinct sub-sequences (LZ78 phrases) needed to describe the event stream without repetition (Pentland, 2003). Repetitive behavior compresses into few phrases; random-looking behavior needs many.",
     source: PENTLAND,
   },
   pentland_process: {

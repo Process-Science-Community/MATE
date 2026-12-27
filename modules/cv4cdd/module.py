@@ -318,9 +318,15 @@ class Cv4cddModule(Module):
 
     # ── Read-only routes ─────────────────────────────────────────────────────
 
+    @staticmethod
+    async def _current(ctx: ModuleContext, key: str) -> Any:
+        """A result of this data. Drifts of other data are no answer: a filter or an edit
+        moves them."""
+        return await ctx.cache.get(key) if await ctx.cache.is_current(key) else None
+
     @route.get("/results")
     async def results(self, ctx: ModuleContext) -> dict[str, Any]:
-        cached = await ctx.cache.get("detections")
+        cached = await self._current(ctx, "detections")
         if cached is None:
             return {
                 "kind": "cv4cdd_detections",
@@ -332,7 +338,7 @@ class Cv4cddModule(Module):
 
     @route.get("/image")
     async def image(self, ctx: ModuleContext) -> Response:
-        png = await ctx.cache.get("overlay")
+        png = await self._current(ctx, "overlay")
         if png is None:
             raise HTTPException(
                 status_code=404,
@@ -342,7 +348,7 @@ class Cv4cddModule(Module):
 
     @route.get("/similarity")
     async def similarity(self, ctx: ModuleContext) -> Response:
-        png = await ctx.cache.get("similarity")
+        png = await self._current(ctx, "similarity")
         if png is None:
             raise HTTPException(
                 status_code=404,

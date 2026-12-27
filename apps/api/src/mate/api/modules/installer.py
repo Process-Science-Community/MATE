@@ -24,6 +24,7 @@ venv exists; choosing in-process vs. subprocess is the loader's call.
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 import subprocess
 import sys
@@ -113,10 +114,17 @@ def _sdk_install_command(venv_dir: Path) -> list[str]:
     return ["uv", "pip", "install", "--python", str(venv_dir), str(_sdk_project_root())]
 
 
+# First line of a `pyproject.toml` the platform wrote. Such a file follows the manifest; one
+# without the line is the author's and is never touched.
+_GENERATED = (
+    "# Written by MATE from manifest.yaml. Remove this line to maintain the file yourself.\n"
+)
+
+
 def _synthesise_pyproject(
     folder: Path, manifest: Manifest, *, requires_python: str, packages: list[str]
 ) -> None:
-    """Create a minimal pyproject if the author didn't supply one.
+    """Write a minimal pyproject from the manifest if the author didn't supply one.
 
     *requires_python* and *packages* are resolved per isolation mode by the
     caller (in_process pins to the host interpreter and installs only the
@@ -125,10 +133,15 @@ def _synthesise_pyproject(
     inherit from across a process boundary).
     """
     target = folder / "pyproject.toml"
-    if target.exists():
+    if target.exists() and not (own := target.read_text(encoding="utf-8")).startswith(_GENERATED):
+        # The install reads this file, not the manifest: say so instead of installing the old set.
+        if missing := [p for p in packages if p not in own]:
+            log.warning(
+                "modules.installer.pyproject_differs", module_id=manifest.id, missing=missing
+            )
         return
     deps = "\n".join(f'    "{p}",' for p in packages)
-    content = f"""[build-system]
+    content = f"""{_GENERATED}[build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
@@ -139,6 +152,9 @@ requires-python = "{requires_python}"
 dependencies = [
 {deps}
 ]
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 bypass-selection = true
@@ -207,6 +223,13 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
         python_arg = py.requires_python or ">=3.12"
         synth_requires = py.requires_python or ">=3.12"
         synth_packages = list(py.packages) + list(py.inherit)
+        # `ctx.event_log.pandas()` reads the log from a Parquet file the platform hands over.
+        # That is the platform's doing, so its reader is not the author's to know and list.
+        names = {
+            re.split(r"[^A-Za-z0-9._-]", p.strip(), maxsplit=1)[0].lower() for p in synth_packages
+        }
+        if names & {"pandas", "pm4py"} and "pyarrow" not in names:
+            synth_packages.append("pyarrow>=17")
 
     expected = manifest.dependencies_hash()
     if py.isolation == "in_process":

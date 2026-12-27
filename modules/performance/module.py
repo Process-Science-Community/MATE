@@ -186,7 +186,7 @@ class PerformanceModule(Module):
                 histogram_rows = await log.duckdb_fetch(SOJOURN_HISTOGRAM_SQL)
 
             stats = sojourn_stats(sojourn_rows, freq_rows)
-            total_time = sum(a["avg_sojourn_s"] * a["frequency"] for a in stats) or 1.0
+            total_time = sum(a["avg_sojourn_s"] * a["samples"] for a in stats) or 1.0
             flagged = detect_bottlenecks(stats)
 
             items = []
@@ -198,7 +198,7 @@ class PerformanceModule(Module):
                         "frequency": item["frequency"],
                         "avg_sojourn_s": item["avg_sojourn_s"],
                         "p90_sojourn_s": item["p90_sojourn_s"],
-                        "share_of_total_time": (item["avg_sojourn_s"] * item["frequency"])
+                        "share_of_total_time": (item["avg_sojourn_s"] * item["samples"])
                         / total_time,
                         "histogram": log_spaced_histogram(item, histogram_rows),
                     }

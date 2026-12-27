@@ -50,6 +50,12 @@ _TRACE_KEY_MAP: dict[str, str] = {
 ProgressCallback = Callable[[int], None]
 
 
+def _name_case(trace_attrs: dict[str, Any], number: int) -> None:
+    """A trace needs no name in XES; without one its events would belong to no case."""
+    if not str(trace_attrs.get("case_id", "")).strip():
+        trace_attrs["case_id"] = f"trace_{number}"
+
+
 def _iter_attribute_pairs(elem: etree._Element) -> Iterator[tuple[str, Any]]:
     """Yield (key, value) for each `<string|date|int|float|boolean>` attribute child."""
     for child in elem:
@@ -120,6 +126,7 @@ def sample_xes(
             for key, value in _iter_attribute_pairs(trace):
                 canonical = _TRACE_KEY_MAP.get(key, key)
                 trace_attrs[canonical] = value
+            _name_case(trace_attrs, traces + 1)
 
             for event_elem in trace.iterchildren(
                 f"{XES_NS}event", f"{XES_NS_NOSLASH}event", "event"
@@ -157,6 +164,7 @@ def parse_xes(
     rows = RowFrame()
     seen_event_keys: set[str] = set()
     seen_trace_keys: set[str] = set()
+    traces = 0
 
     with _open(path) as fh:
         refuse_entities(fh)
@@ -171,6 +179,8 @@ def parse_xes(
                 seen_trace_keys.add(key)
                 canonical = _TRACE_KEY_MAP.get(key, key)
                 trace_attrs[canonical] = value
+            traces += 1
+            _name_case(trace_attrs, traces)
 
             for event_elem in trace.iterchildren(
                 f"{XES_NS}event", f"{XES_NS_NOSLASH}event", "event"

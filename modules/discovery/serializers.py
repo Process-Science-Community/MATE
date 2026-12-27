@@ -16,14 +16,14 @@ def serialize_dfg(
     durations: dict[tuple[str, str], float] | None = None,
     mean_positions: dict[str, float] | None = None,
 ) -> dict[str, Any]:
+    # Every event is followed by another one or ends its case, so the two add up to the
+    # number of events.
     activities: dict[str, int] = {}
     for (src, tgt), freq in dfg.items():
         activities[src] = activities.get(src, 0) + freq
-        activities[tgt] = activities.get(tgt, 0)
-    for a, freq in start_acts.items():
-        activities[a] = max(activities.get(a, 0), freq)
+        activities.setdefault(tgt, 0)
     for a, freq in end_acts.items():
-        activities[a] = max(activities.get(a, 0), freq)
+        activities[a] = activities.get(a, 0) + freq
 
     edges: list[dict[str, Any]] = []
     for (src, tgt), freq in dfg.items():

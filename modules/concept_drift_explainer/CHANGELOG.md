@@ -2,6 +2,7 @@
 
 ## 1.0.4
 
+- After a filter was applied to the log or a cell was edited, drifts found in the earlier data are no longer listed.
 - Reads only the columns it needs, so large logs need less memory. The results are the same as before.
 - The panel no longer recomputes its drift list on every render.
 

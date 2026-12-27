@@ -381,6 +381,10 @@ async def import_dashboard(ctx: MCPContext, snapshot: dict[str, Any]) -> dict[st
     to it to bind one of your logs.
     """
     p = await authz(ctx, SCOPE_DASHBOARDS_WRITE, write=True)
+    if "items" not in snapshot:
+        raise tool_error(
+            CODE_INVALID, "This is no dashboard snapshot: 'items' is missing. See export_dashboard."
+        )
     payload = _validated(DashboardImport, snapshot, "dashboard snapshot")
 
     async def _impl() -> dict[str, Any]:

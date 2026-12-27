@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from mate.api import __version__
 from mate.api.auth import ADMIN_ROLE, AdminUserDep, CurrentUserDep
+from mate.api.build import build_commit
 from mate.api.config import get_settings
 from mate.api.db.session import SessionDep
 from mate.api.jobs.runtime import (
@@ -216,6 +217,8 @@ class DiagnosticsLogsOut(BaseModel):
 
 class DiagnosticsOut(BaseModel):
     platform_version: str
+    # Of this build; "unknown" when neither the image nor a checkout tells.
+    commit: str
     python: str
     is_admin: bool
     system: DiagnosticsSystemOut
@@ -345,6 +348,7 @@ async def diagnostics(user: CurrentUserDep, session: SessionDep) -> DiagnosticsO
 
     return DiagnosticsOut(
         platform_version=__version__,
+        commit=build_commit(),
         python=sys.version,
         is_admin=is_admin,
         system=_diagnostics_system(),

@@ -49,7 +49,7 @@ def evaluate(
         return Availability(
             status="unavailable",
             reasons=[
-                f"Requires a {required_model.replace('_', '-')} log; "
+                f"Works only on {required_model.replace('_', '-')} logs; "
                 f"this log is {log_model.replace('_', '-')}."
             ],
         )

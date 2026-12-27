@@ -50,4 +50,9 @@ def upload_limits(manifest: Manifest) -> UploadLimits:
         notes.append("AI models and model files are not available.")
     if manifest.provides or manifest.requirements.modules:
         notes.append("The module cannot publish events or call other modules.")
+    if manifest.consumes:
+        notes.append(
+            "`@on_event` handlers never run, a precompute neither. Compute in the route when "
+            "`ctx.cache.is_current` says that nothing is stored."
+        )
     return UploadLimits(blockers, notes)

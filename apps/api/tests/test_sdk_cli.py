@@ -81,6 +81,24 @@ def test_validate_prints_notes_without_failing(
     assert "manifest.yaml:" in out and "TODO left: description: TODO" in out
     assert "HOW_TO_USE.md:" in out
     assert "as an upload: Panels and widgets (TSX) are not loaded" in out
+    assert "on_event" not in out and "no settings" not in out
+
+    # What only shows after the upload or to a reader of the guide.
+    manifest = tmp_path / MOD / "manifest.yaml"
+    manifest.write_text(
+        manifest.read_text() + "consumes: [log.imported]\n"
+        "config_schema: {properties: {k: {type: integer}}}\n"
+    )
+    guide = tmp_path / MOD / "HOW_TO_USE.md"
+    head, rest = guide.read_text().split("## Settings\n")
+    guide.write_text(
+        f"{head}## Settings\n\nThis module has no settings.\n\n## Reading"
+        + rest.split("## Reading")[1]
+    )
+    assert main(["validate", str(tmp_path / MOD)]) == 0
+    out = capsys.readouterr().out
+    assert "`@on_event` handlers never run" in out
+    assert "says it has no settings, `config_schema` declares k." in out
 
 
 def test_sdk_range_must_fit_the_installed_sdk(

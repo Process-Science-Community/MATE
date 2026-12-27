@@ -156,6 +156,9 @@ async def test_list_jobs_status_filter_and_payload(client: AsyncClient) -> None:
     assert page["items"][0]["log_id"] == "l1"
     assert "precompute_plan" not in json.dumps(page)
     assert page["total"] == 1
+    # An unknown status read as "you have no such jobs".
+    with pytest.raises(MCPToolError, match="queued, running"):
+        await jobs_tools.list_jobs(_ctx(), status="done")
 
 
 # ── wait_for_job ─────────────────────────────────────────────────────────────

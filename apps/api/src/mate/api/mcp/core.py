@@ -38,6 +38,7 @@ from mate.api.mcp.errors import (
     CODE_CONFIRM_REQUIRED,
     CODE_CONSENT_REQUIRED,
     CODE_FORBIDDEN,
+    CODE_INTERNAL,
     CODE_RATE_LIMITED,
     CODE_READ_ONLY,
     CODE_SCOPE_MISSING,
@@ -159,9 +160,12 @@ async def guarded(
     except MCPToolError as exc:
         status = exc.code
         raise
-    except Exception:
+    except HTTPException as exc:
         status = "error"
-        raise
+        raise from_http_exception(exc) from exc
+    except Exception as exc:
+        status = "error"
+        raise tool_error(CODE_INTERNAL, str(exc) or type(exc).__name__) from exc
     finally:
         metrics.dec_active()
         duration = loop.time() - start

@@ -111,6 +111,9 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+      args:
+        # The commit named in cited results. `make up` passes it, scripts/deploy.sh sets the tag.
+        MATE_COMMIT: ${MATE_COMMIT:-${MATE_IMAGE_TAG:-unknown}}
     # Also what the module-sandbox service runs. scripts/deploy.sh sets the tag to a commit.
     image: mate-api:${MATE_IMAGE_TAG:-latest}
     container_name: mate-api

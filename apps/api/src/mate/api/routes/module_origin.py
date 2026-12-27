@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mate.api.auth import CurrentUser, CurrentUserDep
+from mate.api.build import UNKNOWN
 from mate.api.db.models import EventLog
 from mate.api.db.session import SessionDep
 from mate.api.hub.gate import ensure_log_usable, source_dataset_for
@@ -32,9 +33,9 @@ from mate.api.modules.cache import (
     Stamp,
     filter_variant,
     result_dir,
-    software_versions,
 )
 from mate.api.modules.dataset_config import recorded_settings, unrecorded_settings
+from mate.api.modules.event_editing import cells_edited
 from mate.api.modules.installs import user_owns_module
 from mate.api.modules.loader import decode_event_filter_header
 from mate.api.schemas.common import UtcDateTime
@@ -315,6 +316,17 @@ def _text(method: ResultMethod, with_values: bool, citation: str | None) -> str:
             f"Log file: {(log.format or 'unknown format').upper()}, {log.events or 0} events"
             + (f" in {log.cases} cases" if log.cases is not None else "")
             + (f", SHA-256 {log.sha256}" if log.sha256 else ", no longer available")
+            + (
+                f". Columns: {renamed}"
+                if (
+                    renamed := ", ".join(
+                        f"{column} read as {role}"
+                        for role, column in (log.column_roles or {}).items()
+                        if column != role
+                    )
+                )
+                else ""
+            )
             + (". Cells were edited in MATE afterwards." if log.edited else ".")
         )
     if method.dataset is not None:
@@ -357,11 +369,12 @@ async def get_result_method(
     origin, stamps = await _origin(session, user, log_id, module_id, event_filter)
     log = await session.get_one(EventLog, log_id)
     is_owner = log.user_id == user.id
-    manifest = get_module_loader().loaded[module_id].manifest
+    module = get_module_loader().loaded[module_id]
+    manifest = module.manifest
 
     computed = origin.computed
     settings: dict[str, Any] | None = None
-    software: dict[str, str] | None = software_versions() if computed is None else None
+    software: dict[str, str] | None = module.software if computed is None else None
     settings_differ = False
     if computed is None:
         config = await get_module_loader().resolved_config(session, module_id, user.id, log)
@@ -392,6 +405,10 @@ async def get_result_method(
         missing.append("the AI model")
     if software is None:
         missing.append("the software versions")
+    elif (commit := software.get("commit", UNKNOWN)) == UNKNOWN:
+        missing.append("the commit of MATE")
+    elif commit.endswith("-dirty"):
+        missing.append("changes to MATE's source after that commit")
     if origin.dataset is None:
         missing.append("a public copy of the log")
 
@@ -406,7 +423,7 @@ async def get_result_method(
             events=log.events_count,
             cases=log.cases_count,
             column_roles=log.column_roles,
-            edited=log.last_edited_at is not None,
+            edited=await cells_edited(session, log),
         )
         dataset = await source_dataset_for(session, log)
         citation = dataset.citation if dataset is not None else None

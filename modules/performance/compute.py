@@ -33,14 +33,15 @@ FROM case_spans;
 
 
 VARIANTS_SQL = """
-WITH ordered AS (
-    SELECT case_id, activity, timestamp,
-           ROW_NUMBER() OVER (PARTITION BY case_id ORDER BY timestamp) AS rn
+WITH numbered AS (
+    SELECT case_id, coalesce(activity, '') AS activity, timestamp, row_number() OVER () AS rn
     FROM events
 ),
 trace AS (
-    SELECT case_id, string_agg(activity, '|' ORDER BY rn) AS variant
-    FROM ordered
+    -- Equal times keep the order of the log, or one trace counts as two variants. No
+    -- activity name contains the separator.
+    SELECT case_id, string_agg(activity, chr(31) ORDER BY timestamp, rn) AS variant
+    FROM numbered
     GROUP BY case_id
 )
 SELECT COUNT(DISTINCT variant) AS variants FROM trace;
@@ -166,8 +167,9 @@ FROM (
             WHEN (SELECT hi FROM range_bounds) = (SELECT lo FROM range_bounds)
                 THEN 0
             ELSE LEAST(
-                CAST(50 * (duration_s - (SELECT lo FROM range_bounds))
-                     / NULLIF((SELECT hi FROM range_bounds) - (SELECT lo FROM range_bounds), 0)
+                -- trunc: a cast to an integer rounds, which shifts every bar by half a width
+                CAST(trunc(50 * (duration_s - (SELECT lo FROM range_bounds))
+                     / NULLIF((SELECT hi FROM range_bounds) - (SELECT lo FROM range_bounds), 0))
                      AS INTEGER),
                 49
             )
@@ -252,9 +254,9 @@ def dfg_payload(edge_rows: list[tuple], end_rows: list[tuple]) -> dict[str, Any]
     for source, target, count, _total in edge_rows:
         activities[source] = activities.get(source, 0) + int(count)
         activities.setdefault(target, 0)
-    for counts in ends.values():
-        for activity, count in counts.items():
-            activities[activity] = max(activities.get(activity, 0), count)
+    # Every event is followed by another one or ends its case.
+    for activity, count in ends["end"].items():
+        activities[activity] = activities.get(activity, 0) + count
     return {
         "kind": "dfg_performance",
         "activities": [{"id": a, "label": a, "frequency": f} for a, f in activities.items()],
