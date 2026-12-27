@@ -31,6 +31,7 @@ from .metrics_core import (
     METRIC_DEFS,
     compute_all,
     is_enriched_supported,
+    log_columns,
     transition_probability_matrix,
 )
 
@@ -119,19 +120,23 @@ async def _offload(ctx: ModuleContext, worker: Callable[..., Any], *args: Any) -
             await asyncio.to_thread(os.remove, path)
 
 
+def _read_log(path: str, wanted: list[str]) -> Any:
+    import pandas as pd
+    import pyarrow.parquet as pq
+
+    present = pq.read_schema(path).names
+    return pd.read_parquet(path, columns=[c for c in wanted if c in present])
+
+
 def _metrics_worker(
     path: str, detected_schema: dict[str, Any] | None, max_variants: int
 ) -> dict[str, Any]:
-    import pandas as pd
-
-    df = pd.read_parquet(path)
+    df = _read_log(path, log_columns(detected_schema))
     return _assemble(compute_all(df, detected_schema=detected_schema, max_variants=max_variants))
 
 
 def _matrix_worker(path: str) -> dict[str, Any]:
-    import pandas as pd
-
-    df = pd.read_parquet(path)
+    df = _read_log(path, log_columns(None))
     return transition_probability_matrix(df, top_k=_TRANSITION_TOP_K)
 
 

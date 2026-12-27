@@ -1007,6 +1007,17 @@ def is_enriched_supported(detected_schema: dict[str, Any] | None) -> bool:
     return REQUIRED_TRACE_ATTRS.issubset(trace) and REQUIRED_EVENT_ATTRS.issubset(event)
 
 
+def log_columns(detected_schema: dict[str, Any] | None) -> list[str]:
+    """The columns the metrics read: three, and for the enriched ones every name an
+    attribute they need can have in the log."""
+    columns = ["case_id", "activity", "timestamp"]
+    if is_enriched_supported(detected_schema):
+        for attr in sorted(REQUIRED_EVENT_ATTRS | REQUIRED_TRACE_ATTRS):
+            columns += [attr, _attr_to_field(attr)]
+        columns += _CANONICAL_TO_XES
+    return list(dict.fromkeys(columns))
+
+
 def _attr_to_field(attr: str) -> str:
     """itertuples replaces non-identifier chars with underscores."""
     out = "".join(ch if (ch.isalnum() or ch == "_") else "_" for ch in attr)

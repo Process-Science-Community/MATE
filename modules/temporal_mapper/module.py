@@ -31,7 +31,7 @@ class TemporalMapperModule(Module):
             return value if value is not None else ctx.config.get(key, default)
 
         async with ctx.event_log as log:
-            events = await log.pandas()
+            events = await log.pandas(columns=["case_id", "activity", "timestamp"])
         try:
             return await asyncio.to_thread(
                 compute,

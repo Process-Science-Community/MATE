@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4
+
+- Reads only the columns it needs, so large logs need less memory. The results are the same as before.
+
 ## 1.0.3
 
 - After the log's data changes (a filter on the Events tab, edited cells, a new import), the old result is no longer shown as current. The page asks for a new run, and MATE AI and connected assistants (MCP) do not get the old result either.

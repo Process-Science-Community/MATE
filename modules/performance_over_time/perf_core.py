@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 from typing import Any, cast
 
+import numpy as np
 import pandas as pd
 
 
@@ -66,18 +67,17 @@ def _case_spans_seconds(df: pd.DataFrame) -> tuple[list[float], pd.Timestamp, pd
     return spans, earliest, latest
 
 
-def _activity_sequence(s: pd.Series) -> tuple[str, ...]:
-    return tuple(str(a) for a in s.to_list())
-
-
 def _distinct_variants(df: pd.DataFrame) -> int:
     """Number of distinct activity sequences (variants), ordered by timestamp."""
-    ordered = df.sort_values("timestamp", kind="mergesort")
-    seqs = cast(
-        "pd.Series",
-        ordered.groupby("case_id", sort=False)["activity"].apply(_activity_sequence),
-    )
-    return int(seqs.nunique())
+    cases, _ = pd.factorize(df["case_id"])
+    raw, names = pd.factorize(df["activity"], use_na_sentinel=False)
+    # By its text, as the variants of the `performance` module are.
+    activities = pd.factorize(pd.Series([str(name) for name in names], dtype=object))[0][raw]
+    order = np.lexsort((df["timestamp"].to_numpy(), cases))
+    order = order[cases[order] >= 0]  # an event without a case is in none
+    cases, activities = cases[order], activities[order]
+    starts = np.flatnonzero(np.diff(cases, prepend=-1))
+    return len({part.tobytes() for part in np.split(activities, starts[1:])})
 
 
 def compute_perf_metrics(df: pd.DataFrame) -> dict[str, Any]:

@@ -279,16 +279,11 @@ class Cv4cddModule(Module):
         upload was still cached (S3 deploys never hydrate ``original.*``).
         """
         async with ctx.event_log as log:
-            df = await log.pandas()
+            # Only what the pipeline uses: a stray column (e.g. `start_timestamp`) would
+            # reach pm4py's DFG discovery and change its internal sort.
+            df = await log.pandas(columns=["case_id", "activity", "timestamp"])
 
-        # Project to the three columns the pipeline uses: a stray column (e.g.
-        # `start_timestamp`) would otherwise reach pm4py's DFG discovery and
-        # change its internal sort.
-        return (
-            df[["case_id", "activity", "timestamp"]]
-            .sort_values(["timestamp", "case_id"], kind="mergesort")
-            .reset_index(drop=True)
-        )
+        return df.sort_values(["timestamp", "case_id"], kind="mergesort").reset_index(drop=True)
 
     def _run_sync(
         self,

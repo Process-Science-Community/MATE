@@ -1,6 +1,6 @@
 id: complexity_v2_over_time
 name: Complexity V2 Over Time
-version: 1.0.2
+version: 1.0.3
 category: advanced
 description: >-
   Tracks how the full Complexity V2 suite (Langer's Table 3.3: entropy, size,
@@ -71,6 +71,8 @@ dependencies:
       - numpy
       - scipy
     isolation: in_process
+    # Precompute runs in a killable child process so Cancel/shutdown stop it.
+    execution: worker
 
 frontend:
   panel: ./panel/index.tsx

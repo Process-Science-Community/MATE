@@ -1,6 +1,6 @@
 id: concept_drift_explainer
 name: Concept Drift Explainer
-version: 1.0.3
+version: 1.0.4
 category: advanced
 description: >-
   Explains why your process changed. It takes the drift points found by CV4CDD,

@@ -277,7 +277,10 @@ class ProcessComparisonModule(Module):
         frames: list[Any] = []
         for i, access in enumerate(accessors):
             async with access as log:
-                df = await log.pandas()
+                # pm4py orders by `start_timestamp` where a log has one.
+                df = await log.pandas(
+                    columns=["case_id", "activity", "timestamp", "start_timestamp"]
+                )
             if len(df) == 0:
                 raise HTTPException(
                     status_code=422,

@@ -1,6 +1,6 @@
 id: performance_over_time
 name: Performance Over Time
-version: 1.0.2
+version: 1.0.3
 category: advanced
 description: >-
   Tracks how process performance changes over time. It splits the log into
@@ -46,6 +46,8 @@ dependencies:
       - pandas
       - duckdb
     isolation: in_process
+    # Precompute runs in a killable child process so Cancel/shutdown stop it.
+    execution: worker
 
 frontend:
   panel: ./panel/index.tsx

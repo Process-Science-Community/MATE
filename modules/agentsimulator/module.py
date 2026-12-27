@@ -205,7 +205,7 @@ class AgentSimulatorModule(Module):
 
         await ctx.progress.update(0.02, "Loading event log")
         async with ctx.event_log as log:
-            df = await log.pandas()
+            df = await log.pandas(columns=adapter.LOG_COLUMNS)
 
         run_dir = Path(ctx.workdir) / "run"
         input_csv = run_dir / "input.csv"

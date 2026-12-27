@@ -511,16 +511,15 @@ class ConceptDriftExplainerModule(Module):
         return adapted, n_windows
 
     async def _events_preview(self, ctx: ModuleContext):
-        """Return the platform's events.parquet as a pandas DataFrame.
+        """Case, activity and time of every event: all that the drift record and the
+        trace excerpt of the drift agent read.
 
-        Timestamps in this dataframe are tz-naive UTC (the platform's ingest
-        path normalises them at write time -
-        [apps/api/src/mate/api/ingest/dispatch.py:121](../../apps/api/src/mate/api/ingest/dispatch.py#L121)).
-        Downstream code must NOT call ``pd.to_datetime(..., utc=False)`` on
-        them - that path silently drops mixed-offset rows.
+        Timestamps are tz-naive UTC, as the ingest writes them. Downstream code must NOT
+        call ``pd.to_datetime(..., utc=False)`` on them - that path silently drops
+        mixed-offset rows.
         """
         async with ctx.event_log as log:
-            return await log.pandas()
+            return await log.pandas(columns=["case_id", "activity", "timestamp"])
 
     async def _process_name(self, ctx: ModuleContext) -> str:
         async with ctx.event_log as log:

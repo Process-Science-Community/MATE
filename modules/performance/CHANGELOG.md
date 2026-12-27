@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3
+
+- Opens much faster on large logs and needs a fraction of the memory: the figures are the same as before.
+- Logs with events that have no activity name no longer end in an error.
+
 ## 1.0.2
 
 - The card help no longer says that running cases are excluded and that medians are used. Every case counts: a running or cancelled case is measured up to its last event, and nights and waiting are included. Bottlenecks use the average time until the next event.
