@@ -441,14 +441,6 @@ export function MateAiSidebar() {
         return s.setShowUnavailableModules(value as boolean);
       case "show_disabled_modules":
         return s.setShowDisabledModules(value as boolean);
-      case "date_format":
-        return s.setDateFormat(value as "iso" | "us" | "eu");
-      case "timezone":
-        return s.setTimezone(value as string);
-      case "csv_delimiter":
-        return s.setCsvDelimiter(value as "," | ";" | "\t" | "|");
-      case "csv_timestamp_format":
-        return s.setCsvTimestampFormat(value as string);
     }
   };
 

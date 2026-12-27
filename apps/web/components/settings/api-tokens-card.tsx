@@ -199,8 +199,8 @@ function McpServerCard({ info, loading }: { info: McpInfo | undefined; loading: 
 
         {info && !info.enabled && (
           <p className="text-xs text-muted-foreground">
-            The MCP server is turned off. An administrator can enable it (<code>MCP_ENABLED=1</code>
-            {" "}or the toggle below).
+            The MCP server is turned off on this installation. The people who run it can switch it on
+            with <code>MCP_ENABLED=1</code>.
           </p>
         )}
       </CardContent>
