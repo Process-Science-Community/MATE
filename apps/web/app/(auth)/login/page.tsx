@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { auth, signIn, DEMO_MODE, KEYCLOAK_IDP_HINT, SOCIAL_IDPS_ENABLED } from "@/auth";
 import { SocialIcon } from "@/components/brand-icons";
 import { ThemeToggleButton } from "@/components/theme-toggle-button";
+import { LegalLinks } from "@/components/legal/legal-links";
 import { MateLogo } from "@/components/mate-logo";
 import { BorderBeam } from "@/components/glass/border-beam";
 import { safeCallbackUrl } from "@/lib/safe-callback-url";
@@ -173,6 +174,7 @@ export default async function LoginPage({
           ) : null}
         </>
       )}
+      <LegalLinks className="justify-center" />
     </div>
   );
 }

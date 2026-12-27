@@ -108,9 +108,21 @@ services:
       MODULES_DIR: /app/modules
       DATABASE_URL: postgresql+asyncpg://mate:${APP_DB_PASSWORD:-mate}@app-db:5432/mate
       LOG_LEVEL: info
-      # Usage-tracking default/policy: force | on | off. `force` keeps tracking
-      # on for everyone and hides the privacy step + Settings → Privacy tab.
-      USER_TRACKING_ONBOARDING: ${USER_TRACKING_ONBOARDING:-force}
+      # What the tracking notice at first sign-in preselects: on | off. Nothing is
+      # recorded before it is answered, and every user can switch tracking off.
+      USER_TRACKING_ONBOARDING: ${USER_TRACKING_ONBOARDING:-on}
+      USAGE_RETENTION_DAYS: ${USAGE_RETENTION_DAYS:-90}
+      # Encrypts stored AI keys and module passwords. Without it none can be saved.
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-}
+      # Impressum and privacy policy. Empty values show as "not filled in yet".
+      OPERATOR_NAME: ${OPERATOR_NAME:-European Research Center for Information Systems (ERCIS), University of Münster}
+      OPERATOR_ADDRESS: ${OPERATOR_ADDRESS:-}
+      OPERATOR_REPRESENTATIVE: ${OPERATOR_REPRESENTATIVE:-}
+      OPERATOR_EMAIL: ${OPERATOR_EMAIL:-}
+      OPERATOR_PHONE: ${OPERATOR_PHONE:-}
+      PRIVACY_CONTACT: ${PRIVACY_CONTACT:-}
+      PRIVACY_AUTHORITY: ${PRIVACY_AUTHORITY:-Landesbeauftragte für Datenschutz und Informationsfreiheit Nordrhein-Westfalen}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
       # Never-tracked accounts, whatever the policy above: holders of these realm
       # roles + the listed usernames / Keycloak ids (comma-separated).
       USER_TRACKING_EXEMPT_ROLES: ${USER_TRACKING_EXEMPT_ROLES:-reviewer}
@@ -165,7 +177,7 @@ services:
       LOCAL_CACHE_MAX_BYTES: ${LOCAL_CACHE_MAX_BYTES:-0}
       CACHE_EVICT_DRY_RUN: ${CACHE_EVICT_DRY_RUN:-true}
       CACHE_EVICT_MIN_AGE_SECONDS: ${CACHE_EVICT_MIN_AGE_SECONDS:-600}
-      JOB_RETENTION_DAYS: ${JOB_RETENTION_DAYS:-0}
+      JOB_RETENTION_DAYS: ${JOB_RETENTION_DAYS:-90}
       # MCP server (opt-in). The api image doesn't bake .env, so every MCP
       # knob must be interpolated through here to reach the container.
       MCP_ENABLED: ${MCP_ENABLED:-false}

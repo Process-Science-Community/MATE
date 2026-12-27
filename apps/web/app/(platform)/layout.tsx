@@ -9,6 +9,7 @@ import { JobsProvider } from "@/components/jobs/jobs-provider";
 import { JobsDock } from "@/components/jobs/jobs-dock";
 import { JobsDrawer } from "@/components/jobs/jobs-drawer";
 import { OnboardingOverlay } from "@/components/onboarding";
+import { TrackingNotice } from "@/components/tracking-notice";
 import { TourOverlay } from "@/components/tour/tour-overlay";
 import { MateAiSidebar } from "@/components/mate-ai/mate-ai-sidebar";
 import { ModuleGuidePanel } from "@/components/modules/module-guide";
@@ -87,6 +88,7 @@ export default async function PlatformLayout({
       <JobsProvider />
       <JobsDock />
       <JobsDrawer />
+      <TrackingNotice />
       <OnboardingOverlay />
       <TourOverlay />
       <AppSplash isAdmin={session.user.isAdmin === true} />

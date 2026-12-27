@@ -46,6 +46,7 @@ KEYCLOAK_DB_PASSWORD=$(openssl rand -base64 24)
 KEYCLOAK_ADMIN=admin
 KEYCLOAK_ADMIN_PASSWORD=$(openssl rand -base64 24)
 APP_DB_PASSWORD=$(openssl rand -hex 24)
+SECRETS_ENCRYPTION_KEY=$(openssl rand -base64 32)
 EOF
   [[ -n "${TLS_CERT_DIR:-}" ]] && echo "TLS_CERT_DIR=$TLS_CERT_DIR" >> .env
   chmod 600 .env

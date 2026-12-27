@@ -12,6 +12,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { LegalLinks } from "@/components/legal/legal-links";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -142,6 +143,7 @@ export default function AboutPage() {
             <Stat label="Version" value={data?.platform_version ?? "0.1.1"} />
             <Stat label="License" value="MIT" />
           </div>
+          <LegalLinks />
         </CardContent>
       </Card>
 
