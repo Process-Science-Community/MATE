@@ -543,6 +543,22 @@ class SystemSetting(Base):
     )
 
 
+class DeletedAccount(Base):
+    """An account that was deleted (``auth/deleted_accounts.py``).
+
+    Holds nothing but the id, which no longer leads to anything here. ``files_removed`` is
+    false until the files are really gone; the daily clean-up retries them, and drops the
+    row once no sign-in from before the deletion can still be valid.
+    """
+
+    __tablename__ = "deleted_accounts"
+
+    # No FK: the row outlives the user.
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    deleted_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    files_removed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
 class ControlPolicy(Base):
     """Admin-vs-user control policy for a single server-side setting or module.
 
@@ -688,10 +704,10 @@ class AnalyticsObject(Base):
     process-related UI logs (Information Systems 124 (2024) 102386): UI
     elements, UI groups, applications, systems, users, tasks - plus platform
     resources (logs, dashboards, modules, jobs) for server-side events. The
-    ``object_id`` embeds its type as a prefix (``elem:``/``group:``/``app:``/
+    ``object_id`` embeds its type as a prefix (``ui_element:``/``ui_group:``/``app:``/
     ``system:``/``user:``/``task:``/``job:``/...) and is a stable digest so the
     same on-screen element upserts into the same row across sessions. ``attrs``
-    carries the OCEL object attributes (tag, role, label, selector, ...).
+    carries the OCEL object attributes (tag, role, name, selector, ...).
     """
 
     __tablename__ = "analytics_objects"
