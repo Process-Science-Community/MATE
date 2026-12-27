@@ -23,6 +23,7 @@ from .conftest import (
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
+pytestmark = pytest.mark.usefixtures("ocel_reader")
 OCEL_DISCOVERY_SRC = Path(__file__).resolve().parents[3] / "modules" / "ocel_discovery"
 
 

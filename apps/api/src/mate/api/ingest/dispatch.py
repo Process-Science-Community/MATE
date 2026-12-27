@@ -150,7 +150,7 @@ async def _import_handler(handle: JobHandle) -> None:
     await ensure_within_limits(handle.user_id)
 
     paths = log_paths(log_id, handle.user_id)
-    paths.ensure()
+    await asyncio.to_thread(paths.ensure)
 
     log.info(
         "ingest.start",
@@ -165,8 +165,8 @@ async def _import_handler(handle: JobHandle) -> None:
         await asyncio.to_thread(shutil.rmtree, stale, ignore_errors=True)
     staging = paths.root / f"{_STAGING_PREFIX}{handle.id}"
     _staging_in_use.add(staging)
-    staging.mkdir()
     try:
+        await asyncio.to_thread(staging.mkdir)
         built = await _build(handle, source, staging)
         # Nothing is replaced for a job cancelled while it was reading.
         handle.raise_if_cancelled()
@@ -207,7 +207,7 @@ async def _import_handler(handle: JobHandle) -> None:
         "detected_schema": built.detected_schema,
         **({} if object_centric else {"mapping": built.mapping}),
     }
-    paths.write_meta(meta)
+    await asyncio.to_thread(paths.write_meta, meta)
 
     # Distinct topics, so case-centric subscribers never wake for an OCEL import.
     topic = "ocel.imported" if object_centric else "log.imported"

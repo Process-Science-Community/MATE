@@ -504,7 +504,8 @@ async def create_event_log(
     size = 0 if file is None else file.size
     async with admission.admit(user.id, size=size, new_logs=1, path=paths.root):
         try:
-            paths.ensure()
+            # Even a mkdir can take a second while the disk is busy with other uploads.
+            await asyncio.to_thread(paths.ensure)
             if staged is not None:
                 # Already on disk and already sniffed at /stage time: move the bytes into
                 # the log directory instead of re-uploading them.

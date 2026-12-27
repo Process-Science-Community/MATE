@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import os
 import shutil
 from collections.abc import AsyncIterator, Iterator
@@ -215,6 +216,14 @@ def _override_current_user_for_tests(app) -> None:
         return fake_user
 
     app.dependency_overrides[get_current_user] = _fake_current_user
+
+
+@pytest.fixture(scope="session")
+def ocel_reader() -> None:
+    """Loads pm4py, which reads object-centric files. The first import job of a process
+    would do it otherwise: 1,900 modules, three seconds on an idle machine and more than
+    the import tests wait for on a busy one."""
+    importlib.import_module("pm4py")
 
 
 @pytest.fixture
