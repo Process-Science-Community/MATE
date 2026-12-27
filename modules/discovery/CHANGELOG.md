@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.3
+
+- Large graphs move smoothly while you pan and zoom.
+- Graphs can be downloaded as an image.
+- The activity frequency card shows the name of every activity. It used to leave out every other one.
+- The activity frequency card no longer writes size warnings to the browser console.
+
 ## 1.1.2
 
 - The noise and heuristics sliders are read-only when an administrator locked the settings or the log is not yours. They used to jump back without a message.

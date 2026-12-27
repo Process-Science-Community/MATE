@@ -396,7 +396,7 @@ export default function PcompPanel({ logId }: { logId: string; moduleId: string 
           </p>
         ) : (
           <Select value={otherId} onValueChange={setOtherId}>
-            <SelectTrigger className="h-8 w-72 text-xs">
+            <SelectTrigger className="h-8 w-72 text-xs" aria-label="Log to compare with">
               <SelectValue placeholder="Select a log to test against…" />
             </SelectTrigger>
             <SelectContent>

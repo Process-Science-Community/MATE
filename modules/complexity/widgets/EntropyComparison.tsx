@@ -28,7 +28,7 @@ export default function EntropyComparison({ logId }: { logId: string }) {
 
   return (
     <CardShell loading={isLoading} empty={isError || !m}>
-      <ResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <BarChart data={rows} margin={{ left: 0, right: 8, top: 8, bottom: 4 }}>
           <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" vertical={false} />
           <XAxis

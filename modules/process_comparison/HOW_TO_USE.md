@@ -52,7 +52,7 @@ The directly-follows graph of both sides, with a legend for the chosen colouring
 - **Overlay**: one graph with every activity and connection of either side, laid out top to bottom. A line above the graph counts the shared connections and those only in A and only in B. An activity reads `count in A → count in B`, followed by `(Δ+3)` or `(Δ-3)` in **Δ change** when it changed, or `N · baseline only` or `N · comparison only` when it exists on one side. A connection reads `count in A → count in B` too, or just its count when it exists on one side. Connections are drawn thicker the more often they occur, and dashed when they exist on one side only. With **Δ change**, green means more or added (only in B, or a shared element that grew), red means less or removed, and grey means unchanged. With **Presence**, blue marks elements only in A, amber only in B and grey shared ones.
 - **Side by side**: two panes, each a plain graph of one side, with the counts of that side.
 
-Each canvas has a toolbar with **Zoom out**, **Zoom in**, **Fit to view**, **Graph settings**, **Reset layout** and **Fullscreen**.
+Each canvas has a toolbar with **Zoom out**, **Zoom in**, **Fit to view**, **Graph settings**, **Reset layout** and **Fullscreen**. The directly-follows graphs also have **Download as image**, a PNG of the whole graph.
 
 ### BPMN
 

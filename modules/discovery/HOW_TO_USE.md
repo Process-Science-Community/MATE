@@ -18,7 +18,7 @@ Discovery mines your event log into process models. It shows how cases actually 
 
 ## Settings
 
-Every view is a canvas with a toolbar in its top right corner: **Zoom out**, **Zoom in**, **Fit to view**, **Graph settings** (the sliders icon), **Reset layout** and **Fullscreen**. The tables below list what **Graph settings** holds for each view. The Prefix Tree has no settings. A mini-map appears at the bottom right while you pan or zoom.
+Every view is a canvas with a toolbar in its top right corner: **Zoom out**, **Zoom in**, **Fit to view**, **Graph settings** (the sliders icon), **Reset layout**, **Download as image** and **Fullscreen**. The image is a PNG of the whole graph, whatever part you are looking at; the BPMN diagram has its own export instead. The tables below list what **Graph settings** holds for each view. The Prefix Tree has no settings. A mini-map appears at the bottom right while you pan or zoom.
 
 Cards you drag stay where you drop them until you press **Reset layout** and confirm. On the DFG that clears the moved cards of every Discovery view for the log; on the other views only that view's. The BPMN diagram cannot be dragged, and its reset button is called **Reset view**.
 

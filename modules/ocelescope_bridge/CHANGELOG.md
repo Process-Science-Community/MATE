@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+
+- Every control has a name a screen reader can read out.
+- The charts no longer write size warnings to the browser console.
+
 ## 0.2.1
 
 - A cancelled or interrupted run is shown as failed and can be deleted. It used to stay "running".

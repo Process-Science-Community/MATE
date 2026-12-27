@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3
+
+- The bottleneck card shows the name of every activity. It used to leave out every other one.
+- The link to an activity also shows on touch screens and when reached by keyboard.
+- The charts no longer write size warnings to the browser console.
+
 ## 1.0.2
 
 - The card help no longer says that running cases are excluded and that medians are used. Every case counts: a running or cancelled case is measured up to its last event, and nights and waiting are included. Bottlenecks use the average time until the next event.

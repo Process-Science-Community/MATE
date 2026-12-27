@@ -33,7 +33,7 @@ export default function CycleTimeComparison({
       <div className="flex h-full min-h-0 flex-col gap-1">
         <LegendDots />
         <div className="min-h-0 flex-1">
-          <ResponsiveContainer width="100%" height="100%">
+          <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
             <BarChart data={bins} margin={{ left: 0, right: 8, top: 4, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" vertical={false} />
               <XAxis

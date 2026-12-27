@@ -37,7 +37,7 @@ export default function TopDeviations({
       empty={isError || !data?.ran || rows.length === 0}
       emptyText={data?.ran ? "No deviations – the log fits the model." : "Run a conformance check first."}
     >
-      <ResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <BarChart layout="vertical" data={rows} margin={{ left: 8, right: 16, top: 4, bottom: 4 }}>
           <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" horizontal={false} />
           <XAxis
@@ -50,6 +50,8 @@ export default function TopDeviations({
           <YAxis
             type="category"
             dataKey="activity"
+            // recharts leaves out every other name by default, even with room to spare.
+            interval={rows.length <= 12 ? 0 : "preserveStart"}
             width={110}
             tick={{ fontSize: 10 }}
             stroke="currentColor"

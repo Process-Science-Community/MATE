@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.4
+
+- The top deviations card shows the name of every activity. It used to leave out every other one.
+- The link to a variant also shows on touch screens and when reached by keyboard.
+- The charts no longer write size warnings to the browser console.
+
 ## 1.0.3
 
 - After the log's data changes (a filter on the Events tab, edited cells, a new import), the old result is no longer shown as current. The page asks for a new run, and MATE AI and connected assistants (MCP) do not get the old result either.

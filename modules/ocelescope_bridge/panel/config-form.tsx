@@ -223,6 +223,7 @@ function Field({
       <div className="flex items-center gap-3">
         <Slider
           id={id}
+          aria-label={label}
           min={meta.min}
           max={meta.max}
           step={step}

@@ -1,6 +1,6 @@
 id: conformance
 name: Conformance Checking
-version: 1.0.3
+version: 1.0.4
 category: advanced
 description: >-
   Upload a reference BPMN model and check your event log against it. Computes

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4
+
+- The panel no longer recomputes its drift list on every render.
+
 ## 1.0.3
 
 - Viewers of a shared dashboard see the drifts of the log's owner. The **Concept drifts** card always asked them to run the detection first.

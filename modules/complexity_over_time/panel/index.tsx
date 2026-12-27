@@ -376,7 +376,7 @@ function ControlBar(props: ControlBarProps) {
       <CardContent className="flex flex-wrap items-start gap-4">
         <Field label="Mode">
           <Select value={mode} onValueChange={(v) => setMode(v as SliceMode)}>
-            <SelectTrigger className="w-44">
+            <SelectTrigger aria-label="Mode" className="w-44">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -389,14 +389,14 @@ function ControlBar(props: ControlBarProps) {
 
         {mode === "absolute" && (
           <Field label="Number of slices">
-            <NumberInput value={slices} min={2} max={2000} onCommit={setSlices} />
+            <NumberInput aria-label="Number of slices" value={slices} min={2} max={2000} onCommit={setSlices} />
           </Field>
         )}
 
         {mode === "calendar" && (
           <Field label="Granularity">
             <Select value={granularity} onValueChange={setGranularity}>
-              <SelectTrigger className="w-36">
+              <SelectTrigger aria-label="Granularity" className="w-36">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -413,13 +413,13 @@ function ControlBar(props: ControlBarProps) {
         {mode === "sliding" && (
           <>
             <Field label="Window (days)">
-              <NumberInput value={windowDays} min={1} onCommit={setWindowDays} />
+              <NumberInput aria-label="Window (days)" value={windowDays} min={1} onCommit={setWindowDays} />
             </Field>
             <Field
               label="Step (days)"
               hint="A step larger than the window leaves gaps in coverage."
             >
-              <NumberInput value={stepDays} min={1} onCommit={setStepDays} />
+              <NumberInput aria-label="Step (days)" value={stepDays} min={1} onCommit={setStepDays} />
             </Field>
           </>
         )}
@@ -430,7 +430,7 @@ function ControlBar(props: ControlBarProps) {
             hint="Min-max each metric so different scales line up. Tooltip keeps raw values."
           >
             <div className="flex h-9 items-center">
-              <Switch checked={normalize} onCheckedChange={setNormalize} />
+              <Switch aria-label="Normalise 0–1" checked={normalize} onCheckedChange={setNormalize} />
             </div>
           </Field>
         )}
@@ -481,6 +481,7 @@ function KpiMultiSelect({
         <Button
           variant="outline"
           role="combobox"
+          aria-label={`Y-axis metrics: ${triggerLabel}`}
           className="w-64 justify-between font-normal"
         >
           <span className="truncate">{triggerLabel}</span>
@@ -545,11 +546,13 @@ function NumberInput({
   min,
   max,
   onCommit,
+  "aria-label": ariaLabel,
 }: {
   value: number;
   min?: number;
   max?: number;
   onCommit: (n: number) => void;
+  "aria-label": string;
 }) {
   const [draft, setDraft] = useState(String(value));
 
@@ -574,6 +577,7 @@ function NumberInput({
   return (
     <input
       type="number"
+      aria-label={ariaLabel}
       className="h-9 w-36 min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
       value={draft}
       min={min}
@@ -681,7 +685,7 @@ function ChartBody({
           </h3>
           <DriftLegend driftBands={driftBands} driftRan={driftRan} />
         </div>
-        <ResponsiveContainer width="100%" height={400}>
+        <ResponsiveContainer width="100%" height={400} initialDimension={{ width: 1, height: 1 }}>
           <LineChart data={data} margin={{ top: 10, right: 16, left: 0, bottom: 16 }}>
             <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
             {/* Concept-drift periods (cv4cdd) shaded behind the line, by type. */}
