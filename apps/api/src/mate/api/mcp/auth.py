@@ -77,7 +77,9 @@ async def resolve_mcp_principal(token: str, session: AsyncSession) -> MCPPrincip
         )
     try:
         cu, claims = await get_current_user_and_claims(token, session)
-    except Exception:
+    except HTTPException as exc:
+        if exc.status_code == 503:  # Keycloak is away, which says nothing about the token
+            raise
         return None
     # The token's `scope` claim maps onto the MCP taxonomy; a token carrying
     # none of our scopes falls back to the read scopes (pre-scope clients).
@@ -133,9 +135,22 @@ class MCPAuthMiddleware:
         # so garbage bearers can't amplify into a DB SELECT + decode per request.
         if token and _plausible_token(token):
             sm = get_sessionmaker()
-            async with sm() as session:
-                principal = await resolve_mcp_principal(token, session)
-                await session.commit()
+            try:
+                async with sm() as session:
+                    principal = await resolve_mcp_principal(token, session)
+                    await session.commit()
+            except HTTPException as exc:
+                # Not a 401: the client would throw its sign-in away and start a new one.
+                log.warning("mcp.rejected", reason="sign_in_unavailable", client=_client(scope))
+                await _send_json(
+                    send,
+                    exc.status_code,
+                    {"error": "unavailable", "detail": exc.detail},
+                    extra_headers=[
+                        (k.lower().encode(), v.encode()) for k, v in (exc.headers or {}).items()
+                    ],
+                )
+                return
 
         if principal is None:
             log.info("mcp.rejected", reason="unauthenticated", client=_client(scope))
