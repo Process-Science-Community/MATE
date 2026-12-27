@@ -62,7 +62,7 @@ Below it the card lists the settings the run used: Distribution size, Seed and W
 
 A small p-value means the distance between the two logs is larger than nearly every distance the test produces by chance, so the difference is unlikely to be random. A large p-value only says that no difference was detected; it does not prove the logs are the same. The two tests build different reference distributions, so their p-values are not interchangeable.
 
-The card shows the run you started in this visit. The result of the latest run of each test against each second log is stored, and running the same test against the same log again replaces it, but the page does not show earlier results when you reopen it.
+The card shows the run you started in this visit. The result of the latest run of each test against each second log is stored until one of the two logs changes, and running the same test against the same log again replaces it, but the page does not show earlier results when you reopen it.
 
 ### Permutation Test
 
@@ -74,7 +74,7 @@ The panel calls it the P-P-UP test for control-flow similarity: it asks whether 
 
 ## Tips and limits
 
-- Start with the defaults. If the p-value lands near a threshold such as 0.05, raise the size of the distribution and run again for a firmer value. A p-value of 0.0000 means that none of the sampled distances reached the observed one.
+- Start with the defaults. If the p-value lands near a threshold such as 0.05, raise the size of the distribution and run again for a firmer value. When none of the sampled distances reached the observed one, the card shows a bound instead of a value, for example `p < 0.001` with 1000 samples: a larger distribution is needed to say more.
 - Only activities and their order count. Other columns, such as the resource, are not used, and neither is any timing. To compare speed, open Performance for each log.
 - A significant result is not necessarily an important one: with large logs a small difference gets a tiny p-value, and with small logs a real difference can be missed. Use Process Comparison to see what differs and by how much.
 - Both tests first compute the distance between every pair of distinct traces, so run time and memory grow with the square of the number of distinct traces, more than with the number of events. The sampling then grows with the distribution size.

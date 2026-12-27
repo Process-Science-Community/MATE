@@ -64,6 +64,17 @@ function pvalueColor(pvalue: number): string {
   return "text-emerald-600 dark:text-emerald-400";
 }
 
+/** No sampled distance reached the observed one: the test can say no more than that p is
+ * below one part of its distribution, and "p = 0.0000" would claim more. */
+function pvalueText(result: TestResult): string {
+  if (result.pvalue > 0) return `p = ${result.pvalue.toFixed(4)}`;
+  const size =
+    result.kind === "pcomp_permutation_test"
+      ? result.distribution_size
+      : result.bootstrapping_dist_size;
+  return `p < ${Number((1 / size).toPrecision(1))}`;
+}
+
 function pvalueLabel(pvalue: number): string {
   if (pvalue < 0.01) return "Highly significant difference (p < 0.01)";
   if (pvalue < 0.05) return "Significant difference (p < 0.05)";
@@ -142,7 +153,7 @@ function ResultCard({ result }: { result: TestResult }) {
       </div>
       <div className="flex items-baseline gap-3">
         <span className={`text-4xl font-bold tabular-nums ${pvalueColor(result.pvalue)}`}>
-          p = {result.pvalue.toFixed(4)}
+          {pvalueText(result)}
         </span>
         <Badge
           variant="outline"
