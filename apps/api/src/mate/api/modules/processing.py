@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from mate.api.db.models import EventLog, HubDatasetRevision, Job, LogModuleRun, ModuleConfig
 from mate.api.events import EventBus
 from mate.api.hub.gate import ensure_log_usable
+from mate.api.jobs.runtime import INTERRUPTED
 from mate.api.modules.cache import ResultCache
 from mate.api.modules.defaults import get_precompute_overrides, resolve_precompute_mode
 from mate.api.modules.installs import user_module_ids
@@ -63,8 +64,6 @@ _JOB_TO_RUN_STATUS = {"completed": "ready", "failed": "failed", "cancelled": "ca
 # Cell edits arrive in bursts; refresh the working set once they stop.
 REFRESH_DELAY_S = 30.0
 
-# The message `JobRuntime._reconcile_orphan_running` stamps on a job a crash killed.
-_WORKER_LOST = "Worker terminated before job completed."
 _ERROR_MAX = 2000
 
 
@@ -1033,7 +1032,7 @@ class ModuleProcessingCoordinator:
             if job.status in _IN_FLIGHT:
                 parent = await session.get(Job, job.parent_job_id) if job.parent_job_id else None
                 return parent is not None and parent.type == "event_log.import"
-            if job.status == "failed" and (job.error or "") == _WORKER_LOST:
+            if job.status == "failed" and job.error == INTERRUPTED:
                 return False
             parent_job_id = job.parent_job_id
         await self._settle(job_id, user_id, log_id, module_id, parent_job_id)

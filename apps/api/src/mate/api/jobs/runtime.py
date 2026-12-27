@@ -43,7 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
 from mate.api.config import Settings, get_settings
-from mate.api.db.engine import get_sessionmaker
+from mate.api.db.engine import get_sessionmaker, is_database_away
 from mate.api.db.models import Job, SystemSetting
 from mate.api.events import EventBus, get_event_bus
 from mate.api.jobs.queue import JobQueue, Lane
@@ -206,6 +206,9 @@ JobHandler = Callable[["JobHandle"], Awaitable[None]]
 UnfinishedHook = Callable[[AsyncSession, dict[str, Any], str], Awaitable[None]]
 
 _CANCELLED = "The job was cancelled."
+# What the owner of a job reads when the server went down, or the database, while it ran.
+INTERRUPTED = "The server was restarted before this was finished. Please start it again."
+_DATABASE_LOST = "The database was not reachable while this was running. Please start it again."
 
 
 @dataclass
@@ -720,7 +723,7 @@ class JobRuntime:
                 )
                 .values(
                     status="failed",
-                    error="Worker terminated before job completed.",
+                    error=INTERRUPTED,
                     finished_at=_utcnow_naive(),
                 )
                 .execution_options(synchronize_session=False)
@@ -1269,17 +1272,34 @@ class JobRuntime:
         finally:
             self._queue.done(job)
 
-    async def _run_one(self, job_id: str, sm: async_sessionmaker) -> None:
-        bus = self._ensure_bus()
+    async def _once_database_answers[T](self, job_id: str, step: Callable[[], Awaitable[T]]) -> T:
+        """Run a database step of a job; while the database is away, wait for it.
 
+        The queue lives in memory: a job dropped here stays "queued" or "running" for
+        its owner until the next restart. *step* must be safe to run again.
+        """
+        delay = 1.0
+        while True:
+            try:
+                return await step()
+            except Exception as exc:
+                if not (is_database_away(exc) or isinstance(exc, OSError)):
+                    raise
+                log.warning("job_runtime.waiting_for_database", job_id=job_id, error=str(exc))
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 10.0)
+
+    async def _begin(self, job_id: str, sm: async_sessionmaker[AsyncSession]) -> Job | None:
+        """Mark a queued job running. None when there is nothing to run."""
+        bus = self._ensure_bus()
         async with sm() as session:
             job = await session.get(Job, job_id)
             if job is None:
                 log.warning("job_runtime.missing_job", job_id=job_id)
-                return
+                return None
             if job.status == "cancelled":
                 # Cancelled while queued - already handled in `cancel()`.
-                return
+                return None
             handler = self._handlers.get(job.type)
             if handler is None:
                 job.status = "failed"
@@ -1295,17 +1315,43 @@ class JobRuntime:
                         "error": job.error,
                     },
                 )
-                return
+                return None
             job.status = "running"
             job.started_at = _utcnow_naive()
             await session.commit()
+            return job
 
-            handle_payload = dict(job.payload_json)
-            handle_title = job.title
-            handle_subtitle = job.subtitle
-            handle_module_id = job.module_id
-            handle_type = job.type
-            handle_user_id = job.user_id
+    async def _end(self, handle: JobHandle, status: str, error: str | None = None) -> None:
+        """Record how a job ended, and settle what it was for if it did not complete."""
+        finished_at = _utcnow_naive()
+
+        async def write() -> None:
+            async with handle.sessionmaker() as session:
+                await session.execute(
+                    update(Job)
+                    .where(Job.id == handle.id)
+                    .values(status=status, error=error, finished_at=finished_at)
+                )
+                if status != "completed":
+                    await self._unfinished(
+                        session, handle.type, handle.payload, error or _CANCELLED
+                    )
+                await session.commit()
+
+        await self._once_database_answers(handle.id, write)
+
+    async def _run_one(self, job_id: str, sm: async_sessionmaker[AsyncSession]) -> None:
+        bus = self._ensure_bus()
+        job = await self._once_database_answers(job_id, lambda: self._begin(job_id, sm))
+        if job is None:
+            return
+
+        handle_payload = dict(job.payload_json)
+        handle_title = job.title
+        handle_subtitle = job.subtitle
+        handle_module_id = job.module_id
+        handle_type = job.type
+        handle_user_id = job.user_id
 
         token = CancelToken()
         self._cancel_tokens[job_id] = token
@@ -1373,14 +1419,7 @@ class JobRuntime:
                     f"Job exceeded the {self.settings.job_execution_timeout_seconds}s "
                     "execution timeout and was stopped."
                 )
-                async with sm() as session:
-                    await session.execute(
-                        update(Job)
-                        .where(Job.id == job_id)
-                        .values(status="failed", error=error, finished_at=_utcnow_naive()),
-                    )
-                    await self._unfinished(session, handle_type, handle_payload, error)
-                    await session.commit()
+                await self._end(handle, "failed", error)
                 await bus.publish(
                     "job.failed",
                     {
@@ -1391,14 +1430,7 @@ class JobRuntime:
                     },
                 )
                 return
-            async with sm() as session:
-                await session.execute(
-                    update(Job)
-                    .where(Job.id == job_id)
-                    .values(status="cancelled", finished_at=_utcnow_naive()),
-                )
-                await self._unfinished(session, handle_type, handle_payload, _CANCELLED)
-                await session.commit()
+            await self._end(handle, "cancelled")
             await bus.publish(
                 "job.cancelled",
                 {"id": job_id, "user_id": handle_user_id, "reason": "running"},
@@ -1406,25 +1438,15 @@ class JobRuntime:
             return
         except Exception as exc:
             logging.exception("Job handler failed for %s", job_id)
-            async with sm() as session:
-                await session.execute(
-                    update(Job)
-                    .where(Job.id == job_id)
-                    .values(
-                        status="failed",
-                        error=str(exc),
-                        finished_at=_utcnow_naive(),
-                    )
-                )
-                await self._unfinished(session, handle_type, handle_payload, str(exc))
-                await session.commit()
+            error = _DATABASE_LOST if is_database_away(exc) else str(exc)
+            await self._end(handle, "failed", error)
             await bus.publish(
                 "job.failed",
                 {
                     "id": job_id,
                     "user_id": handle_user_id,
                     "type": handle_type,
-                    "error": str(exc),
+                    "error": error,
                 },
             )
             return
@@ -1455,13 +1477,7 @@ class JobRuntime:
             if escalation is not None:
                 escalation.cancel()
 
-        async with sm() as session:
-            await session.execute(
-                update(Job)
-                .where(Job.id == job_id)
-                .values(status="completed", finished_at=_utcnow_naive()),
-            )
-            await session.commit()
+        await self._end(handle, "completed")
 
         await bus.publish(
             "job.completed",

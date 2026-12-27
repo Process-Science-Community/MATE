@@ -8,6 +8,7 @@ registered.
 from __future__ import annotations
 
 import asyncio
+import errno
 import faulthandler
 import logging
 import shutil
@@ -23,17 +24,19 @@ from datetime import UTC, datetime, timedelta
 # /process-tree routes.
 sys.setrecursionlimit(10_000)
 
+import asyncpg
 import structlog
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from mate.api import __version__
 from mate.api.ai_config import protect_stored_keys
 from mate.api.config import get_settings
-from mate.api.db.engine import dispose_engine, get_sessionmaker
+from mate.api.db.engine import dispose_engine, get_sessionmaker, is_database_away
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
 from mate.api.duckdb.pool import get_duckdb_pool
 from mate.api.events import EventBus, set_event_bus
@@ -514,6 +517,27 @@ async def _module_worker_unavailable(_: Request, exc: Exception) -> JSONResponse
     return JSONResponse({"detail": str(exc)}, status_code=503)
 
 
+async def _server_trouble(_: Request, exc: Exception) -> JSONResponse:
+    """The database is restarting or the disk is full: say so, instead of a bare 500. Any
+    other error of these types is a bug and stays a 500."""
+    if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        structlog.get_logger("api").error("disk.full", error=str(exc))
+        return JSONResponse(
+            {
+                "detail": "The server has no storage left, so nothing was saved. Please tell its operator."
+            },
+            status_code=507,
+        )
+    if not is_database_away(exc):
+        raise exc
+    structlog.get_logger("api").warning("database.away", error=str(exc))
+    return JSONResponse(
+        {"detail": "The database does not answer right now. Please try again in a moment."},
+        status_code=503,
+        headers={"Retry-After": "5"},
+    )
+
+
 async def _ready(request: Request, response: Response) -> ReadyResponse:
     """Can the API do its work? Which check failed is in the log and, for admins, in
     GET /api/v1/system/readiness; an anonymous caller only gets yes or no."""
@@ -540,6 +564,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.add_exception_handler(SubprocessHostError, _module_worker_unavailable)
+    for error in (OSError, SQLAlchemyError, asyncpg.PostgresError):
+        app.add_exception_handler(error, _server_trouble)
     # Added first, so it runs inside CORS: the browser can read its refusals.
     app.add_middleware(RequestGuardMiddleware)
     app.add_middleware(
