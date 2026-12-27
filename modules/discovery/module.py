@@ -670,7 +670,7 @@ class DiscoveryModule(Module):
         # older caches that don't have it (v2 added durations).
         return await _cached_or_compute(ctx, "dfg", lambda: self._compute_dfg(ctx), min_version=3)
 
-    @route.post("/dfg/layout")
+    @route.post("/dfg/layout", read_only=True)
     async def dfg_layout(
         self, ctx: ModuleContext, *, body: DfgLayoutRequest | None = None
     ) -> dict[str, Any]:

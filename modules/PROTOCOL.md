@@ -147,7 +147,9 @@ sends one notification:
   combine `route`+`job` (a route that enqueues a job) or `on_event`+`job`
   (a precompute job per event); at least one of the three keys must be set.
 - `route.method` ∈ `GET|POST|PUT|PATCH|DELETE`; `route.path` starts with `/`
-  and is mounted at `/api/v1/modules/{module_id}{path}`.
+  and is mounted at `/api/v1/modules/{module_id}{path}`. A route that is not a `GET`
+  answers only the owner of the log; `route.read_only: true` (optional) opens one that
+  changes nothing to the people a dashboard is shared with.
 - `job.title`/`subtitle` are static strings or `null` (`null` = the platform
   falls back to a generic label; dynamic per-payload labels are a
   Python-in-process-only feature and cannot cross the socket).

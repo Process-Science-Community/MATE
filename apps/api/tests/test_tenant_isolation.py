@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import time
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -56,11 +57,8 @@ PUBLIC = {
 ADMIN_PATH_FOR_EVERYONE = {"/api/v1/admin/export-info"}
 # Never ends; ``test_the_event_stream_carries_only_the_callers_events`` covers it.
 ENDLESS = {"/api/v1/events"}
-# Not asked as the owner: a stream that never ends, and what the private module lacks.
-NOT_FOR_OWNER = {
-    "/api/v1/jobs/{job_id}/stream",
-    "/api/v1/modules/{module_id}/assets/{asset_path:path}",
-}
+# Not asked as the owner: a stream that never ends.
+NOT_FOR_OWNER = {"/api/v1/jobs/{job_id}/stream"}
 # Deletes the caller's own account and takes no id; test_account.py covers that the others stay.
 DELETES_THE_CALLER = ("DELETE", "/api/v1/account")
 # Says "gone" for any token, so that throwing an upload away twice works. The files stay.
@@ -218,6 +216,9 @@ async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
             return state_["status"] == "completed"
 
         await wait_until(_installed, what="the private module")
+        bundle = get_settings().uploaded_modules_dir / private / ".dist" / "a"
+        bundle.parent.mkdir()
+        bundle.write_text(f"// {MARK}")
         await _ok(c.post(f"/api/v1/modules/{private}/review/request", json={"note": MARK}))
 
         # Errors become the answer a browser would get, instead of an exception here.
@@ -235,7 +236,7 @@ async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
 
 def _answer_for_the_ai_provider(monkeypatch: pytest.MonkeyPatch, prompts: list[str]) -> None:
     """Every AI route finds a configured provider; what it would have been sent is kept."""
-    from mate.api import ai_guidance
+    from mate.api import ai_guidance, ai_nav
     from mate.api.ai_config import AiConfigPayload, ProviderConfig
     from mate.api.routes import ai
     from mate.api.routes import ai_guidance as guidance_routes
@@ -264,6 +265,9 @@ def _answer_for_the_ai_provider(monkeypatch: pytest.MonkeyPatch, prompts: list[s
             monkeypatch.setattr(module, "structured_completion", completion)
     monkeypatch.setattr(ai, "_stream_chat", chat)
     monkeypatch.setattr(ai_guidance, "structured_completion", completion)
+    monkeypatch.setattr(ai_nav, "structured_completion", completion)
+    monkeypatch.setattr(ai, "_pricing_cache", {})  # the price list comes from the internet
+    monkeypatch.setattr(ai, "_pricing_cache_at", time.time())
 
 
 def _bodies(w: World) -> dict[tuple[str, str], list[dict[str, Any]]]:

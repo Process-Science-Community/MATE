@@ -1059,6 +1059,7 @@ async def get_module_asset(
     next load, while an unchanged bundle costs a ~200B 304 instead of the file.
     """
     loader = get_module_loader()
+    await loader.require_usable(module_id, user.id)
     loaded = loader.loaded.get(module_id)
     if loaded is None:
         raise HTTPException(status_code=404, detail="Module not found.")

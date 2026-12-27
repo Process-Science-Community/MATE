@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from mate.sdk import Module, ModuleContext, on_event, route
+from fastapi import UploadFile
+
+from mate.sdk import Module, ModuleContext, job, on_event, route
 
 _received: list[dict] = []
 _last_called_path: list[str] = []
@@ -69,6 +71,27 @@ class SampleModule(Module):
         async with other as log:
             rows = await log.duckdb_fetch("SELECT COUNT(*) FROM events")
         return {"events": int(rows[0][0])}
+
+    @route.post("/note")
+    async def write_note(self, ctx: ModuleContext) -> dict[str, bool]:
+        """Changes what is stored for the log."""
+        await ctx.cache.set("note", {"by": ctx.user_id})
+        return {"stored": True}
+
+    @route.post("/note-job")
+    @job(title="Write a note")
+    async def write_note_job(self, ctx: ModuleContext) -> dict[str, bool]:
+        await ctx.cache.set("note", {"by": ctx.user_id})
+        return {"stored": True}
+
+    @route.post("/attachment")
+    async def attach(self, ctx: ModuleContext, file: UploadFile) -> dict[str, int]:
+        return {"bytes": len(await file.read())}
+
+    @route.post("/preview", read_only=True)
+    async def preview(self, ctx: ModuleContext) -> dict[str, int]:
+        """A POST that only asks."""
+        return await self.count(ctx)
 
     @on_event("test.shout")
     async def on_shout(self, ctx: ModuleContext, payload: dict) -> None:
