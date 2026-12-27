@@ -96,7 +96,7 @@ Modules compute lazily; a log is `ready` once parsed. Details: `docs/INSTRUCTION
 Login is mandatory. Web side: Auth.js v5 (`apps/web/auth.ts`), JWT-only sessions (no DB adapter), Keycloak OIDC, token rotation in the `jwt` callback. API side: PyJWT + JWKS validation (`apps/api/src/mate/api/auth/`). Every resource is keyed by the Keycloak `sub` claim; `CurrentUserDep` resolves it and upserts the `users` row on first sighting. On-disk data lives under `data/users/{user_id}/`. The realm role `admin` gates `/admin/export`. The browser calls the FastAPI backend **directly** via `NEXT_PUBLIC_API_URL` (CORS-configured); server components read the session with `auth()` and fetch over `INTERNAL_API_URL`.
 
 ### Event log ingest
-Upload XES / XES.gz / CSV → parsed (`apps/api/src/mate/api/ingest/`) → stored as Parquet, queried via a pooled DuckDB connection (`duckdb/pool.py`). Modules read logs through `ctx.event_log`; prefer DuckDB for aggregations.
+Upload XES / XES.gz / CSV → parsed (`apps/api/src/mate/api/ingest/`) → stored as Parquet, queried via DuckDB, one connection per request. Modules read logs through `ctx.event_log`; prefer DuckDB for aggregations.
 
 ### Web app
 Next.js App Router under `apps/web/app/`: `(auth)/` for login, `(platform)/` for the authed app (`processes`, `models`, `dashboards`, `settings`, `admin`, `profile`). Data fetching via TanStack Query (`lib/queries.ts`, `lib/*-queries.ts`); client state via Zustand (`lib/stores/`). The typed fetch wrapper is `lib/api.ts`. `@/*` → `apps/web/`, `@modules/*` → `modules/`.

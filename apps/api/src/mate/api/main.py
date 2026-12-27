@@ -35,7 +35,6 @@ from mate.api.ai_config import protect_stored_keys
 from mate.api.config import get_settings
 from mate.api.db.engine import dispose_engine, get_sessionmaker
 from mate.api.db.models import Job, ModuleInstall, WatchedFolder
-from mate.api.duckdb.pool import get_duckdb_pool
 from mate.api.events import EventBus, set_event_bus
 from mate.api.ingest.dispatch import register_import_handler, settle_interrupted_imports
 from mate.api.ingest.watch import scan_watch
@@ -392,9 +391,6 @@ async def lifespan(app: FastAPI):
         hot_reload = HotReload(loader)
         hot_reload.start()
 
-    # Touch the DuckDB pool so the first request doesn't pay the init cost.
-    get_duckdb_pool()
-
     # Warm the storage-backend config so the sync hooks (and a possible S3
     # primary store) are live from the first request after a restart.
     get_storage_settings()
@@ -505,7 +501,6 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(backup_sync)
         except Exception:
             structlog.get_logger("api.shutdown").warning("shutdown.db_backup_failed", exc_info=True)
-        get_duckdb_pool().close_all()
         await dispose_engine()
 
 
