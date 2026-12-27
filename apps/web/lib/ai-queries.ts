@@ -30,6 +30,8 @@ export interface AiConfig {
   /** Opt-in: let MATE AI read process names + stats to answer data questions and
    *  navigate to named processes. Sends that data to the provider → off by default. */
   allow_process_data: boolean;
+  /** Saving only: providers whose stored key is deleted. */
+  remove_keys?: AiProvider[];
 }
 
 export type { AiConfigOut } from "@/lib/api-types";

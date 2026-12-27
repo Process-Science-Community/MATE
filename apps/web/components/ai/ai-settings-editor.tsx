@@ -269,6 +269,21 @@ export function AiSettingsEditor({
     }
   };
 
+  // At once, like deleting anywhere else: a key somebody wants gone should not wait for Save.
+  const onRemoveKey = async (provider: AiProvider) => {
+    try {
+      await saveDraft({
+        ...draft,
+        [provider]: { ...draft[provider], api_key: null },
+        remove_keys: [provider],
+      });
+      setModels((m) => ({ ...m, [provider]: [] }));
+      toast.success("Key deleted");
+    } catch (e) {
+      toastError(`Could not delete the key: ${(e as Error).message}`);
+    }
+  };
+
   const onFetch = async (provider: AiProvider) => {
     setBusyProvider(provider);
     try {
@@ -342,6 +357,8 @@ export function AiSettingsEditor({
             storedKeySet={providerKeySet(stored, selected)}
             onChange={(patch) => setProviderField(selected, patch)}
             onFetch={() => onFetch(selected)}
+            onRemoveKey={() => onRemoveKey(selected)}
+            saving={saving}
             busy={busyProvider === selected}
             models={models[selected]}
             pricing={pricing}
@@ -509,6 +526,8 @@ function ProviderConfigCard({
   storedKeySet,
   onChange,
   onFetch,
+  onRemoveKey,
+  saving,
   busy,
   models,
   pricing,
@@ -519,6 +538,8 @@ function ProviderConfigCard({
   storedKeySet: boolean;
   onChange: (patch: Partial<ProviderConfig>) => void;
   onFetch: () => void;
+  onRemoveKey: () => void;
+  saving: boolean;
   busy: boolean;
   models: ModelInfo[];
   pricing: PricingCatalog | undefined;
@@ -564,6 +585,18 @@ function ProviderConfigCard({
                 {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               </button>
             </div>
+            {storedKeySet && !disabled && (
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-auto cursor-pointer p-0 text-xs text-muted-foreground"
+                disabled={saving}
+                onClick={onRemoveKey}
+              >
+                Delete stored key
+              </Button>
+            )}
           </div>
 
           {meta.needsBaseUrl && (

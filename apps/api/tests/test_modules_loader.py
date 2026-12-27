@@ -233,7 +233,7 @@ async def test_module_manifest_endpoint(client_with_sample_mod: AsyncClient) -> 
 @pytest.mark.asyncio
 async def test_module_config_get_put(client_with_sample_mod: AsyncClient) -> None:
     # sample_mod exposes no cards, so controlled_cards is always empty.
-    empty = {"controlled_by_admin": False, "controlled_cards": {}}
+    empty = {"controlled_by_admin": False, "controlled_cards": {}, "secrets_set": []}
     initial = await client_with_sample_mod.get("/api/v1/modules/sample_mod/config")
     assert initial.status_code == 200
     assert initial.json() == {"config": {}, "enabled": True, **empty}

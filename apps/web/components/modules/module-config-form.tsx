@@ -24,11 +24,13 @@ export function ModuleConfigForm({
   values,
   onChange,
   disabled = false,
+  secretsSet,
 }: {
   properties: Record<string, PropSchema>;
   values: Record<string, unknown>;
   onChange: (key: string, value: unknown) => void;
   disabled?: boolean;
+  secretsSet?: readonly string[];
 }) {
   return (
     <SchemaForm
@@ -36,6 +38,7 @@ export function ModuleConfigForm({
       values={values}
       onChange={onChange}
       disabled={disabled}
+      secretsSet={secretsSet}
       density="comfortable"
     />
   );

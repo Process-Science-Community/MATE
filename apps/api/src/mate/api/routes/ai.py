@@ -4,7 +4,7 @@ The API keys and system prompt live as a single JSON blob in
 ``user_settings`` under the ``ai.config`` key. The provider model and
 pricing endpoints proxy through the backend so that:
 
-* keys never leave the SQLite database,
+* keys never reach a browser again once saved (they are stored encrypted),
 * we sidestep browser CORS restrictions on provider ``/v1/models`` endpoints, and
 * the public litellm pricing catalog can be cached server-side with a TTL.
 """
@@ -28,14 +28,15 @@ from mate.api.ai_config import (
     AI_CONFIG_KEY,
     AiConfigOut,
     AiConfigPayload,
+    AiConfigUpdate,
     Provider,
     ProviderConfig,
-    _load_config,
     _provider_creds,
     ai_control_state,
+    from_storage,
     load_ai_config,
     mask_config,
-    merge_ai_payload,
+    update_for_storage,
 )
 from mate.api.ai_guidance import ANTHROPIC_CUT_OFF, ANTHROPIC_MAX_TOKENS, anthropic_stop_error
 from mate.api.ai_models import FetchModelsResponse, ModelInfo, fetch_provider_models
@@ -66,7 +67,6 @@ __all__ = [
     "ModelInfo",
     "Provider",
     "ProviderConfig",
-    "_load_config",
     "_provider_creds",
     "load_ai_config",
     "router",
@@ -90,7 +90,7 @@ async def get_config(session: SessionDep, user: CurrentUserDep) -> AiConfigOut:
 
 @router.put("/config", response_model=AiConfigOut)
 async def put_config(
-    payload: AiConfigPayload,
+    payload: AiConfigUpdate,
     session: SessionDep,
     user: CurrentUserDep,
 ) -> AiConfigOut:
@@ -99,18 +99,15 @@ async def put_config(
             status_code=403,
             detail="AI settings are controlled by your administrator.",
         )
-    row = await session.get(UserSetting, (user.id, AI_CONFIG_KEY))
-    existing = _load_config(row)
-    # Masked GET means the browser sends blank keys to mean "keep the stored
-    # one"; merge so a save never wipes a key the user can't see.
-    merged = merge_ai_payload(payload, existing)
-    data = merged.model_dump()
+    row = await session.get(UserSetting, (user.id, AI_CONFIG_KEY), with_for_update=True)
+    # Masked GET means the browser sends blank keys to mean "keep the stored one".
+    data = update_for_storage(payload, row.value_json if row is not None else None)
     if row is None:
         session.add(UserSetting(user_id=user.id, key=AI_CONFIG_KEY, value_json=data))
     else:
         row.value_json = data
     await session.commit()
-    return mask_config(merged, controlled_by_admin=False)
+    return mask_config(from_storage(data), controlled_by_admin=False)
 
 
 # --------------------------------------------------------------------------

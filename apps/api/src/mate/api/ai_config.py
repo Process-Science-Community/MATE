@@ -9,13 +9,16 @@ declarations.
 
 from __future__ import annotations
 
-from typing import Literal
+import copy
+from typing import Any, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mate.api.db.models import UserSetting
+from mate.api import secret_box
+from mate.api.db.models import ControlPolicy, UserSetting
 
 AI_CONFIG_KEY = "ai.config"
 
@@ -48,8 +51,8 @@ class AiConfigPayload(BaseModel):
 class AiConfigOut(BaseModel):
     """Masked AI config returned to the browser - never carries an API key.
 
-    The keys live only in SQLite and flow to the outbound provider call via
-    ``load_ai_config``; here we expose only *whether* a key is stored per
+    The keys are stored encrypted (``secret_box``) and flow to the outbound provider call
+    via ``load_ai_config``; here we expose only *whether* a key is stored per
     provider (``*_key_set``) so the form can show a "leave blank to keep"
     placeholder, plus ``controlled_by_admin`` so the UI can render a read-only
     "controlled by your administrator" state. When admin-controlled the masked
@@ -91,32 +94,99 @@ def mask_config(cfg: AiConfigPayload, *, controlled_by_admin: bool) -> AiConfigO
     )
 
 
-def merge_provider(new: ProviderConfig, old: ProviderConfig) -> ProviderConfig:
-    """Keep the stored key when the incoming one is blank (the GET masks keys,
-    so a naive round-trip would otherwise wipe them) - mirrors
-    ``admin_storage._settings_from_in``."""
-    return ProviderConfig(
-        api_key=(new.api_key or None) or old.api_key,
-        base_url=new.base_url,
-    )
+PROVIDERS: tuple[Provider, ...] = ("anthropic", "openai", "unigpt", "custom")
 
 
-def merge_ai_payload(payload: AiConfigPayload, existing: AiConfigPayload) -> AiConfigPayload:
-    """Merge an incoming AI payload over the stored one, keeping blank keys."""
-    return payload.model_copy(
-        update={
-            "anthropic": merge_provider(payload.anthropic, existing.anthropic),
-            "openai": merge_provider(payload.openai, existing.openai),
-            "unigpt": merge_provider(payload.unigpt, existing.unigpt),
-            "custom": merge_provider(payload.custom, existing.custom),
-        }
-    )
+class AiConfigUpdate(AiConfigPayload):
+    """What a browser saves. A blank key keeps the stored one, so removing has a field."""
+
+    remove_keys: list[Provider] = Field(default_factory=list)
 
 
-def _load_config(row: UserSetting | None) -> AiConfigPayload:
-    if row is None or not isinstance(row.value_json, dict):
+def _stored_key(value: Any, provider: str) -> str | None:
+    config = value.get(provider) if isinstance(value, dict) else None
+    key = config.get("api_key") if isinstance(config, dict) else None
+    return key if isinstance(key, str) and key else None
+
+
+def from_storage(value: Any) -> AiConfigPayload:
+    """The config in a stored ``ai.config`` value, its keys readable.
+
+    A key that cannot be decrypted counts as not set; the stored value stays untouched.
+    """
+    if not isinstance(value, dict):
         return AiConfigPayload()
-    return AiConfigPayload.model_validate(row.value_json)
+    cfg = AiConfigPayload.model_validate(value)
+    keys = {p: secret_box.unseal(key) for p in PROVIDERS if (key := _stored_key(value, p))}
+    return cfg.model_copy(
+        update={p: getattr(cfg, p).model_copy(update={"api_key": k}) for p, k in keys.items()}
+    )
+
+
+def update_for_storage(update: AiConfigPayload, stored: Any) -> dict[str, Any]:
+    """The value to store after ``update``: new keys encrypted, blank ones kept as stored.
+
+    The only way a key gets into the database. Refuses a new key (503) while the server
+    has nothing to encrypt it with.
+    """
+    data = AiConfigPayload.model_validate(update.model_dump()).model_dump()
+    remove = set(update.remove_keys) if isinstance(update, AiConfigUpdate) else set()
+    for provider in PROVIDERS:
+        new = (data[provider]["api_key"] or "").strip()
+        if new:
+            try:
+                data[provider]["api_key"] = secret_box.seal(new)
+            except secret_box.NoEncryptionKeyError as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail="API keys cannot be saved: the server has no encryption key. "
+                    "Ask the operator to set SECRETS_ENCRYPTION_KEY.",
+                ) from exc
+        else:
+            data[provider]["api_key"] = (
+                None if provider in remove else _stored_key(stored, provider)
+            )
+    return data
+
+
+async def protect_stored_keys(session: AsyncSession) -> int:
+    """Encrypt keys stored before encryption, and those of a replaced encryption key.
+
+    Runs at every start, before the first request. Each row is locked and saved on its
+    own, so a failure half-way leaves readable rows and the next start goes on.
+    """
+    if not secret_box.can_seal():
+        return 0
+    changed = 0
+    targets: list[tuple[type[UserSetting] | type[ControlPolicy], tuple[str, str]]] = [
+        (UserSetting, (str(user_id), AI_CONFIG_KEY))
+        for user_id in await session.scalars(
+            select(UserSetting.user_id).where(UserSetting.key == AI_CONFIG_KEY)
+        )
+    ]
+    targets.append((ControlPolicy, ("setting", AI_CONFIG_KEY)))
+    for model, key in targets:
+        row = await session.get(model, key, with_for_update=True)
+        value = (
+            None
+            if row is None
+            else (row.value_json if isinstance(row, UserSetting) else row.admin_value_json)
+        )
+        if row is None or not isinstance(value, dict):
+            continue
+        data = copy.deepcopy(value)
+        for provider in PROVIDERS:
+            stored = _stored_key(value, provider)
+            if stored and secret_box.needs_sealing(stored):
+                data[provider]["api_key"] = secret_box.seal(secret_box.unseal(stored) or "")
+        if data != value:
+            if isinstance(row, UserSetting):
+                row.value_json = data
+            else:
+                row.admin_value_json = data
+            changed += 1
+        await session.commit()
+    return changed
 
 
 async def load_ai_config(session: AsyncSession, user_id: str) -> AiConfigPayload:
@@ -131,11 +201,9 @@ async def load_ai_config(session: AsyncSession, user_id: str) -> AiConfigPayload
 
     admin_value, controlled = await resolve(session, SCOPE_SETTING, AI_CONFIG_KEY, user_id)
     if controlled:
-        if isinstance(admin_value, dict):
-            return AiConfigPayload.model_validate(admin_value)
-        return AiConfigPayload()
+        return from_storage(admin_value)
     row = await session.get(UserSetting, (user_id, AI_CONFIG_KEY))
-    return _load_config(row)
+    return from_storage(row.value_json if row is not None else None)
 
 
 async def ai_control_state(session: AsyncSession, user_id: str) -> bool:

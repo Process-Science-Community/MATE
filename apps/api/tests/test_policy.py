@@ -405,7 +405,9 @@ async def test_admin_controls_catalog(admin_client: AsyncClient) -> None:
     resp = await admin_client.get("/api/v1/admin/controls/items?scope=setting")
     assert resp.status_code == 200
     keys = {it["key"] for it in resp.json()["items"]}
-    assert {"ai.config", "analytics.config", "worker_concurrency"} <= keys
+    assert {"ai.config", "worker_concurrency"} <= keys
+    # No admin can switch a user's tracking on (or lock their opt-out).
+    assert "analytics.config" not in keys
 
 
 # --------------------------------------------------------------------------

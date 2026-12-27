@@ -34,7 +34,8 @@ export interface PropSchema {
   ui?: {
     /** Force a control. Otherwise it is inferred from `type`/`enum`:
      *   `select` | `segmented` | `slider` | `switch` | `number` | `text`
-     *   | `multiselect` (with `type: "array"` + `enum`) */
+     *   | `multiselect` (with `type: "array"` + `enum`)
+     *   | `secret` / `password`: stored encrypted and never sent back to a browser */
     widget?: string;
     /** Section heading to file this field under. Fields with no group render
      * first, ungrouped. */

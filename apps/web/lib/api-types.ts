@@ -741,6 +741,8 @@ export interface ControlItem {
   admin_value: unknown | null;
   /** True when any secret (ai.config key) is stored in the admin value. */
   secret_set: boolean;
+  /** Card scope: the secrets its shared value holds (`ai.api_key` or a property name). */
+  secrets_set: string[];
   /** Config card's JSON-schema so the editor can render inputs. */
   config_schema: Record<string, unknown> | null;
   // ── card scope only ──
@@ -1370,4 +1372,61 @@ export interface DatasetListParams {
   sort?: DatasetSort;
   limit?: number;
   offset?: number;
+}
+
+// ── Account and legal pages (routes/account.py, routes/legal.py) ─────────────
+
+/** GET /account/summary – what deleting the account would do. */
+export interface AccountSummary {
+  event_logs: number;
+  dashboards: number;
+  running_jobs: number;
+  api_tokens: number;
+  /** These two stay, without the link to the person. */
+  published_datasets: number;
+  approved_modules: number;
+  /** MATE may delete the account at the sign-in service too. */
+  sign_in_account_removed: boolean;
+  is_admin: boolean;
+  /** False for shared reviewer accounts. */
+  can_delete: boolean;
+}
+
+/** DELETE /account */
+export interface DeleteAccountResponse {
+  deleted: boolean;
+  sign_in_account_removed: boolean;
+  /** Some files are still there; the server retries every day. */
+  files_pending: boolean;
+}
+
+/** GET /legal – public, for the Impressum and the privacy policy. */
+export interface LegalInfo {
+  operator: {
+    name: string;
+    address: string[];
+    representative: string;
+    email: string;
+    phone: string;
+    privacy_contact: string;
+    privacy_authority: string;
+  };
+  /** Settings that are still empty, as environment variable names. */
+  missing: string[];
+  usage_retention_days: number;
+  job_retention_days: number;
+  feedback_retention_days: number;
+  backup_retention_days: number;
+  tracking_preselected: boolean;
+  object_storage: boolean;
+  datasets: boolean;
+  module_upload: boolean;
+}
+
+/** GET /admin/privacy-status */
+export interface PrivacyStatus {
+  missing_operator_fields: string[];
+  encryption_key_missing: boolean;
+  clean_up_at: string | null;
+  clean_up_failed: string[];
 }

@@ -618,6 +618,8 @@ export function useModuleConfig(moduleId: string) {
         /** Per-card lock state: { config?, ai?, model? } for each card the
          *  module exposes. Each card is disabled independently from this. */
         controlled_cards?: Record<string, boolean>;
+        /** Stored secrets by name (`ai.api_key` or a property); never their values. */
+        secrets_set?: string[];
       }>(`/api/v1/modules/${moduleId}/config`),
   });
 }
