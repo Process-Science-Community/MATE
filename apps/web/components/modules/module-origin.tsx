@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useIsFetching } from "@tanstack/react-query";
-import { Copy, MessageSquare } from "lucide-react";
+import { Copy, Download, MessageSquare } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -23,8 +23,8 @@ import {
   computedVersion,
   describeComputed,
   formatStamp,
-  originText,
   useModuleOrigin,
+  useResultMethod,
   useSendFeedback,
 } from "@/lib/module-origin";
 import { toastError } from "@/lib/toast";
@@ -63,7 +63,7 @@ export function ModuleOriginLine({ logId, mod }: { logId: string; mod: ModuleSum
         <OriginText origin={origin} />
       </p>
       <div className="ml-auto flex items-center gap-1">
-        <CopyOriginDialog origin={origin} />
+        <CiteResultDialog origin={origin} logId={logId} />
         <FeedbackDialog origin={origin} hasAuthor={mod.has_author} />
       </div>
     </div>
@@ -90,7 +90,7 @@ export function ModuleOriginSection({
           <p className="text-muted-foreground">
             <OriginText origin={origin} />
           </p>
-          <CopyOriginDialog origin={origin} />
+          <CiteResultDialog origin={origin} logId={logId} filterHeader={filterHeader} />
         </>
       ) : isError ? (
         <p className="text-muted-foreground">Could not be loaded.</p>
@@ -101,15 +101,42 @@ export function ModuleOriginSection({
   );
 }
 
-function CopyOriginDialog({ origin }: { origin: ModuleOrigin }) {
+function CiteResultDialog({
+  origin,
+  logId,
+  filterHeader = null,
+}: {
+  origin: ModuleOrigin;
+  logId: string;
+  filterHeader?: string | null;
+}) {
+  const [open, setOpen] = useState(false);
   const [logName, setLogName] = useState(false);
   const [filterValues, setFilterValues] = useState(false);
-  const text = originText(origin, { logName, filterValues });
+  const { data: method, isError, isPlaceholderData } = useResultMethod(logId, origin.module_id, {
+    enabled: open,
+    filterHeader,
+    logName,
+    filterValues,
+  });
+  // While a checkbox is being applied the old text is still there; do not hand it out.
+  const ready = method !== undefined && !isPlaceholderData;
   const hasValues = origin.filter_recorded && origin.filter_active && origin.filter !== null;
 
+  const download = () => {
+    const blob = new Blob([JSON.stringify(method, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `mate-method-${origin.module_id}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   const copy = async () => {
+    if (!method) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(method.text);
       toast.success("Copied");
     } catch {
       toastError("Your browser did not allow copying. Select the text instead.");
@@ -118,8 +145,10 @@ function CopyOriginDialog({ origin }: { origin: ModuleOrigin }) {
 
   return (
     <Dialog
-      onOpenChange={(open) => {
-        if (open) return;
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) return;
         setLogName(false);
         setFilterValues(false);
       }}
@@ -127,18 +156,19 @@ function CopyOriginDialog({ origin }: { origin: ModuleOrigin }) {
       <DialogTrigger asChild>
         <Button size="sm" variant="ghost" className="h-7 gap-1.5 px-2 text-xs">
           <Copy className="h-3.5 w-3.5" />
-          Copy origin
+          Cite this result
         </Button>
       </DialogTrigger>
       <DialogContent data-no-track>
         <DialogHeader>
-          <DialogTitle>Copy the origin of this result</DialogTitle>
+          <DialogTitle>How this result was produced</DialogTitle>
           <DialogDescription>
-            For a report or a paper. Check the text before you pass it on.
+            For a report or a paper, or for someone who wants to repeat it. Check it before you
+            pass it on.
           </DialogDescription>
         </DialogHeader>
         <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 p-3 text-xs">
-          {text}
+          {isError ? "Could not be loaded." : (method?.text ?? "Loading…")}
         </pre>
         {(origin.log_name !== null || hasValues) && (
           <div className="space-y-2">
@@ -165,8 +195,12 @@ function CopyOriginDialog({ origin }: { origin: ModuleOrigin }) {
           </div>
         )}
         <DialogFooter>
-          <Button size="sm" onClick={copy}>
-            Copy
+          <Button size="sm" variant="outline" disabled={!ready} onClick={download}>
+            <Download className="h-3.5 w-3.5" />
+            Download JSON
+          </Button>
+          <Button size="sm" disabled={!ready} onClick={copy}>
+            Copy text
           </Button>
         </DialogFooter>
       </DialogContent>
