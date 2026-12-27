@@ -259,12 +259,9 @@ class MyModule(Module):
 
     @route.get("/kpis")
     async def get_kpis(self, ctx: ModuleContext) -> dict:
-        cached = await ctx.cache.get("kpis")
-        if cached is not None:
-            return cached
-        kpis = await self._compute(ctx)
-        await ctx.cache.set("kpis", kpis)
-        return kpis
+        if not await ctx.cache.is_current("kpis"):  # none yet, or of earlier data (§ ctx.cache)
+            await ctx.cache.set("kpis", await self._compute(ctx))
+        return await ctx.cache.get("kpis")
 
     @on_event("log.imported")
     @job(progress=True, title="My Module – precompute")
