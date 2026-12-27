@@ -11,8 +11,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.dependencies.utils import get_flat_dependant
-from fastapi.routing import APIRoute
 
 from .conftest import multi_user_client
 from .hub_support import (
@@ -30,6 +28,7 @@ from .hub_support import (
     uniq,
     use,
 )
+from .route_walk import api_routes
 
 pytestmark = pytest.mark.asyncio
 
@@ -65,23 +64,18 @@ def _value(field: Any) -> Any:
 def _log_scoped_get_routes(app: Any) -> list[tuple[str, dict[str, Any]]]:
     """``(path template, params)`` of every GET route taking a ``log_id``."""
     out: list[tuple[str, dict[str, Any]]] = []
-    for route in app.routes:
-        if not isinstance(route, APIRoute) or "GET" not in route.methods:
+    for route in api_routes(app):
+        if "GET" not in route.methods or ("GET", route.path) in EXEMPT:
             continue
-        flat = get_flat_dependant(route.dependant)
-        params = flat.path_params + flat.query_params
-        if "log_id" not in {p.name for p in params}:
-            continue
-        if ("GET", route.path) in EXEMPT:
+        if "log_id" not in {p.name for p in route.path_params + route.query_params}:
             continue
         query = {
             p.name: _value(p)
-            for p in flat.query_params
+            for p in route.query_params
             if p.field_info.is_required() and p.name != "log_id"
         }
-        out.append(
-            (route.path, {"path": {p.name: _value(p) for p in flat.path_params}, "query": query})
-        )
+        path = {p.name: _value(p) for p in route.path_params}
+        out.append((route.path, {"path": path, "query": query}))
     return out
 
 
