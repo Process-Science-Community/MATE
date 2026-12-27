@@ -147,6 +147,11 @@ def _find_model_root(root: Path) -> Path | None:
     return None
 
 
+def _require_admin(ctx: ModuleContext) -> None:
+    if not ctx.is_admin:
+        raise HTTPException(403, "Only an administrator can add or delete detection models.")
+
+
 class Cv4cddModule(Module):
     id = "cv4cdd"
 
@@ -353,7 +358,8 @@ class Cv4cddModule(Module):
     # ── Model store (platform-wide) ──────────────────────────────────────────
     #
     # Models live on shared on-disk storage (MODEL_ROOT), so list/upload/delete
-    # operate platform-wide. Only the *selection* - which model this account
+    # operate platform-wide. A SavedModel is a program: its graph can read and write
+    # files. So only administrators upload and delete. Only the *selection* - which model this account
     # uses - is per-user, stored in module config under "model" and saved via
     # the platform's standard PUT /modules/{id}/config from the settings page.
 
@@ -380,10 +386,17 @@ class Cv4cddModule(Module):
             }
             for name in _list_models()
         ]
-        return {"models": models, "selected": selected, "active": active, "locked": locked}
+        return {
+            "models": models,
+            "selected": selected,
+            "active": active,
+            "locked": locked,
+            "can_manage": ctx.is_admin,
+        }
 
     @route.post("/models")
     async def upload_model(self, ctx: ModuleContext, file: UploadFile) -> dict[str, Any]:
+        _require_admin(ctx)
         name = _model_name_from_filename(file.filename or "")
         if not name:
             raise HTTPException(
@@ -438,6 +451,7 @@ class Cv4cddModule(Module):
 
     @route.delete("/models/{name}")
     async def delete_model(self, ctx: ModuleContext, name: str) -> dict[str, Any]:
+        _require_admin(ctx)
         if "/" in name or "\\" in name or name.startswith("."):
             raise HTTPException(status_code=400, detail="Invalid model name.")
         target = MODEL_ROOT / name

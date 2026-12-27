@@ -822,6 +822,8 @@ export interface ModuleModelsResponse {
   /** Admin locked this module's model card (pinned one shared model
    *  platform-wide); the per-user picker is then read-only. */
   locked?: boolean;
+  /** Only administrators add and delete models: every account shares them. */
+  can_manage?: boolean;
 }
 
 /** List the platform-wide models installed for a module (e.g. cv4cdd). */

@@ -40,8 +40,7 @@ function formatBytes(bytes: number): string {
 
 /**
  * Generic "model files" card for modules that declare `model_store` in their
- * manifest. Models are uploaded to platform-shared storage (any user's upload
- * is visible to everyone); the *selection* – which model this account uses –
+ * manifest. Administrators upload models to platform-shared storage; the *selection* – which model this account uses –
  * is per-user and persisted into the module config via `onSelect`.
  */
 export function ModelStoreCard({
@@ -69,8 +68,9 @@ export function ModelStoreCard({
   const accept = store.accept ?? ".tar.zst";
   const models = modelsQ.data?.models ?? [];
   // Admin pinned one shared model for everyone (Admin → Controls). Selection +
-  // deletion go read-only; uploads stay allowed (still platform-additive).
+  // deletion go read-only; an administrator may still upload (platform-additive).
   const locked = modelsQ.data?.locked ?? false;
+  const canManage = modelsQ.data?.can_manage ?? false;
 
   const onFilePicked = async (file: File | undefined) => {
     if (!file) return;
@@ -138,42 +138,47 @@ export function ModelStoreCard({
           </div>
         )}
 
-        <div className="space-y-2">
-          <div className="flex items-center gap-3">
-            <input
-              ref={fileRef}
-              type="file"
-              accept={accept}
-              className="hidden"
-              onChange={(e) => onFilePicked(e.target.files?.[0])}
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              className="cursor-pointer gap-2"
-              disabled={upload.isPending}
-              onClick={() => fileRef.current?.click()}
-            >
-              {upload.isPending ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <HardDriveUpload className="h-3.5 w-3.5" />
-              )}
-              {upload.isPending ? "Uploading…" : "Upload model"}
-            </Button>
-            <span className="text-xs text-muted-foreground">
-              Accepts <code className="rounded bg-muted px-1 py-0.5">{accept}</code> · shared
-              platform-wide
-            </span>
+        {canManage && (
+          <div className="space-y-2">
+            <div className="flex items-center gap-3">
+              <input
+                ref={fileRef}
+                type="file"
+                accept={accept}
+                className="hidden"
+                onChange={(e) => onFilePicked(e.target.files?.[0])}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                className="cursor-pointer gap-2"
+                disabled={upload.isPending}
+                onClick={() => fileRef.current?.click()}
+              >
+                {upload.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <HardDriveUpload className="h-3.5 w-3.5" />
+                )}
+                {upload.isPending ? "Uploading…" : "Upload model"}
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                Accepts <code className="rounded bg-muted px-1 py-0.5">{accept}</code> · shared
+                platform-wide
+              </span>
+            </div>
+            <UploadProgress isPending={upload.isPending} progress={upload.progress} />
           </div>
-          <UploadProgress isPending={upload.isPending} progress={upload.progress} />
-        </div>
+        )}
 
         {modelsQ.isLoading ? (
           <Skeleton className="h-20 w-full" />
         ) : models.length === 0 ? (
           <p className="rounded-md border border-dashed py-6 text-center text-xs text-muted-foreground">
-            No models installed yet. Upload a {accept} archive to get started.
+            No models installed yet.{" "}
+            {canManage
+              ? `Upload a ${accept} archive to get started.`
+              : "Ask an administrator to upload one."}
           </p>
         ) : (
           <RadioGroup
@@ -212,37 +217,39 @@ export function ModelStoreCard({
                     <span className="tabular-nums text-[11px] text-muted-foreground">
                       {formatBytes(m.size_bytes)}
                     </span>
-                    <AlertDialog>
-                      <AlertDialogTrigger asChild>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 cursor-pointer text-muted-foreground hover:text-destructive"
-                          disabled={remove.isPending || locked}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </AlertDialogTrigger>
-                      <AlertDialogContent>
-                        <AlertDialogHeader>
-                          <AlertDialogTitle>Delete model “{m.name}”?</AlertDialogTitle>
-                          <AlertDialogDescription>
-                            This removes the model from disk for{" "}
-                            <strong>every account on the platform</strong>, not just yours.
-                            Anyone currently using it will need to pick another model.
-                          </AlertDialogDescription>
-                        </AlertDialogHeader>
-                        <AlertDialogFooter>
-                          <AlertDialogCancel className="cursor-pointer">Cancel</AlertDialogCancel>
-                          <AlertDialogAction
-                            onClick={() => onDelete(m.name)}
-                            className="cursor-pointer bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                    {canManage && (
+                      <AlertDialog>
+                        <AlertDialogTrigger asChild>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7 cursor-pointer text-muted-foreground hover:text-destructive"
+                            disabled={remove.isPending || locked}
                           >
-                            Delete
-                          </AlertDialogAction>
-                        </AlertDialogFooter>
-                      </AlertDialogContent>
-                    </AlertDialog>
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle>Delete model “{m.name}”?</AlertDialogTitle>
+                            <AlertDialogDescription>
+                              This removes the model from disk for{" "}
+                              <strong>every account on the platform</strong>, not just yours.
+                              Anyone currently using it will need to pick another model.
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel className="cursor-pointer">Cancel</AlertDialogCancel>
+                            <AlertDialogAction
+                              onClick={() => onDelete(m.name)}
+                              className="cursor-pointer bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                            >
+                              Delete
+                            </AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
+                    )}
                   </div>
                 </div>
               );

@@ -36,6 +36,7 @@ from typing import Any
 from lxml import etree
 
 from mate.api.schemas.event_logs import XmlColumnMapping
+from mate.sdk.ingest.xml_guard import refuse_entities
 
 ProgressCallback = Callable[[int], None]
 
@@ -76,7 +77,7 @@ def is_xes_like(path: Path, *, scan_limit: int = 20000) -> bool:
     populated ones used to misclassify the whole file.
     """
     try:
-        context = etree.iterparse(str(path), events=("start", "end"))
+        context = etree.iterparse(str(path), events=("start", "end"), resolve_entities=False)
         seen = 0
         for event, elem in context:
             seen += 1
@@ -165,6 +166,7 @@ def sample_xml_events(
     reduces the records to per-field coverage) and the import wizard's probe
     (which needs the raw sample for the column-role heuristics).
     """
+    refuse_entities(path)
     tree = etree.parse(str(path))
     root = tree.getroot()
     target = _pick_event_element(root)
@@ -407,6 +409,7 @@ def parse_xml(
     # constrain by tag the way the XES parser does because the target tag can
     # live anywhere in the tree and may carry a namespace we don't know up
     # front - so we filter on local-name per event.
+    refuse_entities(path)
     context = etree.iterparse(str(path), events=("end",))
     for _evt, elem in context:
         if not isinstance(elem, etree._Element):

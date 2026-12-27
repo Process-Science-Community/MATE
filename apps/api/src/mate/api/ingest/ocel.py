@@ -16,6 +16,8 @@ from typing import Any, cast
 import pandas as pd
 import structlog
 
+from mate.sdk.ingest.xml_guard import refuse_entities
+
 log = structlog.get_logger(__name__)
 
 
@@ -46,6 +48,7 @@ def _read_ocel(path: Path, flavor: str) -> Any:
     if flavor == "sqlite":
         return pm4py.read_ocel2_sqlite(spath)
     if flavor == "xml":
+        refuse_entities(path, encoding="utf-8")  # what pm4py forces
         # XML can be OCEL 1.0 or 2.0 - try 2.0 first, fall back to 1.0.
         try:
             return pm4py.read_ocel2_xml(spath)
