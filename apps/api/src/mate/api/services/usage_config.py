@@ -29,6 +29,21 @@ from mate.api.services.tracking_exemption import is_tracking_exempt
 
 ANALYTICS_CONFIG_KEY = "analytics.config"
 
+_latest = datetime.min
+
+
+def recording_clock() -> datetime:
+    """UTC now (naive), but never earlier than what it returned before.
+
+    ``recording_since`` and the time of a server event are compared to tell what happened
+    before the account agreed. The system clock steps back when it is synchronised, and an
+    event from right after the switch would then count as from before it and be dropped.
+    """
+    global _latest
+    _latest = max(_latest, datetime.now(UTC).replace(tzinfo=None))
+    return _latest
+
+
 # Raise this when the notice's content changes (more is recorded, someone else sees it):
 # every account is then asked again, and nothing is recorded until it has answered.
 NOTICE_VERSION = 1
@@ -158,5 +173,6 @@ __all__ = [
     "load_config",
     "load_config_for_update",
     "parse_config",
+    "recording_clock",
     "save_config",
 ]

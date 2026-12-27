@@ -28,7 +28,7 @@ from mate.api.services.analytics_objects import (
     derive_server_objects,
     persist_event_objects,
 )
-from mate.api.services.usage_config import effective_config
+from mate.api.services.usage_config import effective_config, recording_clock
 from mate.api.services.usage_sanitizer import safe_server_properties
 
 log = structlog.get_logger("usage.recorder")
@@ -50,11 +50,13 @@ class ServerEventDraft:
     properties: dict[str, Any] | None
     # OCEL object refs beyond the ones derived from path and properties.
     objects: tuple[ObjectRef, ...] = ()
-    occurred_at: datetime = field(default_factory=lambda: datetime.now(UTC).replace(tzinfo=None))
+    occurred_at: datetime = field(default_factory=recording_clock)
 
 
 _pending: deque[ServerEventDraft] = deque(maxlen=_MAX_PENDING)
+# Both belong to the event loop of the running writer, which replaces them when it starts.
 _wakeup = asyncio.Event()
+_draining = asyncio.Lock()
 
 
 def enqueue_server_event(draft: ServerEventDraft) -> None:
@@ -146,6 +148,13 @@ async def record_server_event(
             await session.rollback()
 
 
+async def _drain() -> None:
+    """Write what is queued, and what another drain has taken but not stored yet."""
+    async with _draining:
+        while await _drain_once() > 0:
+            pass
+
+
 async def _drain_once() -> int:
     """Write up to ``_DRAIN_BATCH`` queued drafts. Returns how many left the queue."""
     by_user: dict[str, list[ServerEventDraft]] = {}
@@ -168,13 +177,14 @@ async def _drain_once() -> int:
 
 async def server_event_writer_loop() -> None:
     """Drain the draft queue every ``_DRAIN_INTERVAL_SECONDS`` (or when full)."""
+    global _wakeup, _draining
+    _wakeup, _draining = asyncio.Event(), asyncio.Lock()
     while True:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(_wakeup.wait(), timeout=_DRAIN_INTERVAL_SECONDS)
         _wakeup.clear()
         try:
-            while await _drain_once() > 0:
-                pass
+            await _drain()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -183,5 +193,4 @@ async def server_event_writer_loop() -> None:
 
 async def flush_pending_for_tests() -> None:
     """Drain everything synchronously - deterministic hook for the test suite."""
-    while await _drain_once() > 0:
-        pass
+    await _drain()
