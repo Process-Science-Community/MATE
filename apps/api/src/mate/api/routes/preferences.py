@@ -14,6 +14,7 @@ keys (``analytics.config``, ``ai.config``, ``onboarding``, …).
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -21,6 +22,7 @@ from fastapi import APIRouter, HTTPException
 from mate.api.auth import CurrentUserDep
 from mate.api.db.models import UserSetting
 from mate.api.db.session import SessionDep
+from mate.api.db.upsert import upsert_insert
 
 router = APIRouter(prefix="/preferences", tags=["preferences"])
 
@@ -52,10 +54,18 @@ async def put_preference(
     user: CurrentUserDep,
 ) -> dict[str, Any]:
     setting_key = _setting_key(key)
-    row = await session.get(UserSetting, (user.id, setting_key))
-    if row is None:
-        session.add(UserSetting(user_id=user.id, key=setting_key, value_json=payload))
-    else:
-        row.value_json = payload
+    # One statement: two tabs of a new account save at the same time.
+    stmt = upsert_insert(session, UserSetting).values(
+        user_id=user.id,
+        key=setting_key,
+        value_json=payload,
+        updated_at=datetime.now(UTC).replace(tzinfo=None),
+    )
+    await session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=["user_id", "key"],
+            set_={"value_json": stmt.excluded.value_json, "updated_at": stmt.excluded.updated_at},
+        )
+    )
     await session.commit()
     return payload
