@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: ci check-changed ci-plan ci-static ci-api ci-postgres ci-modules ci-web ci-jvm help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy catalog sandbox-check
+.PHONY: ci check-changed ci-plan ci-static ci-api ci-postgres ci-modules ci-web ci-jvm ci-ops ci-ops-docker ci-images help install checkenv preflight dev api web lite reset e2e new widget modules validate up down build test jvm typecheck fmt clean codegen docs deploy catalog sandbox-check
 
 # Tab indentation is required for Make recipes.
 
@@ -155,6 +155,24 @@ ci-jvm: ## Lane: JVM SDK build + cross-runtime conformance (JDK 21); SDK tests o
 	  cd packages/module-sdk-jvm && JAVA_HOME="$(JDK17_HOME)" ./gradlew :sdk:test --rerun --no-daemon; \
 	fi
 
+ci-ops: ## Lane: compose files, deploy + backup scripts (needs the docker CLI, no daemon)
+	uvx --from shellcheck-py==0.11.0.1 shellcheck -x -S warning -P SCRIPTDIR scripts/*.sh scripts/ci/*.sh scripts/lib/ops.sh infra/*.sh infra/keycloak/*.sh
+	uv run --extra dev pytest scripts/ci/test_compose.py scripts/ci/test_deploy.py scripts/ci/test_monitor.py -q -p no:cacheprovider -n auto
+
+ci-ops-docker: ## Lane ops, the part with containers: the proxy, and a backup restored on a clean stack (restic)
+	uv run --extra dev pytest scripts/ci/test_caddy.py -q -p no:cacheprovider
+	uv run --extra dev python scripts/ci/backup_drill.py
+
+# The api image is also the module sandbox, so its test is the attack test.
+IMAGES ?= api web keycloak
+ci-images: ## Lane: build the images and start them as production does (IMAGES="api web keycloak"; Docker)
+	@set -e; for image in $(IMAGES); do echo "--- image $$image"; case $$image in \
+	  api) $(MAKE) sandbox-check ;; \
+	  web) ./scripts/ci/check_web_image.sh ;; \
+	  keycloak) docker build -f infra/keycloak/Dockerfile -t mate-ci-keycloak:latest . ;; \
+	  *) echo "unknown image $$image"; exit 1 ;; \
+	esac; done
+
 typecheck: ## Type-check the web app
 	cd apps/web && pnpm typecheck
 
@@ -175,7 +193,7 @@ sandbox-check: ## Try to break out of the module sandbox (Docker; run after chan
 docs: ## Rebuild the landing page's documentation site from landing/docs/content/*.md
 	node landing/docs/build.mjs
 
-deploy: ## Push + redeploy to the uni VM (run on the FB4-DEV-VPN)
+deploy: ## Deploy origin/main to the uni VM (on the FB4-DEV-VPN; try ./scripts/deploy.sh --dry-run first)
 	./scripts/deploy.sh
 
 clean: ## Wipe local data + the Docker stack's databases (app, Keycloak) – irrevocable

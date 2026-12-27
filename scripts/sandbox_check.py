@@ -35,6 +35,12 @@ AUTH = {"Authorization": "Bearer demo-access-token"}
 # Only what a throwaway run needs to differ in: names, volumes, and a small API.
 OVERRIDE = f"""
 services:
+  preflight:
+    container_name: !reset null
+    volumes: !override
+      - ./infra/preflight.sh:/preflight.sh:ro
+      - data:/work/data
+      - module-sandbox:/work/sandbox
   module-sandbox:
     image: {IMAGE}
     container_name: !reset null
@@ -49,6 +55,10 @@ services:
   check-api:
     image: {IMAGE}
     init: true
+    # As the api service: not root.
+    user: "${{MATE_UID:-1000}}:${{MATE_GID:-1000}}"
+    security_opt: ["no-new-privileges:true"]
+    depends_on: {{preflight: {{condition: service_completed_successfully}}}}
     profiles: ["sandbox"]
     ports: ["127.0.0.1:{PORT}:8000"]
     volumes: [data:/app/data, module-sandbox:/sandbox]

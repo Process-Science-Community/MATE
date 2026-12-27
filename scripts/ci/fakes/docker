@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""A pretend docker for test_deploy.py: images, containers and one database in a JSON file.
+
+It keeps the one property a deployment and a rollback depend on: starting the api runs the
+migrations of its image, and an image older than the database does not start.
+"""
+
+import json
+import os
+import sys
+
+PATH = os.environ["FAKE_DOCKER_STATE"]
+with open(PATH) as fh:
+    state = json.load(fh)
+args = sys.argv[1:]
+stdin_file = None
+
+
+def save():
+    with open(PATH, "w") as fh:
+        json.dump(state, fh, indent=1)
+
+
+def done(code=0, out=None):
+    if out is not None:
+        print(out)
+    save()
+    sys.exit(code)
+
+
+def fails(step):
+    return step in state["fail"]
+
+
+def version(service):
+    return state["images"].get(state["containers"][service]["image"], "")
+
+
+def start(service, image=None):
+    container = state["containers"][service]
+    if image:
+        container["image"] = image
+        container["id"] = state["images"][image]
+    container["state"], container["health"] = "running", "healthy"
+    if service == "api":
+        head = state["heads"][container["id"].split("@")[1]]
+        # Migrations only go forward, and a version does not know those after its own.
+        if state["db"]["schema"] > head or container["id"].split("@")[1] in state["broken"]:
+            state["db"]["schema"] = max(state["db"]["schema"], head)
+            container["state"], container["restarts"] = "restarting", 5
+            container["health"] = ""
+        else:
+            state["db"]["schema"] = head
+
+
+state["log"].append(" ".join(args))
+
+if args[0] == "tag":
+    source, target = args[1:]
+    known = state["images"].get(source, source if "@" in source else None)
+    if known is None:
+        done(1)
+    state["images"][target] = known
+    done()
+if args[0] == "image" and args[1] == "inspect":
+    done(0 if args[2] in state["images"] else 1)
+if args[0] == "image" and args[1] == "ls":
+    done(0, "\n".join(i.split(":")[1] for i in state["images"] if i.startswith(args[-1] + ":")))
+if args[0] == "rmi":
+    state["images"].pop(args[1], None)
+    done()
+if args[0] == "inspect":
+    container = state["containers"][args[-1]]
+    done(0, container["id"] if "Image" in args[2] else container.get("restarts", 0))
+if args[0] != "compose":
+    done()
+
+args = args[1:]
+while args[0].startswith("-"):
+    args = args[2:]
+command, rest = args[0], args[1:]
+
+if command == "config":
+    done(1 if fails("config") else 0, '{\n  "name": "mate",\n}' if "json" in rest else None)
+if command == "build":
+    if fails("build"):
+        done(1)
+    tag = os.environ["MATE_IMAGE_TAG"]
+    for name in ("mate-api", "mate-web", "mate-keycloak"):
+        state["images"][f"{name}:{tag}"] = f"{name}@{tag}"
+    done()
+if command == "stop":
+    for service in rest:
+        state["containers"][service]["state"] = "exited"
+    done()
+if command == "start":
+    for service in rest:
+        start(service)
+    done()
+if command == "up":
+    start("api", "mate-api:latest")
+    start("web", "mate-web:latest")
+    start("keycloak", "mate-keycloak:26-debian")
+    done()
+if command == "ps":
+    if "-aq" in rest:
+        done(0, rest[-1])
+    container = state["containers"].get(rest[-1], {})
+    if "ExitCode" in " ".join(rest):
+        done(0, "0")
+    done(0, f"{container.get('state', '')} {container.get('health', '')}")
+if command == "run":
+    if "preflight" in rest:
+        done(1 if fails("preflight") else 0)
+    if fails("downgrade"):
+        done(1)
+    state["db"]["schema"] = rest[-1]
+    done()
+if command == "exec":
+    service, tool, options = rest[1], rest[2], rest[3:]
+    name = {"app-db": "db", "keycloak-db": "kcdb"}[service]
+    if tool == "pg_dump":
+        done(1 if fails("dump") else 0, json.dumps(state[name]))
+    if tool == "pg_restore":
+        content = json.load(sys.stdin)
+        if "--data-only" in options:
+            rows = "\n".join(content["users"])
+            done(0, f"COPY public.users (id) FROM stdin;\n{rows}\n\\.")
+        if "--list" not in options:
+            state[name + "_new"] = content
+        done()
+    sql = options[-1]
+    if "alembic_version" in sql:
+        done(0, state["db"]["schema"])
+    if "from jobs" in sql:
+        jobs = state["jobs"]
+        if "running" in sql and jobs["ends_after"] is not None:
+            jobs["ends_after"] -= 1
+            if jobs["ends_after"] < 0:
+                jobs["running"] = 0
+        done(0, jobs["running"] if "running" in sql else 0)
+    if "relname" in sql:
+        done(0, f"users {len(state[name + '_new']['users'])}")
+    if sql.endswith("_new rename to " + sql.split()[-1]):
+        state[name] = state.pop(name + "_new")
+    done()
+done()

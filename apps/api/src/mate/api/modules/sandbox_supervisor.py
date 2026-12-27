@@ -472,11 +472,14 @@ def _give_up(task: asyncio.Task[None]) -> None:
 
 
 async def _serve(root: Path) -> None:
-    # Modules' own directories below are 0750 root:<uid>; nobody may list them.
-    root.chmod(0o711)
+    # Shared with the API through this process's group, which no module's user is in: the
+    # API makes the modules' directories here and connects to the control socket. A module's
+    # own directory is readable to its user alone, and nobody else may list this one.
+    os.chown(root, -1, os.getegid())
+    root.chmod(0o771)
     path = root / CONTROL_SOCKET
     path.unlink(missing_ok=True)
-    os.umask(0o177)  # the control socket is for root only
+    os.umask(0o117)
     server = await asyncio.start_unix_server(_serve_one, path=str(path))
     os.umask(0o022)
     print(f"module sandbox ready at {path}", flush=True)

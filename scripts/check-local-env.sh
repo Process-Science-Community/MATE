@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-root_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 root_env="$root_dir/.env"
 docker_mode=${1:-false}
 

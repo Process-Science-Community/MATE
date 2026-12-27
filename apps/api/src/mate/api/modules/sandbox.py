@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import uuid
 from collections.abc import Callable
@@ -149,6 +150,45 @@ async def install_dependencies(folder: Path, manifest: Manifest) -> None:
 # ---------------------------------------------------------------------------
 
 
+def hand_over(path: Path, uid: int, mode: int) -> None:
+    """Give *uid* the group part of *mode* on *path*, and nobody else anything.
+
+    As root by handing the group over (each module's user has a group of the same number).
+    The API of a deployment is not root and may not do that, so there *uid* gets an entry in
+    the file's access control list, which an owner may write.
+    """
+    if os.geteuid() == 0:
+        os.chown(path, 0, uid)
+        path.chmod(mode)
+        return
+    problem: object = "not Linux"
+    if sys.platform == "linux":
+        try:
+            os.setxattr(path, "system.posix_acl_access", _acl(uid, mode))
+            return
+        except OSError as exc:  # a file system without access control lists
+            problem = exc
+    raise SubprocessHostError(
+        f"Uploaded modules cannot run: the file system of {path.parent} has no access "
+        f"control lists ({problem}). See docs/DEPLOY.md, section 4b-3."
+    )
+
+
+def _acl(uid: int, mode: int) -> bytes:
+    """A POSIX access list in the kernel's format (linux/posix_acl_xattr.h): the owner's part
+    of *mode* for the owner, the group's part for *uid*, nothing for group and others."""
+    owner, reader, nobody = mode >> 6 & 7, mode >> 3 & 7, 0xFFFFFFFF
+    user_obj, user, group_obj, mask, other = 0x01, 0x02, 0x04, 0x10, 0x20
+    entries = [
+        (user_obj, owner, nobody),
+        (user, reader, uid),
+        (group_obj, 0, nobody),
+        (mask, reader, nobody),
+        (other, 0, nobody),
+    ]
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+
+
 class SandboxBridge(SubprocessBridge):
     """A worker bridge that trusts nothing the worker says."""
 
@@ -179,11 +219,10 @@ class SandboxBridge(SubprocessBridge):
             self._scratch.mkdir(mode=0o700)
 
     def _hand_over(self, path: Path, mode: int) -> None:
-        """Let the module's user (and no other module) read *path*. It stays root's, so a
-        worker cannot swap it for a link while the API writes."""
+        """Let the module's user (and no other module) read *path*. It stays the API's, so
+        a worker cannot swap it for a link while the API writes."""
         if self._mode == "container":
-            os.chown(path, 0, self._uid)
-            path.chmod(mode)
+            hand_over(path, self._uid, mode)
 
     async def _launch_process(self, cmd: list[str]) -> asyncio.subprocess.Process:
         self._hand_over(self._socket_path, 0o660)

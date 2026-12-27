@@ -21,7 +21,9 @@ from plan import (
     API_DECLARED_INPUTS,
     API_NARROW_INPUTS,
     BRIDGE_HOST_PATHS,
+    IMAGE_INPUTS,
     LANES,
+    OPS_INPUTS,
     REPO,
     _match,
     plan_for,
@@ -137,10 +139,43 @@ def test_python_outside_owners_gets_lint() -> None:
     assert lanes("landing/docs/gen-endpoints.py") == {"static"}
 
 
-def test_ops_inputs_run_api() -> None:
-    assert lanes("docker-compose.yml") == {"api"}
-    assert lanes(".env.example") == {"api"}
-    assert lanes("infra/keycloak/realm.json") == {"api"}
+def test_ops_files_run_the_ops_checks_and_the_api_tests_that_read_them() -> None:
+    assert lanes("docker-compose.yml") == {"api", "ops"}
+    assert lanes(".env.example") == {"api", "ops"}
+    assert lanes("infra/keycloak/realm.json") == {"api", "ops"}
+    assert lanes("scripts/backup.sh") == {"api", "ops"}
+
+
+def test_a_migration_runs_the_restore_drill() -> None:
+    assert lanes("apps/api/alembic/versions/0099_x.py") == {"static", "api", "ops"}
+
+
+@pytest.mark.parametrize(
+    ("path", "images"),
+    [
+        ("apps/api/Dockerfile", {"api"}),
+        ("uv.lock", {"api"}),
+        ("apps/api/src/mate/api/modules/sandbox.py", {"api"}),
+        ("apps/web/Dockerfile", {"web"}),
+        ("pnpm-lock.yaml", {"web"}),
+        ("infra/web-bundler/package-lock.json", {"web"}),
+        ("infra/keycloak/Dockerfile", {"keycloak"}),
+        (".dockerignore", {"api", "web", "keycloak"}),
+        ("Makefile", {"api", "web", "keycloak"}),
+        ("apps/api/src/mate/api/main.py", set()),
+        ("apps/web/app/page.tsx", set()),
+        ("docker-compose.yml", set()),
+    ],
+)
+def test_an_image_is_built_only_when_its_inputs_change(path: str, images: set[str]) -> None:
+    plan = plan_for([path], MODS)
+    assert plan.images == images and ("images" in plan.lanes) == bool(images)
+
+
+def test_image_and_ops_inputs_exist() -> None:
+    for pat in {*OPS_INPUTS, *(p for inputs in IMAGE_INPUTS.values() for p in inputs)}:
+        base = pat[:-3] if pat.endswith("/**") else pat
+        assert list(REPO.glob(base)), f"stale input: {pat}"
 
 
 def test_jvm_sdk_runs_jvm_only() -> None:

@@ -101,3 +101,8 @@ scripts/deploy.env
 
 # Claude Code worktrees (nested checkouts, never commit)
 .claude/worktrees/
+
+# Written on a server by the backup, restore and deploy scripts
+/.backup/
+/.env.from-backup-*
+/data.before-restore-*/

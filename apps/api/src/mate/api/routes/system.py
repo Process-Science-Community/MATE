@@ -20,7 +20,7 @@ from typing import Any
 
 import psutil
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from mate.api import __version__
@@ -36,6 +36,7 @@ from mate.api.jobs.runtime import (
 from mate.api.modules import get_module_loader
 from mate.api.modules.installs import user_module_ids
 from mate.api.modules.sandbox import is_sandboxed
+from mate.api.schemas.common import ReadinessReport
 from mate.api.system.log_buffer import LOG_RING_MAXLEN, recent_log_lines
 from mate.api.system.metrics import SystemResourcesOut, get_resource_sampler
 from mate.sdk import __version__ as sdk_version
@@ -323,6 +324,12 @@ async def diagnostics(user: CurrentUserDep, session: SessionDep) -> DiagnosticsO
         module_count=len(manifests),
         logs=logs,
     )
+
+
+@router.get("/readiness", response_model=ReadinessReport)
+async def readiness(request: Request, user: AdminUserDep) -> ReadinessReport:
+    """Which readiness check fails, and why. ``/health/ready`` only says that one does."""
+    return await request.app.state.readiness.report()
 
 
 @router.get("/resources", response_model=SystemResourcesOut)

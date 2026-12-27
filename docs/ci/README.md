@@ -17,7 +17,9 @@ pull_request ─► plan ──► static ─┐
                  │ ──► postgres ┤  (the API suite again, when all of it is selected)
  (scripts/ci/    │ ──► modules ─┼─► CI gate   (the one required check)
   plan.py)       │ ──► web     ─┤
-                 └ ──► jvm     ─┘
+                 │ ──► jvm     ─┤
+                 │ ──► ops     ─┤
+                 └ ──► images  ─┘
 ```
 
 | Lane | `make` target | What it proves | Local time (4 cores) |
@@ -28,6 +30,8 @@ pull_request ─► plan ──► static ─┐
 | `modules` | `ci-modules` | each selected `modules/<id>/tests` on the platform env | ~60 s, measured with 16 suites (19 on 2026-12-26) |
 | `web` | `ci-web` | `tsc --noEmit` for `apps/web` + esbuild of every module panel + a check that their Tailwind classes compile | 5-17 s |
 | `jvm` | `ci-jvm` | `make jvm` (incl. SDK unit tests) + cross-runtime conformance, on JDK 21 | see §6 |
+| `ops` | `ci-ops`, `ci-ops-docker` | what production promises: the merged compose files (secrets required, limits fit the VM, one public port), shellcheck, the deploy script and rollback against a pretended docker, the alerts; with containers: a real Caddy with the production configuration, and a backup restored on a clean stack with every row and file compared | 34 s; containers' part see §4 |
+| `images` | `ci-images` | the images build and start as in production (not root). For the api image that is `make sandbox-check`, the attacks on the module sandbox | see §4 |
 
 CI runs exactly the `make ci-*` targets, so a local run is the same check.
 
@@ -84,8 +88,13 @@ names of the rules that selected it (shown in the job summary).
   files listed in `API_NARROW_INPUTS` (they are the only readers, guarded below).
 - `apps/web/**`, TS packages, `pnpm-lock.yaml` -> web. The API suite is added only for
   the web files it reads (`API_DECLARED_INPUTS`).
-- compose files, `.env.example`, `infra/**`, `scripts/**` -> API suite (tests read
-  several of them; there is no dedicated ops lane).
+- compose files, `.env.example`, `infra/**`, `scripts/**` -> ops + API suite (its tests read
+  several of them). The Dockerfiles, `pnpm-lock.yaml` and the migrations add `ops`
+  (`OPS_INPUTS`): it compares versions in them, and its restore drill runs the migrations.
+- `images` builds only the images whose inputs changed (`IMAGE_INPUTS`): the Dockerfile, the
+  lockfiles, `.dockerignore`, the bundler, and for the api image the sandbox. **Not** application
+  source: a change there that breaks `next build` but not `tsc` shows on `main`, where every image
+  is built, and a red `main` cannot be deployed.
 - Prose (`docs/**`, top-level `*.md`, `landing/**`, agent/editor config) and the sample data
   (`data/demo/**`, `simulated_data/**`) -> nothing but the plan and the gate.
 
@@ -115,7 +124,7 @@ non-merge commits up to 2026-12-27:
   exist are not counted, nor is `4cdd3dc`, which put an unrelated test fix into a prose commit
   (`NOT_EVIDENCE` in the script).
 - full suite 20%, nothing to run 18%, API suite 81% (32 of those narrowed to named
-  test files), module suites 30%, web 37%, jvm 24%.
+  test files), module suites 30%, web 37%, jvm 24%, ops 39%, images 22%.
 
 Re-run it after changing rules. A `MISS` is a rule bug: fix the rule or widen it.
 
@@ -170,7 +179,20 @@ after the first run there):
 | Feedback time | critical path is `api` | `postgres` runs next to `api` and takes about as long. `modules` takes about 90 s longer when it includes `ocelescope_bridge` (24 s installation, 70 s tests), which makes it the critical path of a full run |
 | Compute | ~5 runner-minutes, 7 jobs | about 8, 8 jobs |
 
-The database runs without durability, JIT and passwords. With them the same suite took
+**Added on 2026-12-27**: the lanes `ops` and `images`. Nothing was removed or narrowed.
+
+| | Before | After |
+|---|---|---|
+| Correctness | compose files, proxy configuration, deploy script, backup and Dockerfiles: no check | each has one. Planted and caught: limits above the VM's memory, a public secret the preflight accepts, the development realm in production, a backup whose rows and files are from different moments |
+| Feedback time | critical path `api` | unchanged for application code. `images` becomes the critical path where it runs |
+| Compute | 8 jobs in a full run | 10. Of 164 past commits, 39 % would have run `ops` and 22 % `images` (20 % are full runs anyway) |
+
+`ci-ops` takes 34 s (8 cores), the proxy test 4 s, the restore drill 20 s with local databases
+instead of containers. Image pulls, the drill in containers and all of `images` are **not
+measured**: Docker did not run on the machine this was written on. Fill them in after the first
+run on GitHub.
+
+The database of the `postgres` lane runs without durability, JIT and passwords. With them the same suite took
 three times as long as on SQLite.
 
 ## 5. Rules (also in CLAUDE.md)
@@ -213,8 +235,10 @@ three times as long as on SQLite.
 - **`modules/` is outside pyright's scope** (`[tool.pyright] include` covers
   `apps/api/src` and `packages/module-sdk-py/src` only), so the ratchet does not
   guard module code. Ruff does.
-- **No Docker build check.** Dockerfile and compose changes run test lanes only; no image is built.
-  An image build on `main`/schedule is a candidate if image breakage shows up.
+- **The ProM image is not built** in CI (`modules/prom_bridge/server`): it is optional and
+  downloads 220 MB of packages from GitHub releases.
+- **One known backtest miss** (`4cdd3dc`): a commit that changed `AGENT.md` and, unrelated, one
+  API test. Prose selects nothing; no rule should change for it.
 - **No ESLint gate.** `next lint` has no config. Add one (prefer a non-interactive flat
   config) before gating on it.
 - **Module suites run on the platform env**, so module-only dependencies make tests

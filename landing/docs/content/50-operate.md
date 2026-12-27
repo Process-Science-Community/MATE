@@ -16,13 +16,13 @@ Two deployments are supported: a local stack on one machine, and a production de
 | `make lite [MODULES=a,b]` | none | Low-memory native stack for module work: no `.env`, demo login, data under `data/lite/`. |
 | Production | `+ docker-compose.prod.yml` | A VM behind an edge proxy, with TLS and resource caps. |
 
-The production overlay adds a Caddy container as the only published port, resets the app ports to unpublished, points every URL at the public origin, serves the landing page from `./landing` (or `LANDING_DIR`), enables server-side sessions, applies memory and compute limits, and caps container logs (`10m` × 3 files). A one-shot `keycloak-config` service applies realm hardening on every deploy.
+The production overlay adds a Caddy container as the only published port, resets the app ports to unpublished, points every URL at the public origin, serves the landing page from `./landing` (or `LANDING_DIR`), enables server-side sessions, applies memory and compute limits, refuses to start with missing or publicly known secrets, and caps container logs (`10m` × 3 files). The app containers do not run as root. A one-shot `keycloak-config` service applies realm hardening on every deploy.
 
 :::stack title="Production topology" caption="One public port. Caddy terminates TLS and routes by path; only the API owns state."
 - Internet · TLS certificate on the edge proxy
 - Edge proxy · forwards `:80` and `:443` to the VM
 - Caddy (container) · TLS termination and path routing
-  - `api` · `/api/v1/*`, `/health`, `/mcp`, `/.well-known/oauth-protected-resource`
+  - `api` · `/api/v1/*`, `/health`, `/health/ready`, `/mcp`, `/.well-known/oauth-protected-resource`
   - `web` · everything else
   - `keycloak` · `/auth/*`
   - landing page and this manual · `/`, `/assets/*` and `/docs/*`, served from disk
@@ -32,7 +32,7 @@ The production overlay adds a Caddy container as the only published port, resets
   - S3 bucket · only with `STORAGE_MODE=s3`
 :::
 
-Compression excludes `text/event-stream` on purpose, so streaming responses are never buffered. Security headers (HSTS, `nosniff`, referrer policy) and a report-only CSP are set on the web app.
+Compression excludes `text/event-stream` on purpose, so streaming responses are never buffered. Security headers (HSTS, `nosniff`, referrer policy) and a report-only CSP are set on the web app. Request bodies are limited: 2 GB for event logs and module uploads, 32 MB for the rest of the API, 5 MB for the web app and the login.
 
 ## Production runbook
 
@@ -43,7 +43,7 @@ Each step rules out one layer, so a failure surfaces where it occurs.
 
 2. **Clone on the VM** into a stable directory: `git clone … ~/mate`.
 
-3. **Secrets and realm in one step**: `./infra/bootstrap-vm.sh --no-start` generates the `.env` secrets, including `APP_DB_PASSWORD`, and rewrites the realm export's redirect origins and client secret. Without the flag it also starts the stack, once `TLS_CERT_DIR` is in `.env`.
+3. **Secrets, realm, backup and monitoring in one step**: `MATE_ADMIN_EMAIL=<address> ./infra/bootstrap-vm.sh --no-start` generates the `.env` secrets, writes a production realm without the development realm's demo account and known secret, creates the first admin, and installs the backup and monitoring timers. Without the flag it also starts the stack, once `TLS_CERT_DIR` is in `.env`.
 
 4. **Complete `.env`**: `TLS_CERT_DIR` (required; or pass it to the script), the tracking policy, and `API_BASE_URL` if you use MCP. The public URLs are set in `docker-compose.prod.yml`; change them there for another domain. Full list: [Configuration](configuration.html).
 
@@ -54,7 +54,9 @@ Each step rules out one layer, so a failure surfaces where it occurs.
    docker compose -f docker-compose.yml -f docker-compose.prod.yml logs -f api
    ```
 
-6. **Verify in order**: `/health` answers · `/login` renders · sign-in works · a small import completes · Discovery opens · a dashboard loads · MATE AI answers (if configured) · `python -m mate.api.storage.migration check` passes (if S3).
+6. **Set the backup target and the alert address** in `/etc/mate/ops.env` ([Backup scope](backup-and-storage.html#backup-scope)).
+
+7. **Verify in order**: `/health/ready` answers `ready` · `/login` renders · sign-in works · a small import completes · Discovery opens · a dashboard loads · MATE AI answers (if configured) · `python -m mate.api.storage.migration check` passes (if S3).
 :::
 
 Optional components: the CV4CDD model files (uploaded on the module's settings page), the Neo4j sidecar (compose profile `graph`), the ProM engine (`prom`), the sandbox for uploaded modules (`sandbox`), and S3 storage.
@@ -66,7 +68,7 @@ The realm JSON imports **only into an empty Keycloak database**; everything afte
 | Task | How |
 | --- | --- |
 | Create accounts | Keycloak console → Users → Add user, then set a temporary password. The platform creates its own `users` row on first contact. |
-| Grant admin | Realm roles → `admin` → Assign role. The seeded account deliberately has no admin role. |
+| Grant admin | Realm roles → `admin` → Assign role. The bootstrap creates the first one with `MATE_ADMIN_EMAIL`. |
 | Broker an institutional IdP | `./infra/keycloak/configure-university-idp.sh`, then set `KEYCLOAK_IDP_HINT` so users skip Keycloak's form. Keep the local form as break-glass. |
 | Anonymous reviewer / demo accounts | `./infra/keycloak/create-reviewer-accounts.sh` creates local accounts with the `reviewer` role (never tracked), generated passwords and preloaded sample content; they sign in at `/login/start?local=1`. See `docs/REVIEWER_ACCESS.md`. |
 | Offer Google, Microsoft and GitHub | Register an OAuth app at each provider, run `./infra/keycloak/configure-social-idps.sh` with their client ids and secrets (and `MICROSOFT_TENANT`), then set `KEYCLOAK_SOCIAL_IDPS`. A provider never attaches to an existing account on a matching email; people connect methods themselves under *Profile → Sign-in methods*. See `docs/DEPLOY.md`. |
@@ -79,10 +81,12 @@ Deleting a user from *Admin → Users* purges their logs, results, jobs, dashboa
 ## Updating a deployment
 
 ```bash title="From a laptop inside the VPN"
-make deploy      # pushes the branch, resets the server clone, rebuilds, health-checks
+./scripts/deploy.sh --dry-run    # every check, changes nothing
+./scripts/deploy.sh              # or: make deploy
+./scripts/deploy.sh --rollback   # one version back
 ```
 
-`make deploy` reads `scripts/deploy.env` (`DEPLOY_HOST`, `DEPLOY_USER`, optional `DEPLOY_PORT`, `DEPLOY_DIR`, `DEPLOY_BRANCH`, `DEPLOY_PUBLIC_URL`), pushes the current branch, resets the server's clone to it, rebuilds with the production overlay, prunes dangling images, and polls `/health` until the new version answers.
+The script deploys `origin/main` and only if its CI gate is green; it never pushes. It builds the new images while the platform runs, waits for running jobs, dumps both databases, switches, and waits until `/health/ready` answers. Images are tagged with their commit and the last two versions are kept, so a rollback needs no build. The target comes from `scripts/deploy.env` (`DEPLOY_HOST`, `DEPLOY_USER`, optional `DEPLOY_PORT`, `DEPLOY_DIR`, `DEPLOY_PUBLIC_URL`, `DEPLOY_WAIT_JOBS_SECONDS`).
 
 | Change | Needs |
 | --- | --- |
@@ -94,14 +98,9 @@ make deploy      # pushes the branch, resets the server clone, rebuilds, health-
 | The Keycloak login theme | Restart of the `keycloak` container; returning browsers pick up new CSS within an hour |
 | A module's dependency block | Nothing: the loader re-materialises on boot |
 
-Migrations run on API boot (`alembic upgrade head`), so a deploy migrates itself. There is no rolling deployment — a restart interrupts running jobs, which are marked failed at the next boot while logs left mid-import are reconciled.
+Migrations run on API boot (`alembic upgrade head`), so a deploy migrates itself. There is no rolling deployment: the platform is away for a minute or two. Queued imports go on after a restart; jobs still running when the API stops are marked failed at the next boot, and an interrupted import says that the file has to be imported again.
 
-```bash title="Rolling back"
-git log --oneline -5 && git reset --hard <sha>
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-```
-
-Rolling back the code does not roll back migrations. If the release included a destructive schema change, restore the metadata snapshot first.
+A rollback also handles the database: the newer version undoes its own migration, or, if it never became ready, the dump from before is loaded. When a migration cannot be undone it stops, and `--rollback --restore-dump` loads the dump at the price of everything entered since. Files under `data/` are never rolled back.
 
 `docker compose down -v` is not a rollback: it deletes the app database and the Keycloak database.
 
@@ -127,7 +126,8 @@ Every knob a running platform reads. The deployment variables — URLs, identity
 | `KEYCLOAK_ADMIN` / `_PASSWORD` | `admin` / `admin` | The Keycloak console login. |
 | `KEYCLOAK_IDP_HINT` | empty | Jump straight to a brokered identity provider. The production overlay replaces an empty value with `keycloak-oidc`. |
 | `KEYCLOAK_SOCIAL_IDPS` | empty | Comma-separated `google,microsoft,github`: the providers `configure-social-idps.sh` set up. Adds their buttons to the login page and *Profile → Sign-in methods*. |
-| `APP_DB_PASSWORD` / `KEYCLOAK_DB_PASSWORD` | `mate` / `keycloak` | Database passwords, read when the volume is created. `APP_DB_PASSWORD` is part of a URL: letters and digits only. |
+| `APP_DB_PASSWORD` / `KEYCLOAK_DB_PASSWORD` | `mate` / `keycloak` | Database passwords, read when the volume is created. `APP_DB_PASSWORD` is part of a URL: letters and digits only. Production refuses the defaults. |
+| `MATE_UID` / `MATE_GID` | `1000` | The user the api and web containers run as; on Linux the owner of the checkout. |
 | `TLS_CERT_DIR` | – | Production only, required: host directory with `fullchain.pem` and `privkey.pem`. |
 | `SESSION_STORE_DIR` | unset | Server-side sessions; sidesteps the 4 KB cookie limit. |
 | `DEMO_MODE` / `DEMO_ADMIN` | `false` | Local-only login bypass; needs `ENV=dev`. Never on a shared deployment. |
@@ -148,6 +148,7 @@ Every knob a running platform reads. The deployment variables — URLs, identity
 | `CACHE_EVICT_DRY_RUN` | `true` | Log candidates without deleting — run in dry-run mode first. |
 | `CACHE_EVICT_MIN_AGE_SECONDS` | `600` | Never evict a directory used within this window. |
 | `JOB_RETENTION_DAYS` | `0` | Prune terminal jobs after N days. |
+| `READINESS_MIN_FREE_MB` | `1024` | `/health/ready` answers `503` below this much free disk space. |
 
 ## Uploads
 
@@ -169,7 +170,7 @@ Compressed uploads and archives unpack behind zip-bomb guards. The caps count by
 | `MAX_OFFLOADS_PER_USER` | `0` (= pool size) | Per-user share of that pool; set it on shared hosts. |
 | `DUCKDB_THREADS` / `DUCKDB_MEMORY_LIMIT` | `0` / unset | Per-query caps. |
 | `EVENT_LOG_CACHE_ENTRIES` | `3` | Materialised DataFrame cache for repeated reads. |
-| `ENV` | `prod` | `dev` enables the module hot-reload watchdog. |
+| `ENV` | `prod` | `dev` enables the module hot-reload watchdog. With `prod` the container writes its log as one JSON object per line. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warning`, `error`. |
 
 ## MCP and tracking
@@ -213,39 +214,31 @@ Three stores hold state: the metadata database, the filesystem (or the bucket), 
 | Module sources | `modules/`, `data/uploaded_modules/` | Bundled and user-installed modules, plus files added at runtime (the CV4CDD model, Ocelescope plugins). |
 | Environment | `.env`, `scripts/deploy.env` | Secrets and deployment configuration — keep them in a secret manager. |
 
-```bash title="Backup, in four commands"
-cd ~/mate
-docker compose exec -T app-db pg_dump -U mate -Fc mate > mate-db-$(date +%F).dump
-tar czf mate-data-$(date +%F).tgz data
-docker compose exec -T keycloak-db pg_dump -U keycloak -Fc keycloak > mate-kc-$(date +%F).dump
-cp .env mate-env-$(date +%F).bak        # encrypt this
-```
+`scripts/backup.sh` puts all of it into one encrypted snapshot a night, at a place off the machine: any [restic](https://restic.net) repository (SFTP, S3, REST server). The API is paused for some seconds while the databases are dumped, so rows and files belong to the same moment.
 
-In production, add both `-f` files to every `docker compose` command on this page. `scripts/backup-db.sh` dumps both databases as `.sql.gz` and suits a nightly cron job.
+:::steps
+1. Set `RESTIC_REPOSITORY` and `ALERT_WEBHOOK_URL` in `/etc/mate/ops.env`.
+2. Store a copy of `/etc/mate/restic-password` elsewhere. Without it no backup can be read.
+3. Run `sudo ./infra/install-ops.sh`, then take the first backup: `sudo systemctl start mate-backup`.
+:::
+
+It keeps 14 daily and 8 weekly snapshots. `scripts/monitor.sh` checks every five minutes and reports a failed or overdue backup, a platform that is not ready, failed jobs, a disk above 80 % and a certificate that is about to end. `sudo scripts/monitor.sh status` shows the current state.
 
 In S3 mode the bucket already holds the authoritative event data; the platform also writes an hourly metadata snapshot to `_system/metadata.dump` (or `metadata.db` on SQLite deployments) and archives uploaded module sources to `_system/modules/`.
 
 ## Restoring a backup
 
 :::steps
-1. **Stop the stack** so nothing writes during the restore: `docker compose down`.
-2. **Restore the files**: `tar xzf mate-data-<date>.tgz` into the repository root.
-3. **Restore both databases while they are empty**, before the API and Keycloak start. On a host that was in use, `docker compose down -v` empties them; it deletes everything in both:
-
-   ```bash title="Terminal"
-   docker compose up -d app-db keycloak-db
-   docker compose exec -T app-db pg_restore -U mate -d mate --no-owner < mate-db-<date>.dump
-   docker compose exec -T keycloak-db pg_restore -U keycloak -d keycloak --no-owner < mate-kc-<date>.dump
-   ```
-
-   In S3 mode, load the metadata from the bucket instead of the first `pg_restore`:
-
-   ```bash title="Terminal"
-   docker compose run --rm --no-deps api python -m mate.api.storage.db_backup restore
-   ```
-
-4. **Start the stack**, then verify: sign in, open a process, run one module, check the storage gauge.
+1. **On a new machine**, clone the repository, install Docker, restic and jq, and put `ops.env` and `restic-password` back into `/etc/mate/`.
+2. **Restore**: `sudo scripts/restore.sh` takes the newest snapshot, `--snapshot <id>` another one (`sudo scripts/backup.sh list`). It compares every table with its dump before it replaces anything. An instance that holds data needs `--replace`; its former state stays as `data.before-restore-<time>` and in the databases `mate_old` and `keycloak_old`.
+3. **Verify**: sign in, open a process, run one module, check the storage gauge.
 :::
+
+In S3 mode, a lost machine can also take its metadata from the bucket, before the first start:
+
+```bash title="Terminal"
+docker compose run --rm --no-deps api python -m mate.api.storage.db_backup restore
+```
 
 `db_backup restore` reads only from the bucket and refuses to write into a database that already has tables — deliberately, because restoring over a live schema produces an inconsistent platform that is harder to diagnose than an empty one. On a fresh VM, run it *before* the first boot, after which logs hydrate on demand as users open them.
 
@@ -279,7 +272,7 @@ By default the platform behaves as if it owned the machine. On a shared VM, boun
 | `MODULE_PROCESS_POOL_SIZE` | 2–4 |
 | `MAX_OFFLOADS_PER_USER` | At least one below the pool size, so no account can hold every slot |
 | `DUCKDB_THREADS` / `DUCKDB_MEMORY_LIMIT` | Half the cores, half the RAM |
-| Container memory limits | The shipped overlay: `api` 8 GB, `web` 768 MB, Keycloak 1 GB, databases 512 MB, proxy 128 MB |
+| Container memory limits | The shipped overlay: `api` 7 GB, module sandbox 2 GB, `web` 768 MB, Keycloak 1 GB, databases 512 MB each, proxy 128 MB |
 
 Capacity rules of thumb: RAM = 2 GB baseline + the largest expected module working set + 1 GB headroom; disk = total log size × 3 for caches and working copies, plus 20 %; and keep `MAX_OFFLOADS_PER_USER` below `MODULE_PROCESS_POOL_SIZE`, or the cap never bites.
 
@@ -330,7 +323,9 @@ Symptoms by area, with the cause that most often explains them.
 
 | Symptom | Likely cause |
 | --- | --- |
-| Compose stops with an error about `TLS_CERT_DIR` | It is missing in `.env`. |
+| Compose stops with `required variable … is missing a value` | It is missing in `.env`. |
+| `preflight` ends with an error and nothing starts | A secret is a public default or too short, or `MATE_UID` is not the owner of `modules/`: `docker compose logs preflight`. |
+| `/health/ready` says `not_ready` | The API log has a line `readiness.not_ready` that names the check: database, disk, jobs or Keycloak's signing keys. |
 | Proxy fails to start with TLS errors | Only `live/` was mounted, so the certificate symlinks into `archive/` break — mount all of `/etc/letsencrypt`. |
 | An `.env` change has no effect | The container was restarted, not recreated. |
 | A realm change has no effect | The JSON imports only into an empty database. |

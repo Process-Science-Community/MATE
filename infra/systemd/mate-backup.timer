@@ -1,0 +1,12 @@
+[Unit]
+Description=Nightly MATE backup
+Documentation=https://github.com/Process-Science-Community/MATE/blob/main/docs/DEPLOY.md
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+RandomizedDelaySec=10min
+# Catch up after the machine was off at night.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

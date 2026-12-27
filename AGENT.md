@@ -32,7 +32,7 @@ make web        # web only
 make test           # uv run --extra dev pytest apps/api/tests -v
 make typecheck      # cd apps/web && pnpm typecheck (tsc --noEmit)
 make check-changed  # run the CI lanes this diff selects (vs origin/main) – do this before pushing
-make ci             # every CI lane (static, api + postgres, modules, web, jvm); `make ci-plan` shows the selection
+make ci             # every CI lane (static, api + postgres, modules, web, jvm, ops, images); `make ci-plan` shows the selection
 make ci-postgres    # the API suite on PostgreSQL, production's database (Docker)
 make fmt            # ruff check --fix . && ruff format .
 make catalog        # rebuild modules/CATALOG.md after a manifest change

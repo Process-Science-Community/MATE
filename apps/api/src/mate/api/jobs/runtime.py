@@ -35,13 +35,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import aliased
 
 from mate.api.config import Settings, get_settings
 from mate.api.db.engine import get_sessionmaker
-from mate.api.db.models import Job, SystemSetting
+from mate.api.db.models import EventLog, Job, SystemSetting
 from mate.api.events import EventBus, get_event_bus
 from mate.api.jobs.supervisor import ChildHandle, get_child_supervisor
 from mate.api.uuid7 import uuid7_str
@@ -633,15 +633,48 @@ class JobRuntime:
                     .where(Job.id.in_(resumable))
                     .values(status="queued", started_at=None, error=None, progress_current=0)
                 )
-            # Anything still `running` after the requeue is non-resumable → fail.
+            # A log whose import died with the process would say "importing" for good
+            # and refuse every re-import, so it fails together with its job.
+            killed_imports = await session.execute(
+                select(Job.payload_json).where(
+                    Job.status == "running", Job.type == _IMPORT_JOB_TYPE
+                )
+            )
+            log_ids = [lid for (payload,) in killed_imports if (lid := payload.get("log_id"))]
+            if log_ids:
+                await session.execute(
+                    update(EventLog)
+                    .where(EventLog.id.in_(log_ids), EventLog.status == "importing")
+                    .values(
+                        status="failed",
+                        error="The server restarted during the import. Import the file again.",
+                    )
+                )
+            # Whatever is left cannot be resumed → fail, so its owner sees it and can
+            # retry. That includes jobs that never started: the queue lives in memory,
+            # nobody would ever pick them up. Queued imports and import children are
+            # the exception, `resume_interrupted_precompute()` enqueues them again.
+            import_children = select(Job.id).join(
+                parent, and_(Job.parent_job_id == parent.id, parent.type == _IMPORT_JOB_TYPE)
+            )
             failed = await session.execute(
                 update(Job)
-                .where(Job.status == "running")
+                .where(
+                    or_(
+                        Job.status == "running",
+                        and_(
+                            Job.status == "queued",
+                            Job.type != _IMPORT_JOB_TYPE,
+                            Job.id.not_in(import_children),
+                        ),
+                    )
+                )
                 .values(
                     status="failed",
                     error="Worker terminated before job completed.",
                     finished_at=_utcnow_naive(),
                 )
+                .execution_options(synchronize_session=False)
             )
             await session.commit()
             if resumable or failed.rowcount:
@@ -652,9 +685,10 @@ class JobRuntime:
                 )
 
     async def resume_interrupted_precompute(self) -> None:
-        """Re-enqueue precompute children a previous process left ``queued``.
+        """Re-enqueue imports and precompute children a previous process left ``queued``.
 
-        Covers both jobs genuinely queued at the crash and the ``running`` ones
+        An import that never started has written nothing, so its row is enough to run
+        it. For the children this covers both jobs queued at the crash and the ``running`` ones
         ``_reconcile_orphan_running()`` reset to ``queued``. Called from the
         lifespan *after* the loader re-registers the ``module.<id>.event.<topic>``
         handlers (a queued job with no handler would just fail in ``_run_one``)
@@ -670,8 +704,12 @@ class JobRuntime:
             rows = (
                 await session.execute(
                     select(Job.id, Job.type)
-                    .join(parent, Job.parent_job_id == parent.id)
-                    .where(Job.status == "queued", parent.type == _IMPORT_JOB_TYPE)
+                    .outerjoin(parent, Job.parent_job_id == parent.id)
+                    .where(
+                        Job.status == "queued",
+                        or_(parent.type == _IMPORT_JOB_TYPE, Job.type == _IMPORT_JOB_TYPE),
+                    )
+                    .order_by(Job.created_at)
                 )
             ).all()
         # Skip a job whose module was uninstalled since the crash (handler gone);
@@ -686,6 +724,10 @@ class JobRuntime:
                 resumed=len(resumable),
                 unhandled=len(unhandled),
             )
+
+    def is_alive(self) -> bool:
+        """Whether a submitted job would be picked up (the readiness check)."""
+        return self._running and self._live_worker_count() > 0
 
     async def stop(self) -> None:
         if not self._running:
