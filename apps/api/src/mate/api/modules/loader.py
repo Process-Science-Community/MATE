@@ -37,6 +37,7 @@ import structlog
 from fastapi import APIRouter, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import UploadFile
 from starlette.routing import BaseRoute, compile_path
 
 from mate.api.auth import ADMIN_ROLE, CurrentUser, CurrentUserDep
@@ -80,7 +81,8 @@ from mate.api.modules.sandbox import (
     uploads_active,
 )
 from mate.api.modules.subprocess_host import SubprocessBridge
-from mate.api.sharing import user_can_read_log_module
+from mate.api.sharing import user_can_access_log_module, user_can_read_log_module
+from mate.api.storage import admission
 from mate.api.storage.free_space import ensure_free_space
 from mate.api.tasks import spawn
 from mate.sdk.context import ModuleContext
@@ -1417,6 +1419,7 @@ class ModuleLoader:
         # params so module routes can take typed inputs without each module
         # re-declaring the FastAPI plumbing.
         extras = _extra_handler_params(bound_method)
+        changes_log = spec.method.lower() != "get" and not spec.read_only
 
         if job_spec is None:
 
@@ -1424,7 +1427,9 @@ class ModuleLoader:
                 handler = self._require_live_handler(module_id, attr_name)
                 log_id = kwargs.pop("log_id", None)
                 user: CurrentUser = kwargs.pop("__ff_user")
-                await self._require_usable(module_id, user.id)
+                await self.require_usable(module_id, user.id)
+                if log_id and changes_log:
+                    await self._require_own_log(module_id, log_id, user.id)
                 filter_override = _decode_event_filter_header(kwargs.pop("__ff_event_filter", None))
                 shared = spec.method.lower() == "get"
                 ticket = self.runtime.compute_ticket(
@@ -1438,8 +1443,15 @@ class ModuleLoader:
                     is_admin=ADMIN_ROLE in user.roles,
                     ticket=ticket,
                 )
+                # The module keeps such a file in the user's folder.
+                files = [v for v in kwargs.values() if isinstance(v, UploadFile)]
                 try:
-                    return await self._answer(handler, ctx, ticket, kwargs, shared=shared)
+                    async with (
+                        admission.admit(user.id, size=sum(f.size or 0 for f in files))
+                        if files
+                        else contextlib.nullcontext()
+                    ):
+                        return await self._answer(handler, ctx, ticket, kwargs, shared=shared)
                 except HTTPException:
                     raise
                 except Exception as exc:
@@ -1508,7 +1520,10 @@ class ModuleLoader:
             async def _endpoint(**kwargs: Any) -> dict[str, str]:  # type: ignore[misc]
                 ctx_log_id = kwargs.pop("log_id", None) or ""
                 user: CurrentUser = kwargs.pop("__ff_user")
-                await self._require_usable(module_id, user.id)
+                await self.require_usable(module_id, user.id)
+                if ctx_log_id:
+                    # Every job, GET ones too: it works at the owner's expense.
+                    await self._require_own_log(module_id, ctx_log_id, user.id)
                 filter_override = _decode_event_filter_header(kwargs.pop("__ff_event_filter", None))
                 # 404 rather than queueing a job that can only fail.
                 self._require_live_handler(module_id, attr_name)
@@ -1852,7 +1867,7 @@ class ModuleLoader:
         loaded = self.loaded.get(module_id)
         if loaded is None:
             raise ValueError(f"Module {module_id!r} is not loaded.")
-        await self._require_usable(module_id, user_id)
+        await self.require_usable(module_id, user_id)
         inst = loaded.instance
         handler: Callable[..., Any] | None = None
         path_params: dict[str, Any] = {}
@@ -1908,7 +1923,7 @@ class ModuleLoader:
             return False
         return py.isolation == "in_process" and getattr(py, "execution", "thread") == "worker"
 
-    async def _require_usable(self, module_id: str, user_id: str) -> None:
+    async def require_usable(self, module_id: str, user_id: str) -> None:
         """404 for an uploaded module the user has not installed.
 
         Repository modules skip this: a viewer of a shared dashboard calls their routes
@@ -1920,6 +1935,23 @@ class ModuleLoader:
             and not await self._user_owns(user_id, module_id)
         ):
             raise HTTPException(status_code=404, detail=f"Module {module_id!r} is not loaded.")
+
+    async def _require_own_log(self, module_id: str, log_id: str, user_id: str) -> None:
+        """Refuse a route that changes something about a log to everyone but its owner.
+
+        A shared dashboard lets a viewer read a module's results from the owner's folder
+        (``_make_context``), and the same context would let a handler write there."""
+        async with get_sessionmaker()() as session:
+            row = await session.get(EventLog, log_id)
+            if row is not None and row.deleted_at is None and row.user_id == user_id:
+                return
+            if await user_can_access_log_module(session, log_id, user_id, module_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail="This dashboard is shared with you for viewing. Only the owner "
+                    "of the event log can change it or start an analysis on it.",
+                )
+        raise HTTPException(status_code=404, detail="Event log not found.")
 
     async def _user_owns(self, user_id: str, module_id: str) -> bool:
         """Whether *user_id* has *module_id* installed.

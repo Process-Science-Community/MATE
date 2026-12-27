@@ -179,11 +179,11 @@ async def _ndjson(
             query = query.where(tuple_(*keys) > tuple_(*last))
         async with sessions() as session:
             page = list(await session.scalars(query))
-            if page:
-                yield "".join(
-                    json.dumps(_row(r), default=str, ensure_ascii=False) + "\n" for r in page
-                ).encode()
-                last = tuple(inspect(page[-1]).identity or ())
+        if page:
+            yield "".join(
+                json.dumps(_row(r), default=str, ensure_ascii=False) + "\n" for r in page
+            ).encode()
+            last = tuple(inspect(page[-1]).identity or ())
         if len(page) < _PAGE:
             return
 

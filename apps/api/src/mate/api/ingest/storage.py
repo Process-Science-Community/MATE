@@ -72,8 +72,13 @@ class LogPaths:
         return json.loads(self.meta.read_text())
 
     def remove(self) -> None:
-        if self.root.exists():
-            shutil.rmtree(self.root)
+        if not self.root.exists():
+            return
+        # Out of the way first: a thread that is still writing here (an import that was
+        # just cancelled) would otherwise add files while they are being deleted.
+        doomed = self.root.with_name(f".deleted-{self.root.name}")
+        self.root.rename(doomed)
+        shutil.rmtree(doomed)
 
 
 def log_paths(log_id: str, user_id: str) -> LogPaths:

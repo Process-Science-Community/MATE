@@ -20,7 +20,7 @@ import httpx
 import structlog
 
 from mate.api.ai_config import AiConfigPayload
-from mate.api.net_guard import PublicOnlyTransport
+from mate.api.net_guard import ProviderTransport
 
 log = structlog.get_logger(__name__)
 
@@ -134,7 +134,7 @@ async def structured_completion(
     if provider in ("unigpt", "custom"):
         timeout = httpx.Timeout(120.0, connect=10.0)
         url = f"{base_url.rstrip('/')}/chat/completions"
-        async with httpx.AsyncClient(timeout=timeout, transport=PublicOnlyTransport()) as client:
+        async with httpx.AsyncClient(timeout=timeout, transport=ProviderTransport()) as client:
             return await _openai_compat_prompted(
                 client, cfg, full_system, user_text, url, p.api_key, schema
             )
@@ -336,7 +336,7 @@ async def _openai_compat_structured(
     }
     url = f"{base_url.rstrip('/')}/chat/completions"
     timeout = httpx.Timeout(120.0, connect=10.0)
-    async with httpx.AsyncClient(timeout=timeout, transport=PublicOnlyTransport()) as client:
+    async with httpx.AsyncClient(timeout=timeout, transport=ProviderTransport()) as client:
         r = await client.post(
             url,
             headers={"Authorization": f"Bearer {api_key}", "content-type": "application/json"},
@@ -434,7 +434,7 @@ async def _openai_compat_stream_text(
     url = f"{base_url.rstrip('/')}/chat/completions"
     timeout = httpx.Timeout(120.0, connect=10.0)
     async with (
-        httpx.AsyncClient(timeout=timeout, transport=PublicOnlyTransport()) as client,
+        httpx.AsyncClient(timeout=timeout, transport=ProviderTransport()) as client,
         client.stream(
             "POST",
             url,

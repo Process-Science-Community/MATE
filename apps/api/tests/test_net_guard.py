@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -78,3 +80,51 @@ async def test_request_connects_to_the_checked_address(monkeypatch: pytest.Monke
         with pytest.raises(HTTPException):
             await client.get("https://rebind.example/again")
     assert len(sent) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attack", ["endless", "gzip bomb"])
+async def test_an_ai_provider_cannot_fill_the_memory(
+    monkeypatch: pytest.MonkeyPatch, attack: str
+) -> None:
+    """Every account may name an address, and the answer is read whole."""
+    from mate.api.ai_models import fetch_provider_models
+
+    chunk = bytes(1024 * 1024)
+    sent = 0
+
+    class Endless(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            nonlocal sent
+            while sent < 100:
+                sent += 1
+                yield chunk
+
+    async def answer(_self: Any, request: httpx.Request) -> httpx.Response:
+        if attack == "endless":
+            return httpx.Response(200, stream=Endless())
+        # A server is free to ignore what the request accepts.
+        bomb = gzip.compress(chunk * 40)
+        return httpx.Response(
+            200, headers={"content-encoding": "gzip"}, stream=httpx.ByteStream(bomb)
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", answer)
+    with pytest.raises(HTTPException) as caught:
+        await fetch_provider_models("custom", "key", "https://93.184.216.34/v1")
+    assert caught.value.status_code == 502
+    assert "answer" in str(caught.value.detail)
+    assert sent < 40
+
+
+@pytest.mark.asyncio
+async def test_an_ai_provider_answers_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mate.api.ai_models import fetch_provider_models
+
+    async def answer(_self: Any, request: httpx.Request) -> httpx.Response:
+        assert request.headers["accept-encoding"] == "identity"
+        return httpx.Response(200, stream=httpx.ByteStream(b'{"data": [{"id": "m1"}]}'))
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", answer)
+    found = await fetch_provider_models("custom", "key", "https://93.184.216.34/v1")
+    assert [m.id for m in found.models] == ["m1"]

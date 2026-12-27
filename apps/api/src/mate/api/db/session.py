@@ -22,5 +22,8 @@ async def _yield_session() -> AsyncIterator[AsyncSession]:
             raise
 
 
-SessionDep = Annotated[AsyncSession, Depends(_yield_session)]
+# "function": closed when the handler returns, not when the last byte of its answer is sent.
+# A stream or a slow download would otherwise keep one of the few connections for as long as
+# the client likes.
+SessionDep = Annotated[AsyncSession, Depends(_yield_session, scope="function")]
 session_dependency = _yield_session

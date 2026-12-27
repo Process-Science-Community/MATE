@@ -24,10 +24,8 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-import tarfile
 import tempfile
-import zipfile
-from collections.abc import Awaitable, Callable, Coroutine, Iterable
+from collections.abc import Awaitable, Callable, Coroutine
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -39,6 +37,8 @@ from sqlalchemy import select
 from mate.api.config import get_settings
 from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import Job, ModuleReview
+from mate.api.ingest.archive import unpack_files
+from mate.api.ingest.compression import DecompressionLimitError, DecompressionLimits
 from mate.api.jobs.runtime import JobHandle, JobRuntime
 from mate.api.modules.content_hash import (
     module_content_hash,
@@ -421,56 +421,14 @@ def _refuse_blocked(findings: list[Finding]) -> None:
 
 
 def _extract_archive(archive_path: Path, dest: Path) -> None:
-    suffix = "".join(archive_path.suffixes[-2:]).lower()
-    if archive_path.suffix.lower() == ".zip":
-        with zipfile.ZipFile(archive_path) as zf:
-            _safe_extract(zf, dest)
-        return
-    if suffix in (".tar.gz", ".tgz") or archive_path.suffix.lower() in (".tar",):
-        with tarfile.open(archive_path) as tf:  # detects the compression
-            _safe_extract_tar(tf, dest)
-        return
-    raise ValueError(
-        f"Unsupported archive format {archive_path.name!r} - accept .zip, .tar, .tar.gz, .tgz."
-    )
-
-
-def _check_size(sizes: Iterable[int]) -> None:
-    """Refuse an archive bomb before anything is written."""
-    total = 0
-    for count, size in enumerate(sizes, start=1):
-        total += size
-        if total > _MAX_UNPACKED_BYTES or count > _MAX_FILES:
-            raise ValueError(
-                f"The archive is too large: at most {_MAX_FILES} files and "
-                f"{_MAX_UNPACKED_BYTES // 1024**2} MB unpacked."
-            )
-
-
-def _safe_extract(zf: zipfile.ZipFile, dest: Path) -> None:
-    dest_resolved = dest.resolve()
-    _check_size(info.file_size for info in zf.infolist())
-    for name in zf.namelist():
-        target = (dest / name).resolve()
-        try:
-            target.relative_to(dest_resolved)
-        except ValueError as exc:
-            raise ValueError(f"Refusing zip path traversal: {name!r}") from exc
-    zf.extractall(dest)
-
-
-def _safe_extract_tar(tf: tarfile.TarFile, dest: Path) -> None:
-    dest_resolved = dest.resolve()
-    _check_size(member.size for member in tf)  # reads on only while within the limit
-    for member in tf.getmembers():
-        target = (dest / member.name).resolve()
-        try:
-            target.relative_to(dest_resolved)
-        except ValueError as exc:
-            raise ValueError(f"Refusing tar path traversal: {member.name!r}") from exc
-    # `filter="data"` strips device files, absolute paths, and the like -
-    # available since Python 3.12, which is our minimum.
-    tf.extractall(dest, filter="data")
+    limits = DecompressionLimits(max_bytes=_MAX_UNPACKED_BYTES, max_ratio=0, max_entries=_MAX_FILES)
+    try:
+        unpack_files(archive_path, dest, limits, skip=BUILD_ARTIFACT_NAMES | SKIP_DIRS)
+    except DecompressionLimitError as exc:
+        raise ValueError(
+            f"The archive is too large: at most {_MAX_FILES} files and "
+            f"{_MAX_UNPACKED_BYTES // 1024**2} MB unpacked. ({exc})"
+        ) from exc
 
 
 def _read_staged_manifest(staging: Path) -> tuple[Path, Manifest]:

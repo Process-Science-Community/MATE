@@ -167,6 +167,7 @@ class SubprocessModule:
                         method=route_meta["method"],
                         path=route_meta["path"],
                         name=route_meta.get("name"),
+                        read_only=route_meta.get("read_only") is True,
                     ),
                 )
                 if route_meta.get("params") is not None:

@@ -198,6 +198,7 @@ async def module_guidance(
             )
 
     cfg = await load_ai_config(session, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     try:
         guidance = await generate_guidance(
             cfg,
@@ -255,6 +256,7 @@ async def module_guidance_stream(
     payload, system_prompt, user_prefix = await build_payload(module_id, log_id, user.id)
     output_hash = _hash_payload(payload)
     cfg = await load_ai_config(session, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     cache = ResultCache(log_id, module_id, user.id)
 
     async def _gen() -> AsyncGenerator[str, None]:
@@ -365,6 +367,7 @@ async def process_guidance(
             )
 
     cfg = await load_ai_config(session, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     try:
         guidance = await generate_guidance(
             cfg,
@@ -533,6 +536,7 @@ async def import_column_mapping(
     if not body.headers:
         return ImportColumnMappingResponse(suggestions={})
     cfg = await load_ai_config(session, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     if not cfg.selected_provider or not cfg.selected_model:
         raise HTTPException(400, detail="No AI model selected. Configure one in Settings → AI.")
     p = getattr(cfg, cfg.selected_provider)
@@ -612,6 +616,7 @@ async def import_quality(
             )
 
     cfg = await load_ai_config(session, user.id)
+    await session.commit()  # no database connection while the AI provider answers
     try:
         guidance = await generate_guidance(
             cfg,

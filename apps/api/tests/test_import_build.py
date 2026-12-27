@@ -8,7 +8,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -257,3 +258,132 @@ def test_cases_of_interleaved_events() -> None:
     assert cases["first_activity"].tolist() == ["x", "x"]
     assert cases["last_activity"].tolist() == ["y", "y"]
     assert cases["variant_id"].nunique() == 1
+
+
+@pytest.fixture
+def held_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[threading.Event, threading.Event]]:
+    """An import that has started reading (first event) and goes on when told (second)."""
+    started, go_on = threading.Event(), threading.Event()
+    build = dispatch.build_log
+
+    def _held(*args: Any) -> Any:
+        started.set()
+        go_on.wait(30)
+        return build(*args)
+
+    monkeypatch.setattr(dispatch, "build_log", _held)
+    yield started, go_on
+    go_on.set()
+
+
+@pytest.mark.asyncio
+async def test_of_two_reimports_at_once_one_runs(client: AsyncClient) -> None:
+    log = await _upload(client, "sample.csv")
+    await _finished(client, log["job_id"])
+    url = f"/api/v1/event-logs/{log['log_id']}"
+    answers = await asyncio.gather(*(client.post(f"{url}/reimport") for _ in range(4)))
+    assert sorted(r.status_code for r in answers) == [202, 409, 409, 409]
+    started = next(r.json() for r in answers if r.status_code == 202)
+    assert (await _finished(client, started["job_id"]))["status"] == "completed"
+    assert (await client.get(url)).json()["status"] == "ready"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_folder", [False, True])
+async def test_a_deleted_log_leaves_no_files_whatever_an_import_was_doing(
+    client: AsyncClient, held_build: tuple[threading.Event, threading.Event], by_folder: bool
+) -> None:
+    from mate.api.config import get_settings
+    from mate.api.jobs import get_job_runtime
+
+    started, go_on = held_build
+    folder = (await client.post("/api/v1/folders", json={"name": "f"})).json()["id"]
+    log = await _upload(client, "sample.csv")
+    log_id, url = log["log_id"], f"/api/v1/event-logs/{log['log_id']}"
+    assert (await client.patch(url, json={"folder_id": folder})).status_code == 200
+    root = log_paths(log_id, TEST_USER_ID).root
+    results = get_settings().module_results_dir_for(TEST_USER_ID) / log_id
+    results.mkdir(parents=True, exist_ok=True)
+    (results / "kpis.json").write_text("{}")
+    await _until(started.is_set)
+
+    gone = await client.delete(f"/api/v1/folders/{folder}" if by_folder else url)
+    assert gone.is_success, gone.text
+    go_on.set()
+    await _finished(client, log["job_id"])
+    # An import that was queued a moment too late.
+    late = await get_job_runtime().submit(
+        type_=dispatch.IMPORT_JOB_TYPE,
+        user_id=TEST_USER_ID,
+        title="late",
+        payload={
+            "log_id": log_id,
+            "source_format": "csv",
+            "original_path": str(FIXTURES / "sample.csv"),
+        },
+    )
+    assert (await _finished(client, late))["status"] == "cancelled"
+    assert not root.exists()
+    assert not results.exists()
+    async with get_sessionmaker()() as session:
+        row = await session.get(EventLog, log_id)
+        assert row is not None and row.deleted_at is not None and row.status != "ready"
+
+
+@pytest.mark.asyncio
+async def test_an_edit_that_waited_while_a_reimport_began_is_refused(client: AsyncClient) -> None:
+    from mate.api.modules.event_editing import log_write_lock
+
+    log = await _upload(client, "sample.csv")
+    await _finished(client, log["job_id"])
+    url = f"/api/v1/event-logs/{log['log_id']}"
+    events = log_paths(log["log_id"], TEST_USER_ID).events
+    before = events.read_bytes()
+    lock = await log_write_lock(log["log_id"])
+    async with lock:
+        edit = asyncio.create_task(
+            client.patch(f"{url}/events/0", json={"field": "activity", "value": "other"})
+        )
+        await _until(lambda: bool(lock._waiters))  # pyright: ignore[reportPrivateUsage]
+        async with get_sessionmaker()() as session:
+            await session.execute(
+                update(EventLog).where(EventLog.id == log["log_id"]).values(status="importing")
+            )
+            await session.commit()
+    assert (await edit).status_code == 409
+    assert events.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_a_copy_of_a_log_that_changed_meanwhile_is_refused(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mate.api.services import log_aggregates
+
+    log = await _upload(client, "sample.csv")
+    await _finished(client, log["job_id"])
+    logs = log_paths(log["log_id"], TEST_USER_ID).root.parent
+    before = set(logs.iterdir())
+    copytree = log_aggregates.shutil.copytree
+    loop = asyncio.get_running_loop()
+
+    async def _changed() -> None:
+        async with get_sessionmaker()() as session:
+            await session.execute(
+                update(EventLog)
+                .where(EventLog.id == log["log_id"])
+                .values(data_revision=EventLog.data_revision + 1)
+            )
+            await session.commit()
+
+    def _slow_copy(*args: Any, **kwargs: Any) -> Any:
+        copied = copytree(*args, **kwargs)
+        asyncio.run_coroutine_threadsafe(_changed(), loop).result(10)
+        return copied
+
+    monkeypatch.setattr(log_aggregates.shutil, "copytree", _slow_copy)
+    r = await client.post(f"/api/v1/event-logs/{log['log_id']}/duplicate")
+    assert r.status_code == 409, r.text
+    assert set(logs.iterdir()) == before

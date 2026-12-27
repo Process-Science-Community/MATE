@@ -4,6 +4,7 @@
 
 - After a filter was applied to the log or a cell was edited, the process map and every other model could keep showing the earlier data. They are computed again now.
 - The number on an activity in the process map counts all of its events. It was too low for an activity that ends some cases and not others.
+- Arranging a graph still works on a dashboard someone shared with you, where everything else is now for viewing only.
 
 ## 1.1.3
 

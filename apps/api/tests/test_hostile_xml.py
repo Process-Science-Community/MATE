@@ -110,3 +110,15 @@ def test_a_document_type_without_entities_still_imports(tmp_path: Path) -> None:
     )
     events, _schema = parse_xes(upload)
     assert events["activity"].tolist() == ["a"]
+
+
+def test_recognising_a_format_reads_only_the_head_of_the_file(tmp_path: Path) -> None:
+    """It runs in the API process on every upload, and lxml keeps what it has read."""
+    upload = tmp_path / "log.xml"
+    row = f'<row note="{"y" * 1_000_000}"/>'
+    # Past the head there is what would make it OCEL or XES.
+    late = '<object-types/><event-types/><string key="a" value="b"/>'
+    upload.write_text(f"<log>{row * 20}{late}</log>")
+
+    assert not detect.looks_like_ocel_xml(upload)
+    assert not xml_parser.is_xes_like(upload)

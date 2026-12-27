@@ -36,6 +36,7 @@ from typing import Any
 import pandas as pd
 from lxml import etree
 
+from mate.api.ingest.detect import XmlHead
 from mate.api.schemas.event_logs import XmlColumnMapping
 from mate.sdk.ingest.frame import RowFrame
 from mate.sdk.ingest.xml_guard import refuse_entities
@@ -79,31 +80,32 @@ def is_xes_like(path: Path, *, scan_limit: int = 20000) -> bool:
     populated ones used to misclassify the whole file.
     """
     try:
-        context = etree.iterparse(str(path), events=("start", "end"), resolve_entities=False)
-        seen = 0
-        for event, elem in context:
-            seen += 1
-            if seen > scan_limit:
-                return False
-            if not isinstance(elem, etree._Element):
-                continue
-            if event == "start":
-                if seen == 1:
-                    ns = etree.QName(elem.tag).namespace or ""
-                    if ns in _XES_NAMESPACES:
-                        return True
-                    for attr_name in elem.attrib:
-                        local = _localname(attr_name).lower()
-                        if local.startswith("xes.") or local.startswith("openxes."):
+        with XmlHead(path) as head:
+            context = etree.iterparse(head, events=("start", "end"), resolve_entities=False)
+            seen = 0
+            for event, elem in context:
+                seen += 1
+                if seen > scan_limit:
+                    return False
+                if not isinstance(elem, etree._Element):
+                    continue
+                if event == "start":
+                    if seen == 1:
+                        ns = etree.QName(elem.tag).namespace or ""
+                        if ns in _XES_NAMESPACES:
                             return True
-                local = _localname(elem.tag)
-                if local == "extension":
-                    uri = elem.get("uri") or ""
-                    if "xes-standard.org" in uri:
+                        for attr_name in elem.attrib:
+                            local = _localname(attr_name).lower()
+                            if local.startswith("xes.") or local.startswith("openxes."):
+                                return True
+                    local = _localname(elem.tag)
+                    if local == "extension":
+                        uri = elem.get("uri") or ""
+                        if "xes-standard.org" in uri:
+                            return True
+                    elif local in _XES_TYPED_TAGS and elem.get("key") is not None:
                         return True
-                elif local in _XES_TYPED_TAGS and elem.get("key") is not None:
-                    return True
-        return False
+            return False
     except (etree.XMLSyntaxError, OSError):
         return False
 

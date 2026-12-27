@@ -41,10 +41,12 @@ from mate.api.ingest.detect import (
     original_extension,
     sniff_format,
 )
-from mate.api.ingest.dispatch import IMPORT_JOB_TYPE
+from mate.api.ingest.dispatch import IMPORT_JOB_TYPE, describe_upload
 from mate.api.ingest.probe import ProbeResult, probe_staged
 from mate.api.ingest.storage import log_paths
 from mate.api.jobs.runtime import JobRuntime, get_job_runtime
+from mate.api.jobs.slots import PlatformBusyError
+from mate.api.modules.reads import busy_error
 from mate.api.schemas.event_logs import (
     ArchiveMember,
     ArchiveProbeResponse,
@@ -177,7 +179,7 @@ async def _stage_upload(
             return probe
 
         return await _describe_staged(
-            token, root, staged_path, filename=filename, coarse_format=coarse_format
+            user_id, token, root, staged_path, filename=filename, coarse_format=coarse_format
         )
     except Exception:
         # Never leave bytes behind for a staging attempt that failed - the TTL
@@ -226,7 +228,7 @@ async def extract_staged_member(
         if previous:
             slot = await asyncio.to_thread(staging.resolve_staged, user.id, previous)
             if slot is not None and slot.kind == "log":
-                probe = await _probe(slot.file, slot.source_format)
+                probe = await _probe(user.id, slot.file, slot.source_format)
                 return _probe_response(
                     slot.token, slot.file, slot.filename, slot.source_format, probe
                 )
@@ -301,7 +303,7 @@ async def _unpack_and_probe(
                 status_code=422, detail=f"Could not unpack {entry.name}: {exc}"
             ) from exc
         probe = await _describe_staged(
-            token, root, dest, filename=entry.name, coarse_format=coarse_format
+            user_id, token, root, dest, filename=entry.name, coarse_format=coarse_format
         )
         return probe, written
     except Exception:
@@ -315,7 +317,7 @@ def _unpack_member(archive_path: Path, entry: ArchiveEntry, dest: Path) -> int:
 
 
 async def _describe_staged(
-    token: str, root: Path, staged_path: Path, *, filename: str, coarse_format: str
+    user_id: str, token: str, root: Path, staged_path: Path, *, filename: str, coarse_format: str
 ) -> LogProbeResponse:
     """Sniff + probe a staged file and record what was found next to it."""
     try:
@@ -327,7 +329,7 @@ async def _describe_staged(
     except ValueError as exc:
         raise HTTPException(status_code=415, detail=str(exc)) from exc
 
-    probe = await _probe(staged_path, source_format)
+    probe = await _probe(user_id, staged_path, source_format)
     await asyncio.to_thread(
         staging.write_manifest,
         root,
@@ -336,11 +338,27 @@ async def _describe_staged(
     return _probe_response(token, staged_path, filename, source_format, probe)
 
 
-async def _probe(staged_path: Path, source_format: str) -> ProbeResult:
+def _probe_plain_xml(path: Path) -> dict[str, Any]:
+    from mate.api.ingest.xml_parser import probe_xml
+
+    with decompressed(path) as plain:
+        return probe_xml(plain)
+
+
+def _probe_plain_json(path: Path) -> dict[str, Any]:
+    from mate.api.ingest.json_parser import probe_json
+
+    with decompressed(path) as plain:
+        return probe_json(plain)
+
+
+async def _probe(user_id: str, staged_path: Path, source_format: str) -> ProbeResult:
     try:
-        return await asyncio.to_thread(probe_staged, staged_path, source_format)
-    except HTTPException:
-        raise
+        return await describe_upload(
+            get_job_runtime(), user_id, staged_path, probe_staged, source_format
+        )
+    except PlatformBusyError as exc:
+        raise busy_error() from exc
     except DecompressionLimitError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
     except Exception as exc:
@@ -632,17 +650,13 @@ async def probe_xml_upload(
     tmp_path = Path(tmp_name)
     try:
         await _stream_upload_capped(file, tmp_path)
-        # Avoid the late import of xml_parser at module-load time - lxml's
-        # iterparse is sync and CPU-bound, so this runs in a thread. The probe
-        # accepts compressed uploads (gz/bz2/xz/zip) - same contract as import.
-        from mate.api.ingest.xml_parser import autodetect_mapping, probe_xml
-
-        def _probe_plain(p: Path) -> dict[str, Any]:
-            with decompressed(p) as plain:
-                return probe_xml(plain)
+        # Accepts compressed uploads (gz/bz2/xz/zip) - same contract as import.
+        from mate.api.ingest.xml_parser import autodetect_mapping
 
         try:
-            probe = await asyncio.to_thread(_probe_plain, tmp_path)
+            probe = await describe_upload(get_job_runtime(), user.id, tmp_path, _probe_plain_xml)
+        except PlatformBusyError as exc:
+            raise busy_error() from exc
         except DecompressionLimitError as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         except Exception as exc:
@@ -680,14 +694,12 @@ async def probe_json_upload(
     tmp_path = Path(tmp_name)
     try:
         await _stream_upload_capped(file, tmp_path)
-        from mate.api.ingest.json_parser import autodetect_mapping, probe_json
-
-        def _probe_plain(p: Path) -> dict[str, Any]:
-            with decompressed(p) as plain:
-                return probe_json(plain)
+        from mate.api.ingest.json_parser import autodetect_mapping
 
         try:
-            probe = await asyncio.to_thread(_probe_plain, tmp_path)
+            probe = await describe_upload(get_job_runtime(), user.id, tmp_path, _probe_plain_json)
+        except PlatformBusyError as exc:
+            raise busy_error() from exc
         except DecompressionLimitError as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         except Exception as exc:

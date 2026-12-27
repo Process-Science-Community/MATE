@@ -25,6 +25,8 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
+from collections.abc import AsyncIterator
+from typing import cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -120,3 +122,37 @@ class PublicOnlyTransport(httpx.AsyncHTTPTransport):
                 if ip == ips[-1]:
                     raise
         raise AssertionError("assert_public_url returns at least one address")
+
+
+# A model list or an answer is a few hundred KB.
+_MAX_ANSWER_BYTES = 32 * 1024 * 1024
+
+
+class _Capped(httpx.AsyncByteStream):
+    def __init__(self, stream: httpx.AsyncByteStream) -> None:
+        self._stream = stream
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        received = 0
+        async for chunk in self._stream:
+            received += len(chunk)
+            if received > _MAX_ANSWER_BYTES:
+                raise httpx.ReadError("The AI provider's answer is too large.")
+            yield chunk
+
+    async def aclose(self) -> None:
+        await self._stream.aclose()
+
+
+class ProviderTransport(PublicOnlyTransport):
+    """For an AI provider whose address a user chose: what it answers is kept in memory, so
+    it may neither be endless nor a few KB of gzip that unpack to gigabytes."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        request.headers["Accept-Encoding"] = "identity"
+        response = await super().handle_async_request(request)
+        if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+            await response.aclose()
+            raise httpx.ReadError("The AI provider sent a compressed answer nobody asked for.")
+        response.stream = _Capped(cast("httpx.AsyncByteStream", response.stream))
+        return response

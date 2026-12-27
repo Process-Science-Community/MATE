@@ -10,7 +10,7 @@ import asyncio
 import contextlib
 import os
 import shutil
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -439,3 +439,25 @@ async def multi_user_client(
 
 def act_as(state: dict[str, Any], uid: str, roles: tuple[str, ...] = ("user",)) -> None:
     state["user"] = make_user(uid, roles)
+
+
+@pytest.fixture
+def borrowed_connections() -> Callable[[], int]:
+    """How many database connections are in use, whatever pool the test database has. Ask
+    once before the part that matters: counting starts then."""
+    from sqlalchemy import event
+
+    from mate.api.db.engine import get_engine
+
+    out: set[int] = set()
+    counted: list[Any] = []
+
+    def count() -> int:
+        engine = get_engine().sync_engine
+        if not counted:
+            counted.append(engine)
+            event.listen(engine, "checkout", lambda _c, record, _p: out.add(id(record)))
+            event.listen(engine, "checkin", lambda _c, record: out.discard(id(record)))
+        return len(out)
+
+    return count

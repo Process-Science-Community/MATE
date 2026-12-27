@@ -25,7 +25,12 @@ from pathlib import Path
 import pytest
 
 from mate.api.ingest import compression
-from mate.api.ingest.archive import extract_member, inspect_archive, resolve_single_member
+from mate.api.ingest.archive import (
+    extract_member,
+    inspect_archive,
+    resolve_single_member,
+    unpack_files,
+)
 from mate.api.ingest.compression import (
     DecompressionLimitError,
     DecompressionLimits,
@@ -391,6 +396,47 @@ def test_oversized_pax_header_is_refused_before_it_is_buffered(tmp_path: Path) -
 
     with pytest.raises(DecompressionLimitError, match="metadata"):
         inspect_archive(path, limits=GENEROUS)
+
+
+def test_a_module_archive_unpacks_as_a_folder_within_the_same_guards(tmp_path: Path) -> None:
+    """An upload of a module is as hostile as one of a log: 400 KB with a large pax header
+    cost the API 800 MB as long as tarfile read it."""
+    small = DecompressionLimits(max_bytes=64 * 1024, max_ratio=0, max_entries=10)
+    files = {"m/manifest.yaml": b"id: m", "m/panel/index.tsx": b"x", "m/.venv/bin/python": b"no"}
+    for number, path in enumerate(
+        (_zip(tmp_path / "m.zip", files), _tar(tmp_path / "m.tar.gz", files))
+    ):
+        dest = tmp_path / f"out-{number}"
+        dest.mkdir()
+        unpack_files(path, dest, small, skip={".venv"})
+        found = {str(p.relative_to(dest)): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+        assert found == {"m/manifest.yaml": b"id: m", "m/panel/index.tsx": b"x"}
+
+    pax = b"99999 comment=" + b"a" * (5 * 1024 * 1024)
+    link = tarfile.TarInfo("m/link")
+    link.type, link.linkname = tarfile.SYMTYPE, "/etc"
+    hostile = {
+        "metadata": _tar_header("././@PaxHeader", len(pax), tarfile.XHDTYPE) + _pad(pax),
+        "contains a link": link.tobuf(format=tarfile.USTAR_FORMAT) + bytes(1024),
+    }
+    dest = tmp_path / "hostile"
+    dest.mkdir()
+    for reason, raw in hostile.items():
+        path = tmp_path / "hostile.tar.gz"
+        path.write_bytes(gzip.compress(raw))
+        with pytest.raises(ValueError, match=reason):
+            unpack_files(path, dest, GENEROUS)
+    for refused in (
+        _zip(tmp_path / "up.zip", {"../evil": b"x"}),
+        _tar(tmp_path / "up.tar", {"../evil": b"x"}, "w"),
+        _tar(tmp_path / "abs.tar", {"/tmp/evil": b"x"}, "w"),
+        _zip(tmp_path / "big.zip", {"a": bytes(40 * 1024), "b": bytes(40 * 1024)}),
+        _tar(tmp_path / "big.tar", {"a": bytes(40 * 1024), "b": bytes(40 * 1024)}, "w"),
+        _tar(tmp_path / "many.tar", {str(n): b"" for n in range(11)}, "w"),
+    ):
+        with pytest.raises(ValueError):
+            unpack_files(refused, dest, small)
+    assert not (tmp_path / "evil").exists()
 
 
 def test_gnu_sparse_member_is_listed_but_not_importable(tmp_path: Path) -> None:

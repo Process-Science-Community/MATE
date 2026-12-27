@@ -17,6 +17,7 @@ admin enable toggle, an Origin allowlist and the per-user rate limit.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 
 import structlog
@@ -39,6 +40,8 @@ from mate.api.rate_limit import check_anonymous
 
 log = structlog.get_logger("mcp.audit")
 SCOPE_PRINCIPAL_KEY = "mate_principal"
+# The whole host name: `http://localhost.example.com` is somebody's website.
+_LOOPBACK_ORIGIN = re.compile(r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?")
 
 
 @dataclass(frozen=True)
@@ -194,7 +197,7 @@ def _origin(scope: Scope) -> str | None:
 
 def _origin_allowed(origin: str) -> bool:
     """Same-app origins (CORS list + the public base URL) and loopback only."""
-    if origin.startswith(("http://localhost", "http://127.0.0.1", "https://localhost")):
+    if _LOOPBACK_ORIGIN.fullmatch(origin):
         return True
     settings = get_settings()
     allowed = {o.rstrip("/").lower() for o in settings.cors_origins}

@@ -6,7 +6,7 @@ import io
 import json
 import uuid
 import zipfile
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -314,6 +314,19 @@ async def test_export_pages_through_large_tables(
     assert [e["event_name"] for e in events] == [f"e{i}" for i in range(8)]
     relations = _lines(archive, "data/usage/analytics_object_relations.ndjson")
     assert len({(r["tgt_object_id"], r["qualifier"]) for r in relations}) == len(relations) == 8
+
+
+async def test_a_slow_export_holds_no_database_connection(
+    app: tuple[AsyncClient, dict[str, Any]], borrowed_connections: Callable[[], int]
+) -> None:
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import User
+    from mate.api.services.account_export import _ndjson
+
+    rows = _ndjson(get_sessionmaker(), User, User.id == ME)
+    before = borrowed_connections()
+    assert await anext(rows)
+    assert borrowed_connections() == before  # type: ignore[attr-defined]
 
 
 async def test_export_links_expire_and_run_one_at_a_time(

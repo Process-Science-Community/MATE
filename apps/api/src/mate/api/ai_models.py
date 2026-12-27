@@ -19,7 +19,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from mate.api.ai_config import Provider
-from mate.api.net_guard import PublicOnlyTransport
+from mate.api.net_guard import ProviderTransport
 
 log = structlog.get_logger(__name__)
 
@@ -99,7 +99,7 @@ async def fetch_provider_models(
     OpenAI-compatible ``base_url``.
     """
     try:
-        async with httpx.AsyncClient(timeout=20.0, transport=PublicOnlyTransport()) as client:
+        async with httpx.AsyncClient(timeout=20.0, transport=ProviderTransport()) as client:
             if provider == "anthropic":
                 url = "https://api.anthropic.com/v1/models"
                 r = await client.get(

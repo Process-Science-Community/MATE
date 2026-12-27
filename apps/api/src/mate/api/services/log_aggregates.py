@@ -17,7 +17,7 @@ import shutil
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 from urllib.parse import unquote, urlparse
 
 import aiofiles
@@ -25,9 +25,10 @@ import httpx
 import structlog
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import CursorResult, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mate.api import rate_limit
 from mate.api.auth import get_owned_event_log
 from mate.api.config import get_settings
 from mate.api.db.models import EventLog, Folder, LogModuleConfig
@@ -87,6 +88,9 @@ def _utcnow() -> datetime:
 
 
 # ── readiness gates ──────────────────────────────────────────────────────────
+#
+# What follows them reads Parquet and may first wait for a place. The commit gives the
+# database connection back for that time: there are ten for everybody.
 
 
 async def require_ready_case_centric(log_id: str, session: AsyncSession, user_id: str) -> EventLog:
@@ -109,6 +113,7 @@ async def require_ready_case_centric(log_id: str, session: AsyncSession, user_id
                 "do not apply."
             ),
         )
+    await session.commit()
     return row
 
 
@@ -127,6 +132,7 @@ async def require_ready_ocel(log_id: str, session: AsyncSession, user_id: str) -
                 "This is a case-centric log; object types exist only in object-centric (OCEL) logs."
             ),
         )
+    await session.commit()
     return row
 
 
@@ -806,6 +812,7 @@ _STORABLE_ENCODINGS = frozenset({"", "identity", "gzip", "x-gzip"})
 
 
 _MAX_DOWNLOAD_REDIRECTS = 5
+_DOWNLOAD_SECONDS = 1800  # 2 GB at 1.1 MB/s
 
 
 async def _download(url: str, dest: Path, grant: admission.Grant) -> None:
@@ -928,7 +935,17 @@ async def import_log_from_url(
             ext = original_extension(filename, coarse_format)
             original_path = paths.original_for(ext)
 
-            await _download(url, original_path, grant)
+            # The server at the other end sets the pace, so each download counts as one of the
+            # user's simultaneous uploads and has to end at some point.
+            try:
+                with rate_limit.upload_slot(user_id):
+                    async with asyncio.timeout(_DOWNLOAD_SECONDS):
+                        await _download(url, original_path, grant)
+            except TimeoutError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="The download took too long. Download the file yourself and upload it.",
+                ) from exc
 
             # Refine the coarse guess from the downloaded content (OCEL vs case-centric;
             # a bare .zip / tar resolves to its single member's format - ValueError
@@ -990,7 +1007,7 @@ async def import_log_from_url(
         log_id=log_id,
         job_id=job_id,
         source_format=source_format,
-        url=url,
+        host=urlparse(url).hostname,  # the rest may hold a password or a signed query
     )
     return log_id, job_id
 
@@ -1022,6 +1039,21 @@ async def original_file(row: EventLog) -> FileResponse:
         media_type="application/octet-stream",
         filename=row.source_filename or located.name,
     )
+
+
+async def _claim_for_import(session: AsyncSession, row: EventLog) -> None:
+    """Set the log to importing, for one of several requests that arrive together.
+
+    The counts stay: they describe the data that is there until the import has succeeded,
+    and still do if it fails (`ingest/dispatch.py:_settle_unfinished`)."""
+    claimed = await session.execute(
+        update(EventLog)
+        .where(EventLog.id == row.id, EventLog.status != "importing", EventLog.deleted_at.is_(None))
+        .values(status="importing", error=None)
+    )
+    await session.commit()
+    if not cast("CursorResult[Any]", claimed).rowcount:
+        raise HTTPException(status_code=409, detail="Import already in progress.")
 
 
 async def reimport_log(
@@ -1074,11 +1106,7 @@ async def reimport_log(
     xml_mapping_data = saved_mapping if source_format == "xml" else None
     json_mapping_data = saved_mapping if source_format == "json" else None
 
-    # The counts stay: they describe the data that is there until the import has
-    # succeeded, and still do if it fails (`ingest/dispatch.py:_settle_unfinished`).
-    row.status = "importing"
-    row.error = None
-    await session.commit()
+    await _claim_for_import(session, row)
 
     job_id = await runtime.submit(
         type_=IMPORT_JOB_TYPE,
@@ -1159,9 +1187,7 @@ async def remap_log(
 
     validate_remap_roles(row, roles)
 
-    row.status = "importing"
-    row.error = None
-    await session.commit()
+    await _claim_for_import(session, row)
 
     # The explicit `column_roles` override is authoritative - applied centrally
     # in dispatch over the freshly re-parsed columns - so we deliberately don't
@@ -1214,12 +1240,30 @@ async def duplicate_log(session: AsyncSession, src: EventLog, user_id: str) -> E
     async with admission.admit(user_id, size=size, new_logs=1, path=new_paths.root):
         try:
             try:
-                await asyncio.to_thread(shutil.copytree, src_paths.root, new_paths.root)
+                await asyncio.to_thread(
+                    shutil.copytree,
+                    src_paths.root,
+                    new_paths.root,
+                    ignore=shutil.ignore_patterns(".import-*", "*.tmp"),
+                )
             except OSError as exc:
                 log.exception("event_log.duplicate_failed", source_log_id=src.id)
                 raise HTTPException(
                     status_code=500, detail="Copying the event log failed."
                 ) from exc
+
+            unchanged = await session.scalar(
+                select(EventLog.id).where(
+                    EventLog.id == src.id,
+                    EventLog.status == "ready",
+                    EventLog.data_revision == src.data_revision,
+                    EventLog.deleted_at.is_(None),
+                )
+            )
+            if unchanged is None:
+                raise HTTPException(
+                    status_code=409, detail="The event log changed while it was copied. Try again."
+                )
 
             # Sit the duplicate right after the source within the same folder.
             now = datetime.now(UTC).replace(tzinfo=None)
@@ -1289,27 +1333,28 @@ async def delete_log_and_data(
 ) -> None:
     """Soft-delete a log after cancelling its jobs, then remove its on-disk data."""
     log_id = row.id
-    # Terminate active jobs (import / re-import / module runs) before tearing
-    # down the row + on-disk data so workers don't keep writing to a directory
-    # we're about to rmtree.
+    # First the row, then its jobs: an import that starts in between sees that the log is gone
+    # (`ingest/dispatch.py:_stop_if_deleted`).
+    row.deleted_at = datetime.now(UTC).replace(tzinfo=None)
+    await session.commit()
     cancelled = await runtime.cancel_for_logs([log_id])
     if cancelled:
         log.info("event_log.jobs_cancelled", log_id=log_id, count=cancelled)
-    row.deleted_at = datetime.now(UTC).replace(tzinfo=None)
-    await session.commit()
-    paths = log_paths(log_id, user_id)
-    if paths.exists():
-        try:
-            shutil.rmtree(paths.root)
-        except OSError as exc:
-            log.warning("event_log.cleanup_failed", log_id=log_id, error=str(exc))
-    # Remove the mirrored copy from the S3 primary store too (no-op in local mode).
+    await _remove_log_data(user_id, log_id)
+
+
+async def _remove_log_data(user_id: str, log_id: str) -> None:
+    """Everything stored for a deleted log: its files, the results of modules, and the
+    mirrored copies in S3 (no-op in local mode)."""
+    try:
+        await asyncio.to_thread(log_paths(log_id, user_id).remove)
+    except OSError as exc:
+        log.warning("event_log.cleanup_failed", log_id=log_id, error=str(exc))
     await storage_sync.delete_log(user_id, log_id)
-    # ... and the log's module results, which live outside the log dir.
     results = get_settings().module_results_dir_for(user_id) / safe_segment(log_id, "log id")
     if results.exists():
         try:
-            shutil.rmtree(results)
+            await asyncio.to_thread(shutil.rmtree, results)
         except OSError as exc:
             log.warning("event_log.results_cleanup_failed", log_id=log_id, error=str(exc))
     await storage_sync.delete_dir_remote(results)
@@ -1416,12 +1461,7 @@ async def cascade_delete_folder(
     cancelled_jobs = await runtime.cancel_for_logs(deleted_log_ids)
 
     for log_id in deleted_log_ids:
-        paths = log_paths(log_id, user_id)
-        if paths.exists():
-            try:
-                shutil.rmtree(paths.root)
-            except OSError as exc:
-                log.warning("event_log.cleanup_failed", log_id=log_id, error=str(exc))
+        await _remove_log_data(user_id, log_id)
 
     log.info(
         "folder.deleted",

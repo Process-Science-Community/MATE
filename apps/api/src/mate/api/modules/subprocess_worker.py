@@ -263,6 +263,7 @@ def _collect_handlers(instance) -> list[dict[str, Any]]:
                 "method": route_spec.method,
                 "path": route_spec.path,
                 "name": route_spec.name,
+                "read_only": route_spec.read_only,
                 "params": _describe_params(getattr(instance, attr_name)),
             }
         if event_sub is not None:

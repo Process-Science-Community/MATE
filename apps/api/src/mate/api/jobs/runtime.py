@@ -377,6 +377,8 @@ class JobRuntime:
         # logs use `_light`. `_running_by_user` mirrors live jobs/tenant.
         self._heavy = FairSlots(*self._offload_limits(), reserved=1, bounded=True)
         self._light = FairSlots(LIGHT_SLOTS, LIGHT_SLOTS_PER_USER, bounded=True)
+        # Looking into an upload: whoever chose the file waits, so not behind the modules.
+        self._probes = FairSlots(2, 1, bounded=True)
         self._running_by_user: Counter[str] = Counter()
         # Two-phase cancel hooks for subprocess-isolated module jobs (wired by
         # the module loader). The cooperative token + asyncio task-cancel only
@@ -499,6 +501,11 @@ class JobRuntime:
         no compute slot: the import lane bounds these (`queue.py`), and a file must not
         wait for the modules of others. *on_progress* is called in a thread."""
         return await self._spawn_offload(job_id, None, fn, args, {}, on_progress)
+
+    async def run_probe_child(self, user_id: str, fn: Callable[..., Any], /, *args: Any) -> Any:
+        """``fn(*args)`` in a killable child for a request that describes an upload."""
+        async with self._probes.slot(user_id):
+            return await self._spawn_offload(None, None, fn, args, {})
 
     async def _spawn_offload(
         self,

@@ -300,6 +300,8 @@ async def get_thing(self, ctx: ModuleContext, thing_id: str) -> Thing: ...
 
 Path parameters and request bodies use FastAPI semantics. Pydantic models for request/response are first-class.
 
+People a dashboard is shared with see your cards with the owner's data. They may call `GET` routes; every other method and every `@job` answers `403` to them. Mark a `POST` that only asks and changes nothing with `@route.post(..., read_only=True)`.
+
 ### `@on_event(topic)`
 
 Subscribes to a bus topic. Topics are dotted strings. `*` matches one segment (`log.*`) and `**` the rest; prefer the exact topic. An event without a `user_id` is not delivered to module handlers.
