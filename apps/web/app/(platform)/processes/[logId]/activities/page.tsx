@@ -12,6 +12,7 @@ import { ActiveFilterBanner } from "@/components/processes/active-filter-banner"
 import { PageContainer } from "@/components/page";
 import { useActivityCases, useActivityDetail, useEventLog, useModules } from "@/lib/queries";
 import { displayActivity, getActivityRenameMap } from "@/lib/activity-rename";
+import { isGone } from "@/lib/api";
 import { modulePath } from "@/lib/dashboards/drill";
 import { ActivityHeader } from "@/components/processes/activity-detail/header";
 import { ActivityDetailSkeleton } from "@/components/processes/activity-detail/skeleton";
@@ -28,7 +29,7 @@ export default function ActivityDetailPage() {
   const name = useSearchParams().get("name");
 
   const { data: log } = useEventLog(logId);
-  const { data: detail, isLoading, isError, error, refetch } = useActivityDetail(logId, name);
+  const { data: detail, isLoading, error, refetch } = useActivityDetail(logId, name);
   const { data: cases } = useActivityCases(logId, name);
   const { data: modules } = useModules(logId);
 
@@ -51,7 +52,7 @@ export default function ActivityDetailPage() {
     return <ActivityDetailSkeleton />;
   }
 
-  if (isError || !detail) {
+  if (!detail || isGone(error)) {
     return (
       <PageContainer>
         <ErrorState

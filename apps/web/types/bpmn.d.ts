@@ -8,6 +8,6 @@ declare module "bpmn-auto-layout" {
 }
 
 declare module "diagram-js-minimap" {
-  const minimapModule: unknown;
+  const minimapModule: Record<string, unknown>;
   export default minimapModule;
 }

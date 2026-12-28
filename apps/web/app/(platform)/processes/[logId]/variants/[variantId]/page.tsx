@@ -10,6 +10,7 @@ import { ActiveFilterBanner } from "@/components/processes/active-filter-banner"
 import { PageContainer } from "@/components/page";
 import { ChartCardSkeleton } from "@/components/skeletons";
 import { useEventLog, useVariant, useVariantCases } from "@/lib/queries";
+import { isGone } from "@/lib/api";
 import { displayActivity, getActivityRenameMap } from "@/lib/activity-rename";
 import { VariantHeader } from "@/components/processes/variant-detail/header";
 import { VariantDetailSkeleton } from "@/components/processes/variant-detail/skeleton";
@@ -33,14 +34,14 @@ export default function VariantDetailPage() {
   const { logId, variantId } = params;
 
   const { data: log } = useEventLog(logId);
-  const { data: variant, isLoading, isError, error, refetch } = useVariant(logId, variantId);
+  const { data: variant, isLoading, error, refetch } = useVariant(logId, variantId);
   const { data: cases } = useVariantCases(logId, variantId);
 
   if (isLoading) {
     return <VariantDetailSkeleton />;
   }
 
-  if (isError || !variant) {
+  if (!variant || isGone(error)) {
     return (
       <PageContainer>
         <ErrorState

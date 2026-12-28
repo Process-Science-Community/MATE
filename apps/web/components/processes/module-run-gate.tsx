@@ -6,7 +6,7 @@ import { AlertTriangle, Loader2, Play, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import { PanelSkeleton } from "@/components/skeletons";
+import { PanelBodySkeleton } from "@/components/skeletons";
 import { cn } from "@/lib/cn";
 import { formatDuration, plainReason } from "@/lib/format";
 import { jobProgress, stageLabel } from "@/lib/job-progress";
@@ -35,6 +35,8 @@ interface ModuleRunGateProps {
    * page does not need it, because its panel client is created fresh on mount.
    */
   onComputed?: () => void;
+  /** `page` only: the placeholder until progress shows. */
+  skeleton?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -55,6 +57,7 @@ export function ModuleRunGate({
   deps,
   variant = "page",
   onComputed,
+  skeleton = <PanelBodySkeleton />,
   children,
 }: ModuleRunGateProps) {
   const gate = useModuleRunGate(logId, moduleId, deps.length > 0);
@@ -72,7 +75,9 @@ export function ModuleRunGate({
   }, [gate.kind, onComputed]);
 
   if (gate.kind === "none" || gate.kind === "ready") return <>{children}</>;
-  return <GateStatus gate={gate} logId={logId} moduleId={moduleId} variant={variant} />;
+  return (
+    <GateStatus gate={gate} logId={logId} moduleId={moduleId} variant={variant} skeleton={skeleton} />
+  );
 }
 
 function GateStatus({
@@ -80,11 +85,13 @@ function GateStatus({
   logId,
   moduleId,
   variant,
+  skeleton,
 }: {
   gate: Exclude<RunGate, { kind: "none" } | { kind: "ready" }>;
   logId: string;
   moduleId: string;
   variant: "page" | "card";
+  skeleton: React.ReactNode;
 }) {
   const moduleName = useModuleNames();
   const run = useRunModule(logId, moduleId);
@@ -109,7 +116,7 @@ function GateStatus({
   switch (gate.kind) {
     case "starting":
     case "computing":
-      return <Computing gate={gate} moduleId={moduleId} compact={compact} />;
+      return <Computing gate={gate} moduleId={moduleId} compact={compact} skeleton={skeleton} />;
 
     case "failed":
       return (
@@ -178,10 +185,12 @@ function Computing({
   gate,
   moduleId,
   compact,
+  skeleton,
 }: {
   gate: Extract<RunGate, { kind: "starting" } | { kind: "computing" }>;
   moduleId: string;
   compact: boolean;
+  skeleton: React.ReactNode;
 }) {
   const moduleName = useModuleNames();
   const cancel = useCancelJob();
@@ -195,7 +204,7 @@ function Computing({
   const job = useJobsStore((s) => (jobId ? s.byId.get(jobId) : undefined));
 
   if (!showProgress) {
-    return compact ? <Skeleton className="h-full min-h-24 w-full" /> : <PanelSkeleton />;
+    return compact ? <Skeleton className="h-full min-h-24 w-full" /> : <>{skeleton}</>;
   }
 
   const progress = job ? jobProgress(job) : null;

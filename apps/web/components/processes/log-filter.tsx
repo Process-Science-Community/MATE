@@ -7,6 +7,7 @@ import { setLogScopedFilter } from "@/lib/api";
 import { encodeFilterHeader } from "@/components/dashboards/widget-filter";
 import { DashboardFilterBar } from "@/components/dashboards/dashboard-filter-bar";
 import { DashboardTimeRange } from "@/components/dashboards/dashboard-time-range";
+import { FilterStripSkeleton } from "@/components/skeletons";
 import { useEventLog } from "@/lib/queries";
 import { useEventColumns, useTimeBounds } from "@/lib/dashboard-queries";
 import { useLogFilter, useLogFilterStore } from "@/lib/stores/log-filter";
@@ -55,8 +56,8 @@ export function LogFilterProvider({
   // Metadata for the bar + slider. Fetched here (OUTSIDE the panel's dedicated
   // client) so a filter commit's resetQueries never churns them. Passing null
   // when disabled skips both fetches – nothing renders them.
-  const { data: columns } = useEventColumns(enabled ? logId : null);
-  const { data: bounds } = useTimeBounds(enabled ? logId : null);
+  const { data: columns, isLoading: columnsLoading } = useEventColumns(enabled ? logId : null);
+  const { data: bounds, isLoading: boundsLoading } = useTimeBounds(enabled ? logId : null);
 
   const [panelClient] = useState(
     () => new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } }),
@@ -117,27 +118,32 @@ export function LogFilterProvider({
   // module page is the only thing it can mean. `compact` keeps it to a thin
   // strip so the panel — the actual content — keeps the vertical space.
   return (
-    <div className="flex flex-col gap-3">
-      {(hasColumns || hasBounds) && (
-        <div className="overflow-hidden rounded-xl border border-border">
-          {hasColumns && (
-            <DashboardFilterBar
-              compact
-              logId={logId}
-              columns={columns!}
-              filters={filter.columnFilters}
-              logFiltered={!!applied?.length}
-              onChange={(next) => setColumnFilters(logId, next)}
-            />
-          )}
-          {hasBounds && (
-            <DashboardTimeRange
-              compact
-              bounds={bounds}
-              committed={filter.timeFilters}
-              onChange={(next) => setTimeFilters(logId, next)}
-            />
-          )}
+    <div className="flex min-w-0 flex-col gap-4">
+      {columnsLoading || boundsLoading ? (
+        // Holds the strip's place, so the panel does not jump down when it arrives.
+        <FilterStripSkeleton />
+      ) : (hasColumns || hasBounds) && (
+        <div className="@container overflow-hidden rounded-xl border border-border">
+          <div className="flex flex-col @4xl:flex-row @4xl:items-start *:min-w-0 @4xl:*:flex-1">
+            {hasColumns && (
+              <DashboardFilterBar
+                compact
+                logId={logId}
+                columns={columns!}
+                filters={filter.columnFilters}
+                logFiltered={!!applied?.length}
+                onChange={(next) => setColumnFilters(logId, next)}
+              />
+            )}
+            {hasBounds && (
+              <DashboardTimeRange
+                compact
+                bounds={bounds}
+                committed={filter.timeFilters}
+                onChange={(next) => setTimeFilters(logId, next)}
+              />
+            )}
+          </div>
         </div>
       )}
       <QueryClientProvider client={panelClient}>{children}</QueryClientProvider>

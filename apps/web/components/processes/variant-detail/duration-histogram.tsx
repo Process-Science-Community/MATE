@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
+import { CHART_TOOLTIP_STYLE } from "@/components/dashboards/kit/palette";
 import { formatDuration, formatNumber } from "@/lib/format";
 
 export interface DurationHistogramProps {
@@ -53,7 +54,8 @@ export function DurationHistogram({ counts, edges }: DurationHistogramProps) {
               const first = payload?.[0]?.payload as Bin | undefined;
               return first ? first.range : "";
             }}
-            contentStyle={{ fontSize: 12 }}
+            contentStyle={CHART_TOOLTIP_STYLE}
+            cursor={{ fill: "var(--muted)", fillOpacity: 0.5 }}
           />
           <Bar dataKey="count" fill="currentColor" className="text-primary" radius={[2, 2, 0, 0]} />
         </BarChart>

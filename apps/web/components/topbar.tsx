@@ -159,9 +159,10 @@ export function Topbar() {
   };
 
   return (
-    <header className="grid h-14 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-white/10 bg-background/70 px-4 backdrop-blur-xl backdrop-saturate-150 supports-[backdrop-filter]:bg-background/55 sm:px-6 lg:px-8">
+    // The sides never shrink below their buttons; a long title truncates instead.
+    <header className="grid h-14 shrink-0 grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-3 border-b border-white/10 bg-background/70 px-4 backdrop-blur-xl backdrop-saturate-150 supports-[backdrop-filter]:bg-background/55 sm:px-6 lg:px-8">
       {/* Left: back arrow (drill-in pages only) */}
-      <div className="flex min-w-0 items-center">
+      <div className="flex items-center">
         {showBack && (
           <Button
             type="button"
@@ -180,7 +181,7 @@ export function Topbar() {
       <AnimatedCrumbs pathname={pathname} crumbs={crumbs} meta={meta} />
 
       {/* Right: the module's "How to use" guide (module pages that ship one) + MATE AI */}
-      <div className="flex min-w-0 items-center justify-end gap-1">
+      <div className="flex items-center justify-end gap-1">
         {meta.module?.hasGuide && <ModuleGuideTopbarButton moduleName={meta.module.name} />}
         <MateTopbarButton />
       </div>

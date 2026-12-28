@@ -110,8 +110,8 @@ export function DashboardTimeRange({
     return (
       <div
         className={cn(
-          "flex items-center gap-2 border-t border-white/10 bg-card/40 backdrop-blur-md text-xs text-muted-foreground",
-          compact ? "px-2 py-1" : "px-3 py-2",
+          "flex items-center gap-2 bg-card/40 backdrop-blur-md text-xs text-muted-foreground",
+          compact ? "px-2 py-1" : "border-t border-white/10 px-3 py-2",
         )}
       >
         <CalendarRange className="h-3.5 w-3.5" />
@@ -146,48 +146,55 @@ export function DashboardTimeRange({
   // One step per minute keeps the slider responsive on multi-year logs.
   const step = Math.max(60_000, Math.round((range.max - range.min) / 1000));
 
+  // Sized by its own width, not the viewport's: it also sits in half-width columns.
+  // Narrow: the two dates on one row, slider and buttons on the next.
   return (
-    <div
-      className={cn(
-        "flex items-center border-t border-white/10 bg-card/40 backdrop-blur-md",
-        compact ? "gap-2 px-2 py-1" : "gap-3 px-3 py-2.5",
-      )}
-    >
-      <CalendarRange className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-      <span className="shrink-0 tabular-nums text-xs text-muted-foreground">{fmt(start)}</span>
-      <Slider
-        min={range.min}
-        max={range.max}
-        step={step}
-        value={value}
-        onValueChange={(v) => setValue([v[0], v[1]] as [number, number])}
-        thumbLabels={["Start of the time range", "End of the time range"]}
-        formatValue={fmt}
-        className="flex-1"
-      />
-      <span className="shrink-0 tabular-nums text-xs text-muted-foreground">{fmt(end)}</span>
-      <Button
-        type="button"
-        size="sm"
-        className={cn("shrink-0 px-2 text-xs", compact ? "h-6" : "h-7")}
-        aria-label="Apply time range"
-        disabled={!dirty}
-        onClick={apply}
+    <div className="@container">
+      <div
+        className={cn(
+          "flex flex-wrap items-center bg-card/40 backdrop-blur-md @lg:flex-nowrap",
+          compact ? "gap-x-2 gap-y-1 px-2 py-1" : "gap-x-3 gap-y-1.5 border-t border-white/10 px-3 py-2.5",
+        )}
       >
-        <Check className="mr-1 h-3.5 w-3.5" />
-        Apply
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className={cn("shrink-0", compact ? "h-6 w-6" : "h-7 w-7")}
-        aria-label="Reset time range"
-        disabled={!narrowed && !dirty}
-        onClick={reset}
-      >
-        <RotateCcw className="h-3.5 w-3.5" />
-      </Button>
+        <CalendarRange className="hidden h-3.5 w-3.5 shrink-0 text-muted-foreground @min-[16.5rem]:block" />
+        <span className="shrink-0 tabular-nums text-xs text-muted-foreground">{fmt(start)}</span>
+        <span aria-hidden className="order-1 h-0 basis-full @lg:hidden" />
+        <Slider
+          min={range.min}
+          max={range.max}
+          step={step}
+          value={value}
+          onValueChange={(v) => setValue([v[0], v[1]] as [number, number])}
+          thumbLabels={["Start of the time range", "End of the time range"]}
+          formatValue={fmt}
+          className="order-1 ml-2 w-auto flex-1 @lg:order-none @lg:ml-0"
+        />
+        <span className="ml-auto shrink-0 tabular-nums text-xs text-muted-foreground @lg:ml-0">
+          {fmt(end)}
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          className={cn("order-1 shrink-0 px-2 text-xs", compact ? "h-6" : "h-7")}
+          aria-label="Apply time range"
+          disabled={!dirty}
+          onClick={apply}
+        >
+          <Check className="mr-1 h-3.5 w-3.5" />
+          Apply
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className={cn("order-1 shrink-0", compact ? "h-6 w-6" : "h-7 w-7")}
+          aria-label="Reset time range"
+          disabled={!narrowed && !dirty}
+          onClick={reset}
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+        </Button>
+      </div>
     </div>
   );
 }

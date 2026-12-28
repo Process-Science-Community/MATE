@@ -52,7 +52,7 @@ export function ModuleOriginLine({ logId, mod }: { logId: string; mod: ModuleSum
   if (!origin) return null;
   return (
     <div
-      className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground"
+      className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground"
     >
       <p className="min-w-0">
         <OriginText origin={origin} />
@@ -163,7 +163,7 @@ function CiteResultDialog({
           </DialogDescription>
         </DialogHeader>
         <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 p-3 text-xs">
-          {isError ? "Could not be loaded." : (method?.text ?? "Loading…")}
+          {method?.text ?? (isError ? "Could not be loaded." : "Loading…")}
         </pre>
         {(origin.log_name !== null || hasValues) && (
           <div className="space-y-2">

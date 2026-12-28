@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 
+import { CardEmpty, CardError } from "@/components/dashboards/kit/card-shell";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/cn";
 
@@ -50,8 +51,8 @@ export function ChartFrame({
   children: ReactNode;
 }) {
   if (loading) return <Skeleton className="h-full min-h-24 w-full" />;
-  if (error) return <Message>{errorText}</Message>;
-  if (empty) return <Message>{emptyText}</Message>;
+  if (error) return <CardError>{errorText}</CardError>;
+  if (empty) return <CardEmpty>{emptyText}</CardEmpty>;
 
   return (
     <div className={cn("flex h-full w-full flex-col", className)}>
@@ -70,26 +71,28 @@ export function ChartFrame({
   );
 }
 
-function Message({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex h-full min-h-24 items-center justify-center px-3 text-center text-xs text-muted-foreground">
-      {children}
-    </div>
-  );
-}
-
 /** One legend entry: a colour chip and its label.
  *
  * Pass `color` from `seriesColor(i)` rather than a literal — a legend that
  * disagrees with the marks it describes is worse than none. */
-export function LegendDot({ color, label }: { color: string; label: string }) {
+export function LegendDot({
+  color,
+  label,
+  full = false,
+}: {
+  color: string;
+  label: string;
+  /** Show the whole label, for names that differ only at the end. */
+  full?: boolean;
+}) {
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       <span
+        aria-hidden
         className="inline-block h-2.5 w-2.5 shrink-0 rounded-[2px]"
         style={{ backgroundColor: color }}
       />
-      <span className="max-w-[16ch] truncate" title={label}>
+      <span className={full ? undefined : "max-w-[16ch] truncate"} title={full ? undefined : label}>
         {label}
       </span>
     </span>

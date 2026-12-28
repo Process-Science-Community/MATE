@@ -35,12 +35,11 @@ declare global {
 /**
  * Deferred elkjs.
  *
- * `elk.bundled.js` is 429 KB gzip - by far the largest single external - and
- * only three canvases ever touch it (discovery Petri + Heuristics, and
- * ocel_discovery). Those all construct it at module scope (`const elk = new
- * ELK()` in `layout/layered.ts`) and then only ever call `.layout()`, so the
- * bundle itself can be deferred behind a stand-in whose construction is free
- * and whose first real call pays the import.
+ * `elk.bundled.js` is 429 KB gzip - by far the largest single external. The platform's own
+ * canvases lay out in a worker (`canvases/shared/elk-layout.ts`) and no bundled module asks for it
+ * any more; uploaded ones may. A panel usually says `const elk = new ELK()` at module scope and
+ * then only calls `.layout()`, so it gets a stand-in whose construction is free and whose first
+ * real call pays the import.
  *
  * If a module ever needs an elkjs API beyond the four below it will fail
  * loudly here rather than silently mislayout - add the method and forward it.
@@ -54,13 +53,18 @@ type ElkLike = {
 
 function makeLazyElk(): unknown {
   class LazyElk {
-    #real: Promise<ElkLike>;
+    #options: unknown;
+    #loaded?: Promise<ElkLike>;
 
     constructor(options?: unknown) {
-      this.#real = import("elkjs/lib/elk.bundled.js").then((m) => {
+      this.#options = options;
+    }
+
+    get #real(): Promise<ElkLike> {
+      return (this.#loaded ??= import("elkjs/lib/elk.bundled.js").then((m) => {
         const Ctor = (m as unknown as { default: new (o?: unknown) => ElkLike }).default;
-        return new Ctor(options);
-      });
+        return new Ctor(this.#options);
+      }));
     }
 
     layout(...args: unknown[]): Promise<unknown> {
@@ -101,6 +105,7 @@ const LOADERS: Record<string, () => Promise<unknown>> = {
   "@/components/ui/badge": () => import("@/components/ui/badge"),
   "@/components/ui/button": () => import("@/components/ui/button"),
   "@/components/ui/card": () => import("@/components/ui/card"),
+  "@/components/ui/input": () => import("@/components/ui/input"),
   "@/components/ui/label": () => import("@/components/ui/label"),
   "@/components/ui/radio-group": () => import("@/components/ui/radio-group"),
   "@/components/ui/scroll-area": () => import("@/components/ui/scroll-area"),
@@ -113,6 +118,14 @@ const LOADERS: Record<string, () => Promise<unknown>> = {
   "@/components/ui/tabs": () => import("@/components/ui/tabs"),
   "@/components/ui/tooltip": () => import("@/components/ui/tooltip"),
   "@/components/empty-state": () => import("@/components/empty-state"),
+  // The frame of a TSX panel: toolbar, fields, sections, loading and error states.
+  "@/components/module-panel": () => import("@/components/module-panel"),
+  // Its own entry, because it needs recharts and most panels do not.
+  "@/components/module-panel/metrics-over-time": () =>
+    import("@/components/module-panel/metrics-over-time"),
+  // The page of a module that runs third-party plugins (Ocelescope, ProM).
+  "@/components/module-panel/plugin-workspace": () =>
+    import("@/components/module-panel/plugin-workspace"),
   "@/components/ai/ai-guidance-card": () => import("@/components/ai/ai-guidance-card"),
   "@/components/dashboards/kit": () => import("@/components/dashboards/kit"),
   // The platform's own column-filter bar + time-range slider. Exposed so a panel
@@ -155,7 +168,6 @@ export const CORE_EXTERNALS: readonly string[] = [
   "react/jsx-runtime",
   "react-dom",
   "@tanstack/react-query",
-  "lucide-react",
   "@/lib/api",
   "@/lib/cn",
   "@/components/ui/skeleton",

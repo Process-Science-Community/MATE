@@ -9,6 +9,8 @@ modules/*/.venv
 modules/*/.dist
 modules/*/.installed-hash
 modules/*/uv.lock
+modules/*/runner/.venv
+modules/ocelescope_bridge/plugins
 
 # Python venv + cache.
 .venv

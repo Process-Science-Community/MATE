@@ -49,6 +49,38 @@ which is `flex h-full flex-col` with its own toolbar). These don't use
 `PageContainer`, but their toolbar/skeleton still use the standard horizontal
 gutter (`px-4 sm:px-6 lg:px-8`) so the left edge matches everything else.
 
+## Module panels
+
+The TSX panel of a module is built from the frame in
+[`components/module-panel`](components/module-panel/index.tsx), which decides spacing,
+headings, controls and states:
+
+```tsx
+<PanelBody>
+  <PanelToolbar actions={<Button>Run</Button>}>
+    <SelectField label="Period" … />
+  </PanelToolbar>
+  {q.isError && !q.data ? (
+    <PanelError error={q.error} what="the durations" onRetry={() => void q.refetch()} />
+  ) : !q.data ? (
+    <PanelLoading />
+  ) : (
+    <PanelSection title="Durations" contentClassName="h-80">…</PanelSection>
+  )}
+</PanelBody>
+```
+
+- The topbar shows the module's name, description and guide: do not repeat them.
+- `isError && !data`, on every page: a refresh in the background may fail, and must not take
+  away what is on the screen.
+- `usePanelJob` and `PanelProgress` follow a job started from the panel. The platform already
+  announces the end of every job, so a panel adds no toast.
+- A module that runs third-party plugins uses `PluginWorkspace`, a "metrics over time" module
+  `MetricsOverTime`, a dashboard card [`components/dashboards/kit`](components/dashboards/kit/index.tsx).
+- Charts take their colours from the kit: eight, then fold the rest into "Other". Tooltips take
+  `CHART_TOOLTIP_STYLE`, because recharts paints them white in dark mode too.
+- Graphs use `CanvasShell` and `useElkGraph`, which arranges them in a worker.
+
 ## Header pattern
 
 Use the page header primitives for the title block. Standard copy-paste:
@@ -117,6 +149,14 @@ raw hex/Tailwind palette colors. Common ones: `bg-background`, `text-foreground`
 `.dark` class (every token has a dark value), so token-based styling needs no
 `dark:` overrides. Corner radius derives from `--radius` (`rounded-md`,
 `rounded-lg`, etc.).
+
+## Weak computers
+
+[`app/layout.tsx`](app/layout.tsx) sets `data-low-power` on `<html>` before the first paint when
+the computer has at most 4 cores or 4 GB of memory, or the reader asked for less transparency.
+[`app/globals.css`](app/globals.css) then turns off blur, the skeleton shimmer and decorative
+animation, and makes surfaces that relied on blur opaque. A new blurred or endlessly animated
+element belongs in that block. To see it: `document.documentElement.dataset.lowPower = ""`.
 
 ## Responsiveness
 

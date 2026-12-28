@@ -328,18 +328,42 @@
   }
 }
 
-/* Reduced transparency → drop the blur, fall back to near-opaque surfaces. */
-@media (prefers-reduced-transparency: reduce) {
-  :root {
-    --glass-2-surface: rgba(255, 255, 255, 0.94);
-  }
-  .dark {
-    --glass-2-surface: rgba(0, 0, 0, 0.9);
-  }
-  .glass-2 {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
+/* The one switch for weak computers and for "reduce transparency": app/layout.tsx stamps
+   `data-low-power` on <html> before the first paint. Without a GPU, blur is 60 % of the
+   compositor's work while scrolling, the skeleton shimmer takes half a fast core and the login
+   page's decoration a whole one. Shadows add little, so they stay.
+   Unlayered, so it wins over the utilities. Surfaces that relied on blur become opaque. */
+html[data-low-power] {
+  --glass-2-surface: rgba(255, 255, 255, 0.94);
+}
+html[data-low-power].dark {
+  --glass-2-surface: rgba(0, 0, 0, 0.9);
+}
+html[data-low-power] *,
+html[data-low-power] *::before,
+html[data-low-power] *::after {
+  /* Prefixed first: in the other order the production build drops the unprefixed line. */
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html[data-low-power] [class*="bg-popover/"] {
+  background-color: var(--popover);
+}
+html[data-low-power] [class*="bg-sidebar/"] {
+  background-color: var(--sidebar);
+}
+html[data-low-power] [class*="backdrop-blur"][class*="bg-background/"] {
+  background-color: var(--background);
+}
+html[data-low-power] [class*="backdrop-blur"][class*="bg-card/"] {
+  background-color: var(--card);
+}
+html[data-low-power] :is(.animate-aurora-shift, .ff-splash-glow-anim, .skeleton-shimmer),
+html[data-low-power] .skeleton-shimmer::after {
+  animation: none;
+}
+html[data-low-power] [class*="border-beam"] {
+  display: none;
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -668,4 +692,9 @@ html[data-ff-splash-done] #ff-splash-boot {
   --error-text: hsl(360 100% 36%);
   --success-text: hsl(140 100% 23%);
   --warning-text: hsl(31 92% 30%);
+}
+
+/* Charts: recharts draws the legend after the tooltip, so in a small card it covers the values. */
+.recharts-tooltip-wrapper {
+  z-index: 10;
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSession } from "next-auth/react";
 import { useMemo } from "react";
 import { Plus, FileBox, Search, X } from "lucide-react";
 
@@ -11,8 +12,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { DotPattern } from "@/components/glass/dot-pattern";
+import { PanelNotice } from "@/components/module-panel";
 import { ModuleCard } from "@/components/processes/module-card";
-import { useModules } from "@/lib/queries";
+import { useModules, useModulesNotRunning } from "@/lib/queries";
 import { stagger } from "@/lib/stagger";
 import { useUi } from "@/lib/stores/ui";
 import { cn } from "@/lib/cn";
@@ -49,6 +51,28 @@ export function matchesModule(
 ): boolean {
   const text = [m.name, m.description ?? "", ...m.keywords].join(" ").toLowerCase();
   return text.includes(query.trim().toLowerCase());
+}
+
+/** Names the user's modules that do not run: most of them are simply missing from the list. */
+export function NotRunningNotice() {
+  const { data } = useModulesNotRunning();
+  const isAdmin = useSession().data?.user?.isAdmin === true;
+  if (!data?.length) return null;
+  const names = new Intl.ListFormat("en").format(data.map((m) => m.name));
+  return (
+    <div className="mb-5">
+      <PanelNotice tone="warning">
+        {names} {data.length === 1 ? "is" : "are"} not running.{" "}
+        {isAdmin ? (
+          <Link href="/admin/modules" className="underline underline-offset-2">
+            See the reason in Admin → Modules
+          </Link>
+        ) : (
+          "Ask your administrator."
+        )}
+      </PanelNotice>
+    </div>
+  );
 }
 
 // Module search. Rendered by the process detail view inside the tab row
@@ -173,7 +197,7 @@ export function ModuleGrid({
     );
   }
 
-  if (isError) {
+  if (isError && !modules) {
     return (
       <ErrorState error={error} what="the modules" onRetry={() => void refetch()} back={null} />
     );
@@ -181,24 +205,28 @@ export function ModuleGrid({
 
   if (!modules || modules.length === 0) {
     return (
-      <EmptyState
-        icon={FileBox}
-        title="No modules in your workspace"
-        description="Modules are the analyses you run on a process. Add the ones you need from the catalogue."
-        primaryAction={
-          <Button asChild className="cursor-pointer gap-2">
-            <Link href="/modules">
-              <Plus className="h-4 w-4" />
-              Add modules
-            </Link>
-          </Button>
-        }
-      />
+      <>
+        <NotRunningNotice />
+        <EmptyState
+          icon={FileBox}
+          title="No modules in your workspace"
+          description="Modules are the analyses you run on a process. Add the ones you need from the catalogue."
+          primaryAction={
+            <Button asChild className="cursor-pointer gap-2">
+              <Link href="/modules">
+                <Plus className="h-4 w-4" />
+                Add modules
+              </Link>
+            </Button>
+          }
+        />
+      </>
     );
   }
 
   return (
     <div data-tour="module-grid">
+      <NotRunningNotice />
       {visibleCount === 0 ? (
         <CardEmpty
           icon={FileBox}

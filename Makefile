@@ -149,6 +149,7 @@ ci-web: ## Lane: web dependency audit, lint, typecheck, module panel bundles + t
 	cd apps/web && pnpm lint
 	cd apps/web && pnpm typecheck
 	cd apps/web && node scripts/bundle-modules.mjs
+	cd apps/web && node --test scripts/*.test.mjs
 	cd apps/web && node scripts/check-module-css.mjs
 	cd apps/web && node scripts/check-usage-vocabulary.mjs
 

@@ -388,7 +388,7 @@ function ModuleSource({
         <Skeleton className="h-40 w-full" />
       ) : (
         <pre className="max-h-96 overflow-auto rounded-md border border-border bg-muted/40 p-3 text-[11px] leading-relaxed">
-          {source.isError
+          {source.isError && !source.data
             ? "The file could not be read."
             : (source.data?.text ?? "This file is not text.")}
           {source.data?.truncated && "\n… (cut off, the file is larger than 512 KB)"}

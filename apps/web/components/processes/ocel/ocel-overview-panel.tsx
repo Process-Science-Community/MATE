@@ -16,7 +16,7 @@ export interface OcelOverviewPanelProps {
 export function OcelOverviewPanel({ logId }: OcelOverviewPanelProps) {
   const { data, isLoading, isError } = useOcelOverview(logId);
 
-  if (isError) return null;
+  if (isError && !data) return null;
 
   if (isLoading || !data) {
     return (

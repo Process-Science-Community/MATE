@@ -1,8 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Check, Copy } from "lucide-react";
 
+import { CardError } from "@/components/dashboards/kit/card-shell";
 import { Skeleton } from "@/components/ui/skeleton";
 import { VizEmpty } from "@/components/visualizations/viz-shell";
 import { FieldMappingForm, type VizPatch } from "@/components/visualizations/field-mapping-form";
@@ -25,7 +27,8 @@ type VizState = "ready" | "needs-data" | "empty" | "error" | "loading";
  * Every state is wrapped in `data-viz-id` / `data-viz-state` (e2e hooks).
  */
 export function GenericVizBody({ item, logId }: { item: DashboardItem; logId: string | null }) {
-  const { envelope, isLoading, isError, missing } = useOutputData(item, logId);
+  const { envelope, isLoading, missing } = useOutputData(item, logId);
+  const qc = useQueryClient();
   const spec = item.viz_id ? vizRegistry[item.viz_id] : undefined;
   const wrap = (state: VizState, node: React.ReactNode) => (
     <div data-viz-id={item.viz_id ?? ""} data-viz-state={state} className="h-full w-full">
@@ -40,7 +43,22 @@ export function GenericVizBody({ item, logId }: { item: DashboardItem; logId: st
     return wrap("empty", <VizEmpty message="Open settings to choose a visualization." />);
   }
   if (isLoading) return wrap("loading", <Skeleton className="h-full w-full" />);
-  if (isError || !envelope) return wrap("error", <VizEmpty message="Couldn't load this output." />);
+  // Data that is already there stays when only its refresh failed.
+  if (!envelope) {
+    return wrap(
+      "error",
+      <CardError
+        // The key of `useOutputData`, without what this card filters by.
+        onRetry={() =>
+          void qc.refetchQueries({
+            queryKey: ["output-data", item.output_ref?.module_id, item.output_ref?.output_id, logId],
+          })
+        }
+      >
+        Couldn&apos;t load this output.
+      </CardError>,
+    );
+  }
   if (!spec.accepts.includes(envelope.shape)) {
     return wrap("error", <VizEmpty message="This visualization can't render this output." />);
   }

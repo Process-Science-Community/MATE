@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { PageContainer } from "@/components/page";
-import { PanelSkeleton } from "@/components/skeletons";
+import { PanelBodySkeleton } from "@/components/skeletons";
 import { ModuleLayoutPage } from "@/components/module-layout/module-layout-page";
 import { ActiveFilterBanner } from "@/components/processes/active-filter-banner";
 import { DatasetLineageBanner, isWithdrawn } from "@/components/datasets/dataset-lineage-banner";
@@ -21,6 +21,10 @@ export default function ModulePage() {
   const params = useParams<{ logId: string; moduleId: string }>();
   const { logId, moduleId } = params;
 
+  const { data: modules, isLoading, isError, error, refetch } = useModules(logId);
+  const mod = modules?.find((m) => m.id === moduleId);
+  const layoutOnly = mod?.has_frontend === false;
+
   // Start the panel bundle + runtime on mount rather than after `useModules`
   // resolves. The route already knows which module it is, so gating the two
   // large transfers behind the module-list round trip only serialised them.
@@ -28,10 +32,9 @@ export default function ModulePage() {
   // three back to back. Rendering still waits for the query below - this only
   // moves the fetch off the critical path, it does not mount anything early.
   useEffect(() => {
-    prefetchModulePanel(moduleId);
-  }, [moduleId]);
+    if (!layoutOnly) prefetchModulePanel(moduleId);
+  }, [moduleId, layoutOnly]);
 
-  const { data: modules, isLoading, isError, error, refetch } = useModules(logId);
   // Fetched in parallel with the module list. A failed fetch (e.g. an API
   // without the endpoint) counts as "no layout", not as an error.
   const layoutQuery = useModuleLayout(moduleId);
@@ -39,8 +42,6 @@ export default function ModulePage() {
   // Cached from the process page or the processes list in the usual flow; on a
   // deep link it is fetched alongside the module list.
   const { data: log } = useEventLog(logId);
-
-  const mod = modules?.find((m) => m.id === moduleId);
 
   // A copy of a withdrawn dataset: the module routes answer 410, so show the
   // withdrawn panel (reason + "Delete my copy") instead of a loader error.
@@ -52,10 +53,14 @@ export default function ModulePage() {
     );
   }
 
-  // Same shell as loading.tsx, so the route-level and data-level skeletons are
-  // interchangeable - no flash or jump when one hands over to the other.
+  // Same shape as loading.tsx. Inside the container the page itself uses, so its
+  // entry animation does not play a second time when the data lands.
   if (isLoading || layoutQuery.isLoading) {
-    return <PanelSkeleton />;
+    return (
+      <PageContainer>
+        <PanelBodySkeleton filterBar={mod?.supports_log_filter} />
+      </PageContainer>
+    );
   }
   if (isError && (error as { status?: number } | null)?.status === 410) {
     // Withdrawn while the page was open: the cached log still says "active"
@@ -68,7 +73,7 @@ export default function ModulePage() {
       />
     );
   }
-  if (isError) {
+  if (isError && !modules) {
     return (
       <PageContainer>
         <ErrorState

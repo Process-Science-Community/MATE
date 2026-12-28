@@ -1,3 +1,4 @@
+import { SERIES_COLORS, SERIES_SLOTS, seriesColor } from "@/components/dashboards/kit/palette";
 import type { WidgetPropSchema } from "@/lib/dashboard-queries";
 import { VALUE_FORMATS, formatDurationShort, formatValue, type ValueFormat } from "@/lib/format";
 
@@ -88,20 +89,25 @@ export function pickMeasure(items: KpiMeasure[], options: Record<string, unknown
   return (key && items.find((m) => m.key === key)) || items.find((m) => typeof m.value === "number") || items[0];
 }
 
-/** Categorical palette for series/cells. Kept explicit (not theme tokens) so
- * recharts `fill`/`stroke` get a concrete color without a CSS-var round-trip. */
-export const CHART_COLORS = [
-  "#6366f1",
-  "#10b981",
-  "#f59e0b",
-  "#ef4444",
-  "#06b6d4",
-  "#8b5cf6",
-  "#ec4899",
-  "#84cc16",
-  "#f97316",
-  "#14b8a6",
-];
+/** The kit's series colours, so a no-code chart and a module panel show the same series alike. */
+export const CHART_COLORS = SERIES_COLORS;
+
+export const OTHER = "Other";
+
+/** Colour of slice `i`: past the palette's slots grey, never a colour a second time. */
+export const sliceColor = (name: string, i: number): string =>
+  name === OTHER || i >= SERIES_SLOTS ? "var(--muted-foreground)" : seriesColor(i);
+
+/** At most `max` parts of a whole: the largest ones, and the sum of the others as "Other". */
+export function foldTail<T extends { name: string; value: number }>(
+  parts: T[],
+  max = SERIES_SLOTS + 1,
+): (T | { name: string; value: number })[] {
+  if (parts.length <= max) return parts;
+  const sorted = [...parts].sort((a, b) => b.value - a.value);
+  const rest = sorted.slice(max - 1).reduce((sum, p) => sum + p.value, 0);
+  return [...sorted.slice(0, max - 1), { name: OTHER, value: rest }];
+}
 
 const NUMERIC: ColumnType[] = ["number", "integer", "duration"];
 

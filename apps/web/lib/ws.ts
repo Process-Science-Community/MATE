@@ -108,11 +108,12 @@ function subscribeSse<T>(
     try {
       for (;;) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done || closed) break;
         buf += decoder.decode(value, { stream: true });
         let sep: number;
-        // SSE frames are separated by a blank line.
-        while ((sep = buf.indexOf("\n\n")) !== -1) {
+        // SSE frames are separated by a blank line. One chunk can hold several, and a
+        // listener that closes on the first must not get the rest.
+        while (!closed && (sep = buf.indexOf("\n\n")) !== -1) {
           const data = frameData(buf.slice(0, sep));
           buf = buf.slice(sep + 2);
           if (data === null) continue;

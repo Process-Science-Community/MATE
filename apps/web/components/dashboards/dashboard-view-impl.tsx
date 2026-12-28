@@ -16,7 +16,7 @@ import {
 import { toast } from "sonner";
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "framer-motion";
 
-import { api } from "@/lib/api";
+import { api, isGone } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -53,7 +53,6 @@ import { useNoShareTargets } from "@/lib/sharing-queries";
 import {
   canvasSettings,
   DEFAULT_CANVAS_SETTINGS,
-  GRID,
   initialColumnFilters as loadColumnFilters,
   initialTimeFilters as loadTimeFilters,
   useCardCatalog,
@@ -98,7 +97,7 @@ function boardPatch(s: {
 }
 
 export function DashboardView({ dashboardId }: { dashboardId: string }) {
-  const { data: dashboard, isLoading, isError, error, refetch } = useDashboard(dashboardId);
+  const { data: dashboard, isLoading, error, refetch } = useDashboard(dashboardId);
   const { data: logs } = useEventLogs({ status: "ready" });
   // Shared with the palette and the canvas via react-query's cache; the
   // inspector needs it to resolve the selected card's views/kpis/schema/help.
@@ -201,7 +200,7 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
   const fitZoom = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const h = gridPixelHeight(items, GRID);
+    const h = gridPixelHeight(items);
     if (h <= 0) return;
     const z = Math.max(MIN_ZOOM, Math.min(1, (el.clientHeight - CANVAS_PAD * 2) / h));
     if (z === zoomRef.current) {
@@ -367,7 +366,7 @@ export function DashboardView({ dashboardId }: { dashboardId: string }) {
   if (isLoading) {
     return <DashboardViewSkeleton />;
   }
-  if (isError || !dashboard) {
+  if (!dashboard || isGone(error)) {
     return (
       <ErrorState
         error={error}

@@ -13,13 +13,13 @@ import {
   resolveDrillHref,
   type DrillHandler,
 } from "@/lib/dashboards/drill";
+import { usePageParamsOptional } from "@/lib/module-layout/page-params";
 import { DashboardCard } from "@/components/dashboards/dashboard-card";
 import {
   configDefaults,
   ELEMENT_DEFAULTS,
   GRID,
   isElementKind,
-  rowsForPx,
   STACK_BELOW_PX,
   useCardCatalog,
   useOutputCatalog,
@@ -36,6 +36,15 @@ import { defaultVizForShape, vizRegistry } from "@/lib/visualizations/registry";
 import "react-grid-layout/css/styles.css";
 
 const GridLayout = WidthProvider(RGL);
+
+type Grid = { rowHeight: number; margin: [number, number]; padding: [number, number] };
+
+/** A dashboard keeps a gutter around the cards. */
+const BOARD_GRID: Grid = { ...GRID, padding: GRID.margin };
+
+/** A module page has the page's own edge and its 16 px between blocks. With 12 px rows no card
+ * of four or more rows is lower than the same card on a dashboard, so its content still fits. */
+const PAGE_GRID: Grid = { rowHeight: 12, margin: [16, 16], padding: [0, 0] };
 
 /** Do two grid rects overlap? (excludes the item against itself). */
 function collides(a: DashboardItem, b: DashboardItem): boolean {
@@ -285,20 +294,20 @@ function newCardId(): string {
 }
 
 /** RGL's own container height (`containerHeight()`): rows × rowHeight plus the
- * inter-row gaps plus top+bottom container padding (which defaults to margin).
+ * inter-row gaps plus top+bottom container padding.
  * Exported so the view can compute the fit-to-view zoom without measuring DOM. */
 export function gridPixelHeight(
   items: readonly { y: number; h: number }[],
-  g: { rowHeight: number; margin: [number, number] } = GRID,
+  g: Grid = BOARD_GRID,
 ): number {
   const bottom = items.reduce((m, it) => Math.max(m, it.y + it.h), 0);
-  return bottom * g.rowHeight + (bottom + 1) * g.margin[1];
+  return Math.max(0, rowsToPx(bottom, g) + 2 * g.padding[1]);
 }
 
 /** Pixel height of a card `h` rows tall (the inter-row gaps count too). Used by
  * stacked mode, which has no grid to lay cards out on. */
-function rowsToPx(h: number): number {
-  return h * GRID.rowHeight + (h - 1) * GRID.margin[1];
+function rowsToPx(h: number, g: Grid): number {
+  return h * g.rowHeight + (h - 1) * g.margin[1];
 }
 
 /** The measured content width of an element, tracked live.
@@ -375,7 +384,8 @@ export function DashboardCanvas({
   /** Geometry changes. The second argument labels the edit for the undo stack. */
   onItemsChange: (items: DashboardItem[], label?: string) => void;
 }) {
-  const grid = GRID;
+  // Only a module page (and the Studio, which shows one) has page parameters.
+  const grid = usePageParamsOptional() ? PAGE_GRID : BOARD_GRID;
   const cols = GRID.cols;
   // Below the stack threshold the board is a single column and read-only, so
   // no gesture may start (see `stacked` below).
@@ -504,14 +514,17 @@ export function DashboardCanvas({
     const FALLBACK = { resizable: true, minW: 2, minH: 3, fixedW: 6, fixedH: 8 };
     const num = (v: unknown, fallback: number) =>
       typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;
-    // Width of one column, mirroring RGL's own calcGridColWidth: the container
-    // pads by `margin` on both sides and gaps by `margin` between columns.
-    const [marginX] = GRID.margin;
+    // Width of one column, mirroring RGL's own calcGridColWidth.
+    const [marginX, marginY] = grid.margin;
     const colWidth =
-      layoutWidth > 0 ? (layoutWidth - marginX * (cols + 1)) / cols : 0;
+      layoutWidth > 0
+        ? (layoutWidth - marginX * (cols - 1) - grid.padding[0] * 2) / cols
+        : 0;
     /** Absolute pixel width -> the smallest column count that covers it. */
     const colsForPx = (px: number) =>
       colWidth > 0 && px > 0 ? Math.ceil((px + marginX) / (colWidth + marginX)) : 0;
+    const rowsForPx = (px: number) =>
+      px > 0 ? Math.ceil((px + marginY) / (grid.rowHeight + marginY)) : 0;
     const map = new Map<string, typeof FALLBACK>();
     for (const c of catalog ?? [])
       map.set(`${c.module_id}:${c.widget_id}`, {
@@ -545,7 +558,7 @@ export function DashboardCanvas({
       }
       return map.get(`${it.module_id}:${it.widget_id}`) ?? FALLBACK;
     };
-  }, [catalog, cols, layoutWidth]);
+  }, [catalog, cols, grid, layoutWidth]);
 
   // Live free-mode drag state. `liveItems` overrides the rendered layout while a
   // drag is in flight; `draggingId` marks the card whose transition is killed so
@@ -802,10 +815,10 @@ export function DashboardCanvas({
     const width = gridEl?.clientWidth ?? wrapRef.current?.clientWidth ?? 0;
     if (!width) return;
 
-    // RGL geometry: containerPadding defaults to margin, so both pad and gap are
-    // `margin`. Mirror calcGridColWidth/calcXY so snapping matches RGL exactly.
+    // Mirror RGL's calcGridColWidth/calcXY so snapping matches it exactly.
     const [marginX, marginY] = grid.margin;
-    const colW = (width - marginX * (cols - 1) - marginX * 2) / cols;
+    const [padX, padY] = grid.padding;
+    const colW = (width - marginX * (cols - 1) - padX * 2) / cols;
     const stepX = colW + marginX;
     const stepY = grid.rowHeight + marginY;
 
@@ -887,12 +900,12 @@ export function DashboardCanvas({
       id,
       pointerX: e.clientX,
       pointerY: e.clientY,
-      startLeft: marginX + it.x * stepX,
-      startTop: marginY + it.y * stepY,
+      startLeft: padX + it.x * stepX,
+      startTop: padY + it.y * stepY,
       stepX,
       stepY,
-      padX: marginX,
-      padY: marginY,
+      padX,
+      padY,
       w: it.w,
       cols,
       snapshot: itemsRef.current,
@@ -1002,11 +1015,12 @@ export function DashboardCanvas({
       if (!width) return null;
       const z = zoomRef.current;
       const [mx, my] = grid.margin;
-      const colW = (width - mx * (cols - 1) - mx * 2) / cols;
+      const [padX, padY] = grid.padding;
+      const colW = (width - mx * (cols - 1) - padX * 2) / cols;
       const px = (clientX - rect.left) / z;
       const py = (clientY - rect.top) / z;
-      const x = Math.max(0, Math.min(cols - w, Math.round((px - mx) / (colW + mx))));
-      const y = Math.max(0, Math.round((py - my) / (grid.rowHeight + my)));
+      const x = Math.max(0, Math.min(cols - w, Math.round((px - padX) / (colW + mx))));
+      const y = Math.max(0, Math.round((py - padY) / (grid.rowHeight + my)));
       return { x, y };
     },
     [grid, cols],
@@ -1195,14 +1209,14 @@ export function DashboardCanvas({
   if (stacked) {
     const ordered = [...items].sort((a, b) => a.y - b.y || a.x - b.x);
     return (
-      <div ref={wrapRef} className="flex min-h-full flex-col gap-2">
+      <div ref={wrapRef} className="flex min-h-full flex-col" style={{ gap: grid.margin[1] }}>
         {ordered.map((it) => {
           const c = constraintsFor(it);
           return (
             <div
               key={it.i}
               data-grid-id={it.i}
-              style={{ height: rowsToPx(Math.max(it.h, c.minH)) }}
+              style={{ height: rowsToPx(Math.max(it.h, c.minH), grid) }}
             >
               <DashboardCard
                 item={it}
@@ -1249,6 +1263,7 @@ export function DashboardCanvas({
           cols={cols}
           rowHeight={grid.rowHeight}
           margin={grid.margin}
+          containerPadding={grid.padding}
           // RGL is a positioning engine here, nothing more. Its own drag and
           // resize stay off because they can't express this board's model: RGL
           // refuses to move non-dragged items from the `layout` prop mid-drag,

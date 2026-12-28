@@ -921,6 +921,12 @@ export interface AdminModuleRow {
   feedback_count: number;
 }
 
+/** `GET /modules/not-running`: a module the user has that did not start or keeps crashing. */
+export interface UnavailableModule {
+  id: string;
+  name: string;
+}
+
 /** `GET /modules/catalog`: a module the user can add. */
 export interface CatalogModule {
   id: string;

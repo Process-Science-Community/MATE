@@ -42,7 +42,7 @@ export function OcelDataTable({
   onOffsetChange,
   emptyLabel = "No rows.",
 }: OcelDataTableProps) {
-  if (isError) {
+  if (isError && !page) {
     return (
       <div className="rounded-lg border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
         Could not load data: {(error as Error)?.message ?? "Unknown error"}

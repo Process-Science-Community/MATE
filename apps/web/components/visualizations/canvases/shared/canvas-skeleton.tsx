@@ -3,6 +3,8 @@
 import { Loader2 } from "lucide-react";
 
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/cn";
+import { CANVAS_HEIGHT } from "./canvas-controls";
 
 /**
  * Placeholder shown while ELK is computing the layout. Same outer shape as
@@ -11,7 +13,11 @@ import { Skeleton } from "@/components/ui/skeleton";
  */
 export function CanvasLayoutSkeleton() {
   return (
-    <div className="h-[640px] w-full overflow-hidden rounded-xl border bg-card p-4">
+    <div
+      role="status"
+      aria-label="Arranging the graph"
+      className={cn(CANVAS_HEIGHT, "w-full overflow-hidden rounded-xl border bg-card p-4")}
+    >
       <Skeleton className="h-full w-full" />
     </div>
   );
@@ -36,11 +42,14 @@ export function CanvasComputingState({
   description?: string;
 }) {
   return (
-    <div className="relative h-[640px] w-full overflow-hidden rounded-xl border bg-card p-4">
+    <div
+      role="status"
+      className={cn(CANVAS_HEIGHT, "relative w-full overflow-hidden rounded-xl border bg-card p-4")}
+    >
       <Skeleton className="h-full w-full" />
       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center">
         <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" />
+          <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
           {title}
         </div>
         {description && (

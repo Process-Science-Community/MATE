@@ -72,11 +72,11 @@ export default function WatchedFoldersPage() {
         </div>
       )}
 
-      {isError && (
+      {isError && !data && (
         <ErrorState error={error} what="your watched folders" onRetry={() => void refetch()} />
       )}
 
-      {!isLoading && !isError && (!data || data.length === 0) && (
+      {data?.length === 0 && (
         <EmptyState
           icon={FolderClock}
           title="No watched folders yet"
@@ -92,7 +92,7 @@ export default function WatchedFoldersPage() {
         />
       )}
 
-      {!isLoading && !isError && data && data.length > 0 && (
+      {data && data.length > 0 && (
         <div className="space-y-3">
           {data.map((w) => (
             <WatchCard key={w.id} watch={w} />

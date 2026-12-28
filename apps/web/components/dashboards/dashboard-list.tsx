@@ -217,7 +217,7 @@ export function DashboardList() {
 
       {isLoading ? (
         <CardGridSkeleton count={6} />
-      ) : isError ? (
+      ) : isError && !dashboards ? (
         <ErrorState
           error={error}
           what="your dashboards"

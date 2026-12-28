@@ -11,6 +11,8 @@ import {
   YAxis,
 } from "recharts";
 
+import { CHART_TOOLTIP_STYLE } from "@/components/dashboards/kit/palette";
+
 // recharts-backed chart primitives for the admin overview. Split into their own
 // module so the /admin/overview route can lazy-load recharts in an async chunk
 // (via next/dynamic in page.tsx) and keep its First Load JS small.
@@ -57,7 +59,7 @@ export function DayLineChart({
           tickFormatter={valueFormat ? (v) => valueFormat(Number(v)) : undefined}
         />
         <Tooltip
-          contentStyle={{ fontSize: 12 }}
+          contentStyle={CHART_TOOLTIP_STYLE}
           formatter={valueFormat ? (v) => valueFormat(Number(v)) : undefined}
         />
         <Line
@@ -90,7 +92,7 @@ export function LabelBarChart({ data, horizontal }: { data: LabelCount[]; horizo
             width={96}
             interval={0}
           />
-          <Tooltip contentStyle={{ fontSize: 12 }} cursor={{ fill: "transparent" }} />
+          <Tooltip contentStyle={CHART_TOOLTIP_STYLE} cursor={{ fill: "transparent" }} />
           <Bar dataKey="count" fill="currentColor" className="text-primary" radius={[0, 2, 2, 0]} />
         </BarChart>
       </ResponsiveContainer>
@@ -105,7 +107,7 @@ export function LabelBarChart({ data, horizontal }: { data: LabelCount[]; horizo
       <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
         <XAxis dataKey="label" tick={{ fontSize: 10 }} interval={0} />
         <YAxis tick={{ fontSize: 10 }} allowDecimals={false} width={28} />
-        <Tooltip contentStyle={{ fontSize: 12 }} cursor={{ fill: "transparent" }} />
+        <Tooltip contentStyle={CHART_TOOLTIP_STYLE} cursor={{ fill: "transparent" }} />
         <Bar dataKey="count" fill="currentColor" className="text-primary" radius={[2, 2, 0, 0]} />
       </BarChart>
     </ResponsiveContainer>

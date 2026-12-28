@@ -109,7 +109,7 @@ export function ActivitiesTab({ logId, log }: ActivitiesTabProps) {
       `${fileSlug(log.name)}-activities.csv`,
     );
 
-  if (isError) {
+  if (isError && !data) {
     return (
       <div className="rounded-lg border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
         Could not load activities: {(error as Error)?.message ?? "Unknown error"}

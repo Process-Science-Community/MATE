@@ -36,6 +36,7 @@ import type {
   JobDetail,
   LogProbeResponse,
   CatalogModule,
+  UnavailableModule,
   ModuleSummary,
   OcelEventsPage,
   OcelObjectsPage,
@@ -548,6 +549,15 @@ export function useModuleCatalog() {
   return useQuery({
     queryKey: MODULE_CATALOG_KEY,
     queryFn: () => api<CatalogModule[]>("/api/v1/modules/catalog"),
+  });
+}
+
+/** The user's modules that do not run. Those that failed to start are missing from
+ *  `useModules`, as if they had been removed. */
+export function useModulesNotRunning() {
+  return useQuery({
+    queryKey: ["modules", "not-running", "mine"], // three parts, see MODULE_CATALOG_KEY
+    queryFn: () => api<UnavailableModule[]>("/api/v1/modules/not-running"),
   });
 }
 

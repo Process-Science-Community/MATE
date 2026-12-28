@@ -163,7 +163,7 @@ function PublishDialog({
           </p>
           {isLoading ? (
             <p className="text-xs text-muted-foreground">Loading…</p>
-          ) : isError ? (
+          ) : isError && !candidates ? (
             <p className="text-xs text-destructive">Couldn&apos;t load the shippable results.</p>
           ) : all.length === 0 ? (
             <p className="text-xs text-muted-foreground">

@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/cn";
 
@@ -56,11 +57,18 @@ export function CardEmpty({ children }: { children: ReactNode }) {
 
 /** Something went wrong fetching or rendering. Deliberately quiet: one failing
  * card must not shout over the eleven that worked. */
-export function CardError({ children }: { children: ReactNode }) {
+export function CardError({ onRetry, children }: { onRetry?: () => void; children: ReactNode }) {
   return (
-    <div className="flex h-full min-h-24 items-center justify-center px-3 text-center text-xs text-muted-foreground">
-      {children}
-    </div>
+    <CardEmpty>
+      <div role="status" className="flex flex-col items-center gap-2">
+        {children}
+        {onRetry && (
+          <Button size="sm" variant="outline" onClick={onRetry}>
+            Try again
+          </Button>
+        )}
+      </div>
+    </CardEmpty>
   );
 }
 

@@ -31,13 +31,18 @@ import "@xyflow/react/dist/style.css";
 import { cn } from "@/lib/cn";
 import { saveBlob } from "@/lib/download";
 import { toastError } from "@/lib/toast";
-import { useCanvasIdleVisibility, useFullscreen } from "./canvas-controls";
+import { CANVAS_HEIGHT, useCanvasIdleVisibility, useFullscreen } from "./canvas-controls";
 import {
   CanvasBusyChip,
   CanvasControlCluster,
   type CanvasResetSlotProps,
   type CanvasSettingsSlotProps,
 } from "./canvas-toolbar";
+
+// Module panels reach the layout and its edges through this file: it is on their import list.
+export * from "./edge-common";
+export { ElkEdge } from "./elk-edge";
+export { useElkGraph, type ElkGraph, type ElkRoute, type LayeredOptions } from "./elk-layout";
 
 interface CanvasShellProps extends CanvasSettingsSlotProps, CanvasResetSlotProps {
   nodes: Node[];
@@ -281,7 +286,9 @@ function CanvasInner({
     // unaffected; runtime external => module canvases inherit this free.
     <div
       ref={paneRef}
-      className="relative h-full w-full animate-in fade-in-0 duration-300"
+      // Handles never transition: our reduced-motion rule gives every element a transition of
+      // 0.01ms, and React Flow would measure a handle that changes side at its old place.
+      className="relative h-full w-full animate-in fade-in-0 duration-300 [&_[data-handlepos]]:transition-none"
       // Wheel-zoom and pointer-pan are extra activity signals that RF's
       // onMove* may not cover on every browser; capture-phase so RF can't
       // swallow them first.
@@ -405,11 +412,42 @@ export function CanvasShell(props: CanvasShellProps) {
   return (
     <div
       ref={containerRef}
-      className={props.className ?? "h-[640px] w-full overflow-hidden rounded-xl border bg-card"}
+      className={props.className ?? cn(CANVAS_HEIGHT, "w-full overflow-hidden rounded-xl border bg-card")}
     >
       <ReactFlowProvider>
         <CanvasInner {...props} isFullscreen={isFullscreen} onToggleFullscreen={toggle} />
       </ReactFlowProvider>
     </div>
+  );
+}
+
+const NOTHING: never[] = [];
+
+/**
+ * A message where the graph would be. The settings stay in reach, because another choice
+ * there is often the way out.
+ */
+export function CanvasMessage({
+  settings,
+  busy,
+  children,
+}: {
+  settings?: ReactNode;
+  busy?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <CanvasShell
+      nodes={NOTHING}
+      edges={NOTHING}
+      miniMap={false}
+      settings={settings}
+      busy={busy}
+      overlay={
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
+          <div className="pointer-events-auto max-h-full max-w-full overflow-y-auto">{children}</div>
+        </div>
+      }
+    />
   );
 }

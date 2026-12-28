@@ -110,7 +110,7 @@ export function ModuleGuidePanel() {
         <PanelHeader name={mod?.name} onClose={close} />
         <div className="min-h-0 flex-1 overflow-y-auto">
           {guide.isPending && visible && <GuideSkeleton />}
-          {guide.isError && (
+          {guide.isError && !guide.data && (
             <div className="space-y-3 p-4 text-sm text-muted-foreground">
               <p>The guide could not be loaded.</p>
               <Button type="button" size="sm" variant="outline" onClick={() => guide.refetch()}>

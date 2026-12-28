@@ -26,6 +26,7 @@ export {
   SERIES_COLORS,
   SEQUENTIAL_STEPS,
   CHART_CHROME,
+  CHART_TOOLTIP_STYLE,
   seriesColor,
   sequentialScale,
   divergingScale,

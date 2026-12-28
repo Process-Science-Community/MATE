@@ -31,6 +31,7 @@ import {
 } from "@/components/datasets/dataset-lineage-banner";
 import { useEventLog, useLogCounts } from "@/lib/queries";
 import { prefetchProcessTabs } from "@/lib/client-prefetch";
+import { isGone } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
 
 // Case-centric and object-centric (OCEL) logs get fully separate tab sets – the
@@ -55,7 +56,7 @@ export function ProcessDetailClient({ logId }: { logId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const qc = useQueryClient();
-  const { data: log, isLoading, isError, error, refetch } = useEventLog(logId);
+  const { data: log, isLoading, error, refetch } = useEventLog(logId);
   const counts = useLogCounts(log) ?? log;
   // Module search lives in the tab row (see below), so its state is lifted out
   // of ModuleGrid.
@@ -112,7 +113,7 @@ export function ProcessDetailClient({ logId }: { logId: string }) {
     // are interchangeable - no flash or jump when one hands over to the other.
     return <DetailSkeleton />;
   }
-  if (isError || !log) {
+  if (!log || isGone(error)) {
     return (
       <PageContainer>
         <ErrorState error={error} what="this process" onRetry={() => void refetch()} />

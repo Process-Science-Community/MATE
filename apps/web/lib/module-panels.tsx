@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, type ComponentType } from "react";
+import { Component, useEffect, useState, type ComponentType, type ReactNode } from "react";
 
-import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorState } from "@/components/error-state";
+import { PanelBodySkeleton } from "@/components/skeletons";
 import { rawFetch } from "@/lib/api";
 import { CORE_EXTERNALS, installModuleRuntime, scanBundleExternals } from "@/lib/module-runtime";
 import { runBundle } from "@/lib/run-bundle";
@@ -72,8 +73,33 @@ function pickPanel(exports: Record<string, unknown>): AnyComponent | null {
   return null;
 }
 
+function assetUrl(moduleId: string, file: string): string {
+  return `/api/v1/modules/${encodeURIComponent(moduleId)}/assets/${file}`;
+}
+
 function panelUrl(moduleId: string): string {
-  return `/api/v1/modules/${encodeURIComponent(moduleId)}/assets/panel.js`;
+  return assetUrl(moduleId, "panel.js");
+}
+
+/**
+ * The `require` a panel gets. `require.chunk` fetches a part of the panel that it imports on
+ * demand (`splitPanel` in `scripts/bundle-modules.mjs`); the chunk exports its module factory.
+ */
+function panelRequire(moduleId: string) {
+  const chunk = async (file: string) => {
+    try {
+      const res = await rawFetch(assetUrl(moduleId, file));
+      if (!res.ok) throw new Error(`Failed to load a part of ${moduleId} (HTTP ${res.status}).`);
+      const source = await res.text();
+      await installModuleRuntime(scanBundleExternals(source));
+      return runBundle(source, ffRequire);
+    } catch (err) {
+      // React.lazy keeps a failure for good, so "Try again" needs the panel evaluated anew.
+      _panelCache.delete(moduleId);
+      throw err;
+    }
+  };
+  return Object.assign((id: string) => ffRequire(id), { chunk });
 }
 
 async function evaluatePanel(
@@ -83,7 +109,7 @@ async function evaluatePanel(
 ): Promise<AnyComponent> {
   // Runtime must be complete before the bundle's require() shim fires.
   await Promise.all([core, installModuleRuntime(scanBundleExternals(source))]);
-  const exportsOut = runBundle(source, ffRequire);
+  const exportsOut = runBundle(source, panelRequire(moduleId));
   const Panel = pickPanel(exportsOut);
   if (!Panel) {
     throw new Error(
@@ -150,23 +176,23 @@ export function prefetchModulePanel(moduleId: string): void {
 /** Async React component that resolves the dynamic bundle on mount. */
 function DynamicModulePanel({ logId, moduleId }: ModulePanelProps) {
   const [Panel, setPanel] = useState<AnyComponent | null>(() => _panelCache.get(moduleId) ?? null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Error | null>(null);
 
   useEffect(() => {
-    if (Panel) return;
+    if (Panel || error) return;
     let cancelled = false;
     loadPanel(moduleId).then(
       (P) => {
         if (!cancelled) setPanel(() => P);
       },
       (err: Error) => {
-        if (!cancelled) setError(err.message);
+        if (!cancelled) setError(err);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [moduleId, Panel]);
+  }, [moduleId, Panel, error]);
 
   // Dev: pick up a watch rebuild when the author returns to the browser.
   useOnDevFocus(() => {
@@ -176,18 +202,13 @@ function DynamicModulePanel({ logId, moduleId }: ModulePanelProps) {
         setError(null);
         setPanel(() => P);
       },
-      (err: Error) => setError(err.message),
+      (err: Error) => setError(err),
     );
   });
 
-  if (error) {
-    return (
-      <div className="rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
-        Failed to load module panel: {error}
-      </div>
-    );
-  }
-  if (!Panel) return <PanelSkeleton />;
+  // Clearing the error runs the effect above again.
+  if (error) return <PanelFailure error={error} onRetry={() => setError(null)} />;
+  if (!Panel) return <PanelBodySkeleton />;
   return <Panel logId={logId} moduleId={moduleId} />;
 }
 
@@ -203,28 +224,43 @@ export function getModulePanel(
   return DynamicModulePanel;
 }
 
-// The most-seen skeleton in the app: shown while the runtime installs on the
-// first panel visit AND while any panel bundle loads. Shaped like a typical
-// module panel (title, toolbar/tab strip, canvas, stat row) to minimise the
-// layout jump when the real panel lands.
-function PanelSkeleton() {
+/**
+ * Contains a panel that throws while rendering, so the page around it (top bar,
+ * filter, tabs, origin line) stays usable. "Try again" mounts the panel afresh.
+ */
+export class PanelErrorBoundary extends Component<
+  { onRetry?: () => void; children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: unknown) {
+    return { error: error instanceof Error ? error : new Error(String(error)) };
+  }
+
+  render() {
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    return (
+      <PanelFailure
+        error={error}
+        onRetry={() => {
+          this.props.onRetry?.();
+          this.setState({ error: null });
+        }}
+      />
+    );
+  }
+}
+
+function PanelFailure({ error, onRetry }: { error: Error; onRetry: () => void }) {
   return (
-    <div className="space-y-4">
-      <div className="space-y-2">
-        <Skeleton className="h-8 w-72 max-w-full" />
-        <Skeleton className="h-4 w-96 max-w-full" />
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {Array.from({ length: 4 }).map((_, i) => (
-          <Skeleton key={i} className="h-9 w-24 rounded-md" />
-        ))}
-      </div>
-      <Skeleton className="h-[28rem] w-full rounded-xl" />
-      <div className="grid gap-4 sm:grid-cols-3">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <Skeleton key={i} className="h-16 w-full rounded-xl" />
-        ))}
-      </div>
+    <div className="rounded-xl border border-border bg-card/40 px-4 pb-6">
+      <ErrorState error={error} what="this module" onRetry={onRetry} back={null} />
+      <details className="mx-auto max-w-md text-center text-xs text-muted-foreground">
+        <summary className="cursor-pointer">Technical details</summary>
+        <p className="mt-2 break-words font-mono">{error.message}</p>
+      </details>
     </div>
   );
 }
