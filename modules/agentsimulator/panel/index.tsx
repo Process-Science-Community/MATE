@@ -140,10 +140,10 @@ export default function AgentSimulatorPanel({ logId }: { logId: string; moduleId
                 className="border-amber-500/60 text-amber-700 dark:text-amber-400"
                 title="The options differ from the run shown – Re-run to apply them"
               >
-                Settings changed
+                Re-run to apply
               </Badge>
             )}
-            <Button onClick={() => void run()} disabled={running || !cfgQuery.data}>
+            <Button onClick={() => void run()} busy={running} disabled={!running && !cfgQuery.data}>
               {running ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
               ) : (

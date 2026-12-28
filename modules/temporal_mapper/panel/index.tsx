@@ -162,7 +162,7 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
       >
         <PanelToolbar
           actions={
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" busy={busy}>
               {busy ? "Building…" : "Build map"}
             </Button>
           }

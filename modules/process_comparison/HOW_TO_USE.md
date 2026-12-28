@@ -38,7 +38,7 @@ The tabs are **Summary**, **Similarity**, **Process map**, **BPMN**, **Variants*
 
 ### Summary
 
-Five cards, each reading `value in A → value in B`, with the difference and, when A is not zero, the difference in percent: **Cases**, **Events**, **Distinct activities**, **Variants** and **Mean throughput**. Mean throughput is the average time from a case's first to its last event, shown as a duration, and its card says "lower is better". The arrow shows the direction: up when B is higher than A, down when it is lower. Green marks a higher figure and red a lower one, except for Mean throughput, where shorter is better and green means shorter.
+Five cards, each reading `value in A → value in B`, with the difference and, when A is not zero, the difference in percent: **Cases**, **Events**, **Distinct activities**, **Variants** and **Mean throughput**. Mean throughput is the average time from a case's first to its last event, shown as a duration, and its card says "time per case, shorter is better". The arrow shows the direction: up when B is higher than A, down when it is lower. Only Mean throughput is coloured, green for shorter and red for longer. The other figures have no better side.
 
 ### Similarity
 

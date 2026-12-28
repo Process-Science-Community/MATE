@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { SearchX, Sparkles } from "lucide-react";
 
 import { InfoHint, LegendDot } from "@/components/dashboards/kit";
@@ -72,7 +73,7 @@ export function Cv4cddPanel({ logId }: { logId: string; moduleId: string }) {
   }
   return (
     <PanelBody>
-      <SmallLogNotice results={results.data} />
+      <SmallLogNotice logId={logId} results={results.data} />
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <Drifts results={results.data} />
         <DriftMap logId={logId} />
@@ -81,7 +82,13 @@ export function Cv4cddPanel({ logId }: { logId: string; moduleId: string }) {
   );
 }
 
-function SmallLogNotice({ results: { n_windows, empty_windows } }: { results: Cv4cddResults }) {
+function SmallLogNotice({
+  logId,
+  results: { n_windows, empty_windows },
+}: {
+  logId: string;
+  results: Cv4cddResults;
+}) {
   if (!empty_windows) return null;
   const cases = n_windows - empty_windows;
   return (
@@ -89,9 +96,17 @@ function SmallLogNotice({ results: { n_windows, empty_windows } }: { results: Cv
       This log has only {cases} cases for {n_windows} windows, so the last {empty_windows} windows are
       empty and dark on the map. A drift marked where the dark area begins is not a change of the
       process.{" "}
-      {n_windows > MIN_WINDOWS
-        ? `To avoid it, set “Number of windows” on the log's Settings tab to ${Math.max(MIN_WINDOWS, cases)}.`
-        : `The detection needs at least ${MIN_WINDOWS} cases to fill every window.`}
+      {n_windows > MIN_WINDOWS ? (
+        <>
+          To avoid it, set “Number of windows” on the{" "}
+          <Link href={`/processes/${logId}?tab=settings`} className="underline underline-offset-2">
+            log&apos;s Settings tab
+          </Link>{" "}
+          to {Math.max(MIN_WINDOWS, cases)}.
+        </>
+      ) : (
+        `The detection needs at least ${MIN_WINDOWS} cases to fill every window.`
+      )}
     </PanelNotice>
   );
 }

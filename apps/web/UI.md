@@ -75,6 +75,8 @@ headings, controls and states:
   away what is on the screen.
 - `usePanelJob` and `PanelProgress` follow a job started from the panel. The platform already
   announces the end of every job, so a panel adds no toast.
+- A button whose action is running takes `busy`, not `disabled`: a disabled button loses the
+  keyboard focus.
 - A module that runs third-party plugins uses `PluginWorkspace`, a "metrics over time" module
   `MetricsOverTime`, a dashboard card [`components/dashboards/kit`](components/dashboards/kit/index.tsx).
 - Charts take their colours from the kit: eight, then fold the rest into "Other". Tooltips take

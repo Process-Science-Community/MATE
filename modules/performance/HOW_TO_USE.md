@@ -45,7 +45,7 @@ Dashed vertical lines mark the **median**, **p90** and **p95**: half, 90% and 95
 
 ### Slowest steps compared with the others
 
-The table lists the activities where cases spend unusually long, slowest first. The time measured is the time spent at an activity: the gap from one of its events to the next event of the same case. It covers the work and the wait before the next step. The last event of a case has no next event, so it is left out. An activity is listed when its average time spent is at least the median plus 1.5 times the interquartile range (IQR) of the average time spent across all activities, a standard outlier rule.
+The table lists the activities where cases spend unusually long, slowest first. The time measured is the time spent at an activity: the gap from one of its events to the next event of the same case. It covers the work and the wait before the next step. The last event of a case has no next event, so it is left out. An activity is listed when its average time spent is at least the median plus 1.5 times the interquartile range (IQR) of the average time spent across all activities, a standard outlier rule. So the table answers which steps are unusually slow, not where most time goes: a shorter step that every case passes can cost more time in total. **Performance Metrics (Java)** ranks all steps by total time.
 
 - **#**: the rank by average time spent.
 - **Activity**: the activity name. Click it to open the activity view.
@@ -61,7 +61,7 @@ Click a row to highlight it, and click it again to remove the highlight; nothing
 
 Lead time is the same number as **Avg cycle time**, which is why the page shows it only once. Cards follow the filters of their dashboard, so their figures can differ from this page, which has no filter bar. Each card has an info icon with a short explanation and an arrow (**Open in module**) that opens this page.
 
-- **Performance KPIs**: up to eight tiles: Cases, Events, Variants, Throughput, Avg cycle, Median cycle, P90 cycle and Lead time (labelled "Lead time (same as avg cycle)"), defined as above. Until you choose, a card shows all eight. The **Figures** list in the card's settings has one checkbox per tile and starts with P90 cycle time and Lead time unticked, and once you change any box the card shows exactly the ticked tiles. Clicking a tile opens this page.
+- **Performance KPIs**: up to eight tiles: Cases, Events, Variants, Throughput, Avg cycle time, Median cycle time, P90 cycle time and Lead time (labelled "Lead time (same as avg cycle time)"), defined as above. Until you choose, a card shows all eight. The **Figures** list in the card's settings has one checkbox per tile and starts with P90 cycle time and Lead time unticked, and once you change any box the card shows exactly the ticked tiles. Clicking a tile opens this page.
 - **Bottlenecks**: horizontal bars for the activities flagged as bottlenecks, longest average time spent first. Hover a bar for its **Avg time spent**. **Activities shown** (3 to 20, default 8) sets how many bars appear, and fewer appear when fewer activities are flagged. Clicking a bar opens that activity's view. An empty card reads "No bottlenecks detected."
 - **Activity throughput**: vertical bars for the most frequent activities, counted in events, so an activity that occurs several times in a case counts each time. **Activities shown** (3 to 25, default 10) sets how many. Clicking a bar opens that activity's view.
 

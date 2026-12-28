@@ -357,13 +357,13 @@ function ActivityTable({ logId, rows }: { logId: string; rows: ActivityRow[] }) 
       <TableHeader>
         <TableRow>
           <TableHead>Activity</TableHead>
-          <TableHead className="text-right">Occurrences</TableHead>
-          <TableHead className="text-right">Cases</TableHead>
+          <TableHead className="text-right">Total dwell</TableHead>
+          <TableHead className="text-right">Share</TableHead>
           <TableHead className="text-right">Median dwell</TableHead>
           <TableHead className="text-right">P90 dwell</TableHead>
           {withProcessing && <TableHead className="text-right">Avg processing</TableHead>}
-          <TableHead className="text-right">Total dwell</TableHead>
-          <TableHead className="text-right">Share</TableHead>
+          <TableHead className="text-right">Occurrences</TableHead>
+          <TableHead className="text-right">Cases</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -376,8 +376,10 @@ function ActivityTable({ logId, rows }: { logId: string; rows: ActivityRow[] }) 
                 {row.activity}
               </Link>
             </TableCell>
-            <TableCell className="text-right tabular-nums">{count(row.occurrences)}</TableCell>
-            <TableCell className="text-right tabular-nums">{count(row.cases)}</TableCell>
+            <TableCell className="text-right tabular-nums">
+              {seconds(row.total_dwell_seconds)}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{pct(row.dwell_share)}</TableCell>
             <TableCell className="text-right tabular-nums">
               {seconds(row.median_dwell_seconds)}
             </TableCell>
@@ -389,10 +391,8 @@ function ActivityTable({ logId, rows }: { logId: string; rows: ActivityRow[] }) 
                 {seconds(row.avg_processing_seconds)}
               </TableCell>
             )}
-            <TableCell className="text-right tabular-nums">
-              {seconds(row.total_dwell_seconds)}
-            </TableCell>
-            <TableCell className="text-right tabular-nums">{pct(row.dwell_share)}</TableCell>
+            <TableCell className="text-right tabular-nums">{count(row.occurrences)}</TableCell>
+            <TableCell className="text-right tabular-nums">{count(row.cases)}</TableCell>
           </TableRow>
         ))}
       </TableBody>
@@ -406,12 +406,12 @@ function TransitionTable({ logId, rows }: { logId: string; rows: TransitionRow[]
       <TableHeader>
         <TableRow>
           <TableHead>Hand-off</TableHead>
-          <TableHead className="text-right">Occurrences</TableHead>
-          <TableHead className="text-right">Cases</TableHead>
-          <TableHead className="text-right">Median wait</TableHead>
-          <TableHead className="text-right">P90 wait</TableHead>
           <TableHead className="text-right">Total wait</TableHead>
           <TableHead className="text-right">Share</TableHead>
+          <TableHead className="text-right">Median wait</TableHead>
+          <TableHead className="text-right">P90 wait</TableHead>
+          <TableHead className="text-right">Occurrences</TableHead>
+          <TableHead className="text-right">Cases</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -430,18 +430,18 @@ function TransitionTable({ logId, rows }: { logId: string; rows: TransitionRow[]
                 {row.to_activity}
               </Link>
             </TableCell>
-            <TableCell className="text-right tabular-nums">{count(row.occurrences)}</TableCell>
-            <TableCell className="text-right tabular-nums">{count(row.cases)}</TableCell>
+            <TableCell className="text-right tabular-nums">
+              {seconds(row.total_wait_seconds)}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{pct(row.wait_share)}</TableCell>
             <TableCell className="text-right tabular-nums">
               {seconds(row.median_wait_seconds)}
             </TableCell>
             <TableCell className="text-right tabular-nums">
               {seconds(row.p90_wait_seconds)}
             </TableCell>
-            <TableCell className="text-right tabular-nums">
-              {seconds(row.total_wait_seconds)}
-            </TableCell>
-            <TableCell className="text-right tabular-nums">{pct(row.wait_share)}</TableCell>
+            <TableCell className="text-right tabular-nums">{count(row.occurrences)}</TableCell>
+            <TableCell className="text-right tabular-nums">{count(row.cases)}</TableCell>
           </TableRow>
         ))}
       </TableBody>

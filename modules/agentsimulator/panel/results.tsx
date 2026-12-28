@@ -31,6 +31,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
+import { formatDuration } from "@/lib/format";
 
 import ArrivalsComparison from "../widgets/ArrivalsComparison";
 import CycleTimeComparison from "../widgets/CycleTimeComparison";
@@ -94,7 +95,7 @@ export function Results({ logId, data }: { logId: string; data: AgentSimResult }
             <Badge variant="secondary">{data.params?.mode}</Badge>
             <Badge variant="outline">{data.simulation?.num_logs ?? 0} logs</Badge>
             {data.runtime_seconds != null && (
-              <Badge variant="outline">{data.runtime_seconds}s</Badge>
+              <Badge variant="outline">{formatDuration(data.runtime_seconds)}</Badge>
             )}
           </>
         }
@@ -110,11 +111,11 @@ export function Results({ logId, data }: { logId: string; data: AgentSimResult }
           <KpiTile label="Sim cases / run" value={`${data.simulation?.avg_cases ?? "–"}`} />
           <KpiTile
             label="Real cycle (median)"
-            value={`${data.cycle_time?.real_stats.median_h ?? "–"}h`}
+            value={hours(data.cycle_time?.real_stats.median_h)}
           />
           <KpiTile
             label="Sim cycle (median)"
-            value={`${data.cycle_time?.sim_stats.median_h ?? "–"}h`}
+            value={hours(data.cycle_time?.sim_stats.median_h)}
           />
         </KpiGrid>
       </PanelSection>
@@ -452,9 +453,12 @@ function PreviewTable({ data }: { data: AgentSimResult }) {
   );
 }
 
+/** Hours as every other module shows a duration. */
+const hours = (h: number | null | undefined) => formatDuration(h == null ? null : h * 3600);
+
 function cycleCaption(data: AgentSimResult): string {
   const r = data.cycle_time?.real_stats;
   const s = data.cycle_time?.sim_stats;
   if (!r || !s) return "Case-duration distribution.";
-  return `Case duration – real median ${r.median_h}h / p90 ${r.p90_h}h · simulated median ${s.median_h}h / p90 ${s.p90_h}h.`;
+  return `Case duration – real median ${hours(r.median_h)} / p90 ${hours(r.p90_h)} · simulated median ${hours(s.median_h)} / p90 ${hours(s.p90_h)}.`;
 }

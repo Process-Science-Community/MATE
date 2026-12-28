@@ -476,8 +476,8 @@ The producer does nothing special — the platform **auto-emits `<module_id>.com
 When the user opens a process page:
 
 - The platform checks each module's `requirements.event_log` against the log's detected schema → **available / unavailable** (e.g. *"This module needs a `resource` column on events"*).
-- The platform checks `requirements.modules` (hard) and `optional_modules` (soft) against the loaded module set → status badge on the module card (*Limited* or *Unavailable*, with the reason as a tooltip).
-- Unavailable modules are rendered **greyed-out** with an inline tooltip explaining what is missing and (where applicable) how to fix it (install the missing module, add the required column, etc.).
+- The platform checks `requirements.modules` (hard) and `optional_modules` (soft) against the loaded module set → status badge on the module card (*Limited* or *Unavailable*, with the reason on the card).
+- Unavailable modules are rendered **greyed-out** with a line on the card explaining what is missing and (where applicable) how to fix it (install the missing module, add the required column, etc.).
 
 ### 5.9 Submodules
 
@@ -609,7 +609,7 @@ Each module card (shadcn `Card`):
 | State | Visual | Behaviour |
 |---|---|---|
 | **available** | Full colour, hover lift, `cursor-pointer` | Clicking opens `/processes/{logId}/modules/{moduleId}`. Card body shows the module's lightweight summary (`frontend.panel` may export a `Summary` component; otherwise a default 2-line description). |
-| **unavailable – log requirements unmet** | Greyed (`opacity-60`, no hover lift), `cursor-not-allowed` | Click is suppressed. A `Tooltip` lists the unmet `requirements.event_log` (e.g. *"Needs a `cost` column on events"*, *"Needs at least 100 events; this log has 23"*). A `Badge` reads "Unavailable". |
+| **unavailable – log requirements unmet** | Greyed (`opacity-60`, no hover lift), `cursor-not-allowed` | Click is suppressed. The card lists the unmet `requirements.event_log` (e.g. *"Needs a `cost` column on events"*, *"Needs at least 100 events; this log has 23"*). A `Badge` reads "Unavailable". |
 | **unavailable – missing hard module dep** | Greyed | `Tooltip`: *"Requires the *Discovery* module – not currently installed. "*. |
 | **degraded – missing optional module dep** | Full colour, but with an amber `Badge` "Limited" | Clickable. Inline note explains what's missing and what feature is unavailable. |
 | **disabled by user (in Settings)** | Hidden by default; toggle in section header to show greyed | Clicking is suppressed; the card carries a "Disabled" badge. |

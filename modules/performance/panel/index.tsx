@@ -82,7 +82,7 @@ export function PerformancePanel({ logId }: { logId: string; moduleId: string })
       ) : (
         <PanelSection
           title="Slowest steps compared with the others"
-          description="Steps where cases spend unusually long."
+          description="Only steps that take far longer than a typical step. A shorter step that every case passes can cost more time in total: Performance Metrics (Java) ranks all steps by total time."
           hint={
             <InfoHint label="What counts as a bottleneck?">
               <p>

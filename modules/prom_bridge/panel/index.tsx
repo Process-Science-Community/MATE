@@ -176,6 +176,13 @@ function ContinueWith({
   );
 }
 
+/** ProM's help texts are written in HTML. */
+const plainText = (html: string) =>
+  html
+    .replace(/<br\s*\/?>|<\/?p>/gi, "\n")
+    .replace(/<\/?[a-z][^>]*>/gi, "")
+    .trim();
+
 const optionOf = (p: ProMPlugin) => ({
   value: p.name,
   label: p.name,
@@ -289,7 +296,9 @@ function RunForm({ start, plugins, runs }: { start: FormStart; plugins: ProMPlug
             options={options}
             onChange={(name) => pick(plugins.find((p) => p.name === name)?.variants[0]?.id ?? "")}
           />
-          {found?.plugin.help && <p className="text-xs text-muted-foreground">{found.plugin.help}</p>}
+          {found?.plugin.help && (
+            <p className="text-xs whitespace-pre-line text-muted-foreground">{plainText(found.plugin.help)}</p>
+          )}
           {found?.plugin.package && <p className="text-xs text-muted-foreground">ProM package: {found.plugin.package}</p>}
         </PanelField>
 

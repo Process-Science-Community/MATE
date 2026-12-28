@@ -147,7 +147,7 @@ export default function ConformancePanel({ logId }: { logId: string; moduleId: s
           actions={
             <>
               {uploadButton("outline")}
-              <Button disabled={running} onClick={startRun}>
+              <Button busy={running} onClick={startRun}>
                 {running ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />}
                 {running ? "Running…" : "Run conformance"}
               </Button>

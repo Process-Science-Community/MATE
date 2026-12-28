@@ -373,14 +373,15 @@ function SummaryTab({ logId, sides, labels }: TabProps) {
   );
 }
 
-/** Not a `KpiTile`: its colour and arrow say good or bad, these say more or less. */
+/** Not a `KpiTile`: its arrow says good or bad, this one more or less. Only a figure with a
+ * better side is coloured: more cases or variants are neither good nor bad. */
 function DeltaTile({ kpi }: { kpi: SummaryKpi }) {
   const fmt = (v: number) => (kpi.unit === "seconds" ? formatDuration(v) : formatNumber(v));
   // Darker than the map's DELTA_COLOR: this is small text, which needs more contrast.
   const color =
-    kpi.delta === 0
+    kpi.delta === 0 || !kpi.lower_is_better
       ? "text-muted-foreground"
-      : kpi.delta > 0 !== kpi.lower_is_better
+      : kpi.delta < 0
         ? "text-green-700 dark:text-green-400"
         : "text-red-700 dark:text-red-400";
   const Arrow = kpi.delta > 0 ? ArrowUp : kpi.delta < 0 ? ArrowDown : Minus;
@@ -400,12 +401,14 @@ function DeltaTile({ kpi }: { kpi: SummaryKpi }) {
         <Arrow className="size-3 shrink-0" aria-hidden />
         <span>
           {sign}
-          {fmt(Math.abs(kpi.delta))}
+          {fmt(Math.abs(kpi.delta)).replace("~", "")}
           {kpi.pct_delta !== null && ` (${pct(kpi.pct_delta)})`}
         </span>
       </div>
       {kpi.lower_is_better && (
-        <div className="mt-0.5 text-[11px] text-muted-foreground">lower is better</div>
+        <div className="mt-0.5 text-[11px] text-muted-foreground">
+          time per case, shorter is better
+        </div>
       )}
     </div>
   );

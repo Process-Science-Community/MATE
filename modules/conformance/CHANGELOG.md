@@ -15,6 +15,7 @@
 - The page without a model links to Discovery, where you can mine one.
 - The dashboard cards say when their data could not be loaded, instead of asking for a new check.
 - An update of the module keeps the stored results. It used to ask for a new check.
+- With the keyboard, the focus stays on the run button while a run is going. It used to jump to the top of the page.
 
 ## 1.1.0
 

@@ -628,12 +628,17 @@ export function MateAiSidebar() {
       aria-label="MATE AI assistant"
       // Zero width when closed: `inert` also keeps Tab out of the invisible panel.
       inert={!open}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") setOpen(false);
+      }}
       className={cn(
+        // Docked beside the page from `lg` up; an overlay on narrower screens, like the guide.
         "flex h-full shrink-0 flex-col overflow-hidden border-l border-white/10 [border-top-color:var(--glass-refraction-top)] bg-sidebar/85 text-sidebar-foreground backdrop-blur-xl backdrop-saturate-150 transition-[width] duration-300 ease-in-out supports-[backdrop-filter]:bg-sidebar/70",
-        open ? "w-[380px]" : "w-0 border-l-0",
+        "max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:shadow-2xl",
+        open ? "w-[min(380px,100vw)]" : "w-0 border-l-0",
       )}
     >
-      <div className="flex h-full w-[380px] min-w-[380px] flex-col">
+      <div className="flex h-full w-[min(380px,100vw)] flex-col">
         {/* Header */}
         <header className="flex items-center gap-2.5 border-b border-sidebar-border px-4 py-3">
           <div

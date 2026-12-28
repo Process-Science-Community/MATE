@@ -541,7 +541,7 @@ function DownloadButton({ label, path, children }: { label: string; path: string
 export function RunButton({ busy, missing, onRun }: { busy: boolean; missing: string[]; onRun: () => void }) {
   return (
     <div className="space-y-2">
-      <Button className="w-full" disabled={busy || missing.length > 0} onClick={onRun}>
+      <Button className="w-full" busy={busy} disabled={!busy && missing.length > 0} onClick={onRun}>
         {busy ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />}
         {busy ? "Running…" : "Run"}
       </Button>

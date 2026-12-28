@@ -234,7 +234,7 @@ export default function PcompPanel({ logId }: { logId: string; moduleId: string 
   }
 
   const runButton = (
-    <Button disabled={running} onClick={() => start.mutate()}>
+    <Button busy={running} onClick={() => start.mutate()}>
       {running ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />}
       {running ? "Running…" : `Run ${test} test`}
     </Button>

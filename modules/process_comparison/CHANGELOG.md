@@ -13,6 +13,8 @@
 - A tab that fails offers to try again.
 - Results that are already on the page stay there when refreshing them in the background fails. An error used to replace them.
 - In a dense map shown side by side, the faint connections are drawn stronger the more often they occur, like the others.
+- Only **Mean throughput** is green or red. More cases, events, activities or variants are neither good nor bad and used to be green.
+- **Mean throughput** says that it is the time per case. A shorter time reads `-13 min`, not `-~13 min`.
 
 ## 1.0.3
 

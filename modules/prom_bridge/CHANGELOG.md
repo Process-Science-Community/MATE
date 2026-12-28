@@ -17,6 +17,8 @@
 - Runs are limited to 25 minutes by default (before: 30), so the message says what happened before the server's own limit ends the job.
 - Only administrators can point the module at another engine when the platform defines one, and the platform's access token is never sent to another address.
 - Uploading a plugin package checks the unpacked size, so a manipulated archive cannot exhaust the engine's memory.
+- Descriptions of ProM plugins no longer show HTML such as `<br/>`.
+- With the keyboard, the focus stays on the run button while a run is going. It used to jump to the top of the page.
 
 ## 0.1.2
 

@@ -47,11 +47,11 @@ Durations are rounded for display, and a `~` marks the rounding, for example `~3
 Under **Where cases dwell longest**: a bar chart of the top activities by **Total dwell**, and a table below it with one row per activity. The dwell time of an event is the wall-clock gap from its timestamp to the next event of the same case: the wait plus the work. The info icon next to the title explains it.
 
 - **Activity**: the name. Click it to open the activity view.
-- **Occurrences** and **Cases**: how many events the activity has and in how many cases it occurs.
-- **Median dwell** and **P90 dwell**: the typical gap and the gap that only 10% of the events exceed.
-- **Avg processing**: the average event duration. The column appears only when the log has an `end_timestamp`.
 - **Total dwell**: the sum of all gaps. The rows are ranked by it, so the top rows are the bottlenecks.
 - **Share**: the activity's part of the total dwell of all listed activities.
+- **Median dwell** and **P90 dwell**: the typical gap and the gap that only 10% of the events exceed.
+- **Avg processing**: the average event duration. The column appears only when the log has an `end_timestamp`.
+- **Occurrences** and **Cases**: how many events the activity has and in how many cases it occurs.
 
 The last event of a case has no next event, so it counts in **Occurrences** but not in the dwell figures. An empty tab reads "No activity timings for this log."
 
@@ -60,9 +60,9 @@ The last event of a case has no next event, so it counts in **Occurrences** but 
 The same layout, titled **Hand-offs with the longest wait**, for the directly-follows pairs: a bar chart of the top pairs by **Total wait**, written `A → B`, and a table.
 
 - **Hand-off**: the two activity names; each one links to its activity view.
-- **Occurrences** and **Cases**: how often the pair occurs and in how many cases.
-- **Median wait** and **P90 wait**: the typical gap between the two events and the gap that only 10% of the hand-offs exceed.
 - **Total wait** and **Share**: the sum of all gaps and its part of the total of all listed hand-offs. The rows are ranked by total wait.
+- **Median wait** and **P90 wait**: the typical gap between the two events and the gap that only 10% of the hand-offs exceed.
+- **Occurrences** and **Cases**: how often the pair occurs and in how many cases.
 
 The wait is measured from the timestamp of the first event to the timestamp of the next event of the same case. It is the dwell time of the first activity, split by the activity that follows, so it still contains the first activity's own work. An empty tab reads "No hand-offs for this log."
 

@@ -8,6 +8,8 @@
 - The chart tooltip is readable in dark mode.
 - When a ranking cannot be loaded, the page says why and offers to try again.
 - When an update of the figures fails, those already shown stay. A failed update used to replace them with an error.
+- **Total dwell** and **Share**, by which the table is ranked, come right after the activity; the same for the waits of hand-offs. On a phone they were out of sight.
+- Tiles stand two in a row on a phone, and their texts are no longer cut off.
 
 ## 1.0.2
 

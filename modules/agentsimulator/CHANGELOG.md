@@ -11,6 +11,9 @@
 - When the result cannot be loaded, the page and the dashboard cards say so. Before, they offered a new run.
 - The page no longer asks the server for new runs every 15 seconds. It looks when you open it or come back to its tab.
 - An update of AgentSimulator keeps the stored result. It used to ask for a new run.
+- Cycle times and the run time read like in the other modules, for example `~2 d 1 h` instead of `49.25h`.
+- The badge for changed options reads **Re-run to apply**, as in Actor Performance.
+- With the keyboard, the focus stays on the run button while a run is going. It used to jump to the top of the page.
 
 ## 1.0.3
 

@@ -68,7 +68,7 @@ export function formatStamp(iso: string): string {
 /** What is known about the result, and nothing more. */
 export function describeComputed(o: ModuleOrigin): string {
   const c = o.computed;
-  if (!c) return "No stored result, computed when you opened this page";
+  if (!c) return "No stored result: what is shown was computed when you opened this page";
   const on = c.data_revision === null ? "" : ` on data revision ${c.data_revision}`;
   const text = c.last_at
     ? `Stored result, computed ${formatStamp(c.last_at)}${on}`

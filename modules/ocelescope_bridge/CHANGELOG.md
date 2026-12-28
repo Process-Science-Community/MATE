@@ -12,6 +12,7 @@
 - Objects related without a qualifier no longer add an empty choice to the qualifier list.
 - A new runtime always gets the package versions the bridge was tested with. An installed one stays.
 - When memory runs out, the server stops the plugin first.
+- With the keyboard, the focus stays on the run button while a run is going. It used to jump to the top of the page.
 
 ## 0.2.2
 

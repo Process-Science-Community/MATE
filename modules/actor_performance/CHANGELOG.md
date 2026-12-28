@@ -9,6 +9,7 @@
 - When the result cannot be loaded, the page says so and offers a retry. Before, it looked as if there was no result.
 - The page checks the graph engine every few seconds only for administrators while the engine is down. Others have **Check again**.
 - An update of the module keeps the stored result. It used to ask for a new run.
+- With the keyboard, the focus stays on the run button while a run is going. It used to jump to the top of the page.
 
 ## 1.0.3
 

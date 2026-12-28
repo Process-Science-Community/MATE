@@ -14,6 +14,7 @@
 - An update of Pcomp keeps the stored results.
 - The guide says when the permutation test takes the duration of events into account.
 - A problem is shown on the page instead of in a browser alert.
+- With the keyboard, the focus stays on the run button while a run is going. It used to jump to the top of the page.
 
 ## 1.0.2
 

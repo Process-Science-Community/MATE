@@ -9,6 +9,7 @@
 - The earlier conversation about a drift is there again after a reload. It used to come back only with the next question. Only the owner of the log sees it.
 - After the log's data has changed, explanations and conversations about the earlier data are no longer shown or continued. An update of the module keeps them; the next analysis used to delete the explanations of the version before.
 - Drift types have the same colours as in CV4CDD. A drift can be selected with the keyboard.
+- With the keyboard, the focus stays on the run button while a run is going. It used to jump to the top of the page.
 
 ## 1.0.4
 

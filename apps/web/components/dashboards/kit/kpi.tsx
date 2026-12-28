@@ -56,7 +56,7 @@ export function KpiTile({
   const body = (
     <>
       <div className="flex items-center gap-1 text-muted-foreground">
-        <span className="truncate text-[11px] uppercase tracking-wide">{label}</span>
+        <span className="min-w-0 text-[11px] uppercase tracking-wide">{label}</span>
         {info && (
           <InfoHint label={`What does ${label} mean?`} className="relative z-[1]">
             {info}
@@ -82,7 +82,7 @@ export function KpiTile({
           </span>
         </div>
       )}
-      {hint && <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{hint}</div>}
+      {hint && <div className="mt-0.5 text-[11px] text-muted-foreground">{hint}</div>}
     </>
   );
 
@@ -122,11 +122,11 @@ export function KpiTile({
  */
 export function KpiGrid({
   children,
-  minTileWidth = 150,
+  minTileWidth = 130,
   className,
 }: {
   children: ReactNode;
-  /** Narrowest a tile may get before the grid drops to fewer columns. */
+  /** Narrowest a tile may get before the grid drops to fewer columns. 130 fits two on a phone. */
   minTileWidth?: number;
   className?: string;
 }) {

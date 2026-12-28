@@ -196,7 +196,7 @@ export default function ActorPerformancePanel({ logId }: { logId: string; module
                 Re-run to apply
               </Badge>
             )}
-            <Button onClick={() => void run()} disabled={running || !cfg.data || !healthy}>
+            <Button onClick={() => void run()} busy={running} disabled={!running && (!cfg.data || !healthy)}>
               {running ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
               ) : ready ? (

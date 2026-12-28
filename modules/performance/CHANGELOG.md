@@ -12,6 +12,9 @@
 - When an update of the figures fails, those already shown stay. A failed update used to replace them with an error.
 - Chart tooltips are readable in dark mode.
 - The help of the Activity throughput card says what it counts: events per activity.
+- The table of slow steps says that it lists only unusually slow steps, not where most time goes in total.
+- The tiles of the **Performance KPIs** card have the names and the unit of the page, for example **Avg cycle time** and `3.3 cases/day`.
+- Tiles stand two in a row on a phone.
 
 ## 1.0.4
 

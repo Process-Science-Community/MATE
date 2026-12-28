@@ -22,7 +22,7 @@ AgentSimulator learns from your log how the people and systems in your process w
 
 ### In the panel
 
-Four options sit in the bar at the top. Pressing the run button saves them for this event log, and a dashboard run uses the saved values. After a run, a badge "Settings changed" appears while the options differ from the result on screen. An administrator can lock the values; then the options are read-only and every run uses the administrator's values.
+Four options sit in the bar at the top. Pressing the run button saves them for this event log, and a dashboard run uses the saved values. After a run, a badge "Re-run to apply" appears while the options differ from the result on screen. An administrator can lock the values; then the options are read-only and every run uses the administrator's values.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -51,7 +51,7 @@ The badges name the mode, `autonomous`, `orchestrated` or `main_results` for the
 - **REDD**, the Relative Event Distribution: how different the times of the events measured from the start of their case are, in hours.
 - **CTDD**, the Cycle Time Distribution: how different the durations of whole cases are, in hours. It reflects the processing times together with the congestion.
 
-NGD is a total-variation distance, and the other four are Earth Mover's distances. Below the tiles, four figures give the number of **Test cases** and their events, the average number of cases per simulated log (**Sim cases / run**) and the median cycle time of the real and of the simulated logs in hours.
+NGD is a total-variation distance, and the other four are Earth Mover's distances. Below the tiles, four figures give the number of **Test cases** and their events, the average number of cases per simulated log (**Sim cases / run**) and the median cycle time of the real and of the simulated logs.
 
 The real log in all comparisons is the test log, roughly the newest fifth of the events of your log. The model learns from the earlier part, see Method.
 

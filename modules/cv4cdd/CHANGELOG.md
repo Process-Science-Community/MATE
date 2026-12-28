@@ -6,6 +6,7 @@
 - The page tells apart that no detection has run, that it ran and found nothing, and that the results could not be loaded. The last case offers **Try again**; it used to read "No drifts detected yet". When only an update fails, the drifts already shown stay.
 - With fewer cases than windows, a notice says how many windows are empty and which setting fixes it. The empty part of the map looked like a change of the process.
 - Drift types have the same colours in the list, on the drift map and in the over-time modules. Labels on the map are easier to read.
+- The notice about empty windows links to the log's Settings tab.
 
 ## 1.0.2
 

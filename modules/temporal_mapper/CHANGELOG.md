@@ -7,6 +7,7 @@
 - Maps with thousands of arrows no longer freeze the page.
 - Values outside the allowed range are corrected when you leave the field. A map that could not be built says why and offers **Try again**.
 - **Most frequent patterns** reads "A → B" instead of the internal name, and an activity links to its page.
+- With the keyboard, the focus stays on the run button while a run is going. It used to jump to the top of the page.
 
 ## 0.2.2
 

@@ -143,7 +143,7 @@ export function ConceptDriftExplainerPanel({ logId, moduleId }: { logId: string;
         >
           <DriftTable drifts={drifts} selectedKey={driftKey} onSelect={setSelectedKey} />
           <div className="flex flex-wrap items-center gap-3">
-            <Button size="sm" onClick={run} disabled={!ready || !hasIndexable || running}>
+            <Button size="sm" onClick={run} busy={running} disabled={!running && (!ready || !hasIndexable)}>
               <Play aria-hidden />
               {running ? "Running…" : "Run analysis"}
             </Button>
