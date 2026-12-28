@@ -49,6 +49,7 @@ from mate.api.events import EventBus, get_event_bus
 from mate.api.jobs.queue import JobQueue, Lane
 from mate.api.jobs.slots import LIGHT_SLOTS, LIGHT_SLOTS_PER_USER, ComputeTicket, FairSlots
 from mate.api.jobs.supervisor import ChildHandle, get_child_supervisor
+from mate.api.storage.free_space import storage_trouble
 from mate.api.uuid7 import uuid7_str
 from mate.sdk import Cancelled as SdkCancelled
 
@@ -1448,7 +1449,7 @@ class JobRuntime:
             return
         except Exception as exc:
             logging.exception("Job handler failed for %s", job_id)
-            error = _DATABASE_LOST if is_database_away(exc) else str(exc)
+            error = _DATABASE_LOST if is_database_away(exc) else storage_trouble(exc) or str(exc)
             await self._end(handle, "failed", error)
             await bus.publish(
                 "job.failed",

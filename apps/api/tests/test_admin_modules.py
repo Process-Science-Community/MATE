@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 from httpx import AsyncClient
 
+from mate.api.modules.installer import install_problems
 from tests.conftest import TEST_USER_ID, _sample_mod_client
 from tests.test_modules_per_user import (
     OTHER_USER_ID,
@@ -232,7 +233,7 @@ async def test_withhold_non_default_rejected(admin_client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_modules_that_do_not_run_are_reported(tmp_path) -> None:
+async def test_modules_that_do_not_run_are_reported(tmp_path, monkeypatch) -> None:
     """A module that failed to start was only missing from the list: its users thought it had
     been removed, and nobody was told. The reason stays with the admins."""
     root = tmp_path / "modules"
@@ -252,6 +253,12 @@ async def test_modules_that_do_not_run_are_reported(tmp_path) -> None:
         assert errors.keys() == {"crashes", "needs_it", "bad_manifest"}
         assert "boom" in errors["crashes"]
         assert "absent" in errors["needs_it"]
+
+        # Runs, but without its packages: the admin sees why, for users it is there.
+        monkeypatch.setitem(install_problems, "sample_mod", "no route to host")
+        rows = (await client.get("/api/v1/admin/modules")).json()
+        problems = {r["id"]: r["install_problem"] for r in rows if r["install_problem"]}
+        assert problems == {"sample_mod": "no route to host"}
 
         await client.get("/api/v1/modules")  # gives the account the bundled modules
         mine = (await client.get("/api/v1/modules/not-running")).json()

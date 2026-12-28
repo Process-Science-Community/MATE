@@ -2388,6 +2388,11 @@ class ModuleLoader:
                     module_version=self.run_version(self.cache_owner(module_id)),
                     settings=settings,
                     software=running.software if running is not None else None,
+                    submodule=(
+                        {"id": module_id, "version": self.run_version(module_id) or ""}
+                        if self.cache_owner(module_id) != module_id
+                        else None
+                    ),
                 )
                 if log_id
                 else _UnboundCache()

@@ -29,7 +29,7 @@ from mate.api.mcp.consent import MCP_EGRESS_CONSENT_KEY
 from mate.api.mcp.errors import MCPToolError
 from mate.api.mcp.scopes import ALL_SCOPES, SCOPE_MODULES_READ
 from mate.api.mcp.toolsets import analysis
-from mate.api.modules.cache import ResultCache
+from mate.api.modules.cache import DataVersion, ResultCache
 from mate.sdk.decorators import route as sdk_route
 from mate.sdk.manifest import EventLogRequirements, Manifest, OutputEntry, Requirements
 
@@ -226,7 +226,10 @@ async def test_wall_output_data_blocks_raw_rows_and_serves_cache(client: AsyncCl
         assert ei.value.code == "conflict"
         assert "leak" not in str(ei.value)
 
-        await ResultCache("mcpan-out-log", "mcpan_out_mod", TEST_USER_ID).set("rows", [{"a": 1}])
+        cache = ResultCache(
+            "mcpan-out-log", "mcpan_out_mod", TEST_USER_ID, data_version=DataVersion(0, None)
+        )
+        await cache.set("rows", [{"a": 1}])
         out = await analysis.get_module_output_data(
             _ctx(_principal()),
             module_id="mcpan_out_mod",
@@ -408,10 +411,12 @@ async def test_get_process_overview_concurrent_skips_failures(client: AsyncClien
 async def test_get_module_results_canonical_public_keys_only(client: AsyncClient) -> None:
     await _seed_log("mcpan-res-log")
     async with _fake_module("mcpan_res_mod", SimpleNamespace()):
-        cache = ResultCache("mcpan-res-log", "mcpan_res_mod", TEST_USER_ID)
-        (cache.dir / "kpis.json").write_text(json.dumps({"n": 1}))
+        cache = ResultCache(
+            "mcpan-res-log", "mcpan_res_mod", TEST_USER_ID, data_version=DataVersion(0, None)
+        )
+        await cache.set("kpis", {"n": 1})
+        await cache.set("model", b"PAR1")
         (cache.dir / "__ai_guidance.json").write_text(json.dumps({"secret": True}))
-        (cache.dir / "model.parquet").write_bytes(b"PAR1")
         variant = cache.dir / "_v_abc"
         variant.mkdir()
         (variant / "kpis.json").write_text(json.dumps({"n": 999}))
@@ -455,11 +460,11 @@ async def test_results_from_before_a_data_change_are_not_handed_out(client: Asyn
 
         before = await cache()
         await before.set("fitness", {"value": 0.91})
-        # Written by an earlier version of MATE, after the import.
+        # Written by a version of MATE that did not record which module version computed it.
         (before.dir / "legacy.json").write_text('{"value": 0.77}')
         results, outdated, chat = await handed_out()
-        assert set(results) == {"fitness", "legacy"} and not outdated
-        assert "0.91" in chat and "0.77" in chat
+        assert set(results) == {"fitness"} and outdated == ["legacy"]
+        assert "0.91" in chat and "0.77" not in chat
         assert in_guidance == [{"value": 0.91}, True]
 
         changed = await client.put(

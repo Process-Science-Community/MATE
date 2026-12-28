@@ -8,7 +8,6 @@ registered.
 from __future__ import annotations
 
 import asyncio
-import errno
 import faulthandler
 import logging
 import shutil
@@ -71,6 +70,7 @@ from mate.api.shutdown import install_signal_observer, mark_shutting_down
 from mate.api.storage import get_storage_settings
 from mate.api.storage.db_backup import backup_sync, db_backup_loop
 from mate.api.storage.eviction import eviction_loop
+from mate.api.storage.free_space import storage_trouble
 from mate.api.storage.module_archive import restore_missing_modules_sync
 from mate.api.system.metrics import ResourceSampler, set_resource_sampler
 from mate.api.system.readiness import ReadinessProbe
@@ -527,16 +527,10 @@ async def _module_worker_unavailable(_: Request, exc: Exception) -> JSONResponse
 
 
 async def _server_trouble(_: Request, exc: Exception) -> JSONResponse:
-    """The database is restarting or the disk is full: say so, instead of a bare 500. Any
-    other error of these types is a bug and stays a 500."""
-    if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
-        structlog.get_logger("api").error("disk.full", error=str(exc))
-        return JSONResponse(
-            {
-                "detail": "The server has no storage left, so nothing was saved. Please tell its operator."
-            },
-            status_code=507,
-        )
+    """The database is restarting, or the disk is full or read-only: say so, instead of a
+    bare 500. Any other error of these types is a bug and stays a 500."""
+    if (problem := storage_trouble(exc)) is not None:
+        return JSONResponse({"detail": problem}, status_code=507)
     if not is_database_away(exc):
         raise exc
     structlog.get_logger("api").warning("database.away", error=str(exc))

@@ -120,6 +120,9 @@ class Stamp(NamedTuple):
     # the reader only: neither makes a result outdated.
     settings: dict[str, Any] | None = None
     software: dict[str, str] | None = None
+    # `{"id", "version"}` of the submodule that computed it. Submodules store in their
+    # parent's folder, and `module_version` is the parent's.
+    submodule: dict[str, str] | None = None
 
     @classmethod
     def parse(cls, text: str) -> Stamp:
@@ -131,12 +134,14 @@ class Stamp(NamedTuple):
         try:
             at = raw.get("computed_at")
             settings, software = raw.get("settings"), raw.get("software")
+            submodule = raw.get("submodule")
             return cls(
                 int(raw["revision"]),
                 raw.get("module_version"),
                 datetime.fromisoformat(at) if at else None,
                 cast("dict[str, Any]", settings) if isinstance(settings, dict) else None,
                 cast("dict[str, str]", software) if isinstance(software, dict) else None,
+                cast("dict[str, str]", submodule) if isinstance(submodule, dict) else None,
             )
         except (AttributeError, KeyError, TypeError) as exc:
             raise ValueError("not a result stamp") from exc
@@ -150,6 +155,7 @@ class Stamp(NamedTuple):
                 "computed_at": at.isoformat() if at else None,
                 "settings": self.settings,
                 "software": self.software,
+                "submodule": self.submodule,
             },
             default=str,
         )
@@ -187,13 +193,17 @@ class ResultCache:
         module_version: str | None = None,
         settings: dict[str, Any] | None = None,
         software: dict[str, str] | None = None,
+        submodule: dict[str, str] | None = None,
     ) -> None:
         self._data_version = data_version
+        self._submodule = submodule
         self._settings = settings
         self._software = software
         self._module_version = module_version
         # For readers that cannot ask (an AI prompt): an outdated entry does not exist.
         self._current_only = current_only
+        # Entries the module itself accepted with ``is_current(key, since=...)``.
+        self._accepted: set[str] = set()
         base = root or get_settings().module_results_dir_for(user_id)
         self.dir = base / safe_segment(log_id, "log id") / safe_segment(module_id, "module id")
         # ``variant`` isolates an ephemeral dataset view (a dashboard's
@@ -218,12 +228,16 @@ class ResultCache:
         return self.dir / key
 
     async def get(self, key: str) -> Any:
-        if self._hides(key) and not await self.is_current(key):
+        if not await self._visible(key):
             return None
         return await asyncio.to_thread(self._get_sync, key)
 
-    def _hides(self, key: str) -> bool:
-        return self._current_only and not key.startswith("__")
+    async def _visible(self, key: str) -> bool:
+        """Whether this reader may see the entry. A ``current_only`` reader sees what the
+        module shows its users: results of the running version, and older ones it accepted."""
+        if not self._current_only or key.startswith("__") or key in self._accepted:
+            return True
+        return await self.is_current(key)
 
     def _get_sync(self, key: str) -> Any:
         # Lease the dir so the S3 cache reaper can't evict it mid-read; in S3
@@ -271,6 +285,7 @@ class ResultCache:
                         datetime.now(UTC).replace(microsecond=0),
                         self._settings,
                         self._software or software_versions(),
+                        self._submodule,
                     )
                     stamp.write_text(made.dump())
             storage_sync.persist_dir_sync(self.dir)
@@ -309,9 +324,17 @@ class ResultCache:
 
     async def is_current(self, key: str, *, since: str | None = None) -> bool:
         """Whether there is an entry and it was computed on the log's current data by the
-        module version that runs now, or by any version from ``since`` on. An entry without a
-        recorded version counts as current, like a run without one (``processing._derive``)."""
-        return await asyncio.to_thread(self.is_current_sync, key, since)
+        module version that runs now, or by any version from ``since`` on.
+
+        A stamp without a version (a dataset copy, whose run checks the version) counts as
+        current. An entry without a stamp is older than every version that writes stamps, so
+        only ``since="0"`` accepts it."""
+        current = await asyncio.to_thread(self.is_current_sync, key, since)
+        if current:
+            self._accepted.add(key)
+        else:
+            self._accepted.discard(key)
+        return current
 
     def is_current_sync(self, key: str, since: str | None = None) -> bool:
         with eviction.LeaseDir(self.dir):
@@ -331,9 +354,12 @@ class ResultCache:
             except ValueError:  # being written
                 return False
             except OSError:
-                # From before the stamps, or written into the folder directly. shortcut: with
-                # S3 storage a file downloaded again carries the date of its download, so an
-                # outdated entry of that age can count as current until it is written again.
+                # From before the stamps, or written into the folder directly: nothing says
+                # which version computed it. shortcut: with S3 storage a file downloaded again
+                # carries the date of its download, so with ``since="0"`` an outdated entry of
+                # that age can count as current until it is written again.
+                if self._module_version is not None and not (since and _at_least("0", since)):
+                    return False
                 changed_at = self._data_version.changed_at
                 written = datetime.fromtimestamp(entry.stat().st_mtime, UTC).replace(tzinfo=None)
                 return changed_at is None or written >= changed_at
@@ -360,8 +386,8 @@ class ResultCache:
         path.write_text(json.dumps(value, default=str))
 
     async def exists(self, key: str) -> bool:
-        if self._hides(key):
-            return await self.is_current(key)
+        if not await self._visible(key):
+            return False
         return any(path.exists() for path in self._files(key))
 
     async def delete(self, key: str) -> None:

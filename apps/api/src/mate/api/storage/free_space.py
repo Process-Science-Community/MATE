@@ -8,6 +8,7 @@ and deleting keep working.
 
 from __future__ import annotations
 
+import errno
 import shutil
 import threading
 from pathlib import Path
@@ -73,4 +74,31 @@ def ensure_free_space(extra: int = 0, path: Path | None = None) -> None:
     )
 
 
-__all__ = ["StorageRefusedError", "ensure_free_space", "has_free_space", "reserve"]
+def storage_trouble(exc: BaseException) -> str | None:
+    """What to tell the user when the data volume is full or refuses the write. ``None`` for
+    every other error. The error itself names a path on the server, so it is only logged."""
+    if not isinstance(exc, OSError):
+        return None
+    if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        log.error("disk.full", error=str(exc))
+        return "The server has no storage left, so nothing was saved. Please tell its operator."
+    if (
+        exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+        and isinstance(exc.filename, str)
+        and Path(exc.filename).absolute().is_relative_to(get_settings().data_dir.absolute())
+    ):
+        log.error("storage.not_writable", error=str(exc))
+        return (
+            "The server may not write to its data folder, so nothing was saved. "
+            "Please tell its operator."
+        )
+    return None
+
+
+__all__ = [
+    "StorageRefusedError",
+    "ensure_free_space",
+    "has_free_space",
+    "reserve",
+    "storage_trouble",
+]

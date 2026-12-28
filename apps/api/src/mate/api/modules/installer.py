@@ -256,6 +256,11 @@ async def _run(cmd: list[str]) -> tuple[int, str]:
 run_command = _run
 
 
+# Module id -> why its packages could not be installed, for a module that runs all the same: on
+# its old packages, or without the ones it imports late. For admins; the text can name paths.
+install_problems: dict[str, str] = {}
+
+
 def _install_failed(manifest: Manifest, output: str) -> None:
     if manifest.dependencies.python.isolation == "subprocess":
         raise ModuleInstallError(
@@ -272,6 +277,7 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
     a subprocess module cannot start without its venv, so there the failure raises.
     None also when no Python deps are declared.
     """
+    install_problems.pop(manifest.id, None)
     py = manifest.dependencies.python
     is_subprocess = py.isolation == "subprocess"
     # in_process with no private deps just uses the platform's packages via the
@@ -389,7 +395,10 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
             "modules.installer.failed", module_id=manifest.id, runs_on_old=keep, output=problem
         )
         if not keep:
-            return _install_failed(manifest, problem)
+            _install_failed(manifest, problem)
+            install_problems[manifest.id] = f"Its packages are missing.\n{problem[-2000:]}"
+            return None
+        install_problems[manifest.id] = f"It runs on its old packages.\n{problem[-2000:]}"
         site = _venv_site_packages(folder)
         if is_subprocess:
             await _update_sdk(venv_dir, site, manifest.id)

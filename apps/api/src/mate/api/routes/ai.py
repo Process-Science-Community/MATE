@@ -36,6 +36,7 @@ from mate.api.ai_config import (
     from_storage,
     load_ai_config,
     mask_config,
+    openai_compat_base_url,
     update_for_storage,
 )
 from mate.api.ai_guidance import ANTHROPIC_CUT_OFF, ANTHROPIC_MAX_TOKENS, anthropic_stop_error
@@ -566,6 +567,7 @@ async def _stream_chat(
     cfg: AiConfigPayload, messages: list[ChatMessage]
 ) -> AsyncGenerator[str, None]:
     provider = cfg.selected_provider
+    assert provider is not None  # the route refuses a chat without one
     p = getattr(cfg, provider)
     try:
         if provider == "anthropic":
@@ -577,7 +579,7 @@ async def _stream_chat(
                     return
                 yield chunk
         else:
-            base_url = "https://api.openai.com/v1" if provider == "openai" else (p.base_url or "")
+            base_url = openai_compat_base_url(provider, p.base_url)
             async for chunk in _stream_openai_compat(cfg, messages, base_url, p.api_key):
                 if is_shutting_down():
                     return

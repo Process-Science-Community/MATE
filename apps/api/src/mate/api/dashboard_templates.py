@@ -97,7 +97,7 @@ DASHBOARD_TEMPLATES: list[DashboardTemplateDef] = [
         name="Performance & Bottlenecks",
         description=(
             "Where the process spends time - cycle-time KPIs, the slowest "
-            "activities, and per-activity throughput."
+            "steps, and how often each activity occurs."
         ),
         items=[
             _widget("kpis", "performance", "kpi-overview", x=0, y=0, w=4, h=15),

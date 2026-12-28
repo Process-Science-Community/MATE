@@ -31,6 +31,12 @@ pytestmark = pytest.mark.asyncio
 REFUSED = ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")
 
 
+def _not_writable() -> PermissionError:
+    """What a write into a folder of another system user raises."""
+    path = get_settings().data_dir / "users" / "u" / "kpis.json"
+    return PermissionError(errno.EACCES, "Permission denied", str(path))
+
+
 async def test_jobs_wait_for_the_database_instead_of_getting_lost(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -128,10 +134,40 @@ async def test_a_request_during_a_database_outage_gets_a_503_the_page_can_read(
             response = await c.get("/api/v1/event-logs")
             assert response.status_code == 507
             assert "no storage left" in response.json()["detail"]
-            failure = FileNotFoundError("a bug, not an outage")
-            assert (await c.get("/api/v1/event-logs")).status_code == 500
+            failure = _not_writable()
+            response = await c.get("/api/v1/event-logs")
+            assert response.status_code == 507
+            assert "may not write" in response.json()["detail"]
+            assert "/kpis.json" not in response.text
+            for bug in (FileNotFoundError("a bug, not an outage"), PermissionError("no rows")):
+                failure = bug
+                assert (await c.get("/api/v1/event-logs")).status_code == 500
     finally:
         del app.dependency_overrides[_yield_session]
+
+
+async def test_a_job_that_cannot_store_its_result_names_no_server_path(
+    client: AsyncClient,
+) -> None:
+    rt = JobRuntime(settings=get_settings(), bus=EventBus())
+
+    async def works(_handle: Any) -> None:
+        raise _not_writable()
+
+    rt.register("test.not_writable", works)
+    async with rt.lifespan():
+        job_id = await rt.submit(
+            type_="test.not_writable", user_id=TEST_USER_ID, title="t", payload={}
+        )
+        deadline = time.monotonic() + 15
+        status, error = "", None
+        while status != "failed" and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+            async with get_sessionmaker()() as session:
+                job = await session.get(Job, job_id)
+                status, error = (job.status, job.error) if job is not None else ("", None)
+    assert status == "failed"
+    assert "may not write" in (error or "") and "/" not in (error or "")
 
 
 async def test_people_stay_signed_in_while_keycloak_is_away(

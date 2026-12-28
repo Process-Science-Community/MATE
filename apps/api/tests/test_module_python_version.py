@@ -154,6 +154,25 @@ async def test_install_subprocess_uses_spec_and_folds_inherit(tmp_path: Path, mo
 
 
 @pytest.mark.asyncio
+async def test_missing_packages_are_noted_until_an_install_works(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An in_process module starts without them, and only the log said why it then failed."""
+    m = _manifest(packages=["foo"])
+
+    async def no_network(_cmd: list[str]) -> tuple[int, str]:
+        return 1, "no route to host"
+
+    monkeypatch.setattr(installer, "_run", no_network)
+    assert await install_module(tmp_path, m) is None
+    assert "no route to host" in installer.install_problems[m.id]
+
+    monkeypatch.setattr(installer, "_run", _fake_run_factory([]))
+    await install_module(tmp_path, m)
+    assert m.id not in installer.install_problems
+
+
+@pytest.mark.asyncio
 async def test_a_changed_dependency_reaches_the_install(tmp_path: Path, monkeypatch) -> None:
     """`uv` installs what `pyproject.toml` says. The file written for the first install used to
     stay, so a package added to the manifest later was reported as installed and was missing."""
