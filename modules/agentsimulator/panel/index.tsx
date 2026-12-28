@@ -143,7 +143,7 @@ export default function AgentSimulatorPanel({ logId }: { logId: string; moduleId
                 Re-run to apply
               </Badge>
             )}
-            <Button onClick={() => void run()} busy={running} disabled={!running && !cfgQuery.data}>
+            <Button onClick={() => void run()} busy={running} disabled={!running && (gate.checking || !cfgQuery.data)}>
               {running ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
               ) : (

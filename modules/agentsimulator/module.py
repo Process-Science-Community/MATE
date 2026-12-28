@@ -73,6 +73,8 @@ class AgentSimulatorModule(Module):
         rows, simulated or real. Reads only ``ctx.cache`` (restricted-context
         safe). Returns ``None`` until a current-schema run is cached.
         """
+        if not await ctx.cache.is_current("result", since="0"):
+            return None
         cached = await ctx.cache.get("result")
         if not _result_is_current(cached):
             return None

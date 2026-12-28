@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import {
   Bar,
   BarChart,
@@ -14,6 +15,7 @@ import { CHART_CHROME, CHART_TOOLTIP_STYLE } from "@/components/dashboards/kit";
 
 import { useAgentSimResults } from "../panel/queries";
 import { CardShell, COLORS, LegendDots } from "./_kit";
+import { oneUnit } from "./duration-bins";
 
 /** Case-duration distribution: real (held-out test) vs simulated, per-run avg. */
 export default function CycleTimeComparison({
@@ -23,7 +25,7 @@ export default function CycleTimeComparison({
   config?: Record<string, unknown>;
 }) {
   const { data, isLoading, isError, isFetching } = useAgentSimResults(logId);
-  const bins = data?.cycle_time?.bins ?? [];
+  const bins = useMemo(() => oneUnit(data?.cycle_time?.bins ?? []), [data]);
 
   return (
     <CardShell

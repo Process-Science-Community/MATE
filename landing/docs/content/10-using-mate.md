@@ -289,7 +289,7 @@ Each module name links to its guide, the same text the app shows behind the modu
 | Module | Id | Category | Needs | Produces |
 | --- | --- | --- | --- | --- |
 | [Discovery](guide-discovery.html) | `discovery` | foundation | `case_id`, `activity`, `timestamp`; ≥50 events, ≥2 cases | DFG, Petri nets, process tree, heuristics net, BPMN; 4 outputs + 3 widgets |
-| [Performance](guide-performance.html) | `performance` | foundation | case, activity, timestamp; ≥100 events, ≥5 cases | Throughput, cycle and lead times, P90, bottleneck ranking; 5 outputs + 3 widgets |
+| [Performance](guide-performance.html) | `performance` | foundation | case, activity, timestamp; ≥100 events, ≥5 cases | Throughput, cycle times (average, median, P90), slowest steps; 5 outputs + 3 widgets |
 | [Object-Centric Discovery](guide-ocel-discovery.html) | `ocel_discovery` | foundation | object-centric log | OC-DFG, object-centric Petri net, per-type summaries; 5 outputs + 4 widgets |
 | [Performance Metrics (Java)](guide-performance-java.html) | `performance_java` | foundation | case, activity, timestamp; ≥10 events; a JRE | Timing metrics computed in Java; 3 outputs |
 | [Complexity](guide-complexity.html) | `complexity` | advanced | ≥50 events, ≥2 cases | Entropy, Lempel-Ziv, affinity, structure, Pentland metrics; 1 output + 2 widgets |

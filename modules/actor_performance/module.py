@@ -89,6 +89,8 @@ class ActorPerformanceModule(Module):
     async def guidance_payload(self, ctx: ModuleContext) -> dict[str, Any] | None:
         """Aggregates only (cache-read, restricted-context safe): run params, log
         sizes, graph sizes, the log-wide behavior totals and the top transitions."""
+        if not await ctx.cache.is_current("result", since="0"):
+            return None
         cached = await ctx.cache.get("result")
         if not _result_is_current(cached):
             return None

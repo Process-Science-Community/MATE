@@ -11,7 +11,7 @@ export const METRICS: Record<string, OverTimeMetric> = {
   min_cycle_time_s: { label: "Min cycle time", unit: "duration" },
   max_cycle_time_s: { label: "Max cycle time", unit: "duration" },
   throughput_cases_per_day: { label: "Throughput (cases/day)" },
-  lead_time_s: { label: "Lead time", unit: "duration" },
+  lead_time_s: { label: "Avg cycle time (lead time)", unit: "duration" },
   cases: { label: "Cases" },
   events: { label: "Events" },
   variants: { label: "Variants" },

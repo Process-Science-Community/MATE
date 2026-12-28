@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 import pytest
 from fastapi import HTTPException
+from pydantic import BaseModel, Field
 
 from .conftest import FakeCtx, sample_tables
 
@@ -159,7 +160,7 @@ async def test_wrong_resource_type_and_missing_input_are_rejected(
 async def test_plugin_error_and_invalid_config_are_recorded(bridge: Any, ctx: FakeCtx) -> None:
     with pytest.raises(RuntimeError, match="plugin exploded"):
         await _run(bridge, ctx, "boom")
-    with pytest.raises(RuntimeError, match="ValidationError"):
+    with pytest.raises(RuntimeError, match="settings: Top: should be less than or equal to 50"):
         await _run(bridge, ctx, "count", {"object_types": ["order"], "top": 999})
     runs = (await _plugin(bridge).runs(ctx))["runs"]
     assert [r["status"] for r in runs] == ["failed", "failed"]
@@ -408,14 +409,41 @@ async def test_unknown_plugin_and_deleted_run(bridge: Any, ctx: FakeCtx) -> None
     assert not any(k.startswith(f"file:{count['id']}") for k in ctx.cache.d)
 
 
-def test_object_attribute_columns_become_attribute_values() -> None:
-    """MATE keeps object attributes as columns; Ocelescope wants change rows."""
+def _runner() -> Any:
     spec = importlib.util.spec_from_file_location(
         "bridge_run", Path(__file__).parents[1] / "runner" / "run.py"
     )
+    assert spec is not None and spec.loader is not None
     run = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
     spec.loader.exec_module(run)
+    return run
+
+
+def test_invalid_settings_are_named_as_in_the_form() -> None:
+    """Of a choice between two groups of settings, pydantic reports the errors of both."""
+
+    class Event(BaseModel):
+        kind: str = Field(title="Activity")
+
+    class Object(BaseModel):
+        kind: str = Field(title="Object type")
+        other: str
+
+    class Settings(BaseModel):
+        pick: Event | Object = Field(title="Selection")
+        names: list[int] = []
+
+    run = _runner()
+    with pytest.raises(run.InvalidSettingsError) as failed:
+        run._settings(Settings, {"pick": {}, "names": [1, "x"]})
+    text = run.reason(failed.value)
+    assert text.startswith("Check these settings: Selection > Activity: needs a value; Names")
+    assert "entry 2: should be a valid integer" in text and "Object type" not in text
+
+
+def test_object_attribute_columns_become_attribute_values() -> None:
+    """MATE keeps object attributes as columns; Ocelescope wants change rows."""
+    run = _runner()
     t = sample_tables()
     changes = run.object_changes_from_columns(t["objects"], t["events"]["ocel:timestamp"].dtype)
     assert changes[["ocel:oid", "ocel:field", "price"]].to_dict("records") == [

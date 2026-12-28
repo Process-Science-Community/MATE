@@ -678,7 +678,7 @@ function VariantsTab({ logId, sides, labels }: TabProps) {
 }
 
 // --------------------------------------------------------------------------
-// Activity frequency / sojourn deltas
+// Activity frequency / time spent deltas
 // --------------------------------------------------------------------------
 
 const TICK = { fontSize: 10, fill: "var(--muted-foreground)" };
@@ -759,8 +759,8 @@ function ActivityDeltasTab({ logId, sides, labels }: TabProps) {
           </PanelSection>
 
           <PanelSection
-            title="Share and sojourn time"
-            description="The share of all events of the side, then the average time until the next event of the same case. The 40 activities that diverge most from A."
+            title="Share and time spent"
+            description="The share of all events of the side, then the average time spent at the activity: until the next event of the same case. The 40 activities that diverge most from A."
           >
             <Table>
               <TableHeader>

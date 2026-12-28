@@ -4,6 +4,7 @@
 
 - The latest result of a test is shown when you open the page or pick a log. It used to be shown only in the visit that started the test.
 - A test that is running is shown again after you reload the page or come back to it, with its two logs and settings.
+- After a reload, the button that starts a test waits until the page knows whether one is still going, so none is started twice.
 - The page no longer asks for a test for a moment when the first one has just finished.
 - Results that are already on the page stay there when refreshing them in the background fails. An error used to replace them.
 - **Seed** takes whole numbers only, as the test does.
@@ -15,6 +16,7 @@
 - The guide says when the permutation test takes the duration of events into account.
 - A problem is shown on the page instead of in a browser alert.
 - With the keyboard, the focus stays on the run button while a run is going. It used to jump to the top of the page.
+- The page says when a result is from an older version of the module. It used to say that a log had changed.
 
 ## 1.0.2
 

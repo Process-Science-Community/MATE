@@ -10,6 +10,7 @@
 - Long lists and matrices start with 50 rows and a **Show all** button.
 - The whole graph and its toolbar fit on a small laptop screen without scrolling.
 - The overview, the controls and the headings look like in the other modules, and the views can be switched with the arrow keys.
+- Object types with the same number of objects keep their order from one visit to the next.
 
 ## 1.0.1
 

@@ -43,6 +43,9 @@ class _FileCache:
     async def exists(self, key: str) -> bool:
         return (self.dir / f"{key}.json").exists()
 
+    async def is_current(self, key: str, *, since: str | None = None) -> bool:
+        return (self.dir / f"{key}.json").exists()
+
     async def delete(self, key: str) -> None:
         (self.dir / f"{key}.json").unlink(missing_ok=True)
 
@@ -57,6 +60,9 @@ class _DirlessCache:
         return None
 
     async def exists(self, key: str) -> bool:
+        return False
+
+    async def is_current(self, key: str, *, since: str | None = None) -> bool:
         return False
 
     async def delete(self, key: str) -> None:

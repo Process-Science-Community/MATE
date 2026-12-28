@@ -3,7 +3,7 @@
 ## 1.1.0
 
 - Without an OpenAI or a Pinecone key, the page says which one is missing, what each is for and where to add it. **Run analysis**, **Re-index** and the chat stay off until then. They used to fail only after a click.
-- After a reload, an analysis or an indexing that is still going shows its progress again. Before, a second one could be started next to it, and the providers charged for both.
+- After a reload, an analysis or an indexing that is still going shows its progress again. Before, a second one could be started next to it, and the providers charged for both. **Run analysis** and **Re-index** wait until the page knows whether one is going.
 - An analysis and an indexing show their progress in the panel. Failed uploads, removals, indexing runs and chat questions show the reason; they used to fail without a message.
 - "No drifts to explain" and "Drift detection has not run on this data" are two different messages now, on the page and on the dashboard card. A failed request offers **Try again**. When only an update fails, what is already shown stays.
 - The earlier conversation about a drift is there again after a reload. It used to come back only with the next question. Only the owner of the log sees it.

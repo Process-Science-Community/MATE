@@ -86,7 +86,8 @@ export function DocumentManager({
               onError: (e) => setErrors([`Indexing failed: ${e.message}`]),
             });
           }}
-          disabled={!ready || !hasIndexable || indexing}
+          busy={indexing}
+          disabled={!indexing && (job.looking || !ready || !hasIndexable)}
         >
           {indexing ? "Indexing…" : "Re-index"}
         </Button>

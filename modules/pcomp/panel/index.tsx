@@ -164,13 +164,17 @@ export default function PcompPanel({ logId }: { logId: string; moduleId: string 
     } else if (error !== "cancelled") setProblem(`The test failed: ${error ?? "unknown error"}`);
   });
   const { follow } = job;
+  // Which log's running test has been looked for: until then a second one could be started.
+  const [lookedFor, setLookedFor] = useState<string | null>(null);
   // Not `usePanelJob`'s own `resume`: there are two kinds of test, and the controls have to show
   // the pair of logs and the settings of the one that runs.
   useEffect(() => {
     let gone = false;
     runningTest(logId).then(
       (found) => {
-        if (gone || !found?.body) return;
+        if (gone) return;
+        setLookedFor(logId);
+        if (!found?.body) return;
         const { body } = found;
         setTest(found.test);
         setPicked(body.other_log_id);
@@ -180,7 +184,10 @@ export default function PcompPanel({ logId }: { logId: string; moduleId: string 
         setWeighted(body.weighted_time_cost ?? true);
         follow(found.id);
       },
-      () => {}, // Without the list the page works, it only does not show the running test.
+      // Without the list the page works, it only does not show the running test.
+      () => {
+        if (!gone) setLookedFor(logId);
+      },
     );
     return () => {
       gone = true;
@@ -234,7 +241,7 @@ export default function PcompPanel({ logId }: { logId: string; moduleId: string 
   }
 
   const runButton = (
-    <Button busy={running} onClick={() => start.mutate()}>
+    <Button busy={running} disabled={lookedFor !== logId} onClick={() => start.mutate()}>
       {running ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />}
       {running ? "Running…" : `Run ${test} test`}
     </Button>

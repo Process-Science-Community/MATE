@@ -27,7 +27,7 @@ These controls sit in the bar above the chart. Number fields apply when you leav
 | Period | Auto | Calendar periods only: Auto, Daily, Weekly, Monthly, Quarterly or Yearly. The size of a slice. Auto chooses from the span between the first and the last case start: days up to 60 days, weeks up to 540 days, months up to 2,200 days and quarters beyond that. |
 | Window (days) | 30 | Sliding window only (1 to 36,500). The length of each window. |
 | Step (days) | 7 | Sliding window only (1 to 36,500). How far each window starts after the previous one. A step larger than the window skips the days in between, and a note under the field says so. |
-| Metrics | Avg cycle time | Which metrics are drawn, one line each. It opens a checklist of Cases, Events, Variants, Avg cycle time, Median cycle time, P90 cycle time, P95 cycle time, Min cycle time, Max cycle time, Throughput (cases/day) and Lead time. The last selected metric cannot be unticked, and one chart shows at most 8 metrics. |
+| Metrics | Avg cycle time | Which metrics are drawn, one line each. It opens a checklist of Cases, Events, Variants, Avg cycle time, Median cycle time, P90 cycle time, P95 cycle time, Min cycle time, Max cycle time, Throughput (cases/day) and Avg cycle time (lead time). The last selected metric cannot be unticked, and one chart shows at most 8 metrics. |
 | Same scale (0–1) | On | Only shown while two or more metrics are selected. It rescales each metric to its own minimum and maximum so that metrics with different units share one axis from 0 to 1. The tooltip keeps the raw values. |
 
 ### Settings of the event log
@@ -58,7 +58,7 @@ The metrics are those of the Performance module, calculated on the cases of each
 - **Cases**, **Events**, **Variants**: the number of cases in the slice, the number of events of those cases and the number of distinct activity sequences among them.
 - **Avg cycle time**, **Median cycle time**, **P90 cycle time**, **P95 cycle time**, **Min cycle time**, **Max cycle time**: the statistic over the cycle times of the slice's cases, where a case's cycle time runs from its first to its last event.
 - **Throughput (cases/day)**: the slice's cases divided by the days between the first and the last event of those cases. This is not the length of the slice. It equals the number of cases when all of those events share one instant.
-- **Lead time**: calculated exactly like **Avg cycle time**, so the two lines always match.
+- **Avg cycle time (lead time)**: another name for **Avg cycle time**, so the two lines always match.
 
 With two or more metrics and **Same scale (0–1)** on, each metric is scaled to its own range, and a metric that never changes is drawn at 0.5. A single metric is always drawn with its real values. With it off, all lines share one axis with real values, so a small metric such as throughput is flattened by a large one.
 
@@ -70,7 +70,7 @@ When CV4CDD has results for the process, each detected drift period is shaded be
 
 ### Dashboard cards
 
-- **Performance trend**: one metric as a line over equal-duration slices, as with **Fixed number of slices**. **Metric** chooses it from Avg cycle time (the default), Median cycle time, P90 cycle time, P95 cycle time, Min cycle time, Max cycle time, Throughput (cases/day) and Lead time. **Time slices** (4 to 50, default 12) sets the number of slices. The line runs straight across slices without a value, and a card with nothing to plot reads "No time series for this log yet." The card has no drift bands, no normalisation and only one metric.
+- **Performance trend**: one metric as a line over equal-duration slices, as with **Fixed number of slices**. **Metric** chooses it from Avg cycle time (the default), Median cycle time, P90 cycle time, P95 cycle time, Min cycle time, Max cycle time, Throughput (cases/day) and Avg cycle time (lead time). **Time slices** (4 to 50, default 12) sets the number of slices. The line runs straight across slices without a value, and a card with nothing to plot reads "No time series for this log yet." The card has no drift bands, no normalisation and only one metric.
 
 ## Tips and limits
 

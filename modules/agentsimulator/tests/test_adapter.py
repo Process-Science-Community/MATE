@@ -568,10 +568,16 @@ def test_a_run_can_be_repeated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_an_update_of_the_module_keeps_the_result(tmp_path: Path) -> None:
-    def on(revision: int, version: str) -> Any:
+    def on(revision: int, version: str, *, ai: bool = False) -> Any:
         data = DataVersion(revision, None)
         cache = ResultCache(
-            "log", "m", "user", root=tmp_path, data_version=data, module_version=version
+            "log",
+            "m",
+            "user",
+            root=tmp_path,
+            data_version=data,
+            module_version=version,
+            current_only=ai,
         )
         return SimpleNamespace(cache=cache)
 
@@ -580,4 +586,6 @@ def test_an_update_of_the_module_keeps_the_result(tmp_path: Path) -> None:
 
     asyncio.run(on(1, "1.0.3").cache.set("result", _good_result()))
     assert asyncio.run(results(on(1, "1.0.4"))) == _good_result()
+    # The AI reads what the page shows.
+    assert asyncio.run(AgentSimulatorModule().guidance_payload(on(1, "1.0.4", ai=True))) is not None
     assert asyncio.run(results(on(2, "1.0.4"))) == {"status": "empty"}

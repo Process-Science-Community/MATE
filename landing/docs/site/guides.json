@@ -12,12 +12,12 @@
   "guide-discovery": "4c5d609b72f1c7a6b1f29c3ae518cfc869028c6b0910382cf1c0da7a078e7664",
   "guide-log-evolution": "830880bc9209694f3ea2b6e372fa5faa02d3fddcd3d44a1cb6b80fbb5c758d6c",
   "guide-ocel-discovery": "e97032ad602e12023167d384a3ae9976e576a28ea3038a15914cb0a183954e86",
-  "guide-ocelescope-bridge": "f598dbaee7fe56e23948e91e4284c13a5e906284152c91f3162b00e55204b288",
+  "guide-ocelescope-bridge": "d5592fc767d87a5354fc574e41173a6b00ae73b560b5663b083e7faf1f247dd1",
   "guide-pcomp": "80c55681807b74a0053f74c97e507db6dbf1e3c60da2c3fc9a1f65d9b75c4a0a",
-  "guide-performance": "364701876164aebe0e8c7bcd4a5a5ecb39f156e6c5d1a884175596d551e5b00b",
-  "guide-performance-java": "8e6879c7c40912367a3fde0103e21e68e73e13e299a761fb687813812562673f",
-  "guide-performance-over-time": "e66e5cde85843b47e7b6d2e9f28b5cf7521a34ef4a4332b6c0ea77008067e309",
-  "guide-process-comparison": "1188fca1ece9c41ed99930f4caee20fdefcf3c9a07072797631d9dbbe811bd70",
+  "guide-performance": "e6fc1a427e8358ca0447ac7011435e2afd9ebdb1dfc00b84e43a43765f66c347",
+  "guide-performance-java": "719f4ee009f8372d02ff9776583e88ccb083cefac04c7d472dc05c4a9067969c",
+  "guide-performance-over-time": "fcc3bf933612a2ec1e663a6d690cced163a9aab083cb52d649db48d31f44e2fc",
+  "guide-process-comparison": "f18390d90467094727de513fe299441c2a25cfdfed92e4360d0667bff0d36436",
   "guide-prom-bridge": "9a46d48469818e0f9b7aab9e04c385901a507f3e758d74b773b2e74f5857ba22",
-  "guide-temporal-mapper": "4b980a54e8957afcc8066f5a99023a64d34845d1f91f64b15058db604e990bd1"
+  "guide-temporal-mapper": "397b36c41e697de3931c28a1536e70e3b334b92be7ab493e8274362c75bc7c3c"
 }

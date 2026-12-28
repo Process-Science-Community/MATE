@@ -44,16 +44,16 @@ Durations are rounded for display, and a `~` marks the rounding, for example `~3
 
 ### Activities
 
-Under **Where cases dwell longest**: a bar chart of the top activities by **Total dwell**, and a table below it with one row per activity. The dwell time of an event is the wall-clock gap from its timestamp to the next event of the same case: the wait plus the work. The info icon next to the title explains it.
+Under **Where cases spend the most time**: a bar chart of the top activities by **Total time spent**, and a table below it with one row per activity. The time spent at an event is the wall-clock gap from its timestamp to the next event of the same case: the wait plus the work. The info icon next to the title explains it.
 
 - **Activity**: the name. Click it to open the activity view.
-- **Total dwell**: the sum of all gaps. The rows are ranked by it, so the top rows are the bottlenecks.
-- **Share**: the activity's part of the total dwell of all listed activities.
-- **Median dwell** and **P90 dwell**: the typical gap and the gap that only 10% of the events exceed.
+- **Total time spent**: the sum of all gaps. The rows are ranked by it, so the top rows are the bottlenecks.
+- **Share**: the activity's part of the total time spent of all listed activities.
+- **Median time spent** and **P90 time spent**: the typical gap and the gap that only 10% of the events exceed.
 - **Avg processing**: the average event duration. The column appears only when the log has an `end_timestamp`.
 - **Occurrences** and **Cases**: how many events the activity has and in how many cases it occurs.
 
-The last event of a case has no next event, so it counts in **Occurrences** but not in the dwell figures. An empty tab reads "No activity timings for this log."
+The last event of a case has no next event, so it counts in **Occurrences** but not in the time-spent figures. An empty tab reads "No activity timings for this log."
 
 ### Hand-offs
 
@@ -64,14 +64,14 @@ The same layout, titled **Hand-offs with the longest wait**, for the directly-fo
 - **Median wait** and **P90 wait**: the typical gap between the two events and the gap that only 10% of the hand-offs exceed.
 - **Occurrences** and **Cases**: how often the pair occurs and in how many cases.
 
-The wait is measured from the timestamp of the first event to the timestamp of the next event of the same case. It is the dwell time of the first activity, split by the activity that follows, so it still contains the first activity's own work. An empty tab reads "No hand-offs for this log."
+The wait is measured from the timestamp of the first event to the timestamp of the next event of the same case. It is the time spent at the first activity, split by the activity that follows, so it still contains the first activity's own work. An empty tab reads "No hand-offs for this log."
 
 ### Dashboard cards
 
 The module has no cards of its own. It offers three outputs in the **Cards & data** palette of a dashboard, which show them with the platform's generic visualizations and follow the dashboard's filters:
 
 - **Performance KPIs (Java)**: cases, variants, cycle-time percentiles and throughput.
-- **Activity performance**: the activities ranked by the total time cases stay in them.
+- **Activity performance**: all activities ranked by the total time cases spend at them.
 - **Hand-off performance**: the directly-follows transitions ranked by the wait between the steps.
 
 ## Tips and limits
@@ -87,4 +87,4 @@ The module has no cards of its own. It offers three outputs in the **Cards & dat
 
 All figures come from aggregate queries that run on MATE's side against the filtered log; only the aggregates reach the module. A case's cycle time is the time between its first and its last event timestamp, and the average, the median and the 90th percentile are taken over all cases with interpolated percentiles. Variants count the distinct activity sequences in timestamp order. Throughput divides the number of cases by the calendar span of the log.
 
-For the rankings the events of each case are put in timestamp order. The dwell time of an event is the gap to the next event of the same case, and the hand-off wait is the same gap grouped by the pair of activities. Processing time is the difference between an event's `end_timestamp` and its `timestamp`. There is no formal citation for this module: the figures are standard descriptive statistics.
+For the rankings the events of each case are put in timestamp order. The time spent at an event is the gap to the next event of the same case, and the hand-off wait is the same gap grouped by the pair of activities. Processing time is the difference between an event's `end_timestamp` and its `timestamp`. There is no formal citation for this module: the figures are standard descriptive statistics.

@@ -85,9 +85,17 @@ async def test_an_update_of_the_module_keeps_the_result(tmp_path: Path) -> None:
     await on(1, "1.0.2").set("permutation__b", result)
     ctx.cache = on(1, "1.0.3")
     assert await PcompModule().results(ctx, other_log_id="b") == result
+    assert await PcompModule().guidance_payload(ctx) is not None
     ctx.cache = on(2, "1.0.3")
     with pytest.raises(HTTPException, match="changed since the test"):
         await PcompModule().results(ctx, other_log_id="b")
+
+    # Neither log changed, so the page must not say so.
+    await on(3, "1.0.1").set("permutation__b", result)
+    ctx.cache = on(3, "1.0.3")
+    with pytest.raises(HTTPException, match="older version"):
+        await PcompModule().results(ctx, other_log_id="b")
+    assert await PcompModule().guidance_payload(ctx) is None
 
 
 def test_two_logs_of_mostly_different_traces_are_refused() -> None:

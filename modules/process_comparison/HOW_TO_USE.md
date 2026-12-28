@@ -38,7 +38,7 @@ The tabs are **Summary**, **Similarity**, **Process map**, **BPMN**, **Variants*
 
 ### Summary
 
-Five cards, each reading `value in A → value in B`, with the difference and, when A is not zero, the difference in percent: **Cases**, **Events**, **Distinct activities**, **Variants** and **Mean throughput**. Mean throughput is the average time from a case's first to its last event, shown as a duration, and its card says "time per case, shorter is better". The arrow shows the direction: up when B is higher than A, down when it is lower. Only Mean throughput is coloured, green for shorter and red for longer. The other figures have no better side.
+Five cards, each reading `value in A → value in B`, with the difference and, when A is not zero, the difference in percent: **Cases**, **Events**, **Distinct activities**, **Variants** and **Avg cycle time**. Avg cycle time is the average time from a case's first to its last event, shown as a duration, and its card says "time per case, shorter is better". The arrow shows the direction: up when B is higher than A, down when it is lower. Only Avg cycle time is coloured, green for shorter and red for longer. The other figures have no better side.
 
 ### Similarity
 
@@ -63,7 +63,7 @@ A BPMN diagram for each side, mined with the Inductive Miner. The tasks are colo
 
 ### Activity deltas
 
-A bar chart of the activity frequency share per side for the 15 activities that diverge most from A, and a table of the top 40. Shares are percentages of all events of the side, which takes out the difference in size. Next to each share the table gives the average sojourn time of the activity, the time from one of its events to the next event of the same case, or "–" when there is none.
+A bar chart of the activity frequency share per side for the 15 activities that diverge most from A, and a table of the top 40. Shares are percentages of all events of the side, which takes out the difference in size. Next to each share the table gives the average time spent at the activity, the time from one of its events to the next event of the same case, or "–" when there is none.
 
 ## Tips and limits
 
@@ -76,4 +76,4 @@ A bar chart of the activity frequency share per side for the 15 activities that 
 
 ## Method
 
-Each side is read through its own filter. The process map is the directly-follows graph of each side, found with PM4Py, with every activity and connection marked as shared, only in A or only in B and carrying both counts. The BPMN diagrams come from PM4Py's Inductive Miner. A variant is the sequence of activities of a case. The Earth Mover's Distance compares the two variant distributions with PM4Py, and the overlaps are Jaccard indices over sets of activities, connections, variants and footprint relations. The sojourn time of an event is the gap to the next event of the same case. There is no formal citation for this module.
+Each side is read through its own filter. The process map is the directly-follows graph of each side, found with PM4Py, with every activity and connection marked as shared, only in A or only in B and carrying both counts. The BPMN diagrams come from PM4Py's Inductive Miner. A variant is the sequence of activities of a case. The Earth Mover's Distance compares the two variant distributions with PM4Py, and the overlaps are Jaccard indices over sets of activities, connections, variants and footprint relations. The time spent at an event is the gap to the next event of the same case. There is no formal citation for this module.

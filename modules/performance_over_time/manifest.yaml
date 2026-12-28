@@ -9,8 +9,8 @@ description: >-
   process sped up or slowed down.
 about: >-
   Track whether your process is getting faster or slower: this module splits the
-  log into time slices, computes the performance KPIs (cycle times, throughput,
-  lead time) on each slice, and plots the trend. Use it to verify that an
+  log into time slices, computes the performance KPIs (cycle times and
+  throughput) on each slice, and plots the trend. Use it to verify that an
   improvement initiative actually moved the numbers, or to catch a gradual
   slowdown before it becomes a backlog.
 keywords: ["performance", "over time", "trend", "cycle time", "throughput", "drift", "kpi", "time series"]
@@ -85,7 +85,7 @@ frontend:
               - Min cycle time
               - Max cycle time
               - Throughput (cases/day)
-              - Lead time
+              - Avg cycle time (lead time)
             ui:
               widget: select
           slices:

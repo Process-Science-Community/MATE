@@ -75,9 +75,9 @@ const FIGURES: {
   },
   {
     id: "lead_time",
-    label: "Lead time (same as avg cycle time)",
+    label: "Avg cycle time (lead time)",
     value: (s) => formatDuration(s.lead_time_s),
-    info: "Calculated exactly like Avg cycle time: first to last event of a case, averaged. Both tiles show the same value.",
+    info: "Another name for Avg cycle time: first to last event of a case, averaged. Both tiles show the same value.",
   },
 ];
 

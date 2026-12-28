@@ -103,8 +103,17 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
     setSettings({ ...DEFAULTS, ...saved.data.config });
   }, [saved.data]);
 
-  const [result, setResult] = useState<Result | null>(null);
-  const [selected, setSelected] = useState<StateNode | null>(null);
+  // The map on screen: the log's stored one, then whatever is built here.
+  const mapKey = ["modules", "temporal_mapper", "map", logId];
+  const map = useQuery({
+    queryKey: mapKey,
+    queryFn: () => api<Result | null>(`/api/v1/modules/temporal_mapper/map?log_id=${logId}`),
+    staleTime: Infinity, // a map built with settings that cannot be saved is only here
+  });
+  const result = map.data ?? null;
+  // `undefined`: nothing chosen yet, so the first state is shown.
+  const [chosen, setSelected] = useState<StateNode | null | undefined>();
+  const selected = chosen === undefined ? (result?.nodes[0] ?? null) : chosen;
   const [showDistances, setShowDistances] = useState(false);
   const [palette, setPalette] = useState<Palette>("original");
   const [busy, setBusy] = useState(false);
@@ -125,23 +134,26 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
     try {
       const { pca_variance, ...rest } = settings;
       const values = settings.pca_enabled ? settings : rest;
+      // First, because the server keeps the map of the log's saved settings.
+      if (canSave) {
+        try {
+          const next = await api<DatasetConfig>(configUrl, { method: "PUT", json: { overrides: values } });
+          qc.setQueryData(configKey, next);
+        } catch (e) {
+          toast.error(
+            `Could not save the settings for this log: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+      }
       const params = new URLSearchParams({ log_id: logId });
       // Locked: send no values, so the route computes with the administrator's.
       if (!locked) {
         for (const [key, value] of Object.entries(values)) params.set(key, String(value));
       }
       const data = await api<Result>(`/api/v1/modules/temporal_mapper/graph?${params}`);
-      setResult(data);
-      setSelected(data.nodes[0] ?? null);
-      if (canSave) {
-        api<DatasetConfig>(configUrl, { method: "PUT", json: { overrides: values } })
-          .then((next) => qc.setQueryData(configKey, next))
-          .catch((e: unknown) =>
-            toast.error(
-              `Could not save the settings for this log: ${e instanceof Error ? e.message : String(e)}`,
-            ),
-          );
-      }
+      await qc.cancelQueries({ queryKey: mapKey }); // a slow first answer must not replace it
+      qc.setQueryData(mapKey, data);
+      setSelected(undefined);
     } catch (e) {
       setError(e);
     } finally {
@@ -240,8 +252,12 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
       )}
 
       {!result ? (
-        busy ? (
+        busy || map.isLoading ? (
           <PanelLoading className="h-[34rem]" />
+        ) : map.isError ? (
+          error === null && (
+            <PanelError error={map.error} what="the last map" onRetry={() => void map.refetch()} />
+          )
         ) : (
           error === null && (
             <EmptyState
@@ -263,7 +279,8 @@ export default function TemporalMapperPanel({ logId }: { logId: string; moduleId
               title="State map"
               description={
                 <>
-                  {formatNumber(result.nodes.length)} states · {formatNumber(result.edges.length)} arrows ·{" "}
+                  {formatNumber(result.nodes.length)} {result.nodes.length === 1 ? "state" : "states"} ·{" "}
+                  {formatNumber(result.edges.length)} {result.edges.length === 1 ? "arrow" : "arrows"} ·{" "}
                   {formatNumber(result.periods.length)} occupied periods · {formatNumber(result.n_features)}{" "}
                   features · {formatNumber(result.n_gaps)} calendar gaps
                   {result.pca && (

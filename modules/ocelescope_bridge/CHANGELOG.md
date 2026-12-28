@@ -3,6 +3,9 @@
 ## 0.2.3
 
 - A plugin's page is rebuilt: a list of runs instead of tabs, with **Stop** and **Run again**, and a run is deleted only after you confirm.
+- A run that fails because of its settings names the fields and what is wrong with each, for example `Top: should be less than or equal to 50`. It used to show the plugin library's raw error.
+- With the keyboard, the focus stays with the run after **Run again** and **Stop**. It used to jump to the top of the page.
+- After a reload, **Run** and **Run again** wait until the page knows whether a run is still going, so none is started twice.
 - Long tables have pages, and a large graph is drawn as one image, so the page stays fast.
 - After a reload, a setup of the runtime that is still going shows its progress again and cannot be started twice.
 - An update of Ocelescope Bridge no longer deletes the results of your plugins.

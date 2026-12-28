@@ -7,7 +7,8 @@
 - Two identical sides offer the next step: compare with another log, or compare the two halves of the log's time range, with the filters you have set.
 - **Swap** moves the filters and the time range with their side. The time slider used to stay behind.
 - A notice says when the two sides have no activity in common.
-- A shorter mean throughput is green and a longer one red. It was the other way round, next to "lower is better".
+- **Mean throughput** is called **Avg cycle time**, as in Performance. It is a time per case, while throughput is cases per day everywhere else. **Sojourn time** is called **time spent**. The figures are the same.
+- A shorter average cycle time is green and a longer one red. It was the other way round, next to "lower is better".
 - **Fit to view** centres a BPMN diagram when the system asks for reduced motion.
 - Hovering a badge in a BPMN diagram shows both counts, as the guide says.
 - A tab that fails offers to try again.

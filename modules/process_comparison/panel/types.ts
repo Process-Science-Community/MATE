@@ -121,7 +121,7 @@ export interface SummaryKpi {
   delta: number;
   /** null when the baseline value is 0 (no meaningful percentage). */
   pct_delta: number | null;
-  /** true for throughput: a negative delta is an improvement. */
+  /** true for the cycle time: a negative delta is an improvement. */
   lower_is_better: boolean;
 }
 

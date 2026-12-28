@@ -221,7 +221,7 @@ _KPI_META: list[tuple[str, str, str, bool]] = [
     ("events", "Events", "count", False),
     ("activities", "Distinct activities", "count", False),
     ("variants", "Variants", "count", False),
-    ("throughput_s", "Mean throughput", "seconds", True),
+    ("throughput_s", "Avg cycle time", "seconds", True),
 ]
 
 
@@ -230,7 +230,7 @@ def serialize_summary_delta(kpis_a: dict[str, float], kpis_b: dict[str, float]) 
 
     ``delta = value_b - value_a``; ``pct_delta`` is ``None`` when the baseline
     value is 0 (avoids divide-by-zero). ``lower_is_better`` lets the panel hint
-    that a *negative* throughput delta is an improvement.
+    that a *negative* cycle time delta is an improvement.
     """
     rows: list[dict[str, Any]] = []
     for key, label, unit, lower_is_better in _KPI_META:

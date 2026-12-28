@@ -98,6 +98,8 @@ export interface PluginRuns<R extends PluginRun> {
   /** `shown` is the run's entry until the server lists it. */
   start: (body: unknown, shown: Omit<R, keyof PluginRun>) => void;
   busy: boolean;
+  /** Not known yet whether a run is going on: none may be started. */
+  looking: boolean;
   stop: (id: string) => void;
   stopping: boolean;
   remove: (id: string) => void;
@@ -221,6 +223,7 @@ export function usePluginRuns<R extends PluginRun>(
     startedId,
     start: (body, shown) => start.mutate({ body, shown }),
     busy: running !== null || start.isPending,
+    looking: list.isLoading || waiting.isLoading,
     stop: (id) => stop.mutate(id),
     stopping: stop.isPending,
     remove: (id) => remove.mutate(id),
@@ -256,6 +259,18 @@ export function PluginWorkspace<R extends PluginRun, D extends R>({
     if (startedId) scrollTo(results.current, "nearest");
   }, [startedId]);
 
+  // "Run again" and "Stop" disappear with the result they belong to. Without a new place the
+  // keyboard focus would fall back to the top of the page.
+  const result = useRef<HTMLDivElement>(null);
+  const focusInside = useRef(false);
+  const selectedId = selected?.id;
+  const selectedStatus = selected?.status;
+  useEffect(() => {
+    if (focusInside.current && document.activeElement === document.body) {
+      result.current?.focus({ preventScroll: true });
+    }
+  }, [selectedId, selectedStatus]);
+
   return (
     <PanelSplit aside={form}>
       {state.loading ? (
@@ -269,15 +284,25 @@ export function PluginWorkspace<R extends PluginRun, D extends R>({
           <div ref={results} className="scroll-mt-4">
             <RunList state={state} titleOf={titleOf} detailOf={detailOf} />
           </div>
-          <RunResult
-            key={selected.id}
-            state={state}
-            run={selected}
-            titleOf={titleOf}
-            detailOf={detailOf}
-            bodyOf={bodyOf}
-            outputsOf={outputsOf}
-          />
+          <div
+            ref={result}
+            tabIndex={-1}
+            role="group"
+            aria-label={`Selected run: ${titleOf(selected)}`}
+            onFocus={() => (focusInside.current = true)}
+            onBlur={() => (focusInside.current = false)}
+            className="flex min-w-0 flex-col gap-4 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <RunResult
+              key={selected.id}
+              state={state}
+              run={selected}
+              titleOf={titleOf}
+              detailOf={detailOf}
+              bodyOf={bodyOf}
+              outputsOf={outputsOf}
+            />
+          </div>
         </>
       )}
     </PanelSplit>
@@ -389,7 +414,7 @@ function RunResult<R extends PluginRun, D extends R>({
         title={title}
         description={detailOf(run)}
         actions={
-          <Button size="sm" variant="outline" disabled={state.stopping} onClick={() => state.stop(run.id)}>
+          <Button size="sm" variant="outline" busy={state.stopping} onClick={() => state.stop(run.id)}>
             <Square aria-hidden />
             {state.stopping ? "Stopping…" : "Stop"}
           </Button>
@@ -415,7 +440,8 @@ function RunResult<R extends PluginRun, D extends R>({
     <Button
       size="sm"
       variant="outline"
-      disabled={state.busy}
+      busy={state.busy}
+      disabled={state.looking}
       title="Runs it once more with the same inputs and settings"
       onClick={() => state.start(body, run)}
     >
@@ -528,7 +554,7 @@ function DownloadButton({ label, path, children }: { label: string; path: string
       size="sm"
       variant="outline"
       aria-label={`${children}: ${label}`}
-      disabled={download.isPending}
+      busy={download.isPending}
       onClick={() => download.mutate()}
     >
       {download.isPending ? <Loader2 className="animate-spin" aria-hidden /> : <Download aria-hidden />}
@@ -538,10 +564,15 @@ function DownloadButton({ label, path, children }: { label: string; path: string
 }
 
 /** The run button, and the names of what is still to be filled in. */
-export function RunButton({ busy, missing, onRun }: { busy: boolean; missing: string[]; onRun: () => void }) {
+export function RunButton({
+  busy,
+  looking,
+  missing,
+  onRun,
+}: Pick<PluginRuns<PluginRun>, "busy" | "looking"> & { missing: string[]; onRun: () => void }) {
   return (
     <div className="space-y-2">
-      <Button className="w-full" busy={busy} disabled={!busy && missing.length > 0} onClick={onRun}>
+      <Button className="w-full" busy={busy} disabled={!busy && (looking || missing.length > 0)} onClick={onRun}>
         {busy ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />}
         {busy ? "Running…" : "Run"}
       </Button>

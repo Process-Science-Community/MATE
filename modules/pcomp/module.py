@@ -190,6 +190,8 @@ class PcompModule(Module):
         async def _collect(prefix: str) -> list[dict[str, Any]]:
             out: list[dict[str, Any]] = []
             for key in _cached_test_keys(ctx.cache, prefix)[:5]:
+                if not await ctx.cache.is_current(key, since=_RESULTS_SINCE):
+                    continue
                 cached = await ctx.cache.get(key)
                 if isinstance(cached, dict):
                     out.append(cached)
@@ -299,9 +301,14 @@ class PcompModule(Module):
             raise HTTPException(status_code=404, detail="No result cached - run the test first.")
         async with await self._open_other(ctx, other_log_id) as other_log:
             same = cached.get("other_log_state") == _rows_served(other_log)
-        if not same or not await ctx.cache.is_current(key, since=_RESULTS_SINCE):
+        if not same or not await ctx.cache.is_current(key, since="0"):
             raise HTTPException(
                 status_code=404,
                 detail="One of the logs has changed since the test - run the test again.",
+            )
+        if not await ctx.cache.is_current(key, since=_RESULTS_SINCE):
+            raise HTTPException(
+                status_code=404,
+                detail="An older version of this module computed the result - run the test again.",
             )
         return cached

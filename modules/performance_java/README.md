@@ -7,7 +7,7 @@ at all.
 ## Using it
 
 The user guide is [`HOW_TO_USE.md`](HOW_TO_USE.md): the KPI tiles, the two
-rankings, and how dwell time and hand-off wait are measured. The app shows it
+rankings, and how time spent and hand-off wait are measured. The app shows it
 behind the **How to use** button on the module page. This README is the
 development and provenance notes for the jar.
 
@@ -16,7 +16,7 @@ development and provenance notes for the jar.
 | Output | Route | Shape | Payload |
 | --- | --- | --- | --- |
 | `kpis` | `/kpis` | `kpi` | A flat map of numbers (`cases`, `events`, `variants`, `cycle_time_*_seconds`, `throughput_cases_per_day`, ...). `processing_time_avg_seconds` and `waiting_time_share` are present only when the log has `end_timestamp`, `resources` only when it has `resource`. |
-| `activity-performance` | `/activities` | `table` | One row per activity, ranked by total dwell. |
+| `activity-performance` | `/activities` | `table` | One row per activity, ranked by total time spent. |
 | `handoff-performance` | `/transitions` | `table` | One row per directly-follows pair, ranked by total wait. |
 
 ## How it runs

@@ -182,11 +182,13 @@ export function MetricTile({ code, cell }: { code: string; cell?: MetricCell }) 
         </span>
         <span className="text-[9px] uppercase tracking-wide text-muted-foreground">↓ better</span>
       </div>
-      <div className="mt-0.5 text-lg font-semibold tabular-nums tracking-tight">{value}</div>
-      <div className="truncate text-[11px] text-muted-foreground">
-        {cell?.std != null ? `± ${cell.std}` : ""}
-        {cell?.label ? `${cell?.std != null ? " · " : ""}${cell.label}` : ""}
+      <div className="mt-0.5 text-lg font-semibold tabular-nums tracking-tight">
+        {value}
+        {cell?.std != null && (
+          <span className="ml-1 text-[11px] font-normal text-muted-foreground">± {cell.std}</span>
+        )}
       </div>
+      {cell?.label && <div className="text-[11px] leading-tight text-muted-foreground">{cell.label}</div>}
     </div>
   );
 }

@@ -337,6 +337,7 @@ function RunForm({ start, plugins, runs }: { start: FormStart; plugins: ProMPlug
 
         <RunButton
           busy={runs.busy}
+          looking={runs.looking}
           missing={missing}
           onRun={() =>
             found &&

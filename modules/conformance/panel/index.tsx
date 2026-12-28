@@ -123,7 +123,7 @@ export default function ConformancePanel({ logId }: { logId: string; moduleId: s
   const uploadButton = (variant: "default" | "outline") => (
     <Button
       variant={variant}
-      disabled={upload.isPending || running}
+      disabled={upload.isPending || running || job.looking}
       onClick={() => fileRef.current?.click()}
     >
       {upload.isPending ? <Loader2 className="animate-spin" aria-hidden /> : <HardDriveUpload aria-hidden />}
@@ -147,7 +147,7 @@ export default function ConformancePanel({ logId }: { logId: string; moduleId: s
           actions={
             <>
               {uploadButton("outline")}
-              <Button busy={running} onClick={startRun}>
+              <Button busy={running} disabled={job.looking} onClick={startRun}>
                 {running ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />}
                 {running ? "Running…" : "Run conformance"}
               </Button>

@@ -120,17 +120,17 @@ export function Panel({ logId }: { logId: string; moduleId: string }) {
         <TabsContent value="activities">
           <Ranking
             query={activities}
-            title="Where cases dwell longest"
+            title="Where cases spend the most time"
             hint={
-              <InfoHint label="What is dwell time?">
-                Dwell time is the wall-clock gap from an event until the case&apos;s next event -
+              <InfoHint label="What is time spent?">
+                Time spent is the wall-clock gap from an event until the case&apos;s next event -
                 the wait plus the work. A case&apos;s last event has no gap and is left out of the
                 averages.
               </InfoHint>
             }
             what="the activity ranking"
             emptyText="No activity timings for this log."
-            valueLabel="Total dwell"
+            valueLabel="Total time spent"
             bars={activityRows.map((r) => ({
               label: r.activity,
               value: r.total_dwell_seconds ?? 0,
@@ -357,10 +357,10 @@ function ActivityTable({ logId, rows }: { logId: string; rows: ActivityRow[] }) 
       <TableHeader>
         <TableRow>
           <TableHead>Activity</TableHead>
-          <TableHead className="text-right">Total dwell</TableHead>
+          <TableHead className="text-right">Total time spent</TableHead>
           <TableHead className="text-right">Share</TableHead>
-          <TableHead className="text-right">Median dwell</TableHead>
-          <TableHead className="text-right">P90 dwell</TableHead>
+          <TableHead className="text-right">Median time spent</TableHead>
+          <TableHead className="text-right">P90 time spent</TableHead>
           {withProcessing && <TableHead className="text-right">Avg processing</TableHead>}
           <TableHead className="text-right">Occurrences</TableHead>
           <TableHead className="text-right">Cases</TableHead>

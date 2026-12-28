@@ -65,7 +65,7 @@ export function KpiTile({
       </div>
       {/* Proportional figures, not tabular: equal-width digits make a large
           standalone number look loose. `tabular-nums` belongs in columns. */}
-      <div className="mt-0.5 truncate text-lg font-semibold tracking-tight">{value}</div>
+      <div className="mt-0.5 break-words text-lg font-semibold leading-snug tracking-tight">{value}</div>
       {delta && (
         <div
           className={cn(

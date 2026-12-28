@@ -57,7 +57,7 @@ When a method returns an event log, the card names its number of events and obje
 
 ### Failed runs
 
-A failed run shows the plugin's error message. **Technical details** shows the full error report, which helps the plugin's authors.
+A failed run shows the reason. When a setting does not fit, it names the field and what is wrong, for example `Top: should be less than or equal to 50`; otherwise it is the plugin's error message. **Technical details** shows the full error report, which helps the plugin's authors.
 
 ## Tips and limits
 

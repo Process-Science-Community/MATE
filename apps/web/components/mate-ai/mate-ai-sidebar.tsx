@@ -129,7 +129,7 @@ const MODULE_STARTERS: Record<string, Starter[]> = {
     {
       icon: Activity,
       title: "Explain the cycle-time distribution",
-      subtitle: "What median, p90, and lead time tell us here",
+      subtitle: "What average, median and P90 tell us here",
     },
     {
       icon: ListChecks,

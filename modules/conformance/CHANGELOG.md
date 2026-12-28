@@ -8,6 +8,7 @@
 - **Fit to view** centres the diagram when the system asks for reduced motion.
 - Hovering a badge in the diagram explains its numbers.
 - A check that is running is shown again after you reload the page or come back to it.
+- After a reload, the button that starts a check waits until the page knows whether one is still going, so none is started twice.
 - The page no longer asks for a check for a moment when the first one has just finished.
 - Results that are already on the page stay there when refreshing them in the background fails. An error used to replace them.
 - A problem stays on the page until you try again. A result that cannot be loaded says so and offers to try again; the page used to ask for a new model.

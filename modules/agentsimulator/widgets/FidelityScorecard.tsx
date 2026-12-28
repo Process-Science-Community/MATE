@@ -17,11 +17,13 @@ export default function FidelityScorecard({
 
   return (
     <CardShell logId={logId} loading={isLoading} error={isError && !data} empty={!ready} refreshing={isFetching}>
-      <KpiGrid minTileWidth={115} className="h-full content-center">
-        {METRIC_ORDER.map((k) => (
-          <MetricTile key={k} code={k} cell={data?.metrics?.[k]} />
-        ))}
-      </KpiGrid>
+      <div className="h-full overflow-y-auto">
+        <KpiGrid minTileWidth={115} className="min-h-full content-center">
+          {METRIC_ORDER.map((k) => (
+            <MetricTile key={k} code={k} cell={data?.metrics?.[k]} />
+          ))}
+        </KpiGrid>
+      </div>
     </CardShell>
   );
 }

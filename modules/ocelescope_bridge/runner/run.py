@@ -48,6 +48,83 @@ from pathlib import Path
 from typing import Any
 
 # --------------------------------------------------------------------------
+# Errors in plain words
+# --------------------------------------------------------------------------
+
+
+class InvalidSettingsError(Exception):
+    """The settings of a run do not fit the plugin's input model."""
+
+
+def reason(exc: Exception) -> str:
+    """What the page shows for *exc*; the traceback goes along with a failed run."""
+    if isinstance(exc, InvalidSettingsError):
+        return str(exc)
+    from pydantic import ValidationError
+
+    if isinstance(exc, ValidationError):  # raised by the plugin's own code
+        return f"The plugin built an invalid {exc.title}: {invalid_fields(exc, {})}."
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _settings(model: Any, config: dict[str, Any]) -> Any:
+    from pydantic import ValidationError
+
+    try:
+        return model(**config)
+    except ValidationError as exc:
+        fields = invalid_fields(exc, model.model_json_schema())
+        raise InvalidSettingsError(f"Check these settings: {fields}.") from exc
+
+
+def invalid_fields(exc: Any, schema: dict[str, Any]) -> str:
+    """pydantic's errors as "Top: should be less than or equal to 50; Attribute: needs a value",
+    with the names the form shows: the titles in the model's JSON *schema*."""
+    defs = schema.get("$defs", {})
+
+    def resolved(node: dict[str, Any]) -> dict[str, Any]:
+        while "$ref" in node:
+            node = defs.get(node["$ref"].rsplit("/", 1)[-1], {})
+        choices = [c for c in node.get("anyOf") or [] if c.get("type") != "null"]
+        return resolved(choices[0]) if len(choices) == 1 else node
+
+    found: list[tuple[str, dict[tuple[Any, ...], str]]] = []
+    for err in exc.errors(include_url=False):
+        node, names = schema, []
+        # Which alternative of a union the error is about: pydantic reports all of them.
+        chosen: dict[tuple[Any, ...], str] = {}
+        for i, part in enumerate(err["loc"]):
+            node = resolved(node)
+            if isinstance(part, int):
+                names.append(f"entry {part + 1}")
+                node = node.get("items") or {}
+            elif part in node.get("properties", {}):
+                node = node["properties"][part]
+                names.append(node.get("title") or resolved(node).get("title") or part)
+            elif "anyOf" in node or "oneOf" in node:
+                chosen[err["loc"][:i]] = part
+                node = defs.get(part, {})
+            else:
+                names.append(str(part))
+                node = {}
+        if err["type"] == "missing":
+            text = "needs a value"
+        else:
+            text = re.sub(r"^(Input |Value error, |Assertion failed, )", "", err["msg"])
+        found.append((": ".join(filter(None, (" > ".join(names), text))), chosen))
+    # Only the alternative that fits best counts: the one with the fewest errors.
+    votes: dict[tuple[Any, ...], dict[str, int]] = {}
+    for _, chosen in found:
+        for union, name in chosen.items():
+            of = votes.setdefault(union, {})
+            of[name] = of.get(name, 0) + 1
+    best = {union: min(of, key=of.__getitem__) for union, of in votes.items()}
+    return "; ".join(
+        text for text, chosen in found if all(best[u] == name for u, name in chosen.items())
+    )
+
+
+# --------------------------------------------------------------------------
 # Plugin discovery and import
 # --------------------------------------------------------------------------
 
@@ -111,7 +188,7 @@ def find_plugins(
                 for pkg in _extract_zip(entry, plugin_dir):
                     found[_safe_id(f"{entry.stem}__{pkg.name}")] = pkg
             except Exception as exc:  # a broken zip must not hide the others
-                errors.append({"id": entry.name, "error": f"{type(exc).__name__}: {exc}"})
+                errors.append({"id": entry.name, "error": reason(exc)})
     if prune:
         in_use = {p.parent for p in found.values()}
         extracted = plugin_dir / _EXTRACT_DIR
@@ -242,7 +319,7 @@ def describe(req: dict[str, Any]) -> dict[str, Any]:
                 }
             )
         except Exception as exc:
-            errors.append({"id": plugin_id, "error": f"{type(exc).__name__}: {exc}"})
+            errors.append({"id": plugin_id, "error": reason(exc)})
     return {"plugins": out, "errors": errors}
 
 
@@ -332,7 +409,7 @@ def computed(req: dict[str, Any]) -> dict[str, Any]:
             values[name] = [str(v) for v in _call(fn, input=req.get("input") or {}, **kwargs)]
         except Exception as exc:  # Ocelescope also degrades a failing provider to []
             values[name] = []
-            errors[name] = f"{type(exc).__name__}: {exc}"
+            errors[name] = reason(exc)
     return {"values": values, "errors": errors}
 
 
@@ -372,7 +449,7 @@ def run(req: dict[str, Any]) -> dict[str, Any]:
         else:
             raise ValueError(f"input {io.label!r} is required")
     if method.configuration_input is not None:
-        kwargs["input"] = method.configuration_input(**(req.get("config") or {}))
+        kwargs["input"] = _settings(method.configuration_input, req.get("config") or {})
 
     result = _call(method.bind(plugin), **kwargs)
 
@@ -439,7 +516,7 @@ def views_for(resource: Any) -> list[dict[str, Any]]:
     try:
         vis = resource.visualize()
     except Exception as exc:
-        return [{"type": "error", "message": f"visualize() failed: {type(exc).__name__}: {exc}"}]
+        return [{"type": "error", "message": f"visualize() failed: {reason(exc)}"}]
     if vis is None:
         return [_json_view(resource)]
     return [to_view(vis)]
@@ -709,7 +786,7 @@ def main(argv: list[str]) -> int:
     except Exception as exc:
         res = {
             "ok": False,
-            "error": f"{type(exc).__name__}: {exc}",
+            "error": reason(exc),
             "trace": traceback.format_exc(),
         }
     Path(argv[3]).write_text(json.dumps(res, default=str))

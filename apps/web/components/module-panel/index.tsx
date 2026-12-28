@@ -117,7 +117,8 @@ export function SelectField<T extends string>({
   const id = useId();
   return (
     <PanelField label={label} hint={hint} htmlFor={id}>
-      <Select value={value} onValueChange={(v) => onChange(v as T)} disabled={disabled}>
+      {/* Inside a form Radix answers a value set from outside, as by saved settings, with "". */}
+      <Select value={value} onValueChange={(v) => v && onChange(v as T)} disabled={disabled}>
         <SelectTrigger id={id} className={cn("max-w-full", className)}>
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
@@ -407,6 +408,8 @@ export interface PanelJob {
   /** 0–100, or `null` while the job reports no progress. */
   percent: number | null;
   message: string | null;
+  /** `resume` has no answer yet: a job may be going on, so nothing may start another one. */
+  looking: boolean;
 }
 
 /**
@@ -415,12 +418,13 @@ export interface PanelJob {
  *
  * `resume` finds the job again after a reload: the newest one of this type
  * (`module.<id>.<route path>`, e.g. `module.pcomp.bootstrap-test`) that still waits or runs, for `logId` when given.
+ * Until then `looking` is true: disable the button that starts the job with it.
  */
 export function usePanelJob(
   onDone: (ok: boolean, error?: string) => void,
   resume?: { type: string; logId?: string },
 ): PanelJob {
-  const [state, setState] = useState<Omit<PanelJob, "follow">>(IDLE);
+  const [state, setState] = useState<Omit<PanelJob, "follow" | "looking">>(IDLE);
   const done = useRef(onDone);
   useEffect(() => {
     done.current = onDone;
@@ -428,6 +432,9 @@ export function usePanelJob(
 
   const resumeType = resume?.type;
   const resumeLog = resume?.logId;
+  // Which question has been answered, so a change of log asks again.
+  const question = resumeType && `${resumeType} ${resumeLog ?? ""}`;
+  const [answered, setAnswered] = useState<string | undefined>();
   useEffect(() => {
     if (!resumeType) return;
     let gone = false;
@@ -440,15 +447,20 @@ export function usePanelJob(
             (j.status === "queued" || j.status === "running") &&
             (!resumeLog || j.payload_json?.log_id === resumeLog),
         );
-        // Not over a job the user started meanwhile.
-        if (live && !gone) setState((s) => (s.jobId ? s : { ...IDLE, jobId: live.id }));
+        if (gone) return;
+        setAnswered(question);
+        // Not over a job that is followed already.
+        if (live) setState((s) => (s.jobId ? s : { ...IDLE, jobId: live.id }));
       },
-      () => {}, // Without the list the panel works, it only does not show the running job.
+      // Without the list the panel works, it only does not show the running job.
+      () => {
+        if (!gone) setAnswered(question);
+      },
     );
     return () => {
       gone = true;
     };
-  }, [resumeType, resumeLog]);
+  }, [resumeType, resumeLog, question]);
 
   const { jobId } = state;
   useEffect(() => {
@@ -486,7 +498,7 @@ export function usePanelJob(
   }, [jobId]);
 
   const [follow] = useState(() => (id: string | null) => setState({ ...IDLE, jobId: id }));
-  return { ...state, follow };
+  return { ...state, follow, looking: answered !== question };
 }
 
 /** Progress of a job started from the panel. */

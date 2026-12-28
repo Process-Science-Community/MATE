@@ -157,7 +157,7 @@ id: performance                     # globally unique snake_case
 name: Performance                   # human-readable
 version: 1.2.0
 category: foundation                # foundation | attribute | external_input | advanced | comparison | other
-description: Throughput, lead time, waiting / sojourn time, bottleneck detection.
+description: Throughput, cycle times, time spent per activity, slowest steps.
 source: []                          # cited works ({title, fullCitation, url?}, max 20); also
                                     # artifacts: for repo/dataset links – see modules/README.md §3
 license: MIT
@@ -843,7 +843,7 @@ Several modules ship bundled in `modules/` and load at platform startup. The **f
 | Module id | Category | Scope |
 |---|---|---|
 | `discovery` | foundation | pm4py inductive / heuristics / alpha; outputs Petri net / DFG / process tree / prefix tree |
-| `performance` | foundation | Lead / sojourn / wait time, throughput, bottleneck detection |
+| `performance` | foundation | Throughput, cycle times, time spent per activity, slowest steps |
 | `performance_java` | foundation | Timing metrics from a Java jar; the reference for the JVM runtime |
 | `ocel_discovery` | foundation | Object-centric (OCEL) discovery over the events / objects / relations / o2o tables |
 

@@ -2,6 +2,7 @@
 
 ## 1.0.4
 
+- **Lead time** is called **Avg cycle time (lead time)**, because it is the same figure under another name.
 - The controls are called **Slice by**, **Period**, **Slices**, **Metrics** and **Same scale (0–1)**, and look like those of the other modules.
 - The chart stays visible while new slices are computed. When loading fails, the page says so, offers **Try again** and keeps the controls.
 - A drift in the last slice was counted in the legend but not drawn. With slices shorter than a day, drifts could be shaded in the wrong place. Both are fixed, and the tooltip names the drift.

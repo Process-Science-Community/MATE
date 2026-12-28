@@ -2,6 +2,7 @@
 
 ## 0.2.3
 
+- The last map is there again when you reload the page or come back to it. It used to be gone, and you had to build it anew.
 - The controls look like those of the other modules. Layout, colours, spacing, sizes and arrows moved into the settings gear on the map.
 - A map of a large log is built several times faster. The states, arrows and distances are the same as before.
 - Maps with thousands of arrows no longer freeze the page.

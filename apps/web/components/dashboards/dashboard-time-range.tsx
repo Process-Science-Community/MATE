@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { CalendarRange, Check, RotateCcw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -64,8 +64,8 @@ export function DashboardTimeRange({
   onChange,
 }: {
   bounds: TimeBounds | undefined;
-  /** The board's committed time-range entries – seeds the thumbs on mount so a
-   * persisted (and thus *shared*) window shows, instead of always full span. */
+  /** The time-range entries in effect. The thumbs show them, so a persisted (and thus
+   * *shared*) window is visible. The parent has to hand back what `onChange` gave it. */
   committed?: FilterEntry[];
   /** Thin-strip variant for the module-panel shell (`LogFilterProvider`). Same
    * controls, less padding. Dashboards leave it off. */
@@ -80,31 +80,14 @@ export function DashboardTimeRange({
     return { field: bounds.field, min, max };
   }, [bounds]);
 
-  // `value` is the live (possibly uncommitted) thumb position; `applied` is the
-  // window currently driving the widgets. They diverge while the user drags.
-  const [value, setValue] = useState<[number, number] | null>(null);
-  const [applied, setApplied] = useState<[number, number] | null>(null);
-
-  // Seed from the committed window on the *first* run only (read via ref so a
-  // later apply/reset – which changes `committed` – doesn't stomp the thumbs);
-  // a subsequent bound-log change resets to the full span (the old window is
-  // meaningless for the new log).
-  const committedRef = useRef(committed);
-  committedRef.current = committed;
-  const seededRef = useRef(false);
-  useEffect(() => {
-    if (!range) {
-      setValue(null);
-      setApplied(null);
-      return;
-    }
-    const w = seededRef.current
-      ? ([range.min, range.max] as [number, number])
-      : windowFromCommitted(committedRef.current, range);
-    seededRef.current = true;
-    setValue(w);
-    setApplied(w);
-  }, [range]);
+  // The window that drives the widgets is the one the board committed, so the thumbs cannot
+  // show another. `draft` holds them while the user drags, and only for the range it was made on.
+  const applied = useMemo(
+    () => (range ? windowFromCommitted(committed, range) : null),
+    [committed, range],
+  );
+  const [draft, setDraft] = useState<{ range: typeof range; value: [number, number] } | null>(null);
+  const value = draft && draft.range === range ? draft.value : applied;
 
   if (!range || !value || !applied) {
     return (
@@ -132,14 +115,12 @@ export function DashboardTimeRange({
     if (value[1] < range.max) {
       entries.push({ field: range.field, op: "lte", value: toNaiveUtcString(value[1]) });
     }
-    setApplied([value[0], value[1]]);
+    setDraft(null);
     onChange(entries);
   };
 
   const reset = () => {
-    const full: [number, number] = [range.min, range.max];
-    setValue(full);
-    setApplied(full);
+    setDraft(null);
     onChange([]);
   };
 
@@ -164,7 +145,7 @@ export function DashboardTimeRange({
           max={range.max}
           step={step}
           value={value}
-          onValueChange={(v) => setValue([v[0], v[1]] as [number, number])}
+          onValueChange={(v) => setDraft({ range, value: [v[0], v[1]] })}
           thumbLabels={["Start of the time range", "End of the time range"]}
           formatValue={fmt}
           className="order-1 ml-2 w-auto flex-1 @lg:order-none @lg:ml-0"

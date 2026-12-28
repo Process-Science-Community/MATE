@@ -918,6 +918,8 @@ export interface AdminModuleRow {
   pending_version: string | null;
   /** Why the module is on disk but not running. */
   load_error: string | null;
+  /** Why its packages could not be installed, while it runs without them or on its old ones. */
+  install_problem: string | null;
   feedback_count: number;
 }
 

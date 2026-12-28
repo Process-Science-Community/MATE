@@ -59,13 +59,13 @@ Click a row to highlight it, and click it again to remove the highlight; nothing
 
 ### Dashboard cards
 
-Lead time is the same number as **Avg cycle time**, which is why the page shows it only once. Cards follow the filters of their dashboard, so their figures can differ from this page, which has no filter bar. Each card has an info icon with a short explanation and an arrow (**Open in module**) that opens this page.
+Lead time is another name for **Avg cycle time**, which is why the page shows the figure only once. Cards follow the filters of their dashboard, so their figures can differ from this page, which has no filter bar. Each card has an info icon with a short explanation and an arrow (**Open in module**) that opens this page.
 
-- **Performance KPIs**: up to eight tiles: Cases, Events, Variants, Throughput, Avg cycle time, Median cycle time, P90 cycle time and Lead time (labelled "Lead time (same as avg cycle time)"), defined as above. Until you choose, a card shows all eight. The **Figures** list in the card's settings has one checkbox per tile and starts with P90 cycle time and Lead time unticked, and once you change any box the card shows exactly the ticked tiles. Clicking a tile opens this page.
-- **Bottlenecks**: horizontal bars for the activities flagged as bottlenecks, longest average time spent first. Hover a bar for its **Avg time spent**. **Activities shown** (3 to 20, default 8) sets how many bars appear, and fewer appear when fewer activities are flagged. Clicking a bar opens that activity's view. An empty card reads "No bottlenecks detected."
-- **Activity throughput**: vertical bars for the most frequent activities, counted in events, so an activity that occurs several times in a case counts each time. **Activities shown** (3 to 25, default 10) sets how many. Clicking a bar opens that activity's view.
+- **Performance KPIs**: up to eight tiles: Cases, Events, Variants, Throughput, Avg cycle time, Median cycle time, P90 cycle time and Avg cycle time (lead time), defined as above. Until you choose, a card shows all eight. The **Figures** list in the card's settings has one checkbox per tile and starts with P90 cycle time and Avg cycle time (lead time) unticked, and once you change any box the card shows exactly the ticked tiles. Clicking a tile opens this page.
+- **Slowest steps**: horizontal bars for the activities in the table above, longest average time spent first. Like the table, it shows only steps that take far longer than a typical one, not where most time goes, and a line under the bars says so. Hover a bar for its **Avg time spent**. **Activities shown** (3 to 20, default 8) sets how many bars appear, and fewer appear when fewer activities are flagged. Clicking a bar opens that activity's view. An empty card reads "No step takes far longer than the others."
+- **Activity frequency**: vertical bars for the most frequent activities, counted in events, so an activity that occurs several times in a case counts each time. **Activities shown** (3 to 25, default 10) sets how many. Clicking a bar opens that activity's view.
 
-The module also offers the outputs **Performance KPIs**, **Activity sojourn times**, **Bottlenecks**, **Performance DFG** and **Cycle-time distribution** in the **Cards & data** palette of a dashboard.
+The module also offers the outputs **Performance KPIs**, **Time spent per activity**, **Slowest steps**, **Performance DFG** and **Cycle-time distribution** in the **Cards & data** palette of a dashboard.
 
 ## Tips and limits
 
@@ -79,6 +79,6 @@ The module also offers the outputs **Performance KPIs**, **Activity sojourn time
 
 ## Method
 
-For each case the module takes the time between its first and its last event as the cycle time. The average, median, 90th and 95th percentile, minimum and maximum are calculated over all cases, with interpolated percentiles. Lead time is the average cycle time. Throughput divides the number of cases by the time between the earliest and the latest event in the log, and equals the number of cases when that time is zero.
+For each case the module takes the time between its first and its last event as the cycle time. The average, median, 90th and 95th percentile, minimum and maximum are calculated over all cases, with interpolated percentiles. Lead time is another name for the average cycle time. Throughput divides the number of cases by the time between the earliest and the latest event in the log, and equals the number of cases when that time is zero.
 
 For the bottleneck table the module sorts each case's events by time and takes the gap between an event and the next event of the same case as one time-spent sample for the first event's activity. It averages the samples per activity, takes their 90th percentile, and adds them up to get the total time behind the share. The last event of a case has no next event and gives no sample. There is no formal citation for this module: the figures are standard descriptive statistics.

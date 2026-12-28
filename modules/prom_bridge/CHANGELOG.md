@@ -3,6 +3,8 @@
 ## 0.1.3
 
 - The page is rebuilt: a searchable list of plugins, and a list of runs instead of tabs with the new buttons **Stop** and **Run again**. A run is deleted only after you confirm.
+- With the keyboard, the focus stays with the run after **Run again** and **Stop**.
+- After a reload, **Run** and **Run again** wait until the page knows whether a run is still going, so none is started twice.
 - Long tables have pages, and a large graph is drawn as one image, so the page stays fast.
 - Stopping a run ends its computation in the ProM engine too, and only that run. Before, it kept a processor core busy until the engine restarted, and other runs on the same log stopped with it.
 - The Heuristics Miner finishes in seconds on large logs. It used to spend many minutes on output nobody sees.

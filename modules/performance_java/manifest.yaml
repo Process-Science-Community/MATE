@@ -8,7 +8,7 @@ description: >-
 about: >-
   Measures where a process spends its time. It reports headline KPIs (cases,
   variants, average/median/P90 cycle time, throughput per day), ranks every
-  activity by the time cases dwell in it, and ranks every directly-follows
+  activity by the time cases spend at it, and ranks every directly-follows
   hand-off by the wait between the two steps - so a bottleneck shows up both as
   the step it sits in and as the transition it delays. Also the platform's
   reference module for the JVM runtime: its backend is a self-contained Java jar
@@ -29,7 +29,7 @@ requirements:
   event_log:
     log_model: case_centric
     required_columns: [case_id, activity, timestamp]
-    # end_timestamp splits an event's own duration out of the dwell time and
+    # end_timestamp splits an event's own duration out of the time spent and
     # adds the processing/waiting KPIs; resource adds the actor count. Both are
     # read only when the log actually has them.
     optional_columns: [end_timestamp, resource]
@@ -59,7 +59,7 @@ outputs:
     route: /kpis
   - id: activity-performance
     title: Activity performance
-    description: Activities ranked by the total time cases dwell in them.
+    description: All activities ranked by the total time cases spend at them.
     icon: Hourglass
     shape: table
     route: /activities

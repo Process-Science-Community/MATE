@@ -194,6 +194,7 @@ function MethodForm({
       )}
       <RunButton
         busy={runs.busy}
+        looking={runs.looking}
         missing={missing}
         onRun={() =>
           runs.start(
@@ -424,7 +425,8 @@ function SetupCard({ logId, onDone }: { logId: string; onDone: () => void }) {
         description="Ocelescope plugins run in their own Python environment, separate from MATE. Setting it up downloads Python 3.13 and the Ocelescope library once (about 800 MB, a few minutes)."
         primaryAction={
           <Button
-            disabled={busy}
+            busy={busy}
+            disabled={job.looking}
             onClick={() =>
               setup.mutate(undefined, {
                 onSuccess: (r) => job.follow(r.job_id),

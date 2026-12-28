@@ -11,7 +11,7 @@ Temporal Mapper groups calendar periods (days, weeks, months or years) whose act
 ## Before you start
 
 - The module needs a case-centric event log with `case_id`, `activity` and `timestamp` columns, at least 50 events and at least 2 cases.
-- Nothing is precomputed. The map is built on demand when you press **Build map**, and the result is not cached, so changing a setting means building again.
+- Nothing is precomputed. The map is built on demand when you press **Build map**, and changing a setting means building again. The last map is kept with the log and shown when you open the page again, until the log's data or its saved settings change. If your settings cannot be saved (see below), your map lasts until you leave the page.
 - The module refuses oversized input instead of sampling it silently: at most 250,000 events, 800 occupied periods and 5,000 features. An error explains which limit you hit.
 - To try it without your own data, import [recurring_process.csv](https://github.com/Process-Science-Community/MATE/blob/main/modules/temporal_mapper/examples/recurring_process.csv), map its columns to `case_id`, `activity` and `timestamp`, open the imported process and choose **Temporal Mapper**. The synthetic log has 54 cases over 18 weeks, with recurring approval, escalation and automated workflows.
 
