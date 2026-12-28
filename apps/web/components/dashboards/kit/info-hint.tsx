@@ -1,13 +1,13 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Info } from "lucide-react";
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 
 /**
- * Small ⓘ that reveals a plain-language explanation on hover/focus.
+ * Small ⓘ that reveals a plain-language explanation on hover, focus or tap.
  *
  * Promoted out of `modules/performance/panel/` — it was the only module with a
  * per-metric explanation affordance, and every module needed one. Use it beside
@@ -27,17 +27,26 @@ export function InfoHint({
   children: ReactNode;
   className?: string;
 }) {
+  const [open, setOpen] = useState(false);
   return (
-    <Tooltip>
+    <Tooltip open={open} onOpenChange={setOpen}>
       <TooltipTrigger asChild>
         <button
           type="button"
           aria-label={label}
           // Cards are click-to-select in edit mode and can sit inside a drag
           // handle; opening an explanation must never start either.
-          onClick={(e) => e.stopPropagation()}
+          // Radix closes a tooltip on click and ignores touch: prevented here, because
+          // a tap is the only way to read the explanation on a phone.
+          onClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            setOpen(true);
+          }}
           onPointerDown={(e) => e.stopPropagation()}
           className={cn(
+            // The pseudo-element is the finger-sized target around the small icon.
+            "relative after:absolute after:-inset-2",
             "inline-flex shrink-0 cursor-help items-center justify-center rounded-full",
             "text-muted-foreground transition-colors hover:text-foreground",
             "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",

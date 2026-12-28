@@ -3,7 +3,6 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
-import type { DfgData } from "@modules/discovery/panel/types";
 
 const STALE_TIME = 30_000;
 
@@ -95,15 +94,6 @@ export function usePerformanceBottlenecks(logId: string) {
   return useQuery<BottleneckPayload>({
     queryKey: ["modules", "performance", "bottlenecks", logId],
     queryFn: () => api<BottleneckPayload>(perfUrl("/bottlenecks", logId)),
-    enabled: Boolean(logId),
-    staleTime: STALE_TIME,
-  });
-}
-
-export function usePerformanceDfg(logId: string) {
-  return useQuery<DfgData>({
-    queryKey: ["modules", "performance", "dfg", logId],
-    queryFn: () => api<DfgData>(perfUrl("/dfg-performance", logId)),
     enabled: Boolean(logId),
     staleTime: STALE_TIME,
   });

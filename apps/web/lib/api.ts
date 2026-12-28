@@ -239,6 +239,12 @@ export class ApiError extends Error {
   }
 }
 
+/** True when the server says the thing itself is not there (any more) for this user. Any other
+ *  failed refresh is no reason to take away what is already on the page. */
+export function isGone(error: unknown): boolean {
+  return error instanceof ApiError && [403, 404, 410].includes(error.status);
+}
+
 /** The `ApiError` for a response that is not OK. Reads the body. */
 export async function errorFromResponse(res: Response): Promise<ApiError> {
   let detail: unknown = await res.text().catch(() => "");

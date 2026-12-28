@@ -130,10 +130,11 @@ export const simJobKey = (logId: string) =>
 /**
  * Newest simulate job for this log (any status) + a way to start one.
  *
- * - Discovery is a poll of the per-user jobs list filtered client-side by
- *   `payload_json.log_id`: 2.5s while a job is active (live-ish progress),
- *   a slow 15s otherwise so a run started on another surface still shows up.
- *   Widgets pass `watch: false` once results exist – then nothing polls.
+ * - Discovery reads the per-user jobs list, filtered client-side by
+ *   `payload_json.log_id`: on mount and whenever the tab gets the focus back, so
+ *   a run started on another surface shows up. It repeats every 2.5s only while a
+ *   job is active and the tab is visible; the panel passes `poll: false` because
+ *   it follows the job's stream. Widgets pass `watch: false` once results exist.
  * - `start()` POSTs the module's `/simulate` route. No config PUT: the job
  *   reads `ctx.config`, which falls back to the stored per-user config or the
  *   manifest defaults – exactly what a dashboard-triggered run should use.
@@ -143,9 +144,10 @@ export const simJobKey = (logId: string) =>
  *   invalidated once, so charts appear (or the prompt returns) without a
  *   manual refresh.
  */
-export function useSimulationGate(logId: string, opts: { watch?: boolean } = {}) {
+export function useSimulationGate(logId: string, opts: { watch?: boolean; poll?: boolean } = {}) {
   const qc = useQueryClient();
   const watch = opts.watch ?? true;
+  const poll = opts.poll ?? true;
 
   const jobQuery = useQuery<SimJob | null>({
     queryKey: simJobKey(logId),
@@ -154,7 +156,8 @@ export function useSimulationGate(logId: string, opts: { watch?: boolean } = {})
       return jobs.find((j) => j.payload_json?.log_id === logId) ?? null;
     },
     enabled: Boolean(logId) && watch,
-    refetchInterval: (query) => (isSimJobActive(query.state.data) ? 2_500 : 15_000),
+    refetchInterval: (query) => (poll && isSimJobActive(query.state.data) ? 2_500 : false),
+    refetchOnWindowFocus: "always",
   });
 
   const job = jobQuery.data ?? null;

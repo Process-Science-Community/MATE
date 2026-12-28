@@ -141,7 +141,7 @@ Read the tree from the root down. Use **Max depth** to look at the top levels fi
 
 ### Prefix Tree
 
-The prefix tree shows how cases begin. The root, labelled **Start**, carries the number of cases. Every other node is an activity, and its number is how many cases begin with the sequence of activities on the path from the root to that node. Branches show where cases diverge. Every distinct beginning gets its own node, so the tree widens quickly when the log has many variants.
+The prefix tree shows how cases begin. The root, labelled **Start**, carries the number of cases. Every other node is an activity, and its number is how many cases begin with the sequence of activities on the path from the root to that node. Branches show where cases diverge. Every distinct beginning gets its own node, so the tree widens quickly when the log has many variants. The view draws the 400 most frequent nodes; when the tree has more, a line below the canvas says how many. To see rarer beginnings, filter the log.
 
 ### Heuristics Net
 
@@ -167,10 +167,10 @@ The module also offers the outputs **Directly-follows graph**, **Petri net**, **
 
 - Start with the DFG on **Auto**. If the map is too busy, lower **Activities** and **Connections**; if a rare path is missing, raise them.
 - The Backbone and Layered layouts refuse more than 400 nodes or 4,000 connections in view (the Start and End markers count too). MATE then shows "Server layout failed — showing Process flow (Celonis) instead." Lower the sliders to get under the limit.
-- Changing the **Noise threshold** or the **Frequency filter** mines the model again. The previous model stays on screen with a short "Working…" or "Re-mining…" notice.
-- If the ILP Miner is refused, the error replaces the net, and the settings button disappears with it. Switch to another view and back to return to the Inductive Miner.
+- Changing the **Noise threshold** or the **Frequency filter** mines the model again. The previous model stays on screen with a short "Working…" or "Re-mining…" notice. The same notice shows on the DFG while a Backbone or Layered layout is computed.
+- If a model cannot be mined, the reason stands on the canvas with a **Try again** button. **Graph settings** stays available: after a refused ILP Miner, choose another **Algorithm** there.
 - The **Noise threshold** and the heuristics thresholds belong to the event log: every view of the log uses them, and only the log's owner can change them. For everyone else, and when an administrator has locked the settings, the sliders are greyed out; hover the name of a slider to read why. Algorithm choices and the BPMN controls are forgotten when you leave a view. Everything else under **Graph settings**, and the nodes you moved, is remembered per log for your account.
-- Long activity names are cut at 32 characters on Petri net, process tree and heuristics net nodes. The DFG wraps them over two lines and shows the full name on hover.
+- Long activity names are cut at 32 characters on Petri net, process tree and heuristics net nodes. The DFG wraps them over two lines and shows the full name on hover. The prefix tree cuts very long names too and shows them in full on hover.
 - A filter bar above the panel limits every view to the matching events (column filters and a time range). It is temporary: reloading the page clears it.
 - The first run of a miner on a large log can take a minute; the result is cached afterwards. If you leave a view while its model is mined, the work goes on for up to ten minutes, unless you open another view that has to be mined.
 - Discovery describes the process; it does not check it against a model. For that, upload a reference model in Conformance Checking.

@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
@@ -32,6 +33,10 @@ export interface FormContext {
   root: JsonSchema;
   options: OcelOptions | undefined;
   computed: Record<string, string[]>;
+  /** Why a provider has no choices, by its name. */
+  computedErrors: Record<string, string>;
+  /** Why none has: the request failed. */
+  computedError?: string;
   computedLoading: boolean;
 }
 
@@ -68,17 +73,40 @@ function typeOf(s: JsonSchema): string | undefined {
   return Array.isArray(s.type) ? s.type.find((t) => t !== "null") : s.type;
 }
 
-/** Initial values from the schema defaults (recursively for nested models). */
+/**
+ * Initial values: the schema's defaults, else what the control shows untouched.
+ * Every field gets its key, `undefined` if it is empty: the keys tell which model of a union is chosen.
+ */
 export function defaultsFor(schema: JsonSchema | null, root: JsonSchema): Value {
   if (!schema) return {};
   const s = resolve(schema, root);
+  const required = s.required ?? [];
   const out: Value = {};
   for (const [key, prop] of Object.entries(s.properties ?? {})) {
     const p = resolve(prop, root);
+    const meta = p["x-ui-meta"];
     if (p.default !== undefined) out[key] = p.default;
+    else if (p.const !== undefined) out[key] = p.const;
     else if (typeOf(p) === "object" && p.properties) out[key] = defaultsFor(p, root);
+    else if (required.includes(key) && meta?.type === "slider") out[key] = meta.min;
+    else if (required.includes(key) && typeOf(p) === "boolean") out[key] = false;
+    else out[key] = undefined;
   }
   return out;
+}
+
+/** The index of the union's model that *value* belongs to: the one that shares most fields with it. */
+export function activeVariant(variants: JsonSchema[], value: Value, root: JsonSchema): number {
+  const scores = variants.map((variant) => {
+    const props = resolve(variant, root).properties ?? {};
+    const shared = Object.keys(props).filter((k) => k in value);
+    const other = shared.some((k) => {
+      const fixed = resolve(props[k], root).const;
+      return fixed !== undefined && fixed !== value[k];
+    });
+    return other ? -Infinity : 2 * shared.length - Object.keys(props).length;
+  });
+  return Math.max(0, scores.indexOf(Math.max(...scores)));
 }
 
 /** Every field name some COMPUTED_SELECTION depends on. */
@@ -94,20 +122,24 @@ export function dependencyFields(schema: JsonSchema | null): string[] {
   return [...out];
 }
 
-/** Required keys still empty - the Run button stays disabled until these are set. */
+/** Required fields still empty, also in nested models - the Run button stays disabled until these are set. */
 export function missingRequired(schema: JsonSchema | null, root: JsonSchema, value: Value): string[] {
   if (!schema) return [];
   const s = resolve(schema, root);
-  const missing: string[] = [];
-  for (const key of s.required ?? []) {
+  return Object.entries(s.properties ?? {}).flatMap(([key, raw]) => {
+    const { schema: prop, nullable } = unwrapNullable(resolve(raw, root), root);
     const v = value[key];
-    const prop = resolve(s.properties?.[key] ?? {}, root);
-    if (v === undefined || v === null || v === "") missing.push(prop.title ?? key);
-    else if (Array.isArray(v) && v.length === 0 && typeOf(prop) === "array" && prop["x-ui-meta"]) {
-      missing.push(prop.title ?? key);
-    }
-  }
-  return missing;
+    const empty =
+      v === undefined ||
+      (v === null && !nullable) ||
+      v === "" ||
+      (Array.isArray(v) && v.length === 0 && typeOf(prop) === "array" && prop["x-ui-meta"] !== undefined);
+    if (empty) return s.required?.includes(key) ? [prop.title ?? key] : [];
+    if (v === null || typeof v !== "object" || Array.isArray(v)) return [];
+    const variants = prop.anyOf ?? prop.oneOf;
+    const model = variants ? variants[activeVariant(variants, v as Value, root)] : prop;
+    return missingRequired(model, root, v as Value);
+  });
 }
 
 // ---------------------------------------------------------------- form
@@ -117,11 +149,14 @@ export function ConfigForm({
   value,
   onChange,
   ctx,
+  path = "ocs",
 }: {
   schema: JsonSchema;
   value: Value;
   onChange: (next: Value) => void;
   ctx: FormContext;
+  /** Prefix of the field ids: nested models may repeat a field name. */
+  path?: string;
 }) {
   const s = resolve(schema, ctx.root);
   const props = Object.entries(s.properties ?? {});
@@ -133,6 +168,7 @@ export function ConfigForm({
       {props.map(([key, prop]) => (
         <Field
           key={key}
+          id={`${path}-${key}`}
           name={key}
           schema={prop}
           required={(s.required ?? []).includes(key)}
@@ -160,7 +196,7 @@ function FieldShell({
 }) {
   return (
     <div className="space-y-1.5">
-      <Label htmlFor={id} className="text-sm">
+      <Label htmlFor={id} className="text-xs text-muted-foreground">
         {label}
         {required && <span className="ml-0.5 text-destructive">*</span>}
       </Label>
@@ -170,10 +206,11 @@ function FieldShell({
   );
 }
 
-const inputCls =
-  "h-9 w-full rounded-md border bg-background px-3 text-sm shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+const areaCls =
+  "w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-xs shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30";
 
 function Field({
+  id,
   name,
   schema,
   required,
@@ -181,6 +218,7 @@ function Field({
   onChange,
   ctx,
 }: {
+  id: string;
   name: string;
   schema: JsonSchema;
   required: boolean;
@@ -190,7 +228,6 @@ function Field({
 }) {
   const base = resolve(schema, ctx.root);
   const { schema: s, nullable } = unwrapNullable(base, ctx.root);
-  const id = `ocs-${name}`;
   const label = s.title ?? base.title ?? name;
   const description = s.description ?? base.description;
   const meta = s["x-ui-meta"] ?? base["x-ui-meta"];
@@ -207,6 +244,7 @@ function Field({
     return shell(
       <OcelSelect
         id={id}
+        label={label}
         options={opts}
         loading={!ctx.options}
         multi={typeOf(s) === "array"}
@@ -239,7 +277,7 @@ function Field({
     return shell(
       <textarea
         id={id}
-        className={`${inputCls} h-32 py-2 font-mono text-xs`}
+        className={`${areaCls} h-32`}
         spellCheck={false}
         value={typeof value === "string" ? value : ""}
         onChange={(e) => onChange(e.target.value)}
@@ -249,9 +287,14 @@ function Field({
   if (meta?.type === "computed_select") {
     const opts = ctx.computed[meta.provider] ?? [];
     const multi = typeOf(s) === "array";
+    const failed = ctx.computedError ?? ctx.computedErrors[meta.provider];
+    if (failed && opts.length === 0 && !ctx.computedLoading) {
+      return shell(<p className="text-xs text-destructive">The plugin could not list the choices: {failed}</p>);
+    }
     return shell(
       <OcelSelect
         id={id}
+        label={label}
         options={opts.map((o) => ({ value: o, share: 1 }))}
         loading={ctx.computedLoading && opts.length === 0}
         multi={multi}
@@ -291,10 +334,9 @@ function Field({
   }
   if (t === "integer" || t === "number") {
     return shell(
-      <input
+      <Input
         id={id}
         type="number"
-        className={inputCls}
         min={s.minimum ?? s.exclusiveMinimum}
         max={s.maximum ?? s.exclusiveMaximum}
         step={t === "integer" ? 1 : "any"}
@@ -308,9 +350,8 @@ function Field({
   }
   if (t === "string") {
     return shell(
-      <input
+      <Input
         id={id}
-        className={inputCls}
         value={typeof value === "string" ? value : ""}
         onChange={(e) => onChange(e.target.value === "" && nullable ? null : e.target.value)}
       />,
@@ -322,6 +363,7 @@ function Field({
       return shell(
         <OcelSelect
           id={id}
+          label={label}
           options={items.enum.map((x) => ({ value: String(x), share: 1 }))}
           loading={false}
           multi
@@ -332,19 +374,7 @@ function Field({
       );
     }
     if (["string", "number", "integer"].includes(typeOf(items) ?? "")) {
-      const list = Array.isArray(value) ? value : [];
-      return shell(
-        <input
-          id={id}
-          className={inputCls}
-          placeholder="Comma-separated values"
-          value={list.join(", ")}
-          onChange={(e) => {
-            const parts = e.target.value.split(",").map((x) => x.trim()).filter(Boolean);
-            onChange(typeOf(items) === "string" ? parts : parts.map(Number).filter((n) => !Number.isNaN(n)));
-          }}
-        />,
-      );
+      return shell(<ListField id={id} numeric={typeOf(items) !== "string"} value={value} onChange={onChange} />);
     }
   }
   if (t === "object" && s.properties) {
@@ -356,6 +386,7 @@ function Field({
           value={(value as Value) ?? {}}
           onChange={(v) => onChange(v)}
           ctx={ctx}
+          path={id}
         />
       </fieldset>
     );
@@ -365,6 +396,33 @@ function Field({
 
 function fmt(n: number): string {
   return Number.isInteger(n) ? String(n) : n.toFixed(2);
+}
+
+/** Comma-separated values. Keeps what is typed, so the comma before the next value stays. */
+function ListField({
+  id,
+  numeric,
+  value,
+  onChange,
+}: {
+  id: string;
+  numeric: boolean;
+  value: unknown;
+  onChange: (v: unknown) => void;
+}) {
+  const [text, setText] = useState(() => (Array.isArray(value) ? value.join(", ") : ""));
+  return (
+    <Input
+      id={id}
+      placeholder="Comma-separated values"
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value);
+        const parts = e.target.value.split(",").map((x) => x.trim()).filter(Boolean);
+        onChange(numeric ? parts.map(Number).filter((n) => !Number.isNaN(n)) : parts);
+      }}
+    />
+  );
 }
 
 /** A union of models: pick the variant by its title, then fill its fields. */
@@ -382,18 +440,8 @@ function UnionField({
   ctx: FormContext;
 }) {
   const resolved = variants.map((v) => resolve(v, ctx.root));
-  const keysOf = (s: JsonSchema) => Object.keys(s.properties ?? {});
   const current = (value ?? {}) as Value;
-  // The variant whose fields best match the current value.
-  let active = 0;
-  let bestScore = -1;
-  resolved.forEach((s, i) => {
-    const score = keysOf(s).filter((k) => k in current).length;
-    if (score > bestScore) {
-      active = i;
-      bestScore = score;
-    }
-  });
+  const active = activeVariant(variants, current, ctx.root);
 
   useEffect(() => {
     if (value === undefined && resolved[0]) onChange(defaultsFor(resolved[0], ctx.root));
@@ -419,7 +467,7 @@ function UnionField({
       </div>
       {sel && typeOf(sel) === "object" ? (
         <div className="rounded-md border p-3">
-          <ConfigForm schema={sel} value={current} onChange={onChange} ctx={ctx} />
+          <ConfigForm key={active} schema={sel} value={current} onChange={onChange} ctx={ctx} path={id} />
         </div>
       ) : (
         <JsonField id={`${id}-json`} value={value} onChange={onChange} />
@@ -431,6 +479,7 @@ function UnionField({
 /** Pick one or several values from a list (object types, activities, provider options...). */
 function OcelSelect({
   id,
+  label,
   options,
   loading,
   multi,
@@ -439,6 +488,7 @@ function OcelSelect({
   onChange,
 }: {
   id: string;
+  label: string;
   options: OcelOption[];
   loading: boolean;
   multi: boolean;
@@ -461,6 +511,15 @@ function OcelSelect({
     onChange(options.map((o) => o.value).filter((v) => picked.includes(v)));
   }, [multi, value, options, defaultFrequency, onChange]);
 
+  // A choice the list no longer offers, as when the field it depends on changed, would be sent unseen.
+  useEffect(() => {
+    if (loading || value === undefined || value === null) return;
+    const offered = (v: unknown) => options.some((o) => o.value === String(v));
+    if (!Array.isArray(value)) {
+      if (!offered(value)) onChange(undefined);
+    } else if (!value.every(offered)) onChange(value.filter(offered));
+  }, [loading, value, options, onChange]);
+
   if (loading) return <p className="text-xs text-muted-foreground">Loading choices…</p>;
   if (options.length === 0) return <p className="text-xs text-muted-foreground">No choices for this log.</p>;
 
@@ -480,18 +539,12 @@ function OcelSelect({
       </Select>
     );
   }
-  const selected = new Set(Array.isArray(value) ? value.map(String) : []);
-  const toggle = (v: string) => {
-    const next = new Set(selected);
-    if (next.has(v)) next.delete(v);
-    else next.add(v);
-    onChange(options.map((o) => o.value).filter((x) => next.has(x)));
-  };
+  const selected = Array.isArray(value) ? value.map(String) : [];
   return (
-    <div className="space-y-1.5" id={id}>
+    <div className="space-y-1.5">
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span>
-          {selected.size} of {options.length} selected
+          {options.filter((o) => selected.includes(o.value)).length} of {options.length} selected
         </span>
         <button type="button" className="cursor-pointer underline-offset-2 hover:underline" onClick={() => onChange(options.map((o) => o.value))}>
           All
@@ -500,14 +553,49 @@ function OcelSelect({
           None
         </button>
       </div>
-      <div className="max-h-44 space-y-0.5 overflow-y-auto rounded-md border p-1.5">
-        {options.map((o) => (
-          <label key={o.value} className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-sm hover:bg-muted">
-            <input type="checkbox" checked={selected.has(o.value)} onChange={() => toggle(o.value)} />
-            <span className="truncate">{o.value}</span>
-          </label>
-        ))}
-      </div>
+      <CheckList
+        id={id}
+        label={label}
+        options={options.map((o) => ({ value: o.value, label: o.value }))}
+        selected={selected}
+        onChange={onChange}
+      />
+    </div>
+  );
+}
+
+/** Checkboxes in a box that scrolls. Reports the chosen values in the order of `options`. */
+export function CheckList({
+  id,
+  label,
+  options,
+  selected,
+  onChange,
+}: {
+  id?: string;
+  label: string;
+  options: { value: string; label: string }[];
+  selected: string[];
+  onChange: (values: string[]) => void;
+}) {
+  const on = new Set(selected);
+  return (
+    <div id={id} role="group" aria-label={label} className="max-h-44 space-y-0.5 overflow-y-auto rounded-md border p-1.5">
+      {options.map((o) => (
+        <label key={o.value} className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-sm hover:bg-muted">
+          <input
+            type="checkbox"
+            className="accent-primary"
+            checked={on.has(o.value)}
+            onChange={(e) =>
+              onChange(options.map((x) => x.value).filter((v) => (v === o.value ? e.target.checked : on.has(v))))
+            }
+          />
+          <span className="truncate" title={o.label}>
+            {o.label}
+          </span>
+        </label>
+      ))}
     </div>
   );
 }
@@ -519,7 +607,7 @@ function JsonField({ id, value, onChange }: { id: string; value: unknown; onChan
     <textarea
       id={id}
       key={text}
-      className={`${inputCls} h-24 py-2 font-mono text-xs`}
+      className={`${areaCls} h-24`}
       spellCheck={false}
       defaultValue={text}
       placeholder="JSON value"

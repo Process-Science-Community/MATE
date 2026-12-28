@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 import structlog
 
-from mate.api.ai_config import AiConfigPayload
+from mate.api.ai_config import AiConfigPayload, openai_compat_base_url
 from mate.api.net_guard import ProviderTransport
 
 log = structlog.get_logger(__name__)
@@ -125,7 +125,7 @@ async def structured_completion(
     if provider == "anthropic":
         return await _anthropic_tool_use(cfg, full_system, user_text, schema, tool_name)
 
-    base_url = "https://api.openai.com/v1" if provider == "openai" else (p.base_url or "")
+    base_url = openai_compat_base_url(provider, p.base_url)
     if not base_url:
         raise GuidanceError(f"{provider!r} requires a base URL.")
     # UniGPT / LibreChat-style proxies and most self-hosted OpenAI-compatible
@@ -177,7 +177,7 @@ async def stream_interpretation(
             yield chunk
         return
 
-    base_url = "https://api.openai.com/v1" if provider == "openai" else (p.base_url or "")
+    base_url = openai_compat_base_url(provider, p.base_url)
     async for chunk in _openai_compat_stream_text(cfg, full_system, user_text, base_url, p.api_key):
         yield chunk
 

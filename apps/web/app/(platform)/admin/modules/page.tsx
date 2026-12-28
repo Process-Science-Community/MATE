@@ -174,6 +174,7 @@ function ModuleRow({ m, users }: { m: AdminModuleRow; users: AdminUser[] }) {
             {m.review_status && <ReviewStatusBadge status={m.review_status} />}
             {m.pending_version && <Badge>Update {m.pending_version} to review</Badge>}
             {m.load_error && <Badge variant="destructive">Not running</Badge>}
+            {m.install_problem && <Badge variant="destructive">Packages not installed</Badge>}
             {m.feedback_count > 0 && (
               <Badge variant="outline">{m.feedback_count} feedback</Badge>
             )}
@@ -258,6 +259,11 @@ function ModuleDetail({ m, users }: { m: AdminModuleRow; users: AdminUser[] }) {
       {m.load_error && (
         <p className="whitespace-pre-wrap break-words rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           This module did not start: {m.load_error}
+        </p>
+      )}
+      {m.install_problem && (
+        <p className="whitespace-pre-wrap break-words rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          The packages of this module could not be installed; the next start tries again. {m.install_problem}
         </p>
       )}
       {m.review_status && <AdminReviewPanel moduleId={m.id} />}

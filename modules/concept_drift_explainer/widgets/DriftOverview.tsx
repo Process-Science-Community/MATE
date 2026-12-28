@@ -17,7 +17,7 @@ export default function DriftOverview({
   const minConfidence = typeof config?.min_confidence === "number" ? config.min_confidence : 0;
 
   if (isLoading) return <Skeleton className="h-full min-h-24 w-full" />;
-  if (isError) {
+  if (isError && !data) {
     return (
       <div className="flex h-full min-h-24 items-center justify-center text-center text-xs text-muted-foreground">
         Couldn’t load drifts.
@@ -27,7 +27,7 @@ export default function DriftOverview({
   if (!data?.ran) {
     return (
       <div className="flex h-full min-h-24 items-center justify-center px-3 text-center text-xs text-muted-foreground">
-        Run drift detection in the Concept Drift Explainer module to populate this card.
+        No detection for this data yet. Open the Concept Drift Explainer module to start it.
       </div>
     );
   }

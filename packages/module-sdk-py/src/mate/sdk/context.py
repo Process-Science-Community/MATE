@@ -33,10 +33,16 @@ class ResultCacheProtocol(Protocol):
     async def get(self, key: str) -> Any: ...
     async def set(self, key: str, value: Any) -> None: ...
     async def exists(self, key: str) -> bool: ...
-    async def is_current(self, key: str) -> bool:
+    async def is_current(self, key: str, *, since: str | None = None) -> bool:
         """The entry exists and was computed on the log's current data by the installed
         version of the module. An import, a committed filter, an edited cell or a module
-        update makes earlier entries outdated."""
+        update makes earlier entries outdated.
+
+        ``since`` also accepts what an earlier version wrote, from that one on. Use it for a
+        result a user started and waited or paid for, and raise it when the stored format or
+        the calculation changes. ``since="0"`` accepts every version, also results of a
+        MATE release that did not record versions. In the context of ``guidance_payload`` an
+        entry accepted this way can then be read with ``get``."""
         ...
 
     async def delete(self, key: str) -> None: ...

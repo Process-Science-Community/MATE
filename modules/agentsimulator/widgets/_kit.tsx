@@ -18,7 +18,7 @@ import type { ReactNode } from "react";
 import { Bot, Loader2, Play } from "lucide-react";
 import { useRouter } from "next/navigation";
 
-import { seriesColor } from "@/components/dashboards/kit";
+import { CardError, seriesColor } from "@/components/dashboards/kit";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -44,12 +44,15 @@ export const COLORS = { real: seriesColor(0), sim: seriesColor(1) } as const;
 export function CardShell({
   logId,
   loading,
+  error,
   empty,
   refreshing,
   children,
 }: {
   logId: string;
   loading?: boolean;
+  /** The result could not be read: say so, instead of offering a new run. */
+  error?: boolean;
   empty?: boolean;
   /** Results query is refetching (e.g. right after a run finished) – bridge
    * the gap with a skeleton instead of flashing the run prompt. */
@@ -58,8 +61,9 @@ export function CardShell({
 }) {
   // Only watch the jobs list while the card would otherwise be empty – a card
   // that is showing charts doesn't poll at all.
-  const gate = useSimulationGate(logId, { watch: Boolean(empty) });
+  const gate = useSimulationGate(logId, { watch: Boolean(empty) && !error });
   if (loading) return <Skeleton className="h-full min-h-24 w-full" />;
+  if (error) return <CardError>Could not load the simulation result.</CardError>;
   if (empty && (gate.activeJob || gate.starting)) {
     return <SimulationRunning job={gate.activeJob} />;
   }
@@ -178,11 +182,13 @@ export function MetricTile({ code, cell }: { code: string; cell?: MetricCell }) 
         </span>
         <span className="text-[9px] uppercase tracking-wide text-muted-foreground">↓ better</span>
       </div>
-      <div className="mt-0.5 text-lg font-semibold tabular-nums tracking-tight">{value}</div>
-      <div className="truncate text-[11px] text-muted-foreground">
-        {cell?.std != null ? `± ${cell.std}` : ""}
-        {cell?.label ? `${cell?.std != null ? " · " : ""}${cell.label}` : ""}
+      <div className="mt-0.5 text-lg font-semibold tabular-nums tracking-tight">
+        {value}
+        {cell?.std != null && (
+          <span className="ml-1 text-[11px] font-normal text-muted-foreground">± {cell.std}</span>
+        )}
       </div>
+      {cell?.label && <div className="text-[11px] leading-tight text-muted-foreground">{cell.label}</div>}
     </div>
   );
 }

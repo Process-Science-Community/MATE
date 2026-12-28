@@ -1,6 +1,7 @@
 "use client";
 
-import { InfoHint } from "./info-hint";
+import { InfoHint } from "@/components/dashboards/kit";
+import type { OverTimeMetric } from "@/components/module-panel/metrics-over-time";
 
 /**
  * Plain-language hover explanations for every metric this module surfaces
@@ -233,3 +234,48 @@ export function MetricInfoHint({
     </InfoHint>
   );
 }
+
+const LABELS: Record<string, string> = {
+  var_e: "Variant entropy",
+  seq_e: "Sequence entropy",
+  nvar_e: "Variant entropy (normalized)",
+  nseq_e: "Sequence entropy (normalized)",
+  en_var_e: "Enriched variant entropy",
+  en_seq_e: "Enriched sequence entropy",
+  en_nvar_e: "Enriched variant entropy (normalized)",
+  en_nseq_e: "Enriched sequence entropy (normalized)",
+  n_events: "Number of events",
+  n_event_types: "Number of event types",
+  n_sequences: "Number of sequences (cases)",
+  min_seq_len: "Min sequence length",
+  avg_seq_len: "Avg sequence length",
+  max_seq_len: "Max sequence length",
+  avg_td_e: "Avg time between events",
+  n_acyclic_paths: "Number of acyclic paths",
+  n_ties: "Number of ties",
+  lempel_ziv: "Lempel-Ziv complexity",
+  n_unique_seq: "Number of unique sequences",
+  perc_unique_seq: "Percentage of unique sequences",
+  avg_distinct_e: "Avg distinct events per sequence",
+  order_var: "Order variation",
+  activity_var: "Activity variation",
+  affinity: "Average affinity",
+  structure: "Structure",
+  dev_random: "Deviation from random",
+  avg_edit_distance: "Average edit distance",
+  structural_var: "Structural process variety",
+};
+
+export const DEFAULT_METRIC = "nseq_e";
+
+/** Every measure a slice carries, shared by the panel and the dashboard card. */
+export const METRICS: Record<string, OverTimeMetric> = Object.fromEntries(
+  Object.entries(LABELS).map(([key, label]) => [
+    key,
+    {
+      label,
+      unit: key === "avg_td_e" ? "duration" : key === "perc_unique_seq" ? "percent" : undefined,
+      hint: <MetricInfoHint metricKey={key} />,
+    },
+  ]),
+);

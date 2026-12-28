@@ -833,7 +833,8 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
         <a data-toc href="#before-you-start">Before you start</a>
         <a data-toc href="#settings">Settings</a>
         <a data-toc href="#reading-the-results">Reading the results</a>
-        <a data-toc href="#activity-summary" class="sub">Activity summary</a>
+        <a data-toc href="#events-and-cases-per-activity" class="sub">Events and cases per activity</a>
+        <a data-toc href="#most-frequent-activities" class="sub">Most frequent activities</a>
         <a data-toc href="#dashboard-cards" class="sub">Dashboard cards</a>
         <a data-toc href="#tips-and-limits">Tips and limits</a>
         <a data-toc href="#method">Method</a>
@@ -869,7 +870,7 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
       <summary><span>Module guides</span><svg class="caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></summary>
       <ul>
         <li><a class="side-link" href="guide-activity-summary.html" aria-current="page">Activity summary</a></li>
-        <li><ul class="side-sub"><li><a data-toc href="#when-to-use-it">When to use it</a></li><li><a data-toc href="#before-you-start">Before you start</a></li><li><a data-toc href="#settings">Settings</a></li><li><a data-toc href="#reading-the-results">Reading the results</a><ul class="side-sub-2"><li><a data-toc href="#activity-summary">Activity summary</a></li><li><a data-toc href="#dashboard-cards">Dashboard cards</a></li></ul></li><li><a data-toc href="#tips-and-limits">Tips and limits</a></li><li><a data-toc href="#method">Method</a></li></ul></li>
+        <li><ul class="side-sub"><li><a data-toc href="#when-to-use-it">When to use it</a></li><li><a data-toc href="#before-you-start">Before you start</a></li><li><a data-toc href="#settings">Settings</a></li><li><a data-toc href="#reading-the-results">Reading the results</a><ul class="side-sub-2"><li><a data-toc href="#events-and-cases-per-activity">Events and cases per activity</a></li><li><a data-toc href="#most-frequent-activities">Most frequent activities</a></li><li><a data-toc href="#dashboard-cards">Dashboard cards</a></li></ul></li><li><a data-toc href="#tips-and-limits">Tips and limits</a></li><li><a data-toc href="#method">Method</a></li></ul></li>
         <li><a class="side-link" href="guide-actor-performance.html">Actor Performance</a></li>
         <li><a class="side-link" href="guide-agentsimulator.html">AgentSimulator</a></li>
         <li><a class="side-link" href="guide-complexity.html">Complexity</a></li>
@@ -958,11 +959,13 @@ footer { border-top: 1px solid var(--line-soft); padding: 40px 0 52px; font-size
 <h2 id="before-you-start">Before you start<a class="h-anchor" href="#before-you-start" aria-label="Link to this section">#</a></h2>
 <ul><li>A case-centric event log with <code>case_id</code>, <code>activity</code> and <code>timestamp</code> columns.</li><li>At least one event in one case.</li></ul>
 <h2 id="settings">Settings<a class="h-anchor" href="#settings" aria-label="Link to this section">#</a></h2>
-<p>The <strong>Parameters</strong> card has one control. The module has no configuration on its module page.</p>
+<p>The <strong>Settings</strong> card has one control. The module has no configuration on its module page.</p>
 <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Setting</th><th>Default</th><th>What it changes</th></tr></thead><tbody><tr><td><strong>Top activities</strong></td><td>10</td><td>A slider from 1 to 50: how many activities, most frequent first, the table and the bar chart show.</td></tr></tbody></table></div></div>
 <h2 id="reading-the-results">Reading the results<a class="h-anchor" href="#reading-the-results" aria-label="Link to this section">#</a></h2>
-<h3 id="activity-summary">Activity summary<a class="h-anchor" href="#activity-summary" aria-label="Link to this section">#</a></h3>
-<p>Two cards show the same counts, a table and a bar chart. There is one entry per activity with the number of events and the number of distinct cases it appears in, most frequent first.</p>
+<h3 id="events-and-cases-per-activity">Events and cases per activity<a class="h-anchor" href="#events-and-cases-per-activity" aria-label="Link to this section">#</a></h3>
+<p>A table with one row per activity: the number of events and the number of distinct cases it appears in, most frequent first.</p>
+<h3 id="most-frequent-activities">Most frequent activities<a class="h-anchor" href="#most-frequent-activities" aria-label="Link to this section">#</a></h3>
+<p>A bar chart of the same activities. The length of a bar is the number of events.</p>
 <h3 id="dashboard-cards">Dashboard cards<a class="h-anchor" href="#dashboard-cards" aria-label="Link to this section">#</a></h3>
 <p>The module also offers the output <strong>Activity summary</strong> in the <strong>Cards &amp; data</strong> palette of a dashboard.</p>
 <h2 id="tips-and-limits">Tips and limits<a class="h-anchor" href="#tips-and-limits" aria-label="Link to this section">#</a></h2>

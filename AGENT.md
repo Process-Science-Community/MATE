@@ -38,7 +38,7 @@ make fmt            # ruff check --fix . && ruff format .
 make catalog        # rebuild modules/CATALOG.md after a manifest change
 make docs           # rebuild the manual in landing/docs/site
 make sandbox-check  # attack tests against the module sandbox (Docker)
-make codegen        # regenerate apps/web/lib/api-types.ts from the running API's /openapi.json
+make codegen        # OVERWRITES the hand-written apps/web/lib/api-types.ts with types from /openapi.json
 make up             # docker compose, prod-style; DEV=1 adds the dev overlay with hot reload
 ```
 
@@ -47,7 +47,7 @@ make up             # docker compose, prod-style; DEV=1 adds the dev overlay wit
 - **Type-check Python:** `uv run python scripts/ci/pyright_ratchet.py` (strict; fails only above the baseline). Plain `uv run pyright` always lists the old errors.
 - **Destructive targets:** `make clean` wipes `data/` and the Docker databases, `make deploy` pushes and changes production. Run neither unless the user asked for exactly that. `make preflight` kills whatever listens on `:8000`.
 - **DB migration:** add a file under `apps/api/alembic/versions/`; `make api` and the api container both run `alembic upgrade head` on boot.
-- After changing API route signatures or Pydantic schemas, run `make codegen` (API must be running on `:8000`) so the web app's generated types stay in sync.
+- After changing API route signatures or Pydantic schemas, update `apps/web/lib/api-types.ts` by hand in the same change. Do not run `make codegen`: it replaces the names the web app imports.
 
 ## Architecture
 

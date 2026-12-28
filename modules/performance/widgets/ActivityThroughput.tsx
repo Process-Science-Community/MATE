@@ -10,7 +10,7 @@ import {
   YAxis,
 } from "recharts";
 
-import { CardShell, CHART_CHROME, seriesColor } from "@/components/dashboards/kit";
+import { CardShell, CHART_CHROME, CHART_TOOLTIP_STYLE, seriesColor } from "@/components/dashboards/kit";
 import { formatNumber } from "@/lib/format";
 import type { DrillHandler } from "@/lib/dashboards/drill";
 
@@ -34,7 +34,7 @@ export default function ActivityThroughput({
     .map((a) => ({ activity: a.activity, frequency: a.frequency }));
 
   return (
-    <CardShell loading={isLoading} error={isError} empty={rows.length === 0}>
+    <CardShell loading={isLoading} error={isError && !data} empty={rows.length === 0}>
       <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <BarChart data={rows} margin={{ left: 0, right: 8, top: 4, bottom: 28 }}>
           {/* Solid hairline, not dashed — dashed reads as a threshold. */}
@@ -56,17 +56,16 @@ export default function ActivityThroughput({
             stroke="currentColor"
             className="text-muted-foreground"
           />
-          <Tooltip formatter={(v: number) => [formatNumber(v), "Events"]} contentStyle={{ fontSize: 12 }} />
+          <Tooltip formatter={(v) => [formatNumber(Number(v)), "Events"]} contentStyle={CHART_TOOLTIP_STYLE} />
           {/* One series, one colour: shading bars by their own height would
               double-encode the value the bar length already carries. */}
           <Bar
             dataKey="frequency"
             fill={seriesColor(0)}
+            isAnimationActive={false}
             radius={[3, 3, 0, 0]}
             cursor={onDrill ? "pointer" : undefined}
-            onClick={(bar: { activity?: string }) =>
-              bar?.activity && onDrill?.({ params: { activity: bar.activity } })
-            }
+            onClick={({ payload }) => onDrill?.({ params: { activity: payload.activity } })}
           />
         </BarChart>
       </ResponsiveContainer>

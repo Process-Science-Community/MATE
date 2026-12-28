@@ -79,8 +79,8 @@ export function DashboardFilterBar({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center border-b border-white/10 bg-card/40 backdrop-blur-md",
-        compact ? "gap-1 px-2 py-1" : "gap-1.5 px-3 py-2",
+        "flex flex-wrap items-center bg-card/40 backdrop-blur-md",
+        compact ? "gap-1 px-2 py-1" : "gap-1.5 border-b border-white/10 px-3 py-2",
       )}
     >
       <Filter className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -99,7 +99,7 @@ export function DashboardFilterBar({
         return (
           <div
             key={f.field}
-            className="flex items-center overflow-hidden rounded-md border border-border bg-background text-xs"
+            className="flex max-w-full items-center overflow-hidden rounded-md border border-border bg-background text-xs"
           >
             <ColumnFilter
               logId={logId}
@@ -107,7 +107,11 @@ export function DashboardFilterBar({
               current={f}
               onChange={(next) => setColumnFilter(f.field, next)}
             >
-              <button type="button" className={cn("hover:bg-muted", compact ? "px-1.5 py-0.5" : "px-2 py-1")}>
+              <button
+                type="button"
+                title={summarize(f)}
+                className={cn("min-w-0 truncate hover:bg-muted", compact ? "px-1.5 py-0.5" : "px-2 py-1")}
+              >
                 <span className="font-medium">{col.label}</span>{" "}
                 <span className="text-muted-foreground">{summarize(f)}</span>
               </button>

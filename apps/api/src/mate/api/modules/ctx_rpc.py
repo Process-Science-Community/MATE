@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import json
 import pickle
+import re
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -59,12 +60,18 @@ def cache_unenvelope(env: Any) -> Any:
     return env
 
 
+# What the worker puts in front of an error's text, once more for an error of a `ctx.*` call.
+# A KeyError's text is only the key, which says nothing without it.
+_CLASS_PREFIX = re.compile(r"^(?:(?!KeyError)[A-Za-z_]\w*(?:Error|Exception): (?=\S))+")
+
+
 def report_worker_error(exc: BaseException, ctx: Any, module_id: str, handler: str) -> None:
     """Log the traceback a worker sent with a failed handler call.
 
     Goes through the call's ``ctx.logger`` (the host's bus-forwarding logger), so
     one call reaches structlog, the job's log ring and ``module.log.error`` (the
-    UI log tail). The caller still re-raises *exc* unchanged."""
+    UI log tail). The caller re-raises *exc*, which then says what the module said, without
+    the exception class in front, like the error of a module in the API's process."""
     tb = getattr(exc, "remote_traceback", None)
     if not tb:
         return
@@ -79,6 +86,7 @@ def report_worker_error(exc: BaseException, ctx: Any, module_id: str, handler: s
             error=str(exc),
             traceback=tb,
         )
+    exc.args = (_CLASS_PREFIX.sub("", str(exc)),)
 
 
 def jsonify(value: Any) -> Any:
@@ -111,6 +119,7 @@ def build_ctx_meta(ctx: Any) -> dict[str, Any]:
         "workdir": str(ctx.workdir),
         "config": ctx.config.value if hasattr(ctx.config, "value") else {},
         "capabilities": registry_snapshot(ctx),
+        "is_admin": bool(getattr(ctx, "is_admin", False)),
     }
     # Shared-filesystem paths + the committed filter, snapshotted so the worker's
     # event_log/cache proxies answer `events_path`/`cases_path`/`active_filter`/
@@ -176,7 +185,7 @@ def make_ctx_dispatcher(
 
     async def cache_is_current(params: dict[str, Any]) -> bool:
         ctx = ctx_for(params["ctx_token"])
-        return await ctx.cache.is_current(params["key"])
+        return await ctx.cache.is_current(params["key"], since=params.get("since"))
 
     async def cache_delete(params: dict[str, Any]) -> None:
         ctx = ctx_for(params["ctx_token"])

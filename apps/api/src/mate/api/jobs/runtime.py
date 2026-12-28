@@ -49,6 +49,7 @@ from mate.api.events import EventBus, get_event_bus
 from mate.api.jobs.queue import JobQueue, Lane
 from mate.api.jobs.slots import LIGHT_SLOTS, LIGHT_SLOTS_PER_USER, ComputeTicket, FairSlots
 from mate.api.jobs.supervisor import ChildHandle, get_child_supervisor
+from mate.api.storage.free_space import storage_trouble
 from mate.api.uuid7 import uuid7_str
 from mate.sdk import Cancelled as SdkCancelled
 
@@ -615,7 +616,7 @@ class JobRuntime:
         """Bind *handler* to *type_*.
 
         *lane* picks the workers that run it and *is_big* tells from the payload
-        whether a job needs so much memory that only one may run (`queue.py`).
+        whether a job is so large or long that it must not take every worker (`queue.py`).
         *on_unfinished* is called with the payload and the reason when a job failed,
         timed out or was cancelled, queued ones included. It runs in the transaction
         that records this, so what the job was for never says otherwise.
@@ -631,7 +632,9 @@ class JobRuntime:
             raise RuntimeError(f"Job type already registered: {type_}")
         self._handlers[type_] = handler
         self._lanes[type_] = lane
-        if is_big is not None:
+        if is_big is None:
+            self._is_big.pop(type_, None)  # a reloaded module may have dropped it
+        else:
             self._is_big[type_] = is_big
         if on_unfinished is not None:
             self._on_unfinished[type_] = on_unfinished
@@ -1268,7 +1271,8 @@ class JobRuntime:
 
     async def _work(self, lane: Lane) -> None:
         """Run the next job of *lane*, or wait until the queue changes."""
-        job = self._queue.take(lane)
+        max_big = max(1, self._target_concurrency - 1) if lane == "general" else 1
+        job = self._queue.take(lane, max_big)
         if job is None:
             await self._queue.changed()
             return
@@ -1445,7 +1449,7 @@ class JobRuntime:
             return
         except Exception as exc:
             logging.exception("Job handler failed for %s", job_id)
-            error = _DATABASE_LOST if is_database_away(exc) else str(exc)
+            error = _DATABASE_LOST if is_database_away(exc) else storage_trouble(exc) or str(exc)
             await self._end(handle, "failed", error)
             await bus.publish(
                 "job.failed",

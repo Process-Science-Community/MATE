@@ -266,6 +266,8 @@ services:
     profiles: ["prom"]
     mem_limit: ${MATE_PROM_MEMORY:-3g}
     memswap_limit: ${MATE_PROM_MEMORY:-3g}
+    cpus: 2 # a miner or an alignment keeps every core it gets busy
+    oom_score_adj: 400
     logging: *log
     ports: !reset []
 

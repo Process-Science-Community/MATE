@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4
+
+- The metric tables are readable at every width: short labels no longer break across lines, and descriptions are shown on phones too.
+- The page says when the edit distance and the structural variety use only the most frequent variants.
+- The matrix of action pairs shows each probability as a number, and a row's activity links to its page.
+- When loading fails, the page and the cards say so. The matrix used to read "No transitions to display."
+- When an update of the figures fails, those already shown stay. A failed update used to replace them with an error.
+
 ## 1.0.3
 
 - The Lempel-Ziv measure is named after the parsing it uses, LZ78. The texts said LZ76, a different count. The figure is unchanged.

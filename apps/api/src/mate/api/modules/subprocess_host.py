@@ -69,6 +69,10 @@ SUPPORTED_PROTOCOL_MAX = 1
 # long-ago incident left off (a once-a-day OOM kill must self-heal forever).
 _STABLE_UPTIME_RESET_SECONDS = 60.0
 
+# Importing pandas takes a second on a laptop and many times that on a small server that is
+# computing or has just started.
+_READY_TIMEOUT_SECONDS = 60.0
+
 
 class SubprocessHostError(RuntimeError):
     pass
@@ -192,6 +196,7 @@ class SubprocessModule:
                         priority=job_meta.get("priority", 0),
                         cancellable=job_meta.get("cancellable", True),
                         result_url=job_meta.get("result_url"),
+                        long=job_meta.get("long", False),
                     ),
                 )
                 installed = True
@@ -247,6 +252,8 @@ class SubprocessBridge:
         # Set once `stop()` is called so a concurrent cancel-triggered respawn
         # doesn't resurrect the worker during teardown.
         self._stopping = False
+        # Stopped until the first call, see `park`.
+        self._parked = False
         # Hold the respawn task so it isn't garbage-collected mid-flight.
         self._respawn_task: asyncio.Task[None] | None = None
         # Ready-handshake rejection (e.g. unsupported protocol version) - set by
@@ -256,8 +263,8 @@ class SubprocessBridge:
         # this message until the module is fixed and reloaded.
         self._failed: str | None = None
         # Crash-respawn bookkeeping (modules/PROTOCOL.md §8): consecutive respawn
-        # attempts since the last stable run, and when the worker last signalled
-        # ready (monotonic clock) for the stable-uptime reset.
+        # attempts since the last stable run, and since when the worker that runs now
+        # is ready (monotonic clock) for the stable-uptime reset.
         self._respawn_attempts = 0
         self._last_ready_monotonic: float | None = None
         settings = get_settings()
@@ -273,6 +280,11 @@ class SubprocessBridge:
     def handlers_meta(self) -> list[dict[str, Any]]:
         """The handlers the worker declared in `ready`."""
         return self._handlers_meta
+
+    @property
+    def failure(self) -> str | None:
+        """Why the worker is given up on, or None while it runs or is being restarted."""
+        return self._failed
 
     def worker_pid(self) -> int | None:
         """PID of the live worker process, or None if not running/exited.
@@ -295,19 +307,11 @@ class SubprocessBridge:
         os.chmod(self._socket_path, 0o600)
 
         await self._spawn_worker()
-        assert self._proc is not None
-        ready = asyncio.ensure_future(self._ready_evt.wait())
-        exited = asyncio.ensure_future(self._proc.wait())
-        await asyncio.wait({ready, exited}, timeout=30.0, return_when=asyncio.FIRST_COMPLETED)
-        ready.cancel()
-        exited.cancel()
-        if not self._ready_evt.is_set():
-            crashed = self._proc.returncode is not None
+        try:
+            await self._wait_ready()
+        except SubprocessHostError:
             await self.stop()
-            raise SubprocessHostError(
-                f"Subprocess module {self.manifest.id!r} "
-                + ("exited before it was ready." if crashed else "did not signal ready in 30s.")
-            )
+            raise
         if self._ready_error is not None:
             error = self._ready_error
             await self.stop()
@@ -354,6 +358,31 @@ class SubprocessBridge:
         spawn(self._drain_pipe(self._proc.stderr, "stderr"))
         spawn(self._drain_pipe(self._proc.stdout, "stdout"))
 
+    async def _wait_ready(self) -> None:
+        """Until the worker signals ready. Raises when it exits first or takes too long."""
+        waits: set[asyncio.Future[Any]] = {asyncio.ensure_future(self._ready_evt.wait())}
+        if self._proc is not None:
+            waits.add(asyncio.ensure_future(self._proc.wait()))
+        try:
+            done, _ = await asyncio.wait(
+                waits, timeout=_READY_TIMEOUT_SECONDS, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            for wait in waits:
+                wait.cancel()
+        if self._ready_evt.is_set():
+            return
+        last = self.last_output[-1] if self.last_output else ""  # usually the exception
+        raise SubprocessHostError(
+            f"Subprocess module {self.manifest.id!r} "
+            + (
+                "exited before it was ready."
+                if done  # also one that signalled ready and was gone at once
+                else f"did not signal ready in {_READY_TIMEOUT_SECONDS:g}s."
+            )
+            + (f" Its last output: {last[:500]}" if last else "")
+        )
+
     async def _launch_process(self, cmd: list[str]) -> asyncio.subprocess.Process:
         return await asyncio.create_subprocess_exec(
             *cmd,
@@ -363,6 +392,14 @@ class SubprocessBridge:
             cwd=str(self._launch.cwd) if self._launch.cwd is not None else None,
             start_new_session=True,
         )
+
+    def park(self) -> None:
+        """Stop a worker nobody has called yet; the first call starts it again. Its handlers
+        are known from `start`, and an idle worker costs 40 to 60 MB."""
+        self._kill_worker_group()
+        self._conn = None  # so that its end is not taken for a crash
+        self._ready_evt.clear()
+        self._parked = True
 
     async def cancel_active(self) -> None:
         """Hard-stop whatever the worker is running by killing its process
@@ -379,7 +416,9 @@ class SubprocessBridge:
         clear, retryable error rather than left hanging. Heavy subprocess runs
         are exclusive in practice, so overlap is rare.
         """
-        if self._stopping:
+        starting = self._respawn_task is not None and not self._respawn_task.done()
+        # Nothing runs on a worker that is parked or not ready yet.
+        if self._stopping or self._parked or (starting and not self._ready_evt.is_set()):
             return
         self._kill_worker_group()
         if self._conn is not None:
@@ -414,19 +453,13 @@ class SubprocessBridge:
 
         Each failed start increments the attempt counter and backs off
         exponentially (capped); a worker that stayed ready for
-        `_STABLE_UPTIME_RESET_SECONDS` resets the ladder, so isolated crashes
+        `_STABLE_UPTIME_RESET_SECONDS` resets the ladder (`_worker_ended`), so isolated crashes
         self-heal forever while a boot-crash loop lands in the terminal failed
         state instead of burning CPU.
         """
         first = first_immediate
         while not self._stopping and self._failed is None:
             if not first:
-                now = asyncio.get_running_loop().time()
-                if (
-                    self._last_ready_monotonic is not None
-                    and now - self._last_ready_monotonic >= _STABLE_UPTIME_RESET_SECONDS
-                ):
-                    self._respawn_attempts = 0
                 if self._respawn_attempts >= self._respawn_max_attempts:
                     self._enter_failed(
                         f"Worker for {self.manifest.id!r} crash-looped "
@@ -443,13 +476,15 @@ class SubprocessBridge:
             first = False
             try:
                 await self._spawn_worker()
-                await asyncio.wait_for(self._ready_evt.wait(), timeout=30.0)
+                await self._wait_ready()
             except Exception:
                 log.exception(
                     "modules.subprocess.worker_restart_failed",
                     module_id=self.manifest.id,
                     attempt=self._respawn_attempts,
                 )
+                # One that is only slow would stay next to its replacement, with its memory.
+                self._kill_worker_group()
                 continue
             if self._ready_error is not None:
                 # A protocol mismatch won't fix itself by respawning.
@@ -470,10 +505,20 @@ class SubprocessBridge:
         self._ready_evt.set()
         log.error("modules.subprocess.worker_failed", module_id=self.manifest.id, error=message)
 
+    def _worker_ended(self) -> None:
+        """Forgive earlier crashes when the worker that ends here had been stable. The time
+        since then does not count: a worker can be away for long, parked or crashing."""
+        ready_at, self._last_ready_monotonic = self._last_ready_monotonic, None
+        if ready_at is None:
+            return
+        if asyncio.get_running_loop().time() - ready_at >= _STABLE_UPTIME_RESET_SECONDS:
+            self._respawn_attempts = 0
+
     def _kill_worker_group(self) -> None:
         """SIGKILL the worker's whole process group. SIGKILL (not TERM) because
         a thread deep in a native numpy/pm4py call won't service a handler in
         time - only an unconditional kill guarantees the CPU stops now."""
+        self._worker_ended()
         get_child_supervisor().unregister(self._sup_handle)
         self._sup_handle = None
         proc = self._proc
@@ -611,6 +656,7 @@ class SubprocessBridge:
         why = f" {last}" if last.startswith("module sandbox: ") else ""
         conn.fail_all_pending(SubprocessHostError(f"Worker for {self.manifest.id!r} exited.{why}"))
         if conn is self._conn and not self._stopping:
+            self._worker_ended()
             self._ready_evt.clear()
             self._schedule_respawn()
 
@@ -646,25 +692,28 @@ class SubprocessBridge:
         return result is True
 
     async def call_handler(self, attr: str, ctx, args: tuple, kwargs: dict[str, Any]) -> Any:
-        # Crash-looped workers fail fast with the diagnosis instead of burning
-        # 35s per call waiting for a respawn that will never come.
+        # Crash-looped workers fail fast with the diagnosis instead of waiting
+        # for a respawn that will never come.
         if self._failed is not None:
             raise SubprocessHostError(self._failed)
         # Same for a torn-down bridge: `stop()` will never signal ready again,
-        # so waiting on `_ready_evt` below could only time out after 35s.
+        # so waiting on `_ready_evt` below could only time out.
         if self._stopping:
             raise SubprocessHostError(
                 f"Worker for {self.manifest.id!r} was stopped (module unloaded or "
                 "reloaded). Retry the call against the reloaded module."
             )
-        # A cancel/crash may be mid-respawn - wait for the fresh worker rather
+        if self._parked:
+            self._parked = False
+            self._schedule_respawn(deliberate=True)
+        # The worker may be starting (first call, cancel, crash) - wait for it rather
         # than dispatching onto a dead connection.
         if not self._ready_evt.is_set():
             try:
-                await asyncio.wait_for(self._ready_evt.wait(), timeout=35.0)
+                await asyncio.wait_for(self._ready_evt.wait(), timeout=_READY_TIMEOUT_SECONDS + 5)
             except TimeoutError as exc:
                 raise SubprocessHostError(
-                    f"Worker for {self.manifest.id!r} is not ready (restart timed out)."
+                    f"Worker for {self.manifest.id!r} is not ready (its start timed out)."
                 ) from exc
         if self._failed is not None:
             raise SubprocessHostError(self._failed)

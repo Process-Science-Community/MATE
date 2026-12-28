@@ -1,9 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { MarkerType, useEdgesState, useNodesState, type Edge, type Node } from "@xyflow/react";
+import { useMemo, useState } from "react";
+import type { Edge, Node } from "@xyflow/react";
 
-import { CanvasShell } from "@/components/visualizations/canvases/shared/canvas-shell";
+import { PanelError } from "@/components/module-panel";
+import {
+  CanvasMessage,
+  CanvasShell,
+  ElkEdge,
+  useElkGraph,
+  type ElkGraph,
+} from "@/components/visualizations/canvases/shared/canvas-shell";
 import { CanvasLayoutSkeleton } from "@/components/visualizations/canvases/shared/canvas-skeleton";
 import {
   CanvasSettings,
@@ -13,11 +20,11 @@ import {
 import { formatDuration, formatNumber } from "@/lib/format";
 import { useVizSettings } from "@/lib/stores/visualization-settings";
 
-import { elkLayout } from "../layout/layered";
 import { ActivityNode, type ActivityNodeData } from "../nodes/activity-node";
 import { OCDFG_MEASURE_LABELS, type OcdfgData, type OcdfgMeasure } from "../queries";
 
 const nodeTypes = { activity: ActivityNode } as const;
+const edgeTypes = { elk: ElkEdge } as const;
 
 const OCDFG_MEASURES: OcdfgMeasure[] = ["unique_objects", "events", "total_objects"];
 
@@ -35,22 +42,8 @@ export function OcdfgCanvas({ data }: { data: OcdfgData }) {
   const [measure, setMeasure] = useState<OcdfgMeasure>("unique_objects");
   const [mode, setMode] = useState<OcdfgMode>("frequency");
   const objectType = ot ?? data.object_types[0] ?? null;
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
-  const [laid, setLaid] = useState(false);
-  // A re-layout (control change) keeps the current graph on screen – the
-  // settings popover it was triggered from must not unmount.
-  const [laying, setLaying] = useState(false);
-  // Bumped by the toolbar "Reset layout" button → re-runs the ELK layout,
-  // discarding any in-session node drags (these canvases don't persist
-  // positions, so a fresh layout is the reset).
-  const [resetNonce, setResetNonce] = useState(0);
-
-  useEffect(() => {
-    if (!objectType) return;
-    let cancelled = false;
-    setLaying(true);
-
+  const graph = useMemo<ElkGraph | null>(() => {
+    if (!objectType) return null;
     const otEdges = data.edges.filter((e) => e.object_type === objectType);
     const otStart = data.start_activities.filter((a) => a.object_type === objectType);
     const otEnd = data.end_activities.filter((a) => a.object_type === objectType);
@@ -101,7 +94,7 @@ export function OcdfgCanvas({ data }: { data: OcdfgData }) {
       id: `${e.source}→${e.target}`,
       source: e.source,
       target: e.target,
-      type: "smoothstep",
+      type: "elk",
       label: edgeLabel(e),
       labelStyle: { fill: "var(--muted-foreground)", fontSize: 10 },
       labelBgPadding: [4, 2] as [number, number],
@@ -111,65 +104,69 @@ export function OcdfgCanvas({ data }: { data: OcdfgData }) {
         stroke: "var(--muted-foreground)",
         strokeWidth: 1 + (Math.log10(1 + edgeWeight(e)) / Math.log10(1 + maxWeight)) * 4,
       },
-      markerEnd: { type: MarkerType.ArrowClosed, color: "var(--muted-foreground)" },
     }));
 
-    void elkLayout(localNodes, localEdges, {
-      direction: "RIGHT",
-      edgeRouting: "ORTHOGONAL",
-      nodeNode: 40,
-      nodeNodeBetweenLayers: 90,
-      nodeSizes: { activity: { width: 200, height: 60 } },
-      celonisLike: true,
-    }).then((result) => {
-      if (cancelled) return;
-      setNodes(result.nodes);
-      setEdges(result.edges);
-      setLaid(true);
-      setLaying(false);
-    });
-
-    return () => {
-      cancelled = true;
+    return {
+      nodes: localNodes,
+      edges: localEdges,
+      options: {
+        edgeRouting: "ORTHOGONAL",
+        nodeNode: 40,
+        nodeNodeBetweenLayers: 90,
+        nodeSize: { width: 200, height: 60 },
+        pinNodeSize: true,
+        // Straighter than the default, which averages four alignments into small steps.
+        extra: { "elk.layered.nodePlacement.bk.fixedAlignment": "LEFTUP" },
+      },
     };
-  }, [data, objectType, measure, mode, resetNonce, setNodes, setEdges]);
+  }, [data, objectType, measure, mode]);
+  const elk = useElkGraph(graph);
 
-  if (!laid) return <CanvasLayoutSkeleton />;
+  const settings = (
+    <CanvasSettings>
+      <CanvasSettingsSelect
+        label="Object type"
+        value={objectType ?? ""}
+        onChange={setOt}
+        options={data.object_types.map((t) => ({ value: t, label: t }))}
+      />
+      <CanvasSettingsSelect
+        label="Measure"
+        value={measure}
+        onChange={setMeasure}
+        disabled={mode === "performance"}
+        options={OCDFG_MEASURES.map((m) => ({ value: m, label: OCDFG_MEASURE_LABELS[m] }))}
+      />
+      <CanvasSettingsSwitch
+        label="Performance"
+        checked={mode === "performance"}
+        onChange={(on) => setMode(on ? "performance" : "frequency")}
+        hint="Weight and label edges by mean duration instead of frequency"
+      />
+    </CanvasSettings>
+  );
+
+  if (elk.error)
+    return (
+      <CanvasMessage settings={settings} busy={elk.laying}>
+        <PanelError error={elk.error} what="the OC-DFG" onRetry={elk.retry} />
+      </CanvasMessage>
+    );
+  if (elk.version === 0) return <CanvasLayoutSkeleton />;
   return (
     <CanvasShell
-      nodes={nodes}
-      edges={edges}
+      nodes={elk.nodes}
+      edges={elk.edges}
       nodeTypes={nodeTypes}
-      fitViewKey={`ocdfg-${objectType}-${measure}-${mode}-${resetNonce}-${nodes.length}`}
+      edgeTypes={edgeTypes}
+      fitViewKey={elk.version}
       miniMap={general.showMinimap}
       showGrid={general.showGrid}
-      busy={laying}
-      settings={
-        <CanvasSettings>
-          <CanvasSettingsSelect
-            label="Object type"
-            value={objectType ?? ""}
-            onChange={setOt}
-            options={data.object_types.map((t) => ({ value: t, label: t }))}
-          />
-          <CanvasSettingsSelect
-            label="Measure"
-            value={measure}
-            onChange={setMeasure}
-            disabled={mode === "performance"}
-            options={OCDFG_MEASURES.map((m) => ({ value: m, label: OCDFG_MEASURE_LABELS[m] }))}
-          />
-          <CanvasSettingsSwitch
-            label="Performance"
-            checked={mode === "performance"}
-            onChange={(on) => setMode(on ? "performance" : "frequency")}
-            hint="Weight and label edges by mean duration instead of frequency"
-          />
-        </CanvasSettings>
-      }
-      onReset={() => setResetNonce((n) => n + 1)}
-      onNodesChange={onNodesChange}
-      onEdgesChange={onEdgesChange}
+      busy={elk.laying}
+      settings={settings}
+      onReset={elk.reset}
+      onNodesChange={elk.onNodesChange}
+      onEdgesChange={elk.onEdgesChange}
     />
   );
 }

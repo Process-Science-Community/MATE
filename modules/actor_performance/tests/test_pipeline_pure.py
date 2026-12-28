@@ -8,7 +8,11 @@ NEO4J_TEST_URI-gated integration test in test_integration_neo4j.py.
 
 from __future__ import annotations
 
+import asyncio
 import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pandas as pd
 import pytest
@@ -16,12 +20,16 @@ import pytest
 # Importing the module-private guard is intentional: the /results staleness check
 # is factored into this pure helper precisely so it's unit-testable.
 from modules.actor_performance.module import (  # pyright: ignore[reportPrivateUsage]
+    _REQUIRED_RESULT_KEYS,
     RESULT_SCHEMA,
+    ActorPerformanceModule,
     _result_is_current,
 )
 from modules.actor_performance.pipeline import header_gen, queries, results
 from modules.actor_performance.pipeline.connection import resolve_settings
 from modules.actor_performance.pipeline.prep import build_input_csv
+
+from mate.api.modules.cache import DataVersion, ResultCache
 
 # ── prep ────────────────────────────────────────────────────────────────────
 
@@ -263,3 +271,31 @@ def test_result_is_current():
     assert not _result_is_current({**good, "schema": RESULT_SCHEMA - 1})
     assert not _result_is_current({k: v for k, v in good.items() if k != "edges"})
     assert not _result_is_current(None)
+
+
+def test_an_update_of_the_module_keeps_the_result(tmp_path: Path) -> None:
+    good = {"schema": RESULT_SCHEMA, **{k: [] for k in _REQUIRED_RESULT_KEYS}}
+
+    def on(revision: int, version: str, *, ai: bool = False) -> Any:
+        data = DataVersion(revision, None)
+        cache = ResultCache(
+            "log",
+            "m",
+            "user",
+            root=tmp_path,
+            data_version=data,
+            module_version=version,
+            current_only=ai,
+        )
+        return SimpleNamespace(cache=cache)
+
+    async def results(ctx: Any) -> dict[str, Any]:
+        return await ActorPerformanceModule().results(ctx)
+
+    asyncio.run(on(1, "1.0.3").cache.set("result", good))
+    assert asyncio.run(results(on(1, "1.0.4"))) == good
+    # The AI reads what the page shows.
+    assert (
+        asyncio.run(ActorPerformanceModule().guidance_payload(on(1, "1.0.4", ai=True))) is not None
+    )
+    assert asyncio.run(results(on(2, "1.0.4"))) == {"status": "empty"}

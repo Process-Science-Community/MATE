@@ -37,6 +37,9 @@ class _DictCache:
     async def exists(self, key: str) -> bool:
         return key in self.data
 
+    async def is_current(self, key: str, *, since: str | None = None) -> bool:
+        return key in self.data
+
     async def delete(self, key: str) -> None:
         self.data.pop(key, None)
 

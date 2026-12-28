@@ -132,12 +132,12 @@ export function useModuleRunGate(logId: string, moduleId: string, enabled: boole
   const { data, error } = query;
   return useMemo<RunGate>(() => {
     if (!enabled) return { kind: "none" };
-    if (error) {
-      // 409: the log is still importing. The `log.ready` handler invalidates this
-      // query, so it resolves on its own once the import finishes.
-      if (error instanceof ApiError && error.status === 409) return { kind: "importing" };
-      return { kind: "error", message: error.message };
-    }
+    // 409: the log is still importing. The `log.ready` handler invalidates this
+    // query, so it resolves on its own once the import finishes.
+    if (error instanceof ApiError && error.status === 409) return { kind: "importing" };
+    // Only without an earlier answer: asking again fails while the server restarts, and an
+    // open panel must not close for that.
+    if (error && !data) return { kind: "error", message: error.message };
     if (!data) return { kind: "starting" };
     return deriveRunGate(data);
   }, [enabled, data, error]);

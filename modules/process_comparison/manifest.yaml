@@ -1,6 +1,6 @@
 id: process_comparison
 name: Process Comparison
-version: 1.0.3
+version: 1.0.4
 category: comparison
 description: >-
   Compares two filtered views of event logs side by side: an overlaid

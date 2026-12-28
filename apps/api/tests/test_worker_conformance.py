@@ -22,7 +22,8 @@ from typing import Any, ClassVar
 import pandas as pd
 import pytest
 
-from mate.api.modules import subprocess_worker
+from mate.api.modules import subprocess_host, subprocess_worker
+from mate.api.modules.cache import DataVersion, ResultCache
 from mate.api.modules.runtimes.base import WorkerLaunchSpec
 from mate.api.modules.subprocess_host import SubprocessBridge, SubprocessHostError
 from mate.sdk.errors import Cancelled
@@ -130,7 +131,8 @@ class _StubCache:
     async def exists(self, key: str) -> bool:
         return key in self.store
 
-    is_current = exists
+    async def is_current(self, key: str, *, since: str | None = None) -> bool:
+        return key in self.store
 
     async def delete(self, key: str) -> None:
         self.store.pop(key, None)
@@ -202,6 +204,7 @@ class StubCtx:
         self.log_id = "log1"
         self.module_id = "conformance_worker"
         self.workdir = workdir
+        self.is_admin = False
         self.config = _StubConfig()
         self.event_log = _StubEventLog(walled=walled)
         self.cache = _StubCache(workdir)
@@ -303,6 +306,75 @@ async def test_snapshot_serves_locally(bridge, ctx) -> None:
     assert result["log_id"] == "log1"
     assert result["workdir_exists"] is True
     assert result["config"] == {"threshold": 3}
+    # Module routes that manage server-wide state ask for it. It raised AttributeError here.
+    assert result["is_admin"] is False
+    ctx.is_admin = True
+    assert (await b.call_handler("snapshot", ctx, (), {}))["is_admin"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_parked_worker_starts_with_the_next_call(bridge, ctx) -> None:
+    b, _ = bridge
+    process = b._proc
+    b.park()
+    await asyncio.wait_for(process.wait(), timeout=10.0)
+    assert b.worker_pid() is None
+    results = await asyncio.gather(*(b.call_handler("echo", ctx, (), {"n": n}) for n in range(3)))
+    assert [r["kwargs"]["n"] for r in results] == [0, 1, 2]
+    assert b.worker_pid() not in (None, process.pid)
+    assert b._respawn_attempts == 0  # its end was not taken for a crash
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_leaves_a_parked_worker_parked(bridge, ctx, monkeypatch) -> None:
+    """It started one worker and the next call a second one, and the first was lost track of."""
+    b, _ = bridge
+    started: list[asyncio.subprocess.Process] = []
+    launch_process = b._launch_process
+
+    async def record(cmd: list[str]) -> asyncio.subprocess.Process:
+        started.append(await launch_process(cmd))
+        return started[-1]
+
+    monkeypatch.setattr(b, "_launch_process", record)
+    b.park()
+    await b.cancel_active()
+    if b._respawn_task is not None:
+        await b._respawn_task
+    await b.call_handler("echo", ctx, (), {})
+    await b._respawn_task
+    assert [p.pid for p in started] == [b.worker_pid()]
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_no_longer_starts_is_given_up_on(bridge, ctx, monkeypatch) -> None:
+    """The time since its last start counted as stable uptime, so it was started for ever
+    and never reported as broken; and each attempt waited a minute for a dead process."""
+    b, _ = bridge
+    monkeypatch.setattr(subprocess_host, "_STABLE_UPTIME_RESET_SECONDS", 0.0)
+    b.park()
+    b._launch = WorkerLaunchSpec(argv=(sys.executable, "-c", "raise SystemExit('broken')"))
+    with pytest.raises(SubprocessHostError, match="crash-looped"):
+        await asyncio.wait_for(b.call_handler("echo", ctx, (), {}), timeout=20.0)
+    assert b.failure is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stable_after", [0.0, 3600.0])
+async def test_only_stable_uptime_forgives_earlier_crashes(
+    bridge, ctx, monkeypatch, stable_after: float
+) -> None:
+    b, _ = bridge
+    monkeypatch.setattr(subprocess_host, "_STABLE_UPTIME_RESET_SECONDS", stable_after)
+    b._respawn_attempts = b._respawn_max_attempts
+    with pytest.raises(SubprocessHostError):
+        await asyncio.wait_for(b.call_handler("crash", ctx, (), {}), timeout=10.0)
+    if stable_after:
+        with pytest.raises(SubprocessHostError, match="crash-looped"):
+            await b.call_handler("echo", ctx, (), {})
+    else:
+        assert (await b.call_handler("echo", ctx, (), {"n": 1}))["kwargs"] == {"n": 1}
+        assert b._respawn_attempts == 1
 
 
 @pytest.mark.asyncio
@@ -315,6 +387,29 @@ async def test_cache_roundtrip(bridge, ctx) -> None:
     assert result["current_after_set"] is True
     assert result["exists_after_delete"] is False
     assert "conf_key" not in ctx.cache.store
+
+
+@pytest.mark.asyncio
+async def test_a_worker_can_keep_results_of_earlier_module_versions(ctx, tmp_path) -> None:
+    def cache(version: str) -> ResultCache:
+        data = DataVersion(1, None)
+        return ResultCache(
+            "log", "m", "user", root=tmp_path, data_version=data, module_version=version
+        )
+
+    await cache("1.0.9").set("run", {"n": 1})
+    ctx.cache = cache("1.0.10")
+    launch, folder = _launch_for("python")
+    b = SubprocessBridge(_manifest(), folder, launch)
+    await b.start()
+    try:
+        answers = [
+            await b.call_handler("cache_is_current", ctx, (), {"since": since})
+            for since in (None, "1.0.8", "1.0.10")
+        ]
+    finally:
+        await b.stop()
+    assert answers == [False, True, False]
 
 
 @pytest.mark.asyncio
@@ -451,8 +546,11 @@ async def test_big_frame(bridge, ctx) -> None:
 @pytest.mark.asyncio
 async def test_handler_error_propagates_message(bridge, ctx) -> None:
     b, _ = bridge
-    with pytest.raises(RuntimeError, match="boom"):
+    with pytest.raises(RuntimeError) as info:
         await b.call_handler("boom", ctx, (), {})
+    assert str(info.value) == "boom"  # what the user reads as the job's error
+    (details,) = [kw for _, event, kw in ctx.logger.entries if "handler_error" in event]
+    assert details["error"] in ("RuntimeError: boom", "IllegalStateException: boom")
 
 
 @pytest.mark.asyncio

@@ -42,6 +42,7 @@ class JobSpec:
     priority: int = 0
     cancellable: bool = True
     result_url: str | None = None
+    long: bool = False
 
 
 def _route_factory(method: HttpMethod) -> Callable[..., Callable[[Callable], Callable]]:
@@ -123,8 +124,12 @@ def job(
     priority: int = 0,
     cancellable: bool = True,
     result_url: str | None = None,
+    long: bool = False,
 ) -> Callable[[Callable], Callable]:
     """Mark a handler as a long-running job (§5.6).
+
+    ``long``: can take minutes or gigabytes. Such jobs never occupy every worker, so
+    the short jobs of other modules keep flowing.
 
     When stacked under `@route.*` the route returns ``{"job_id": "..."}``
     immediately and the actual work runs on the platform job queue.
@@ -136,6 +141,7 @@ def job(
         priority=priority,
         cancellable=cancellable,
         result_url=result_url,
+        long=long,
     )
 
     def deco(fn: Callable) -> Callable:

@@ -16,9 +16,9 @@
  * line win over it. In `--watch`, the modules dir is rescanned every 2s so a
  * module folder (or a panel/widget entry) created after start gets bundled too.
  */
-import { build, context } from "esbuild";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { build, context, transform } from "esbuild";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 
@@ -41,8 +41,6 @@ function resolveExternalsPath() {
   return resolve(WEB_ROOT, "lib", "runtime-externals.json");
 }
 
-const RUNTIME_EXTERNALS = JSON.parse(readFileSync(resolveExternalsPath(), "utf8"));
-
 // esbuild resolves a bare import (e.g. `bpmn-js`, bundled and intentionally NOT
 // externalised) by walking up the directory tree from the importing module
 // source. In the production image the module tree (/app/modules) and the
@@ -55,6 +53,13 @@ const NODE_PATHS = [
   resolve(__dirname, "node_modules"),
   resolve(WEB_ROOT, "node_modules"),
 ].filter((p) => existsSync(p));
+
+// Icons go into the bundle, a few hundred bytes each. As an external, one icon made every
+// visitor download and run the whole set (165 KB gzip). An image whose bundler has no
+// lucide-react keeps the external, which the runtime still provides.
+const RUNTIME_EXTERNALS = JSON.parse(readFileSync(resolveExternalsPath(), "utf8")).filter(
+  (id) => id !== "lucide-react" || !NODE_PATHS.some((p) => existsSync(join(p, id))),
+);
 
 const argv = process.argv.slice(2);
 const WATCH = argv.includes("--watch");
@@ -195,6 +200,86 @@ function commonOptions(entry, outdir) {
   };
 }
 
+const isLazy = (i) => i.kind === "dynamic-import" && !i.external;
+
+/**
+ * Splits a panel at its `import("./X")` calls, so that code is downloaded when it is needed
+ * (bpmn-js is 70 KB gzip and only a BPMN view runs it). esbuild splits ES modules only, so the
+ * chunks are built as those and then turned into CommonJS. `panel.js` holds the chunks it starts
+ * with; the others are files of their own, which `require.chunk` (`lib/module-panels.tsx`)
+ * fetches. A chunk exists once, so a React context or a store in shared code still has one copy.
+ *
+ * Without lazy imports, or in watch mode, the plain bundle stays as it is.
+ */
+async function splitPanel(opts, outdir, meta) {
+  const imports = Object.values(meta.inputs).flatMap((i) => i.imports);
+  // A bundled CommonJS package that requires an external has no ES module form.
+  const needsRequire = imports.some((i) => i.external && i.kind === "require-call");
+  if (!imports.some(isLazy) || needsRequire) return 0;
+
+  const { outputFiles, metafile } = await build({
+    ...opts,
+    format: "esm",
+    splitting: true,
+    // Browsers keep such a file for a year, so rename it when the wrapper below changes.
+    chunkNames: "panel-[hash]",
+    sourcemap: false,
+    write: false,
+    metafile: true,
+  });
+  const outputs = Object.fromEntries(
+    Object.entries(metafile.outputs).map(([path, o]) => [basename(path), o]),
+  );
+  // Every chunk that must be there before `name` can run, itself included.
+  const closure = (name, seen = new Set()) => {
+    if (seen.has(name)) return seen;
+    seen.add(name);
+    for (const i of outputs[name].imports) {
+      if (i.kind === "import-statement" && !i.external) closure(basename(i.path), seen);
+    }
+    return seen;
+  };
+  const lazy = {};
+  for (const o of Object.values(outputs)) {
+    for (const i of o.imports.filter(isLazy)) lazy[basename(i.path)] = 1;
+  }
+  const eager = closure("panel.js");
+  for (const name in lazy) lazy[name] = [...closure(name)].filter((c) => !eager.has(c));
+
+  const factories = {};
+  for (const file of outputFiles) {
+    const name = basename(file.path);
+    let code = file.text;
+    for (const target in lazy) code = code.replaceAll(`import("./${target}")`, `__lazy("${target}")`);
+    code = code.replaceAll(/(["'])\.\/(panel-\w+\.js)\1/g, '"$2"');
+    const cjs = await transform(code, {
+      format: "cjs",
+      target: opts.target,
+      minify: true,
+      // As in the plain bundle: `import("recharts")` becomes a deferred require().
+      supported: { "dynamic-import": false },
+    });
+    factories[name] = `function(module,exports,require,__lazy){${cjs.code}}`;
+  }
+  const own = [...eager].map((name) => `${JSON.stringify(name)}:${factories[name]}`);
+  const files = {
+    "panel.js": `var f={${own.join(",")}},m={},d=${JSON.stringify(lazy)};
+function r(id){if(!f[id])return require(id);if(!m[id]){m[id]={exports:{}};f[id](m[id],m[id].exports,r,l)}return m[id].exports}
+function l(id){return Promise.all(d[id].map(function(c){return f[c]||require.chunk(c).then(function(x){f[c]=x})})).then(function(){return r(id)})}
+module.exports=r("panel.js");`,
+  };
+  for (const name of new Set(Object.values(lazy).flat())) files[name] = `module.exports=${factories[name]}`;
+  for (const [name, code] of Object.entries(files)) writeFileSync(join(outdir, name), code);
+  rmSync(join(outdir, "panel.js.map"), { force: true });
+  return Object.keys(files).length - 1;
+}
+
+/** Drops the chunks of an earlier build. */
+function removeChunks(outdir) {
+  if (!existsSync(outdir)) return;
+  for (const f of readdirSync(outdir)) if (/^panel-\w+\.js$/.test(f)) rmSync(join(outdir, f));
+}
+
 /**
  * Canvas contract check (warn only – see `modules/README.md` § Canvases).
  *
@@ -262,9 +347,15 @@ async function bundleModule(folder, onlyIdSet, rescan = false) {
       tasks.push(ctx);
       console.log(`[bundle-modules] watch ${moduleId}/${entry.name}`);
     } else {
-      await build(opts);
+      const { metafile } = await build({ ...opts, metafile: true });
+      let chunks = 0;
+      if (entry.name === "panel") {
+        removeChunks(outdir);
+        chunks = await splitPanel(opts, outdir, metafile);
+      }
       const rel = relative(REPO_ROOT, join(outdir, `${entry.name}.js`));
-      console.log(`[bundle-modules] built ${moduleId}/${entry.name} -> ${rel}`);
+      const lazy = chunks ? ` + ${chunks} on demand` : "";
+      console.log(`[bundle-modules] built ${moduleId}/${entry.name} -> ${rel}${lazy}`);
     }
   }
   return tasks;

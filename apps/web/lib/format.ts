@@ -96,8 +96,6 @@ export function formatRelative(iso: string | null | undefined): string {
 const SECONDS_PER_MINUTE = 60;
 const SECONDS_PER_HOUR = 3600;
 const SECONDS_PER_DAY = 86_400;
-const SECONDS_PER_MONTH = SECONDS_PER_DAY * 30;
-const SECONDS_PER_YEAR = SECONDS_PER_DAY * 365;
 
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "–";
@@ -112,32 +110,21 @@ export function formatDuration(seconds: number | null | undefined): string {
   if (abs < 1) {
     return `${sign}~${Math.round(abs * 1_000)} ms`;
   }
-  if (abs < SECONDS_PER_MINUTE) {
-    return `${sign}~${Math.round(abs)} s`;
-  }
-  if (abs < SECONDS_PER_HOUR) {
-    const m = Math.floor(abs / SECONDS_PER_MINUTE);
-    const s = Math.round(abs % SECONDS_PER_MINUTE);
-    return s ? `${sign}~${m} min ${s} s` : `${sign}~${m} min`;
-  }
-  if (abs < SECONDS_PER_DAY) {
-    const h = Math.floor(abs / SECONDS_PER_HOUR);
-    const m = Math.round((abs % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE);
-    return m ? `${sign}~${h} h ${m} min` : `${sign}~${h} h`;
-  }
-  if (abs < SECONDS_PER_MONTH) {
-    const d = Math.floor(abs / SECONDS_PER_DAY);
-    const h = Math.round((abs % SECONDS_PER_DAY) / SECONDS_PER_HOUR);
-    return h ? `${sign}~${d} d ${h} h` : `${sign}~${d} d`;
-  }
-  if (abs < SECONDS_PER_YEAR) {
-    const mo = Math.floor(abs / SECONDS_PER_MONTH);
-    const d = Math.round((abs % SECONDS_PER_MONTH) / SECONDS_PER_DAY);
-    return d ? `${sign}~${mo} mo ${d} d` : `${sign}~${mo} mo`;
-  }
-  const y = Math.floor(abs / SECONDS_PER_YEAR);
-  const mo = Math.round((abs % SECONDS_PER_YEAR) / SECONDS_PER_MONTH);
-  return mo ? `${sign}~${y} y ${mo} mo` : `${sign}~${y} y`;
+  // Rounded to the smaller unit first: 2 d 23.6 h is "3 d", not "2 d 24 h".
+  const two = (total: number, per: number, big: string, small: string) =>
+    `${sign}~${Math.floor(total / per)} ${big}${total % per ? ` ${total % per} ${small}` : ""}`;
+  const s = Math.round(abs);
+  if (s < 60) return `${sign}~${s} s`;
+  if (s < SECONDS_PER_HOUR) return two(s, 60, "min", "s");
+  const min = Math.round(abs / SECONDS_PER_MINUTE);
+  if (min < 24 * 60) return two(min, 60, "h", "min");
+  const h = Math.round(abs / SECONDS_PER_HOUR);
+  if (h < 30 * 24) return two(h, 24, "d", "h");
+  const d = Math.round(abs / SECONDS_PER_DAY);
+  if (d < 365) return two(d, 30, "mo", "d");
+  const years = Math.floor(d / 365);
+  const mo = Math.round((d % 365) / 30);
+  return two(years * 12 + mo, 12, "y", "mo");
 }
 
 /** Seconds as the two largest units: "1d 2h", "3h 4m", "12m", "40s". */

@@ -1,6 +1,6 @@
 id: performance
 name: Performance
-version: 1.0.4
+version: 1.0.5
 category: foundation
 description: >-
   Measures process speed and bottlenecks: throughput, cycle times, and the
@@ -67,14 +67,14 @@ outputs:
     shape: kpi
     route: /kpis
   - id: activity_stats
-    title: Activity sojourn times
-    description: Per activity, how often it occurs and its average and p90 sojourn time.
+    title: Time spent per activity
+    description: Per activity, how often it occurs and the average and P90 time spent at it.
     icon: Timer
     shape: table
     route: /kpis
   - id: bottlenecks
-    title: Bottlenecks
-    description: Activities ranked by their share of the total time spent.
+    title: Slowest steps
+    description: Possible bottlenecks - only the activities that take far longer than a typical one, by average time spent.
     icon: Hourglass
     shape: table
     route: /bottlenecks
@@ -116,17 +116,17 @@ frontend:
         - { id: avg_cycle, title: Avg cycle time, info: Average from a case's first to its last event. Nights, waiting and cancelled cases are included. }
         - { id: median_cycle, title: Median cycle time, info: Half of cases finish faster than this. Nights, waiting and cancelled cases are included. }
         - { id: p90_cycle, title: P90 cycle time, info: Only the slowest 10% take longer., default: false }
-        - { id: lead_time, title: Lead time (same as avg cycle), info: Calculated exactly like Avg cycle time, so both show the same value., default: false }
+        - { id: lead_time, title: Avg cycle time (lead time), info: Another name for Avg cycle time. Both show the same value., default: false }
       min_px_w: 280
       min_px_h: 200
       help:
         what: "Headline timing figures for the filtered log."
         read: "Cycle time is wall-clock from a case's first to last event, so it includes waiting. Compare it against processing time to see how much is queueing rather than work."
-        computed: "Over all cases: a running or cancelled case is measured up to its last event, and nights and waiting count. Lead time is the average cycle time."
+        computed: "Over all cases: a running or cancelled case is measured up to its last event, and nights and waiting count. Lead time is another name for the average cycle time."
     - id: bottlenecks
       entry: ./widgets/Bottlenecks.tsx
-      title: Bottlenecks
-      description: Activities ranked by average time spent (waiting + processing).
+      title: Slowest steps
+      description: Possible bottlenecks - only the activities that take far longer than a typical one, by average time spent (waiting + processing).
       icon: Hourglass
       default_w: 3
       default_h: 9
@@ -137,7 +137,7 @@ frontend:
           top_n:
             type: integer
             title: Activities shown
-            description: How many top bottleneck activities to plot.
+            description: How many of the slowest steps to plot.
             minimum: 3
             maximum: 20
             step: 1
@@ -147,13 +147,13 @@ frontend:
       min_px_w: 320
       min_px_h: 240
       help:
-        what: "Which activities take the longest, ranked by the time cases spend in them."
-        read: "Longer bars are slower. This is time spent AT an activity, so it captures both the work and the wait before the next step."
-        computed: "Average time from an activity's event to the next event of the same case, over all cases. Only activities far above the others are shown. Click a bar to open it in the performance module."
+        what: "The steps that take far longer than a typical step, ranked by the average time a case spends at them. All other steps are left out."
+        read: "Longer bars are slower steps, not more time lost: a shorter step that every case passes can cost more time in total. Performance Metrics (Java) ranks all steps by total time. Time spent includes the work and the wait before the next step."
+        computed: "Average time from an activity's event to the next event of the same case, over all cases. An activity is shown when it is at least 1.5 interquartile ranges above the median activity."
     - id: activity-throughput
       entry: ./widgets/ActivityThroughput.tsx
-      title: Activity throughput
-      description: Event frequency per activity - the busiest steps.
+      title: Activity frequency
+      description: How often each activity occurs - the busiest steps.
       icon: BarChart3
       default_w: 3
       default_h: 9
@@ -174,9 +174,9 @@ frontend:
       min_px_w: 320
       min_px_h: 240
       help:
-        what: "How many cases pass through each activity, and how fast."
-        read: "Read alongside Bottlenecks: a slow activity that few cases touch matters less than a moderately slow one on the main path."
-        computed: "Counts and durations over the filtered log."
+        what: "Which activities occur most often, counted in events."
+        read: "Read alongside Slowest steps: a slow activity that few cases touch matters less than a moderately slow one on the main path."
+        computed: "Number of events per activity over the filtered log."
 permissions:
   - read:event_log
   - write:module_results

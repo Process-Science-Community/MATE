@@ -318,6 +318,7 @@ Stack `@job` on top of a `@route` or `@on_event` handler to make it asynchronous
 | `title` | derived | Toast + drawer headline. May be a `(ctx, payload) -> str` callable. |
 | `subtitle` | derived | Drawer subtitle. |
 | `priority` | `0` | Higher = sooner among the *same user's* queued jobs. It never overtakes another user's. |
+| `long` | `False` | Set it when a run can take minutes or gigabytes. Such jobs never occupy every worker, so short jobs of other modules keep flowing. |
 | `cancellable` | `True` | Whether the *Cancel* button is enabled. |
 | `result_url` | `None` | URL template for the toast's *Open* action on success. |
 
@@ -436,7 +437,7 @@ if not await ctx.cache.is_current("kpis"):
 return await ctx.cache.get("kpis")
 ```
 
-`is_current(key)` is false when there is no entry, when the log's data changed (reimport/remap, a committed filter, a cell edit) after the context that wrote it was made, and when another version of your module wrote it. `exists(key)` only looks for the entry. For MATE AI, AI guidance and MCP an entry that is not current does not exist: `get` returns `None` in the context your `guidance_payload` gets. A run that started before a data change cannot overwrite or delete an entry made after it.
+`is_current(key)` is false when there is no entry, when the log's data changed (reimport/remap, a committed filter, a cell edit) after the context that wrote it was made, and when another version of your module wrote it. For a result a user started and waited or paid for (a simulation, a plugin run, an AI answer), pass the first module version whose stored format and calculation still hold: `is_current("run", since="1.2.0")`. Otherwise every update of your module takes it away. A result from before the platform recorded versions counts only for `since="0"`. `exists(key)` only looks for the entry. For MATE AI, AI guidance and MCP an entry that is not current does not exist: `get` returns `None` in the context your `guidance_payload` gets. A run that started before a data change cannot overwrite or delete an entry made after it.
 
 What the platform clears for you: when the log's data changes (reimport/remap, a committed filter, a cell edit) it empties this module's cache **before re-running its precompute** – but only for modules that have a precompute and were already computed on the log (see *Precompute* below). Changing a **dataset setting** (see `ctx.config`) also empties it and re-runs an existing precompute, unless every changed key says `ui.invalidates: false` – on the log's own Settings tab, on the owner's "Dataset defaults" (for every log that inherits them) and when an admin locks or changes the module's configuration card. It does **not** watch per-user (non-dataset) config, and a module without a precompute gets no clearing on data changes: check `is_current`, and put everything else your result depends on (config values, granularity…) into the cache *key*. Keys starting with `__` are reserved for the platform (the stored AI guidance) – never write them.
 
@@ -568,7 +569,36 @@ export default function Panel({ logId, moduleId }: { logId: string; moduleId: st
 }
 ```
 
-Use the platform's building blocks (the `@/components/ui/…` entries in that list, `@/components/dashboards/kit`) rather than re-implementing tables, KPI cards, charts. They consume the same CSS variables as the host app, so light/dark just works.
+Build the panel from the platform's frame, `@/components/module-panel`, so it looks and behaves like every other module:
+
+```tsx
+import { PanelBody, PanelError, PanelLoading, PanelSection, PanelToolbar, SelectField } from "@/components/module-panel";
+
+if (q.isLoading) return <PanelLoading toolbar />;
+if (q.isError) return <PanelError error={q.error} what="the timeline" onRetry={() => void q.refetch()} />;
+return (
+  <PanelBody>
+    <PanelToolbar actions={<Button onClick={run}>Run</Button>}>
+      <SelectField label="Period" value={period} options={PERIODS} onChange={setPeriod} />
+    </PanelToolbar>
+    <PanelSection title="Cases per week" hint={<InfoHint label="What counts as a case?">…</InfoHint>} contentClassName="h-80">
+      <ChartFrame>…</ChartFrame>
+    </PanelSection>
+  </PanelBody>
+);
+```
+
+| Need | Use |
+| --- | --- |
+| Vertical rhythm, control row, titled result | `PanelBody`, `PanelToolbar`, `PanelSection` |
+| Controls with a label | `SelectField`, `NumberField`, `SwitchField`, `MultiSelectField`; anything else inside `PanelField` |
+| Form left, results right | `PanelSplit` |
+| Loading, failure, a limit worth knowing | `PanelLoading`, `PanelError`, `PanelNotice`; "nothing here yet" is `@/components/empty-state` |
+| A job started from the panel | `usePanelJob` and `PanelProgress` |
+| Metrics per time slice, with drift bands | `MetricsOverTime` from `@/components/module-panel/metrics-over-time` (its header names the route it expects) |
+| KPI tiles, chart box, colours, ⓘ | `KpiGrid`/`KpiTile`, `ChartFrame`, `seriesColor`, `InfoHint` from `@/components/dashboards/kit` |
+
+The top bar shows the module's name, description and guide: do not repeat them in the panel. Take colours from `seriesColor`/`sequentialScale`/`statusColor` or the CSS tokens, never a literal, so light and dark both work. For anything else use the `@/components/ui/…` entries of the import list.
 
 **Linking entities.** Wherever your UI renders a variant or an activity, make it clickable: build the href with `variantHref(logId, variantId)` / `activityHref(logId, rawActivityName)` from `@/lib/dashboards/drill` and render it with `next/link` (a runtime external) — the canonical entity views live at those URLs, and a real `<Link>` keeps route skeletons and cmd-click working. Both helpers take **raw** ids/names and encode once — never pre-encode. Filter-style jumps (e.g. "show variants with this activity") stay explicit buttons using the `DRILL_PARAMS` vocabulary; widgets emitting `onDrill({ params: { activity } })` (or `variant`) land on the entity view automatically unless they target a specific module.
 

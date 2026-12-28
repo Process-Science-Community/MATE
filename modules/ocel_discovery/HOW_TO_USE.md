@@ -24,7 +24,7 @@ The three graph tabs are canvases with a toolbar in the top right corner: **Zoom
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Object type picker (placeholder "Object type") | The first object type, alphabetically | Which object type the directly-follows list and the start and end lists show. |
+| **Object type** | The first object type, alphabetically | Which object type the directly-follows list and the start and end lists show. |
 
 ### OC-DFG
 
@@ -50,7 +50,7 @@ The three graph tabs are canvases with a toolbar in the top right corner: **Zoom
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Metric picker (**Events** or **Objects**) | Events | What each cell counts. |
+| **Count** | Events | What each cell counts: **Events** or **Objects**. |
 | **Activities** and **Object types** | All shown | Two buttons next to the legend open checklists that hide rows or columns. Once something is hidden, the button shows how many are visible, for example `3/5`, and a **Show all** entry brings everything back. |
 
 ## Reading the results
@@ -59,7 +59,7 @@ The three graph tabs are canvases with a toolbar in the top right corner: **Zoom
 
 Four tiles give the number of **Object types**, **Objects**, **Events** and **Activities**. Below them one badge per object type shows its name and its number of objects.
 
-Under "Directly-follows", pick an object type to see its edges as `source → target` with a count, ranked by that count, and its **Start activities** and **End activities** with counts ("None." if there are none). All counts here are unique objects: how many different objects of the type take the step, start there or end there. A type without edges reads "No directly-follows edges for this object type."
+Under "Directly-follows", pick an **Object type** to see its edges as `source → target` with a count under **Steps**, ranked by that count, and its **Start activities** and **End activities** with counts ("None." if there are none). All counts here are unique objects: how many different objects of the type take the step, start there or end there. Each list starts with 50 rows; **Show all** adds the rest. A type without edges reads "No directly-follows edges for this object type."
 
 ### OC-DFG
 
@@ -76,6 +76,8 @@ The object-centric Petri net of one object type. Circles are places, and the sou
 
 If a type has too few events to mine a model, the tab reads "No Petri net for this object type" and asks you to pick another type in **Graph settings**.
 
+If a graph cannot be loaded or arranged, the reason stands in its place with a **Try again** button.
+
 ### Object graph
 
 A graph with one node per object type. A node shows the number of objects of the type and, with a circular-arrows icon, the number of pairs of objects of that same type that stand in the chosen relation. An edge joins two different types and is labelled with the number of distinct object pairs, and it is drawn thicker the larger it is. **Descendants** and **Inheritance** are directed and have arrowheads; the others are undirected.
@@ -86,11 +88,11 @@ A graph with one node per object type. A node shows the number of objects of the
 - **Co-birth**: objects that appear for the first time in the same event.
 - **Co-death**: objects whose last event is the same event.
 
-If no two types are related this way, the tab reads "No relations of this kind between object types."
+If no two types are related this way, the canvas reads "No relations of this kind between object types."; choose another **Relation** in **Graph settings**.
 
 ### Activity / type
 
-A table of activities against object types. Each cell counts the events of the activity that involve the type (**Events**) or the different objects of the type involved in the activity (**Objects**), and zero shows as a dot. Blue shading is relative to the largest cell for the chosen metric, and the legend runs from "low" to "high". Hover a cell for both numbers. An activity that touches several types is a point where the types meet.
+A table of activities against object types. Each cell counts the events of the activity that involve the type (**Events**) or the different objects of the type involved in the activity (**Objects**), and zero shows as a dot. Blue shading is relative to the largest cell for the chosen metric, and the legend runs from "low" to "high". Hover a cell for both numbers. The matrix starts with 50 activities; **Show all** below it adds the rest. An activity that touches several types is a point where the types meet.
 
 ### Objects
 

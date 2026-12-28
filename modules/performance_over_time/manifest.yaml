@@ -1,6 +1,6 @@
 id: performance_over_time
 name: Performance Over Time
-version: 1.0.3
+version: 1.0.4
 category: advanced
 description: >-
   Tracks how process performance changes over time. It splits the log into
@@ -9,8 +9,8 @@ description: >-
   process sped up or slowed down.
 about: >-
   Track whether your process is getting faster or slower: this module splits the
-  log into time slices, computes the performance KPIs (cycle times, throughput,
-  lead time) on each slice, and plots the trend. Use it to verify that an
+  log into time slices, computes the performance KPIs (cycle times and
+  throughput) on each slice, and plots the trend. Use it to verify that an
   improvement initiative actually moved the numbers, or to catch a gradual
   slowdown before it becomes a backlog.
 keywords: ["performance", "over time", "trend", "cycle time", "throughput", "drift", "kpi", "time series"]
@@ -85,7 +85,7 @@ frontend:
               - Min cycle time
               - Max cycle time
               - Throughput (cases/day)
-              - Lead time
+              - Avg cycle time (lead time)
             ui:
               widget: select
           slices:
@@ -113,7 +113,7 @@ config_schema:
     default_slices:
       type: integer
       title: Default number of slices
-      description: Default slice count for Absolute mode (timeline split into N equal-duration bins).
+      description: Slice count used when a fixed number of slices is requested without one (equal-duration slices).
       minimum: 2
       maximum: 2000
       default: 50
@@ -124,7 +124,7 @@ config_schema:
     min_cases_per_slice:
       type: integer
       title: Minimum cases per slice
-      description: Slices containing fewer cases than this render as a gap (null point) instead of a noisy metric.
+      description: A slice with fewer cases than this gets no value instead of a noisy one; the line runs straight across it.
       minimum: 1
       maximum: 1000
       default: 1

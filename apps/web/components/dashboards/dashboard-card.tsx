@@ -167,17 +167,14 @@ export const DashboardCard = memo(function DashboardCard({
     >
       <div
         className={cn(
-          "flex shrink-0 items-center gap-1.5 border-b border-white/10 px-3 py-2",
+          "relative flex shrink-0 items-center gap-1.5 border-b border-white/10 px-3 py-2",
           editing && "dashboard-drag-handle",
         )}
       >
-        {/* The grip's width is reserved in view mode too, so the title doesn't
-            shift sideways when you toggle edit — one of the small jumps that
-            made the board feel unstable. */}
-        {editing ? (
-          <GripVertical className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60 animate-in fade-in-0 duration-150" />
-        ) : (
-          <span className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        {/* In the padding, so the title lines up with the content and doesn't shift
+            sideways when you toggle edit. */}
+        {editing && (
+          <GripVertical className="absolute left-0 h-3 w-3 text-muted-foreground/60 animate-in fade-in-0 duration-150" />
         )}
         <span className="min-w-0 flex-1 truncate text-xs font-medium tracking-tight">{title}</span>
 

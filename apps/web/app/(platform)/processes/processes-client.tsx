@@ -120,7 +120,7 @@ function ProcessList({ model }: { model: ModelFilter }) {
   const hydrated = useSyncExternalStore(subscribeNever, () => true, () => false);
 
   if (!hydrated || isLoading) return <ListSkeleton />;
-  if (isError) {
+  if (isError && !data) {
     return (
       <ErrorState
         error={error}

@@ -1,23 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import {
-  AlertTriangle,
-  Sparkles,
-  TrendingDown,
-  TrendingUp,
-  Waves,
-  Zap,
-} from "lucide-react";
-import type { LucideIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { SearchX, Sparkles } from "lucide-react";
 
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { InfoHint, LegendDot } from "@/components/dashboards/kit";
+import { EmptyState } from "@/components/empty-state";
+import { PanelBody, PanelError, PanelLoading, PanelNotice, PanelSection } from "@/components/module-panel";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -27,262 +17,205 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
-import { EmptyState } from "@/components/empty-state";
-import { rawFetch } from "@/lib/api";
 import { formatLogTime } from "@/lib/format";
 
-import { useCv4cddResults, type Cv4cddDrift } from "./queries";
+import { type Cv4cddResults, useCv4cddImage, useCv4cddResults } from "./queries";
 
-// ── Drift-type metadata ───────────────────────────────────────────────────────
-
-const DRIFT_META: Record<
-  string,
-  { icon: LucideIcon; colour: string; label: string; explainer: string }
-> = {
-  sudden: {
-    icon: Zap,
-    colour: "rgb(120,120,120)",
-    label: "Sudden",
-    explainer: "A single point where the process abruptly changes.",
-  },
-  gradual: {
-    icon: TrendingUp,
-    colour: "rgb(30,144,255)",
-    label: "Gradual",
-    explainer: "Old and new variants co-exist for a while before the switch completes.",
-  },
-  incremental: {
-    icon: TrendingDown,
-    colour: "rgb(217,70,239)",
-    label: "Incremental",
-    explainer: "The process drifts in a series of small adjustments over time.",
-  },
-  recurring: {
-    icon: Waves,
-    colour: "rgb(34,211,238)",
-    label: "Recurring",
-    explainer: "An earlier process version returns and replaces the current one.",
-  },
+// Same colours as the boxes on the drift map (cv4cdd_core.py) and the platform's over-time charts.
+const DRIFT_COLORS: Record<string, string> = {
+  sudden: "rgb(220 38 38)",
+  gradual: "rgb(30 144 255)",
+  incremental: "rgb(217 70 239)",
+  recurring: "rgb(6 182 212)",
 };
 
-// ── Panel ─────────────────────────────────────────────────────────────────────
+/** The lowest “Number of windows” the settings accept (manifest.yaml). */
+const MIN_WINDOWS = 50;
+
+const DRIFT_TYPES = [
+  ["Sudden", "A single point where the process abruptly changes."],
+  ["Gradual", "Old and new variants co-exist for a while before the switch completes."],
+  ["Incremental", "The process drifts in a series of small adjustments over time."],
+  ["Recurring", "An earlier process version returns and replaces the current one."],
+];
+
+function DriftType({ type, count }: { type: string; count?: number }) {
+  const label = type.charAt(0).toUpperCase() + type.slice(1);
+  return (
+    <LegendDot
+      color={DRIFT_COLORS[type] ?? "rgb(202 138 4)"}
+      label={count === undefined ? label : `${label} ×${count}`}
+    />
+  );
+}
 
 export function Cv4cddPanel({ logId }: { logId: string; moduleId: string }) {
-  const resultsQ = useCv4cddResults(logId);
+  const results = useCv4cddResults(logId);
 
-  // Cache-buster for the <img> src so the browser refetches after each run.
-  const [imageNonce] = useState<number>(() => Date.now());
+  if (results.isLoading) return <PanelLoading />;
+  if (!results.data) {
+    return (
+      <PanelError
+        error={results.error}
+        what="the detected drifts"
+        onRetry={() => void results.refetch()}
+      />
+    );
+  }
+  if (!results.data.ran) {
+    return (
+      <EmptyState
+        icon={Sparkles}
+        title="Detection has not run on this data"
+        description="The log has changed since the last detection, or none has run yet. Reload the page to start it."
+      />
+    );
+  }
+  return (
+    <PanelBody>
+      <SmallLogNotice logId={logId} results={results.data} />
+      <div className="grid items-start gap-4 lg:grid-cols-2">
+        <Drifts results={results.data} />
+        <DriftMap logId={logId} />
+      </div>
+    </PanelBody>
+  );
+}
 
-  const data = resultsQ.data;
-  const drifts: Cv4cddDrift[] = data?.drifts ?? [];
-  const hasResults = Boolean(data?.ran);
+function SmallLogNotice({
+  logId,
+  results: { n_windows, empty_windows },
+}: {
+  logId: string;
+  results: Cv4cddResults;
+}) {
+  if (!empty_windows) return null;
+  const cases = n_windows - empty_windows;
+  return (
+    <PanelNotice tone="warning">
+      This log has only {cases} cases for {n_windows} windows, so the last {empty_windows} windows are
+      empty and dark on the map. A drift marked where the dark area begins is not a change of the
+      process.{" "}
+      {n_windows > MIN_WINDOWS ? (
+        <>
+          To avoid it, set “Number of windows” on the{" "}
+          <Link href={`/processes/${logId}?tab=settings`} className="underline underline-offset-2">
+            log&apos;s Settings tab
+          </Link>{" "}
+          to {Math.max(MIN_WINDOWS, cases)}.
+        </>
+      ) : (
+        `The detection needs at least ${MIN_WINDOWS} cases to fill every window.`
+      )}
+    </PanelNotice>
+  );
+}
+
+function Drifts({ results }: { results: Cv4cddResults }) {
+  const { drifts, n_windows, confidence_threshold } = results;
+  const threshold =
+    confidence_threshold === undefined ? null : `${(confidence_threshold * 100).toFixed(0)}%`;
+  const types = [...new Set(drifts.map((d) => d.type))];
 
   return (
-    <div className="space-y-6">
-      {resultsQ.isLoading ? (
-        <Skeleton className="h-96 w-full" />
-      ) : !hasResults ? (
+    <PanelSection
+      title="Detected drifts"
+      hint={
+        <InfoHint label="What do the drift types mean?">
+          {DRIFT_TYPES.map(([name, text]) => (
+            <p key={name}>
+              <strong>{name}:</strong> {text}
+            </p>
+          ))}
+        </InfoHint>
+      }
+      description={`${threshold ? `confidence ≥ ${threshold} · ` : ""}${n_windows} windows`}
+      actions={
+        types.length > 0 && (
+          <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            {types.map((type) => (
+              <DriftType key={type} type={type} count={drifts.filter((d) => d.type === type).length} />
+            ))}
+          </span>
+        )
+      }
+    >
+      {drifts.length === 0 ? (
         <EmptyState
-          icon={Sparkles}
-          title="No drifts detected yet"
-          description="A fine-tuned computer-vision model scans a similarity-matrix encoding of the log for sudden, gradual, incremental, and recurring concept drifts. Detection starts automatically when you open this module and re-runs after the log's data changes; you can follow it from the Jobs panel."
+          icon={SearchX}
+          title="No drifts found"
+          description={`The detection ran and found no change with a confidence above ${threshold ?? "the threshold"}. To see weaker signals, lower the threshold on the log's Settings tab.`}
+          className="py-8"
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1.2fr]">
-          <DriftsCard
-            drifts={drifts}
-            threshold={data?.confidence_threshold}
-            nWindows={data?.n_windows}
-          />
-          <ImageCard logId={logId} nonce={imageNonce} />
-        </div>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Type</TableHead>
+              <TableHead>Start</TableHead>
+              <TableHead>End</TableHead>
+              <TableHead className="text-right">Confidence</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {drifts.map((d, i) => (
+              <TableRow key={i}>
+                <TableCell>
+                  <DriftType type={d.type} />
+                </TableCell>
+                <TableCell className="tabular-nums text-muted-foreground">
+                  {formatTime(d.start_timestamp)}
+                </TableCell>
+                <TableCell className="tabular-nums text-muted-foreground">
+                  {formatTime(d.end_timestamp)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {(d.confidence * 100).toFixed(1)}%
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
-    </div>
+    </PanelSection>
   );
 }
 
-// ── Overlay image ─────────────────────────────────────────────────────────────
-
-function ImageCard({ logId, nonce }: { logId: string; nonce: number }) {
-  // The /image route is auth-gated (it serves per-user cached PNG bytes), so a
-  // plain <img src> can't reach it – the browser won't attach the bearer token
-  // and the request 401s. Fetch it through rawFetch (which adds the token) and
-  // render the bytes via a blob URL instead.
-  const [src, setSrc] = useState<string | null>(null);
-  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
-
+function DriftMap({ logId }: { logId: string }) {
+  const image = useCv4cddImage(logId);
+  const [src, setSrc] = useState<string>();
   useEffect(() => {
-    let objectUrl: string | null = null;
-    let cancelled = false;
-    setStatus("loading");
-    setSrc(null);
-
-    (async () => {
-      try {
-        const res = await rawFetch(
-          `/api/v1/modules/cv4cdd/image?log_id=${encodeURIComponent(logId)}&t=${nonce}`,
-        );
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const blob = await res.blob();
-        if (cancelled) return;
-        objectUrl = URL.createObjectURL(blob);
-        setSrc(objectUrl);
-        setStatus("ready");
-      } catch {
-        if (!cancelled) setStatus("error");
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [logId, nonce]);
+    if (!image.data) return;
+    const objectUrl = URL.createObjectURL(image.data);
+    setSrc(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [image.data]);
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Drift map</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <p className="text-[11px] text-muted-foreground">
-          Pairwise window-similarity matrix (viridis). Detected drifts are
-          shown as coloured bounding boxes – the x-axis is time.
-        </p>
-        <div
-          className="relative w-[70%] overflow-hidden rounded-md border bg-muted/30"
-          style={{ aspectRatio: "1 / 1" }}
-        >
-          {status === "error" ? (
-            <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">
-              <AlertTriangle className="mr-2 h-4 w-4" />
-              Image not yet available
-            </div>
-          ) : status === "loading" || !src ? (
-            <Skeleton className="h-full w-full" />
-          ) : (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={src}
-              alt="CV4CDD drift map with bounding boxes"
-              className="h-full w-full object-contain"
-            />
-          )}
-        </div>
-      </CardContent>
-    </Card>
+    <PanelSection
+      title="Drift map"
+      description="How alike the process was in every pair of windows: bright = alike, dark = different. Both axes are time, oldest at the top left. Each box is a detected drift."
+    >
+      {image.isError && !image.data ? (
+        <PanelNotice tone="error">
+          The drift map could not be loaded.{" "}
+          <Button variant="link" size="sm" className="h-auto p-0" onClick={() => void image.refetch()}>
+            Try again
+          </Button>
+        </PanelNotice>
+      ) : src ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={src}
+          alt="Similarity matrix of the windows, with a labelled box around each detected drift"
+          className="aspect-square w-full max-w-xl rounded-md border"
+        />
+      ) : (
+        <Skeleton className="aspect-square w-full max-w-xl" />
+      )}
+    </PanelSection>
   );
 }
 
-// ── Drifts table ──────────────────────────────────────────────────────────────
-
-function DriftsCard({
-  drifts,
-  threshold,
-  nWindows,
-}: {
-  drifts: Cv4cddDrift[];
-  threshold?: number;
-  nWindows?: number;
-}) {
-  const counts = useMemo(() => {
-    const out: Record<string, number> = {};
-    for (const d of drifts) out[d.type] = (out[d.type] ?? 0) + 1;
-    return out;
-  }, [drifts]);
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Detected drifts</CardTitle>
-        {(threshold !== undefined || nWindows) && (
-          <CardAction>
-            <span className="text-[10px] tabular-nums text-muted-foreground">
-              {threshold !== undefined && `confidence ≥ ${(threshold * 100).toFixed(0)}%`}
-              {nWindows ? ` · ${nWindows} windows` : null}
-            </span>
-          </CardAction>
-        )}
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {Object.keys(counts).length > 0 && (
-          <div className="flex flex-wrap gap-1.5">
-            {Object.entries(counts).map(([type, n]) => {
-              const meta = DRIFT_META[type];
-              const Icon = meta?.icon ?? Sparkles;
-              return (
-                <Badge
-                  key={type}
-                  variant="secondary"
-                  className="gap-1 border-0 px-2 py-0.5 text-[10px]"
-                  style={{
-                    background: `${meta?.colour ?? "var(--muted)"}22`,
-                    color: meta?.colour ?? "var(--foreground)",
-                  }}
-                >
-                  <Icon className="h-3 w-3" />
-                  {meta?.label ?? type} · {n}
-                </Badge>
-              );
-            })}
-          </div>
-        )}
-
-        {drifts.length === 0 ? (
-          <p className="py-6 text-center text-xs text-muted-foreground">
-            The model didn&apos;t find any drifts above the confidence threshold.
-          </p>
-        ) : (
-          <div className="rounded-md border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="text-xs">Type</TableHead>
-                  <TableHead className="text-xs">Start</TableHead>
-                  <TableHead className="text-xs">End</TableHead>
-                  <TableHead className="text-right text-xs">Confidence</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {drifts.map((d, i) => {
-                  const meta = DRIFT_META[d.type];
-                  const Icon = meta?.icon ?? Sparkles;
-                  return (
-                    <TableRow key={`${d.type}-${d.start_window}-${i}`}>
-                      <TableCell className="text-xs">
-                        <span
-                          className="inline-flex items-center gap-1.5 font-medium"
-                          style={{ color: meta?.colour }}
-                          title={meta?.explainer}
-                        >
-                          <Icon className="h-3 w-3" />
-                          {meta?.label ?? d.type}
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-xs tabular-nums text-muted-foreground">
-                        {fmtTs(d.start_timestamp)}
-                      </TableCell>
-                      <TableCell className="text-xs tabular-nums text-muted-foreground">
-                        {fmtTs(d.end_timestamp)}
-                      </TableCell>
-                      <TableCell className="text-right text-xs tabular-nums">
-                        {(d.confidence * 100).toFixed(1)}%
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-// ── Utils ─────────────────────────────────────────────────────────────────────
-
-function fmtTs(iso: string): string {
-  return formatLogTime(iso, { dateStyle: "medium", timeStyle: "short" });
-}
+const formatTime = (iso: string) =>
+  formatLogTime(iso, { dateStyle: "medium", timeStyle: "short" });

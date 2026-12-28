@@ -1,34 +1,25 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { MarkerType, useEdgesState, useNodesState, type Edge, type Node } from "@xyflow/react";
+import { useMemo, type ReactNode } from "react";
+import type { Edge, Node } from "@xyflow/react";
 
-import { CanvasShell } from "@/components/visualizations/canvases/shared/canvas-shell";
-import { CanvasLayoutSkeleton } from "@/components/visualizations/canvases/shared/canvas-skeleton";
+import { PanelError } from "@/components/module-panel";
 import {
-  CanvasSettings,
-  CanvasSettingsSelect,
-} from "@/components/visualizations/canvases/shared/canvas-toolbar";
+  CanvasMessage,
+  CanvasShell,
+  ElkEdge,
+  useElkGraph,
+  type ElkGraph,
+} from "@/components/visualizations/canvases/shared/canvas-shell";
+import { CanvasLayoutSkeleton } from "@/components/visualizations/canvases/shared/canvas-skeleton";
 import { formatNumber } from "@/lib/format";
 import { useVizSettings } from "@/lib/stores/visualization-settings";
 
-import { elkLayout } from "../layout/layered";
 import { ObjectTypeNode, type ObjectTypeNodeData } from "../nodes/object-type-node";
-import {
-  OBJECT_GRAPH_LABELS,
-  type ObjectGraphData,
-  type ObjectGraphType,
-} from "../queries";
+import type { ObjectGraphData } from "../queries";
 
 const nodeTypes = { objectType: ObjectTypeNode } as const;
-
-const GRAPH_TYPES: ObjectGraphType[] = [
-  "object_interaction",
-  "object_descendants",
-  "object_inheritance",
-  "object_cobirth",
-  "object_codeath",
-];
+const edgeTypes = { elk: ElkEdge } as const;
 
 /** Object-type-level relation graph: nodes are object types (with their object
  *  counts), edges are the number of distinct object pairs relating two types.
@@ -36,33 +27,17 @@ const GRAPH_TYPES: ObjectGraphType[] = [
  *  interaction / co-birth / co-death. */
 export function ObjectGraphCanvas({
   data,
-  graphType,
-  onGraphTypeChange,
+  settings,
   busy,
 }: {
   data: ObjectGraphData;
-  /** Which relation to show. Owned by the panel because it drives the fetch;
-   *  rendered in the canvas settings popover like every other control. */
-  graphType: ObjectGraphType;
-  onGraphTypeChange: (v: ObjectGraphType) => void;
+  /** The relation choice. The panel owns it, because it drives the fetch. */
+  settings: ReactNode;
   /** The next relation is being computed while this one stays on screen. */
   busy?: boolean;
 }) {
   const general = useVizSettings((s) => s.general);
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
-  const [laid, setLaid] = useState(false);
-  // A re-layout (control change) keeps the current graph on screen – the
-  // settings popover it was triggered from must not unmount.
-  const [laying, setLaying] = useState(false);
-  // Bumped by the toolbar "Reset layout" button → re-runs the ELK layout,
-  // discarding any in-session node drags.
-  const [resetNonce, setResetNonce] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLaying(true);
-
+  const graph = useMemo<ElkGraph | null>(() => {
     const localNodes: Node<ObjectTypeNodeData>[] = data.object_types.map((t) => ({
       id: t.type,
       type: "objectType",
@@ -76,7 +51,7 @@ export function ObjectGraphCanvas({
       id: `${e.source}→${e.target}`,
       source: e.source,
       target: e.target,
-      type: "smoothstep",
+      type: "elk",
       label: formatNumber(e.count),
       labelStyle: { fill: "var(--muted-foreground)", fontSize: 10 },
       labelBgPadding: [4, 2] as [number, number],
@@ -86,54 +61,46 @@ export function ObjectGraphCanvas({
         stroke: "var(--muted-foreground)",
         strokeWidth: 1 + (Math.log10(1 + e.count) / Math.log10(1 + maxCount)) * 4,
       },
-      markerEnd: e.directed
-        ? { type: MarkerType.ArrowClosed, color: "var(--muted-foreground)" }
-        : undefined,
+      data: { arrow: e.directed },
     }));
 
-    void elkLayout(localNodes, localEdges, {
-      direction: "RIGHT",
-      edgeRouting: "SPLINES",
-      nodeNode: 40,
-      nodeNodeBetweenLayers: 110,
-      nodeSizes: { objectType: { width: 170, height: 56 } },
-      celonisLike: true,
-    }).then((result) => {
-      if (cancelled) return;
-      setNodes(result.nodes);
-      setEdges(result.edges);
-      setLaid(true);
-      setLaying(false);
-    });
-
-    return () => {
-      cancelled = true;
+    return {
+      nodes: localNodes,
+      edges: localEdges,
+      options: {
+        edgeRouting: "ORTHOGONAL",
+        nodeNode: 40,
+        nodeNodeBetweenLayers: 110,
+        nodeSize: { width: 170, height: 56 },
+        pinNodeSize: true,
+        // Straighter than the default, which averages four alignments into small steps.
+        extra: { "elk.layered.nodePlacement.bk.fixedAlignment": "LEFTUP" },
+      },
     };
-  }, [data, resetNonce, setNodes, setEdges]);
+  }, [data]);
+  const elk = useElkGraph(graph);
 
-  if (!laid) return <CanvasLayoutSkeleton />;
+  if (elk.error)
+    return (
+      <CanvasMessage settings={settings} busy={elk.laying}>
+        <PanelError error={elk.error} what="the object graph" onRetry={elk.retry} />
+      </CanvasMessage>
+    );
+  if (elk.version === 0) return <CanvasLayoutSkeleton />;
   return (
     <CanvasShell
-      nodes={nodes}
-      edges={edges}
+      nodes={elk.nodes}
+      edges={elk.edges}
       nodeTypes={nodeTypes}
-      fitViewKey={`object-graph-${data.graph_type}-${resetNonce}-${nodes.length}`}
+      edgeTypes={edgeTypes}
+      fitViewKey={elk.version}
       miniMap={general.showMinimap}
       showGrid={general.showGrid}
-      busy={busy || laying}
-      settings={
-        <CanvasSettings>
-          <CanvasSettingsSelect
-            label="Relation"
-            value={graphType}
-            onChange={onGraphTypeChange}
-            options={GRAPH_TYPES.map((g) => ({ value: g, label: OBJECT_GRAPH_LABELS[g] }))}
-          />
-        </CanvasSettings>
-      }
-      onReset={() => setResetNonce((n) => n + 1)}
-      onNodesChange={onNodesChange}
-      onEdgesChange={onEdgesChange}
+      busy={busy || elk.laying}
+      settings={settings}
+      onReset={elk.reset}
+      onNodesChange={elk.onNodesChange}
+      onEdgesChange={elk.onEdgesChange}
     />
   );
 }

@@ -25,6 +25,7 @@ import {
 
 import { formatLogTime, formatNumber, parseLogTime } from "@/lib/format";
 import type { ColumnSpec, VizComponentProps } from "@/lib/visualizations/types";
+import { CHART_TOOLTIP_STYLE, SERIES_SLOTS } from "@/components/dashboards/kit/palette";
 import { VizEmpty } from "@/components/visualizations/viz-shell";
 import {
   asTable,
@@ -32,16 +33,19 @@ import {
   categoryCols,
   columnFormat,
   CHART_COLORS,
+  foldTail,
   formatValue,
   labelOf,
   legendPos,
   legendProps,
   listOption,
   numericCols,
+  OTHER,
   resolveSeries,
   resolveValue,
   resolveX,
   resolveYs,
+  sliceColor,
 } from "./chart-common";
 
 const AXIS = {
@@ -49,13 +53,17 @@ const AXIS = {
   stroke: "currentColor",
   className: "text-muted-foreground",
 } as const;
-const TOOLTIP = { contentStyle: { fontSize: 12 } } as const;
+const TOOLTIP = {
+  contentStyle: CHART_TOOLTIP_STYLE,
+  // The bar under the pointer; recharts' own is a light grey in dark mode too.
+  cursor: { fill: "var(--muted)", fillOpacity: 0.5 },
+} as const;
 const MARGIN = { top: 8, right: 16, bottom: 4, left: 4 } as const;
 
 const numFmt = (v: unknown) => (typeof v === "number" ? formatNumber(v) : String(v ?? ""));
 const pctTick = (v: unknown) => `${Math.round(Number(v) * 100)}%`;
-const OTHER = "Other";
-const OTHER_COLOR = "var(--muted-foreground)";
+/** Nine series can be told apart: the palette's colours, and grey. */
+const MAX_SERIES = SERIES_SLOTS + 1;
 
 const total = (row: Record<string, unknown>, keys: string[]) =>
   keys.reduce((s, k) => s + (Number(row[k]) || 0), 0);
@@ -111,7 +119,11 @@ function Cartesian({
     }
     if (topN) data = data.slice(0, topN);
   } else {
-    ({ data, keys } = foldSeries(data, keys, topN));
+    ({ data, keys } = foldSeries(data, keys, Math.min(topN, SERIES_SLOTS)));
+  }
+  // Only what can be added up: measures side by side may have different units.
+  if ((series || stacking) && keys.length > MAX_SERIES) {
+    ({ data, keys } = foldSeries(data, keys, SERIES_SLOTS));
   }
 
   // A line never stacks, so a stack_mode left over from a bar/area preset must not turn ticks into %.
@@ -125,11 +137,10 @@ function Cartesian({
   const tipFmt = (v: unknown, _n: unknown, item: { dataKey?: unknown }) =>
     formatValue(v, columnFormat(cols, series ? ys[0] : String(item?.dataKey ?? ys[0]), options));
   const nameFor = (k: string) => (series || k === OTHER ? k : labelOf(cols, k));
-  const colorFor = (k: string, i: number) => (k === OTHER ? OTHER_COLOR : CHART_COLORS[i % CHART_COLORS.length]);
   const curve = options.curve === "monotone" || options.curve === "step" ? options.curve : "linear";
 
   const body = keys.map((k, i) => {
-    const color = colorFor(k, i);
+    const color = sliceColor(k, i);
     if (kind === "bar") {
       return (
         <Bar
@@ -277,6 +288,11 @@ export function ScatterViz({ output, mapping, options }: VizComponentProps) {
   const yNum = isNum(cols, y);
   const xFmt = (v: unknown) => (xTime ? formatLogTime(Number(v)) : formatValue(v, columnFormat(cols, x)));
   const yFmt = (v: unknown) => (yNum ? formatValue(v, columnFormat(cols, y)) : String(v ?? ""));
+  let shown = [...groups.entries()];
+  if (shown.length > MAX_SERIES) {
+    shown.sort(([, a], [, b]) => b.length - a.length);
+    shown = [...shown.slice(0, SERIES_SLOTS), [OTHER, shown.slice(SERIES_SLOTS).flatMap(([, points]) => points)]];
+  }
   const legend = series && groups.size > 1 ? legendPos(options) : "off";
   return (
     <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
@@ -301,13 +317,13 @@ export function ScatterViz({ output, mapping, options }: VizComponentProps) {
         />
         {area && <ZAxis type="number" range={[area, area]} />}
         <Tooltip
-          cursor={{ strokeDasharray: "3 3" }}
           {...TOOLTIP}
+          cursor={{ strokeDasharray: "3 3" }}
           formatter={(v, name) => (name === labelOf(cols, x) ? xFmt(v) : yFmt(v))}
         />
         {legend !== "off" && <Legend {...legendProps(legend)} />}
-        {[...groups.entries()].map(([g, data], i) => (
-          <Scatter key={g || "all"} name={g || labelOf(cols, y)} data={data} fill={CHART_COLORS[i % CHART_COLORS.length]} />
+        {shown.map(([g, data], i) => (
+          <Scatter key={g || "all"} name={g || labelOf(cols, y)} data={data} fill={sliceColor(g, i)} />
         ))}
       </ScatterChart>
     </ResponsiveContainer>
@@ -322,21 +338,15 @@ export function PieViz({ output, mapping, options }: VizComponentProps) {
   if (!cat || !val || table.rows.length === 0) {
     return <VizEmpty message={output.meta?.note ?? "Map a category and a value."} />;
   }
-  // Default: data order, first 12 slices (stored cards). `top_n` sorts largest
-  // first and folds the tail past n into "Other".
+  // Default: data order while every slice has its own colour. `top_n` sorts largest first
+  // and folds the tail past n into "Other".
   const colFmt = columnFormat(cols, val, options);
   const topN = Math.max(0, Math.floor(Number(options.top_n) || 0));
-  let data = table.rows
+  const slices = table.rows
     .map((r) => ({ name: String(r[cat] ?? ""), value: Number(r[val]) || 0, format: colFmt ?? r.format }))
     .filter((d) => d.value > 0);
-  if (!topN) data = data.slice(0, 12);
-  else {
-    data.sort((a, b) => b.value - a.value);
-    if (data.length > topN) {
-      const rest = data.splice(topN - 1);
-      data.push({ name: OTHER, value: rest.reduce((s, d) => s + d.value, 0), format: colFmt });
-    }
-  }
+  if (topN) slices.sort((a, b) => b.value - a.value);
+  const data = foldTail(slices, Math.min(topN || MAX_SERIES, MAX_SERIES)).map((d) => ({ format: colFmt, ...d }));
   if (data.length === 0) return <VizEmpty />;
   return (
     <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
@@ -344,7 +354,7 @@ export function PieViz({ output, mapping, options }: VizComponentProps) {
         <Tooltip {...TOOLTIP} formatter={(v, _n, item) => formatValue(v, item?.payload?.format)} />
         <Pie data={data} dataKey="value" nameKey="name" innerRadius="45%" outerRadius="80%" paddingAngle={1}>
           {data.map((d, i) => (
-            <Cell key={i} fill={d.name === OTHER ? OTHER_COLOR : CHART_COLORS[i % CHART_COLORS.length]} />
+            <Cell key={i} fill={sliceColor(d.name, i)} />
           ))}
         </Pie>
         <Legend wrapperStyle={{ fontSize: 11 }} />

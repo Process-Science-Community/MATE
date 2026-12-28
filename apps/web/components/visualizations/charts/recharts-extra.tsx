@@ -2,7 +2,6 @@
 
 import {
   CartesianGrid,
-  Cell,
   Funnel,
   FunnelChart,
   LabelList,
@@ -24,7 +23,7 @@ import {
 
 import { formatNumber } from "@/lib/format";
 import type { VizComponentProps } from "@/lib/visualizations/types";
-import { statusColor } from "@/components/dashboards/kit/palette";
+import { CHART_TOOLTIP_STYLE, statusColor } from "@/components/dashboards/kit/palette";
 import { VizEmpty } from "@/components/visualizations/viz-shell";
 import {
   asTable,
@@ -40,6 +39,7 @@ import {
   pickMeasure,
   pickMeasures,
   resolveValue,
+  sliceColor,
 } from "./chart-common";
 
 const numFmt = (v: unknown) => (typeof v === "number" ? formatNumber(v) : String(v ?? ""));
@@ -150,7 +150,7 @@ export function RadialBarViz({ output, options }: VizComponentProps) {
                 const m = byName.get(String((p as { payload?: { name?: string } })?.payload?.name));
                 return m ? formatMeasure(m, options) : numFmt(v);
               }}
-              contentStyle={{ fontSize: 12 }}
+              contentStyle={CHART_TOOLTIP_STYLE}
             />
           </RadialBarChart>
         </ResponsiveContainer>
@@ -183,7 +183,7 @@ export function RadarViz({ output, mapping }: VizComponentProps) {
         <PolarGrid className="stroke-border/40" />
         <PolarAngleAxis dataKey="name" tick={{ fontSize: 10 }} className="text-muted-foreground" />
         <Radar dataKey="value" stroke={CHART_COLORS[0]} fill={CHART_COLORS[0]} fillOpacity={0.4} />
-        <Tooltip formatter={(v) => numFmt(v)} contentStyle={{ fontSize: 12 }} />
+        <Tooltip formatter={(v) => numFmt(v)} contentStyle={CHART_TOOLTIP_STYLE} />
       </RadarChart>
     </ResponsiveContainer>
   );
@@ -202,12 +202,12 @@ export function FunnelViz({ output, mapping }: VizComponentProps) {
     .map((r) => ({ name: String(r[cat] ?? ""), value: Number(r[val]) || 0 }))
     .sort((a, b) => b.value - a.value)
     .slice(0, 10)
-    .map((d, i) => ({ ...d, fill: CHART_COLORS[i % CHART_COLORS.length] }));
+    .map((d, i) => ({ ...d, fill: sliceColor(d.name, i) }));
   return (
     <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       {/* Room on the right for the stage labels. */}
       <FunnelChart margin={{ top: 4, right: 110, bottom: 4, left: 4 }}>
-        <Tooltip formatter={(v) => numFmt(v)} contentStyle={{ fontSize: 12 }} />
+        <Tooltip formatter={(v) => numFmt(v)} contentStyle={CHART_TOOLTIP_STYLE} />
         <Funnel dataKey="value" data={data} isAnimationActive>
           {/* Custom label: the default wraps multi-word names into a column over the next stage. */}
           <LabelList
@@ -239,14 +239,15 @@ export function TreemapViz({ output, mapping }: VizComponentProps) {
     return <VizEmpty message={output.meta?.note ?? "Map a category and a value."} />;
   }
   const data = table.rows
-    .map((r, i) => ({ name: String(r[cat] ?? ""), size: Number(r[val]) || 0, fill: CHART_COLORS[i % CHART_COLORS.length] }))
+    .map((r) => ({ name: String(r[cat] ?? ""), size: Number(r[val]) || 0 }))
     .filter((d) => d.size > 0)
-    .slice(0, 30);
+    .slice(0, 30)
+    .map((d, i) => ({ ...d, fill: sliceColor(d.name, i) }));
   if (!data.length) return <VizEmpty />;
   return (
     <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <Treemap data={data} dataKey="size" stroke="var(--background)" isAnimationActive={false}>
-        <Tooltip formatter={(v) => numFmt(v)} contentStyle={{ fontSize: 12 }} />
+        <Tooltip formatter={(v) => numFmt(v)} contentStyle={CHART_TOOLTIP_STYLE} />
       </Treemap>
     </ResponsiveContainer>
   );
@@ -275,13 +276,9 @@ export function BubbleViz({ output, mapping }: VizComponentProps) {
         <Tooltip
           cursor={{ strokeDasharray: "3 3" }}
           formatter={(v, name) => (byName.get(String(name)) ?? numFmt)(v)}
-          contentStyle={{ fontSize: 12 }}
+          contentStyle={CHART_TOOLTIP_STYLE}
         />
-        <Scatter data={table.rows} fill={CHART_COLORS[0]} fillOpacity={0.6}>
-          {table.rows.map((_, i) => (
-            <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
-          ))}
-        </Scatter>
+        <Scatter data={table.rows} fill={CHART_COLORS[0]} fillOpacity={0.6} />
       </ScatterChart>
     </ResponsiveContainer>
   );

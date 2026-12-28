@@ -26,7 +26,7 @@ The panel has no controls. The module has one setting, which belongs to the even
 
 ## Reading the results
 
-The panel shows one card per category, each with a table of **Metric**, **Value** and **Description**. A metric is named with its short label in code style, such as `var-e`, followed by its name and an info icon that explains the measure and names the author who introduced it. The source is also written under the category title when all its metrics share one, and under each metric otherwise. A "–" means the value is undefined for this log.
+The panel shows one card per category, each with a table of **Metric** and **Value**. A metric shows its name, an info icon that explains the measure and names the author who introduced it, its short label in code style, such as `var-e`, and a description below. The source is also written under the category title when all its metrics share one, and after each description otherwise. A "–" means the value is undefined for this log.
 
 ### Entropy
 
@@ -64,11 +64,11 @@ How unpredictable the recorded behaviour is, measured on the log's Extended Pref
 - `avg-edit-distance` **Average Edit Distance**: the mean Levenshtein distance between two cases, the number of insertions, deletions and replacements needed to turn one activity sequence into the other (Pentland, 2003).
 - `structural-var` **Structural Process Variety**: the sum of the merge heights when the variants are clustered by their Levenshtein distance (Schreiber and Abbad-Andaloussi, 2024).
 
-The two distance metrics at the end use only the most frequent variants, up to the **Distance-metric variant cap**. When a log has more variants, or very long traces, they are computed on the most frequent ones only, and the page does not tell you when that happens.
+The two distance metrics at the end use only the most frequent variants, up to the **Distance-metric variant cap**. When a log has more variants, or very long traces, they are computed on the most frequent ones only, and a line under **Distance** says how many of the variants were used.
 
 ### Probability of action pairs
 
-The heatmap below the tables, labelled `prob-act-pairs`, is the directly-follows transition matrix, in which every row sums to 1 (Grisold et al., 2022). The cell in a row and a column is the probability that the activity of the column follows the activity of the row. Rows are numbered and named, the activity names of the columns run vertically in the same order, a darker cell is a higher probability, and hovering a cell shows the percentage. A row of an activity that is never followed by a shown activity stays empty. A note reads "Showing the 25 most frequent activities." when the log has more, and "No transitions to display." when there are none. Read it for qualitative questions, such as which activity is followed by many different ones, rather than as a score.
+The heatmap below the tables, labelled `prob-act-pairs`, is the directly-follows transition matrix, in which every row sums to 1 (Grisold et al., 2022). The cell in a row and a column is the probability that the activity of the column follows the activity of the row. Each cell shows the probability in percent, and a stronger colour is a higher probability; hovering a cell shows one decimal and both activities. The activity names of the columns run vertically in the same order as the rows, and the name of a row opens the page of that activity. A row of an activity that is never followed by a shown activity stays empty. A note reads "Showing the 25 most frequent activities." when the log has more, and "No transitions to display." when there are none. Read it for qualitative questions, such as which activity is followed by many different ones, rather than as a score.
 
 With more than 25 activities the matrix covers only the 25 most frequent ones, and each row is scaled to sum to 1 over those. A probability then means the chance of a shown activity coming next, not of any activity.
 

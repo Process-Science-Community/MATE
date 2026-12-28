@@ -147,6 +147,22 @@ def test_imports_have_their_own_lane_and_one_big_one_at_a_time() -> None:
     assert _drain(queue) == ["slow-module"]
 
 
+def test_long_module_jobs_leave_a_worker_for_short_ones() -> None:
+    queue = JobQueue()
+    queue.put("big-import", "c", lane="import", big=True)
+    queue.put("long-1", "a", big=True)
+    queue.put("long-2", "b", big=True)
+    queue.put("short", "c")
+    assert queue.take("import") is not None  # another lane's big job does not count
+    first, second = queue.take("general"), queue.take("general")
+    assert first is not None
+    assert second is not None
+    assert (first.id, second.id) == ("long-1", "short")
+    assert queue.take("general") is None  # two workers: long-2 waits for long-1
+    third = queue.take("general", max_big=2)
+    assert third is not None and third.id == "long-2"
+
+
 def test_a_paused_users_jobs_stay_and_a_cancelled_one_leaves() -> None:
     queue = JobQueue()
     queue.put("a1", "a")

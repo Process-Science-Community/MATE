@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.5
+
+- The dashboard card **Bottlenecks** is called **Slowest steps** and says that it shows only the steps that take far longer than a typical one, not where most time goes. The output of the same name is renamed too.
+- One word for each quantity, here and in the modules next to it: cycle time is a time per case, throughput is cases per day, time spent is the time at an activity. So **Activity throughput**, which counts events, is **Activity frequency**, **Activity sojourn times** is **Time spent per activity**, and **Lead time** is **Avg cycle time (lead time)**. The figures are the same.
+- The page looks like the other modules now: the same tiles, chart colours and spacing as Performance Metrics (Java).
+- **Time span** shows the length of the log as its figure and the first and last day underneath. **Median cycle** and **P90 cycle** are now called **Median cycle time** and **P90 cycle time**.
+- The name of an activity in the table opens its activity view. It used to be a small arrow that appeared on hover.
+- A long table starts with 25 rows and a **Show all** button, so logs with hundreds of activities stay fast.
+- A median, p90 or p95 near the very end of the histogram is marked on the last bar. Its line used to be missing.
+- On a phone the p90 and p95 labels no longer overlap, and long activity names leave room for the figures.
+- When figures cannot be loaded, the page says why and offers to try again. The other figures stay.
+- When an update of the figures fails, those already shown stay. A failed update used to replace them with an error.
+- Chart tooltips are readable in dark mode.
+- The help of the Activity frequency card says what it counts: events per activity.
+- The table of slow steps says that it lists only unusually slow steps, not where most time goes in total.
+- The tiles of the **Performance KPIs** card have the names and the unit of the page, for example **Avg cycle time** and `3.3 cases/day`.
+- Tiles stand two in a row on a phone.
+
 ## 1.0.4
 
 - The number on an activity in the process map counts all of its events. It was too low for an activity that ends some cases and not others.

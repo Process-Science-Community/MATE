@@ -1,16 +1,20 @@
 "use client";
 
-import { BaseEdge, type EdgeProps, type InternalNode, type Node } from "@xyflow/react";
-
-import { renderLabel } from "./celonis-edge";
+import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
+import {
+  BaseEdge,
+  useStore,
+  type EdgeProps,
+  type InternalNode,
+  type Node,
+  type ReactFlowState,
+} from "@xyflow/react";
 
 /**
- * Shared pieces of the server-layout edge renderers (`waypoint-edge` for
- * Backbone/Sugiyama, `routed-edge` for Backbone v2).
- *
- * Both draw a server-computed route in layout coordinates and both must stop
- * doing so the moment a node moves — that contract lives here so the two
- * renderers cannot drift apart.
+ * Shared pieces of the edges that draw a computed route (`elk-edge`, and Discovery's
+ * `waypoint-edge` and `routed-edge`). They must stop drawing it the moment a node moves; that
+ * contract lives here so the renderers cannot drift apart.
  */
 
 export const DRIFT_TOLERANCE_PX = 1.5;
@@ -137,5 +141,66 @@ export function renderSelfLoop({
         labelBgBorderRadius,
       })}
     </>
+  );
+}
+
+/** The layer React Flow keeps for edge labels, one per canvas. */
+const labelLayers = new WeakMap<Element, Element>();
+
+function labelLayer({ domNode }: ReactFlowState): Element | null {
+  if (!domNode) return null;
+  const known = labelLayers.get(domNode);
+  if (known?.isConnected) return known;
+  const found = domNode.querySelector(".react-flow__edgelabel-renderer");
+  if (found) labelLayers.set(domNode, found);
+  return found;
+}
+
+/** React Flow's `EdgeLabelRenderer`, without its search through the whole canvas for every
+ *  label on every pan step: with 1,000 labels that left two frames a second. */
+function EdgeLabelPortal({ children }: { children: ReactNode }) {
+  const layer = useStore(labelLayer);
+  return layer ? createPortal(children, layer) : null;
+}
+
+export function renderLabel({
+  label,
+  labelX,
+  labelY,
+  labelStyle,
+  labelBgPadding,
+  labelBgBorderRadius,
+}: {
+  label: EdgeProps["label"];
+  labelX: number;
+  labelY: number;
+  labelStyle?: React.CSSProperties;
+  labelBgPadding?: [number, number];
+  labelBgBorderRadius?: number;
+}) {
+  if (label === undefined || label === null || label === "") return null;
+  return (
+    <EdgeLabelPortal>
+      <div
+        style={{
+          position: "absolute",
+          transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+          padding: labelBgPadding
+            ? `${labelBgPadding[1]}px ${labelBgPadding[0]}px`
+            : "2px 4px",
+          borderRadius: labelBgBorderRadius ?? 4,
+          border: "1px solid var(--border)",
+          background: "var(--card)",
+          fontSize: 10,
+          whiteSpace: "nowrap",
+          color: "var(--muted-foreground)",
+          pointerEvents: "all",
+          ...labelStyle,
+        }}
+        className="nodrag nopan"
+      >
+        {label}
+      </div>
+    </EdgeLabelPortal>
   );
 }

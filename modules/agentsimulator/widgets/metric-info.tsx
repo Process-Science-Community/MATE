@@ -1,16 +1,9 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { Info } from "lucide-react";
-
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { cn } from "@/lib/cn";
+import { InfoHint } from "@/components/dashboards/kit";
 
 /**
- * Plain-language ⓘ hover explanations for the five fidelity measures, mirroring
- * the Complexity module's `panel/info-hint.tsx` + `metric-info.tsx` (module
- * panels/widgets bundle separately, so no cross-module import). The global
- * TooltipProvider (apps/web/components/providers.tsx) supplies the Radix provider.
+ * Plain-language ⓘ hover explanations for the five fidelity measures.
  *
  * Grounded in this module's paper — Kirchdorfer et al. (2024), "AgentSimulator:
  * An agent-based approach for data-driven business process simulation" (ICPM),
@@ -25,30 +18,6 @@ import { cn } from "@/lib/cn";
 
 const PAPER = "AgentSimulator (Kirchdorfer et al., 2024)";
 const DOI = "10.1109/ICPM63005.2024.10680660";
-
-function InfoHint({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={label}
-          onClick={(e) => e.stopPropagation()}
-          className={cn(
-            "inline-flex shrink-0 cursor-help items-center justify-center rounded-full",
-            "text-muted-foreground/70 transition-colors hover:text-foreground",
-            "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-          )}
-        >
-          <Info className="h-3 w-3" aria-hidden="true" />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-xs space-y-1 text-left leading-relaxed">
-        {children}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
 
 interface MeasureInfo {
   title: string;

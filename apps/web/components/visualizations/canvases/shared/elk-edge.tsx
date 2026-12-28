@@ -1,21 +1,21 @@
 "use client";
 
-import { BaseEdge, getBezierPath, useInternalNode, type EdgeProps } from "@xyflow/react";
+import { BaseEdge, getBezierPath, Position, useInternalNode, type EdgeProps } from "@xyflow/react";
 
-import { renderLabel } from "./celonis-edge";
 import {
   ARROW,
   arrowScaleFor,
   arrowTransform,
   hasDrifted,
+  renderLabel,
   rectOf,
   strokeOf,
   type Point,
 } from "./edge-common";
-import type { ElkRoute } from "../layout/layered";
+import type { ElkRoute } from "./elk-layout";
 
 /**
- * Edge renderer for the ELK layered layouts (Petri net).
+ * Edge renderer for orthogonal ELK layouts.
  *
  * ELK already routes every edge into its own channel – `elk.spacing.edgeEdge`
  * and friends exist precisely so parallel runs don't coincide – and returns the
@@ -38,6 +38,8 @@ export interface ElkEdgeData extends Record<string, unknown> {
   elkRoute?: ElkRoute;
   /** Corner fillet radius; 0 draws hard right angles. */
   cornerRadius?: number;
+  /** `false` for an undirected edge. */
+  arrow?: boolean;
 }
 
 export function ElkEdge(props: EdgeProps) {
@@ -80,6 +82,17 @@ export function ElkEdge(props: EdgeProps) {
     return (
       <>
         <BaseEdge id={id} path={bezier} style={style} />
+        {edgeData.arrow !== false && (
+          <path
+            d={ARROW}
+            transform={arrowTransform(
+              beside(targetX, targetY, targetPosition),
+              { x: targetX, y: targetY },
+              arrowScale,
+            )}
+            style={{ fill: strokeColor, pointerEvents: "none" }}
+          />
+        )}
         {renderLabel({ label, labelX, labelY, labelStyle, labelBgPadding, labelBgBorderRadius })}
       </>
     );
@@ -105,9 +118,13 @@ export function ElkEdge(props: EdgeProps) {
   return (
     <>
       <BaseEdge id={id} path={path} style={style} />
-      <g transform={arrowTransform(beforeTip, tip, arrowScale)} style={{ pointerEvents: "none" }}>
-        <path d={ARROW} style={{ fill: strokeColor }} />
-      </g>
+      {edgeData.arrow !== false && (
+        <path
+          d={ARROW}
+          transform={arrowTransform(beforeTip, tip, arrowScale)}
+          style={{ fill: strokeColor, pointerEvents: "none" }}
+        />
+      )}
       {renderLabel({
         label,
         labelX: anchor.x,
@@ -118,6 +135,13 @@ export function ElkEdge(props: EdgeProps) {
       })}
     </>
   );
+}
+
+/** A point just outside the given side of a node: where a bezier comes from. */
+function beside(x: number, y: number, side: Position): Point {
+  if (side === Position.Left) return { x: x - 1, y };
+  if (side === Position.Right) return { x: x + 1, y };
+  return { x, y: side === Position.Top ? y - 1 : y + 1 };
 }
 
 /** Midpoint of the middle segment – a straight run, so the label sits clear. */

@@ -15,7 +15,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { FileBox, Lock, Plus, RotateCcw, X } from "lucide-react";
 import { ResourceNotice } from "@/components/modules/module-about";
-import { ModuleSearchBar, matchesModule } from "@/components/processes/module-grid";
+import { ModuleSearchBar, NotRunningNotice, matchesModule } from "@/components/processes/module-grid";
 import { toastError } from "@/lib/toast";
 import {
   useAddModule,
@@ -226,6 +226,7 @@ export function ModulesClient() {
         <ModuleSearchBar query={query} onQueryChange={setQuery} />
         <ModuleActions />
       </PageHeader>
+      <NotRunningNotice />
 
       {isLoading ? (
         <TableSkeleton rows={9} />

@@ -35,9 +35,16 @@ from .test_sharing_module_scope import RECIPIENT, STRANGER, _seed
 FILTER = [{"field": "activity", "op": "equals", "value": "register order"}]
 
 
-def _cache(root: Path, revision: int, version: str | None) -> ResultCache:
-    data = DataVersion(revision, None)
-    return ResultCache("log", "mod", "user", root=root, data_version=data, module_version=version)
+def _cache(root: Path, revision: int, version: str | None, *, ai: bool = False) -> ResultCache:
+    return ResultCache(
+        "log",
+        "mod",
+        "user",
+        root=root,
+        data_version=DataVersion(revision, None),
+        module_version=version,
+        current_only=ai,
+    )
 
 
 @pytest.mark.asyncio
@@ -47,6 +54,10 @@ async def test_a_result_of_another_module_version_is_not_current(tmp_path: Path)
     assert not await _cache(tmp_path, 3, "1.0.1").is_current("kpis")
     assert not await _cache(tmp_path, 4, "1.0.0").is_current("kpis")
     assert await _cache(tmp_path, 3, None).is_current("kpis")
+    # What a user waited or paid for outlives an update, but not a change of the data.
+    assert await _cache(tmp_path, 3, "1.0.1").is_current("kpis", since="1.0.0")
+    assert not await _cache(tmp_path, 3, "1.0.2").is_current("kpis", since="1.0.1")
+    assert not await _cache(tmp_path, 4, "1.0.1").is_current("kpis", since="1.0.0")
 
     # A run that started before the data changed neither replaces nor deletes the newer one.
     await _cache(tmp_path, 2, "1.0.0").set("kpis", {"n": 0})
@@ -62,6 +73,36 @@ async def test_stamps_from_before_versions_were_recorded_still_count(tmp_path: P
     for text, current in (("5", True), ("4", False), ("-1", False), ("", False), ("{}", False)):
         stamp.write_text(text)
         assert await cache.is_current("kpis") is current, text
+
+
+@pytest.mark.asyncio
+async def test_a_result_from_before_the_stamps_is_of_an_unknown_older_version(
+    tmp_path: Path,
+) -> None:
+    """An installation upgraded from a release without stamps: the performance page went on
+    showing figures that a later version of the module corrected."""
+    cache = _cache(tmp_path, 1, "1.0.5")
+    await cache.set("kpis", {"n": 1})
+    (cache.dir / "kpis.rev").unlink()
+    assert not await cache.is_current("kpis")
+    assert not await cache.is_current("kpis", since="1.0.0")
+    assert await cache.is_current("kpis", since="0")  # what the module keeps from any version
+
+
+@pytest.mark.asyncio
+async def test_ai_reads_the_older_result_the_module_still_shows(tmp_path: Path) -> None:
+    await _cache(tmp_path, 1, "1.1.0").set("run", {"n": 1})
+    ai = _cache(tmp_path, 1, "1.1.1", ai=True)
+    assert await ai.get("run") is None
+    assert not await ai.exists("run")
+    assert await ai.is_current("run", since="1.1.0")
+    assert await ai.get("run") == {"n": 1}
+    assert await ai.exists("run")
+
+    # After a change of the data the module accepts nothing, so there is nothing to read.
+    ai = _cache(tmp_path, 2, "1.1.1", ai=True)
+    assert not await ai.is_current("run", since="1.1.0")
+    assert await ai.get("run") is None
 
 
 async def _origin(client: AsyncClient, log_id: str, **headers: str) -> dict[str, Any]:

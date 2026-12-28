@@ -9,6 +9,7 @@ to a manual/Docker smoke test since it needs uv and a real event log.
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -153,6 +154,25 @@ async def test_install_subprocess_uses_spec_and_folds_inherit(tmp_path: Path, mo
 
 
 @pytest.mark.asyncio
+async def test_missing_packages_are_noted_until_an_install_works(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An in_process module starts without them, and only the log said why it then failed."""
+    m = _manifest(packages=["foo"])
+
+    async def no_network(_cmd: list[str]) -> tuple[int, str]:
+        return 1, "no route to host"
+
+    monkeypatch.setattr(installer, "_run", no_network)
+    assert await install_module(tmp_path, m) is None
+    assert "no route to host" in installer.install_problems[m.id]
+
+    monkeypatch.setattr(installer, "_run", _fake_run_factory([]))
+    await install_module(tmp_path, m)
+    assert m.id not in installer.install_problems
+
+
+@pytest.mark.asyncio
 async def test_a_changed_dependency_reaches_the_install(tmp_path: Path, monkeypatch) -> None:
     """`uv` installs what `pyproject.toml` says. The file written for the first install used to
     stay, so a package added to the manifest later was reported as installed and was missing."""
@@ -181,16 +201,178 @@ async def test_a_kept_venv_gets_the_new_sdk(tmp_path: Path, monkeypatch) -> None
     site = await install_module(tmp_path, m)
     assert site is not None
     (site / "mate" / "sdk").mkdir(parents=True)
-    (site / "mate_sdk-0.0.1.dist-info").mkdir()
+    stamp = tmp_path / ".venv" / ".mate-sdk"
+    assert stamp.exists()
 
-    calls.clear()
-    assert await install_module(tmp_path, m) == site
-    assert calls == [installer._sdk_install_command(tmp_path / ".venv")]
-
-    (site / f"mate_sdk-{installer.SDK_VERSION}.dist-info").mkdir()
     calls.clear()
     assert await install_module(tmp_path, m) == site
     assert calls == []
+
+    # Same version number, other source: what a platform update between two SDK releases brings.
+    monkeypatch.setattr(installer, "_sdk_fingerprint", lambda: "newer")
+    assert await install_module(tmp_path, m) == site
+    assert calls == [installer._sdk_install_command(tmp_path / ".venv")]
+    calls.clear()
+    assert await install_module(tmp_path, m) == site
+    assert calls == []
+
+    # A venv from before the stamp existed is brought up to date once.
+    stamp.unlink()
+    assert await install_module(tmp_path, m) == site
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_new_sdk_reaches_a_kept_venv_without_network(tmp_path: Path, monkeypatch) -> None:
+    """uv needs the network to build the SDK. An upgrade on a server without it left the worker
+    on the old copy, and the module did not start."""
+    monkeypatch.setattr(installer, "_run", _fake_run_factory([]))
+    m = _manifest(packages=["foo"], isolation="subprocess")
+    site = await install_module(tmp_path, m)
+    assert site is not None
+    (site / "mate" / "sdk").mkdir(parents=True)
+    (site / "mate" / "sdk" / "decorators.py").write_text("old = True\n")
+    stamp = tmp_path / ".venv" / ".mate-sdk"
+    stamp.write_text("older")
+
+    async def offline(cmd: list[str]) -> tuple[int, str]:
+        return 1, "error: Failed to fetch"
+
+    monkeypatch.setattr(installer, "_run", offline)
+    assert await install_module(tmp_path, m) == site
+    current = installer._sdk_project_root() / "src" / "mate" / "sdk" / "decorators.py"
+    assert (site / "mate" / "sdk" / "decorators.py").read_text() == current.read_text()
+    assert stamp.read_text() == "older"  # the next start tries the real installation again
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("isolation", ["in_process", "subprocess"])
+async def test_a_failed_rebuild_is_repeated_at_the_next_start(
+    tmp_path: Path, monkeypatch, isolation: str
+) -> None:
+    """The hash of the earlier installation used to stay, so the half-built venv passed as
+    finished and the module stayed broken after the network was back."""
+    works = _fake_run_factory([])
+    monkeypatch.setattr(installer, "_run", works)
+    m = _manifest(packages=["foo"], isolation=isolation)
+    assert await install_module(tmp_path, m) is not None
+    (tmp_path / ".venv" / "bin" / "python3").unlink()  # its interpreter is gone
+
+    async def no_packages(cmd: list[str]) -> tuple[int, str]:
+        return (1, "no route to host") if "install" in cmd else await works(cmd)
+
+    monkeypatch.setattr(installer, "_run", no_packages)
+    if isolation == "subprocess":
+        with pytest.raises(ModuleInstallError, match="no route to host"):
+            await install_module(tmp_path, m)
+    else:
+        assert await install_module(tmp_path, m) is None
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", _fake_run_factory(calls))
+    assert await install_module(tmp_path, m) is not None
+    assert any("install" in c for c in calls)
+
+
+@pytest.mark.asyncio
+async def test_the_authors_changed_requirements_are_installed(tmp_path: Path, monkeypatch) -> None:
+    """uv installs what the author's `pyproject.toml` lists, so the manifest alone does not say
+    whether the venv is current."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(installer, "_run", _fake_run_factory(calls))
+    pyproject = tmp_path / "pyproject.toml"
+    m = _manifest(packages=["foo"], isolation="in_process")
+
+    pyproject.write_text('[project]\nversion = "1"\ndependencies = ["foo==1"]\n')
+    await install_module(tmp_path, m)
+    (tmp_path / ".venv" / ".mate-requires").unlink()  # from before the stamp: kept, not rebuilt
+    calls.clear()
+    await install_module(tmp_path, m)
+    pyproject.write_text('[project]\nversion = "2"\ndependencies = ["foo==1"]\n')
+    await install_module(tmp_path, m)
+    assert calls == []
+
+    pyproject.write_text('[project]\nversion = "2"\ndependencies = ["foo==2"]\n')
+    await install_module(tmp_path, m)
+    assert any("install" in c for c in calls)
+
+
+# A build backend without requirements: the real uv installs the module without network.
+_BACKEND = """
+import zipfile
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    name = "tiny-1-py3-none-any.whl"
+    with zipfile.ZipFile(f"{wheel_directory}/{name}", "w") as wheel:
+        wheel.writestr("tiny.py", "answer = 42")
+        wheel.writestr("tiny-1.dist-info/METADATA", "Metadata-Version: 2.1\\nName: tiny\\nVersion: 1\\n")
+        wheel.writestr("tiny-1.dist-info/WHEEL", "Wheel-Version: 1.0\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n")
+        wheel.writestr("tiny-1.dist-info/RECORD", "")
+    return name
+"""
+
+
+def _author_pyproject(dependencies: str) -> str:
+    return (
+        '[build-system]\nrequires = []\nbuild-backend = "backend"\nbackend-path = ["."]\n'
+        f'[project]\nname = "tiny"\nversion = "1"\ndependencies = [{dependencies}]\n'
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_old_venv_stays_when_the_new_one_cannot_be_built(tmp_path: Path) -> None:
+    """Real uv, real failure. The working venv used to be deleted first, so a module whose
+    dependencies had changed was down until a later start found the network again."""
+    (tmp_path / "backend.py").write_text(_BACKEND)
+    pyproject = tmp_path / "pyproject.toml"
+    m = _manifest(isolation="in_process")
+
+    async def answer() -> str:
+        python = str(tmp_path / ".venv" / "bin" / "python3")
+        return (await installer.run_command([python, "-c", "import tiny; print(tiny.answer)"]))[1]
+
+    pyproject.write_text(_author_pyproject(""))
+    site = await install_module(tmp_path, m)
+    assert await answer() == "42\n"
+
+    pyproject.write_text(_author_pyproject('"gone @ file:///does/not/exist-1-py3-none-any.whl"'))
+    for _ in range(2):  # the second start finds what the first failure left
+        assert await install_module(tmp_path, m) == site
+        assert await answer() == "42\n"
+        assert not (tmp_path / ".installed-hash").exists()  # so the next start tries again
+        assert not (tmp_path / ".previous").exists()
+
+    # The process ends in the middle of a build.
+    (tmp_path / ".previous").mkdir()
+    (tmp_path / ".venv").rename(tmp_path / ".previous" / ".venv")
+    (tmp_path / ".venv").mkdir()
+    assert await install_module(tmp_path, m) == site
+    assert await answer() == "42\n"
+
+    pyproject.write_text(_author_pyproject("").replace('"1"', '"2"'))
+    assert await install_module(tmp_path, m) == site
+    assert (tmp_path / ".installed-hash").exists()
+    assert not (tmp_path / ".previous").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_build_brings_the_old_venv_back(tmp_path: Path, monkeypatch) -> None:
+    works = _fake_run_factory([])
+    monkeypatch.setattr(installer, "_run", works)
+    await install_module(tmp_path, _manifest(packages=["foo==1"], isolation="in_process"))
+    (tmp_path / ".venv" / "old").touch()
+
+    async def hangs(cmd: list[str]) -> tuple[int, str]:
+        await works(cmd)
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    monkeypatch.setattr(installer, "_run", hangs)
+    changed = _manifest(packages=["foo==2"], isolation="in_process")
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await install_module(tmp_path, changed)
+    assert (tmp_path / ".venv" / "old").exists()
 
 
 def test_subprocess_stubs_carry_job_event_route_metadata() -> None:

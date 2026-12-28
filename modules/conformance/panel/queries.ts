@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
 
@@ -54,6 +54,12 @@ export function useConformanceModels(logId: string) {
   });
 }
 
+/** Awaited by the mutations, so they stay pending until the list shows the change. */
+function refreshModels(qc: QueryClient, logId: string) {
+  void qc.invalidateQueries({ queryKey: ["modules", "conformance", "results", logId] });
+  return qc.invalidateQueries({ queryKey: confKeys.models(logId) });
+}
+
 export function useUploadModel(logId: string) {
   const qc = useQueryClient();
   return useMutation<UploadResponse, Error, File>({
@@ -62,10 +68,7 @@ export function useUploadModel(logId: string) {
       form.append("file", file);
       return api<UploadResponse>(url("/model", logId), { method: "POST", body: form });
     },
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: confKeys.models(logId) });
-      void qc.invalidateQueries({ queryKey: ["modules", "conformance", "results", logId] });
-    },
+    onSuccess: () => refreshModels(qc, logId),
   });
 }
 
@@ -77,10 +80,7 @@ export function useDeleteModel(logId: string) {
         `/api/v1/modules/${MODULE_ID}/model/${encodeURIComponent(name)}?log_id=${encodeURIComponent(logId)}`,
         { method: "DELETE" },
       ),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: confKeys.models(logId) });
-      void qc.invalidateQueries({ queryKey: ["modules", "conformance", "results", logId] });
-    },
+    onSuccess: () => refreshModels(qc, logId),
   });
 }
 
@@ -92,10 +92,7 @@ export function useActivateModel(logId: string) {
         `/api/v1/modules/${MODULE_ID}/model/${encodeURIComponent(name)}/activate?log_id=${encodeURIComponent(logId)}`,
         { method: "POST" },
       ),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: confKeys.models(logId) });
-      void qc.invalidateQueries({ queryKey: ["modules", "conformance", "results", logId] });
-    },
+    onSuccess: () => refreshModels(qc, logId),
   });
 }
 
@@ -104,5 +101,17 @@ export function useRunConformance(logId: string) {
   return useMutation<{ job_id: string }, Error, Technique>({
     mutationFn: (technique: Technique) =>
       api<{ job_id: string }>(url("/run", logId, { technique }), { method: "POST" }),
+  });
+}
+
+/** The technique a running check was started with. */
+export function useRunTechnique(jobId: string | null) {
+  return useQuery({
+    queryKey: ["modules", "conformance", "job", jobId],
+    queryFn: () =>
+      api<{ payload_json: { _extras?: { technique?: Technique } } }>(`/api/v1/jobs/${jobId}`),
+    enabled: Boolean(jobId),
+    staleTime: Infinity,
+    select: (j) => j.payload_json._extras?.technique,
   });
 }

@@ -84,8 +84,11 @@ class ModuleOrigin(BaseModel):
     computed: ComputedOrigin | None
 
 
-def _stored(folder: Path) -> tuple[ComputedOrigin | None, dict[str, Stamp]]:
-    """What the stored results have in common, and the stamp of each that has one."""
+def _stored(
+    folder: Path, submodule: str | None = None
+) -> tuple[ComputedOrigin | None, dict[str, Stamp]]:
+    """What the stored results have in common, and the stamp of each that has one. A parent
+    and its submodules share a folder; only the results of the one that is asked for count."""
     if not folder.is_dir():
         return None, {}
     with eviction.LeaseDir(folder):
@@ -102,8 +105,12 @@ def _stored(folder: Path) -> tuple[ComputedOrigin | None, dict[str, Stamp]]:
                 stamp = Stamp.parse((folder / f"{key}{STAMP_SUFFIX}").read_text())
             except (OSError, ValueError):
                 continue
-            if stamp.revision >= 0:  # below: being written
-                stamps[key] = stamp
+            made_by = (stamp.submodule or {}).get("id")
+            if made_by != submodule and made_by is not None:
+                keys.discard(key)
+            elif made_by == submodule and stamp.revision >= 0:  # below: being written
+                version = (stamp.submodule or {}).get("version") or stamp.module_version
+                stamps[key] = stamp._replace(module_version=version)
     if not keys:
         return None, {}
     if not stamps:
@@ -156,7 +163,9 @@ async def _origin(
         log.user_id, log_id, owner, filter_variant(override) if override is not None else None
     )
     await asyncio.to_thread(storage_sync.hydrate_existing_sync, folder)
-    computed, stamps = await asyncio.to_thread(_stored, folder)
+    computed, stamps = await asyncio.to_thread(
+        _stored, folder, module_id if owner != module_id else None
+    )
     revision = int(log.data_revision or 0)
     # Every committed filter raises the revision, and a page or dashboard filter has its own
     # results. Without a recorded revision only a log that never changed is certain.
@@ -166,10 +175,6 @@ async def _origin(
         or computed.data_revision == revision
         or (computed.data_revision is None and revision <= 1)
     )
-    if computed is not None and owner != module_id:
-        # A submodule shares its parent's folder. shortcut: its own entries are not told
-        # apart, so nothing is claimed about the time; needs the submodule id in the stamp.
-        computed, stamps = ComputedOrigin(), {}
 
     dataset = await source_dataset_for(session, log) if is_owner else None
     origin = ModuleOrigin(

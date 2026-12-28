@@ -29,6 +29,7 @@ either unpacked in ``plugin_dir`` or as a ``.zip`` that contains such folders.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import inspect
@@ -36,12 +37,92 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
 import traceback
 import zipfile
 from pathlib import Path
 from typing import Any
+
+# --------------------------------------------------------------------------
+# Errors in plain words
+# --------------------------------------------------------------------------
+
+
+class InvalidSettingsError(Exception):
+    """The settings of a run do not fit the plugin's input model."""
+
+
+def reason(exc: Exception) -> str:
+    """What the page shows for *exc*; the traceback goes along with a failed run."""
+    if isinstance(exc, InvalidSettingsError):
+        return str(exc)
+    from pydantic import ValidationError
+
+    if isinstance(exc, ValidationError):  # raised by the plugin's own code
+        return f"The plugin built an invalid {exc.title}: {invalid_fields(exc, {})}."
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _settings(model: Any, config: dict[str, Any]) -> Any:
+    from pydantic import ValidationError
+
+    try:
+        return model(**config)
+    except ValidationError as exc:
+        fields = invalid_fields(exc, model.model_json_schema())
+        raise InvalidSettingsError(f"Check these settings: {fields}.") from exc
+
+
+def invalid_fields(exc: Any, schema: dict[str, Any]) -> str:
+    """pydantic's errors as "Top: should be less than or equal to 50; Attribute: needs a value",
+    with the names the form shows: the titles in the model's JSON *schema*."""
+    defs = schema.get("$defs", {})
+
+    def resolved(node: dict[str, Any]) -> dict[str, Any]:
+        while "$ref" in node:
+            node = defs.get(node["$ref"].rsplit("/", 1)[-1], {})
+        choices = [c for c in node.get("anyOf") or [] if c.get("type") != "null"]
+        return resolved(choices[0]) if len(choices) == 1 else node
+
+    found: list[tuple[str, dict[tuple[Any, ...], str]]] = []
+    for err in exc.errors(include_url=False):
+        node, names = schema, []
+        # Which alternative of a union the error is about: pydantic reports all of them.
+        chosen: dict[tuple[Any, ...], str] = {}
+        for i, part in enumerate(err["loc"]):
+            node = resolved(node)
+            if isinstance(part, int):
+                names.append(f"entry {part + 1}")
+                node = node.get("items") or {}
+            elif part in node.get("properties", {}):
+                node = node["properties"][part]
+                names.append(node.get("title") or resolved(node).get("title") or part)
+            elif "anyOf" in node or "oneOf" in node:
+                chosen[err["loc"][:i]] = part
+                node = defs.get(part, {})
+            else:
+                names.append(str(part))
+                node = {}
+        if err["type"] == "missing":
+            text = "needs a value"
+        else:
+            text = re.sub(r"^(Input |Value error, |Assertion failed, )", "", err["msg"])
+        found.append((": ".join(filter(None, (" > ".join(names), text))), chosen))
+    # Only the alternative that fits best counts: the one with the fewest errors.
+    votes: dict[tuple[Any, ...], dict[str, int]] = {}
+    for _, chosen in found:
+        for union, name in chosen.items():
+            of = votes.setdefault(union, {})
+            of[name] = of.get(name, 0) + 1
+    best = {union: min(of, key=of.__getitem__) for union, of in votes.items()}
+    return "; ".join(
+        text for text, chosen in found if all(best[u] == name for u, name in chosen.items())
+    )
+
 
 # --------------------------------------------------------------------------
 # Plugin discovery and import
@@ -91,7 +172,7 @@ def find_plugins(
     """``{plugin_id: package_dir}`` for every plugin in *plugin_dir*.
 
     ``prune`` deletes unpacked copies of zips that were replaced or removed
-    (only from ``describe``, never while a run may still be reading one).
+    (only from ``describe``, and none a running plugin may still import from).
     """
     found: dict[str, Path] = {}
     errors: list[dict[str, str]] = []
@@ -107,13 +188,18 @@ def find_plugins(
                 for pkg in _extract_zip(entry, plugin_dir):
                     found[_safe_id(f"{entry.stem}__{pkg.name}")] = pkg
             except Exception as exc:  # a broken zip must not hide the others
-                errors.append({"id": entry.name, "error": f"{type(exc).__name__}: {exc}"})
+                errors.append({"id": entry.name, "error": reason(exc)})
     if prune:
         in_use = {p.parent for p in found.values()}
         extracted = plugin_dir / _EXTRACT_DIR
         for old in extracted.iterdir() if extracted.is_dir() else ():
-            if old not in in_use and not re.search(r"\.tmp\d+$", old.name):
+            if old in in_use or re.search(r"\.tmp\d+$", old.name):
+                continue
+            fd = os.open(old, os.O_RDONLY)
+            with contextlib.suppress(BlockingIOError):  # `_plugin` holds it: a run uses it
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 shutil.rmtree(old, ignore_errors=True)
+            os.close(fd)
     return found, errors
 
 
@@ -171,6 +257,8 @@ def _plugin(req: dict[str, Any]) -> tuple[Any, Any]:
     pkg = plugins.get(req["plugin_id"])
     if pkg is None:
         raise LookupError(f"plugin {req['plugin_id']!r} is not installed")
+    # Held until this process ends, so an update of the plugin leaves these files alone.
+    fcntl.flock(os.open(pkg.parent, os.O_RDONLY), fcntl.LOCK_SH)
     cls = load_plugin_class(req["plugin_id"], pkg)
     method = cls.method_map().get(req["method"])
     if method is None:
@@ -231,7 +319,7 @@ def describe(req: dict[str, Any]) -> dict[str, Any]:
                 }
             )
         except Exception as exc:
-            errors.append({"id": plugin_id, "error": f"{type(exc).__name__}: {exc}"})
+            errors.append({"id": plugin_id, "error": reason(exc)})
     return {"plugins": out, "errors": errors}
 
 
@@ -321,7 +409,7 @@ def computed(req: dict[str, Any]) -> dict[str, Any]:
             values[name] = [str(v) for v in _call(fn, input=req.get("input") or {}, **kwargs)]
         except Exception as exc:  # Ocelescope also degrades a failing provider to []
             values[name] = []
-            errors[name] = f"{type(exc).__name__}: {exc}"
+            errors[name] = reason(exc)
     return {"values": values, "errors": errors}
 
 
@@ -361,7 +449,7 @@ def run(req: dict[str, Any]) -> dict[str, Any]:
         else:
             raise ValueError(f"input {io.label!r} is required")
     if method.configuration_input is not None:
-        kwargs["input"] = method.configuration_input(**(req.get("config") or {}))
+        kwargs["input"] = _settings(method.configuration_input, req.get("config") or {})
 
     result = _call(method.bind(plugin), **kwargs)
 
@@ -428,7 +516,7 @@ def views_for(resource: Any) -> list[dict[str, Any]]:
     try:
         vis = resource.visualize()
     except Exception as exc:
-        return [{"type": "error", "message": f"visualize() failed: {type(exc).__name__}: {exc}"}]
+        return [{"type": "error", "message": f"visualize() failed: {reason(exc)}"}]
     if vis is None:
         return [_json_view(resource)]
     return [to_view(vis)]
@@ -668,6 +756,22 @@ def _dfg(dfgs: dict[str, Any], colors: dict[str, str]) -> dict[str, Any]:
 COMMANDS = {"describe": describe, "computed": computed, "run": run}
 
 
+def _end_with_the_api() -> None:
+    """End this process group when the API dies, and before the API when memory runs out."""
+    if sys.platform == "linux":  # as in mate.api.jobs.proc_guard, which this venv cannot import
+        with contextlib.suppress(OSError), open("/proc/self/oom_score_adj", "w") as fh:
+            fh.write("1000")
+    parent = os.getppid()
+
+    def _watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(1)
+        os.killpg(0, signal.SIGKILL)
+
+    if os.getpgrp() == os.getpid():  # started by the bridge, in a group of its own
+        threading.Thread(target=_watch, daemon=True).start()
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 4 or argv[1] not in COMMANDS:
         print(
@@ -675,13 +779,14 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 2
+    _end_with_the_api()
     req = json.loads(Path(argv[2]).read_text())
     try:
         res = {"ok": True, **COMMANDS[argv[1]](req)}
     except Exception as exc:
         res = {
             "ok": False,
-            "error": f"{type(exc).__name__}: {exc}",
+            "error": reason(exc),
             "trace": traceback.format_exc(),
         }
     Path(argv[3]).write_text(json.dumps(res, default=str))

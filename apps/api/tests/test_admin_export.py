@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -51,6 +51,12 @@ async def admin_client() -> AsyncIterator[AsyncClient]:
         yield c
 
 
+# Recent: the clean-up at the start of the API deletes usage events after 90 days, and with a
+# fixed date it did so while a test was reading them.
+DAY = datetime.now(UTC).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+DAY -= timedelta(days=10)
+
+
 @pytest.fixture
 async def seeded_events() -> AsyncIterator[str]:
     """Seed a known event set across two users, two types, two days.
@@ -73,7 +79,7 @@ async def seeded_events() -> AsyncIterator[str]:
         base: dict[str, object] = {
             "anon_user_id": f"anon-{marker}",
             "source": "client",
-            "server_received_at": datetime(2026, 1, 10, tzinfo=UTC).replace(tzinfo=None),
+            "server_received_at": DAY,
         }
         base.update(kw)
         return AnalyticsEvent(**base)  # type: ignore[arg-type]
@@ -102,7 +108,7 @@ async def seeded_events() -> AsyncIterator[str]:
                     event_type="click",
                     event_name=f"click.{marker}",
                     path=f"/processes/{marker}",
-                    occurred_at=datetime(2026, 1, 10, 9, 0, tzinfo=UTC).replace(tzinfo=None),
+                    occurred_at=DAY + timedelta(hours=9),
                     properties={"kind": "click", "marker": marker},
                 ),
                 _ev(
@@ -111,7 +117,7 @@ async def seeded_events() -> AsyncIterator[str]:
                     event_type="page",
                     event_name=f"page.{marker}",
                     path=f"/models/{marker}",
-                    occurred_at=datetime(2026, 1, 12, 9, 0, tzinfo=UTC).replace(tzinfo=None),
+                    occurred_at=DAY + timedelta(days=2, hours=9),
                 ),
                 # user OTHER: a single click on /settings (day 1)
                 _ev(
@@ -120,7 +126,7 @@ async def seeded_events() -> AsyncIterator[str]:
                     event_type="click",
                     event_name=f"click.{marker}",
                     path=f"/settings/{marker}",
-                    occurred_at=datetime(2026, 1, 10, 10, 0, tzinfo=UTC).replace(tzinfo=None),
+                    occurred_at=DAY + timedelta(hours=10),
                 ),
             ]
         )
@@ -190,10 +196,9 @@ async def test_ndjson_filter_by_event_type(admin_client: AsyncClient, seeded_eve
 @pytest.mark.asyncio
 async def test_ndjson_filter_by_date_range(admin_client: AsyncClient, seeded_events: str) -> None:
     marker = seeded_events
-    # Half-open [2026-01-11, 2026-01-13) - only the day-2 /models page event.
-    resp = await admin_client.get(
-        "/api/v1/admin/export/events.ndjson?start=2026-01-11T00:00:00&end=2026-01-13T00:00:00"
-    )
+    # Half-open, from the day after the first to the day after the second - only the day-2 /models page event.
+    start, end = (DAY + timedelta(days=1)).isoformat(), (DAY + timedelta(days=3)).isoformat()
+    resp = await admin_client.get(f"/api/v1/admin/export/events.ndjson?start={start}&end={end}")
     assert resp.status_code == 200
     rows = [r for r in _ndjson_rows(resp.text) if r.get("anon_user_id") == f"anon-{marker}"]
     assert len(rows) == 1

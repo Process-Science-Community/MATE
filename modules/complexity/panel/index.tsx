@@ -1,92 +1,73 @@
 "use client";
 
-import { Info } from "lucide-react";
-
-import { Card, CardContent } from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/skeleton";
+import {
+  PanelBody,
+  PanelError,
+  PanelLoading,
+  PanelSection,
+} from "@/components/module-panel";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Badge } from "@/components/ui/badge";
 import { formatDuration, formatNumber } from "@/lib/format";
 
 import { MetricInfoHint } from "./metric-info";
 import { useComplexityMetrics, type ComplexityMetrics } from "./queries";
 
-export function ComplexityPanel({ logId }: { logId: string; moduleId: string }) {
+export default function ComplexityPanel({ logId }: { logId: string; moduleId: string }) {
   const q = useComplexityMetrics(logId);
 
-  if (q.isLoading) {
+  if (q.isLoading) return <PanelLoading />;
+  if (!q.data) {
     return (
-      <div className="space-y-4">
-        <Skeleton className="h-8 w-48" />
-        <Skeleton className="h-64 w-full" />
-        <Skeleton className="h-96 w-full" />
-      </div>
-    );
-  }
-
-  if (q.isError || !q.data) {
-    return (
-      <Card>
-        <CardContent className="text-sm text-muted-foreground">
-          Could not load complexity metrics. Re-import the log or check the
-          module's logs.
-        </CardContent>
-      </Card>
+      <PanelError error={q.error} what="the complexity measures" onRetry={() => void q.refetch()} />
     );
   }
 
   const { basic, enriched, enriched_supported } = q.data;
+  if (!enriched || !enriched_supported) return <MetricsView metrics={basic} basicOnly />;
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-center justify-end gap-3">
-        {enriched_supported ? (
-          <Badge variant="secondary" className="gap-1.5">
-            <Info className="h-3 w-3" />
-            Enriched attribute set detected
-          </Badge>
-        ) : (
-          <Badge variant="outline" className="gap-1.5 text-muted-foreground">
-            <Info className="h-3 w-3" />
-            Basic only (XES standard attributes missing)
-          </Badge>
-        )}
-      </header>
-
-      {enriched && enriched_supported ? (
-        <Tabs defaultValue="basic">
-          <TabsList>
-            <TabsTrigger value="basic">Basic</TabsTrigger>
-            <TabsTrigger value="enriched">Enriched EPA</TabsTrigger>
-          </TabsList>
-          <TabsContent value="basic" className="mt-4">
-            <MetricsView metrics={basic} />
-          </TabsContent>
-          <TabsContent value="enriched" className="mt-4">
-            <MetricsView metrics={enriched} />
-          </TabsContent>
-        </Tabs>
-      ) : (
+    <Tabs defaultValue="basic" className="gap-4">
+      <TabsList>
+        <TabsTrigger value="basic">Basic</TabsTrigger>
+        <TabsTrigger value="enriched">Enriched EPA</TabsTrigger>
+      </TabsList>
+      <TabsContent value="basic">
         <MetricsView metrics={basic} />
-      )}
-    </div>
+      </TabsContent>
+      <TabsContent value="enriched">
+        <MetricsView metrics={enriched} />
+      </TabsContent>
+    </Tabs>
   );
 }
 
-// ── Metrics view ─────────────────────────────────────────────────────────────
-
-function MetricsView({ metrics }: { metrics: ComplexityMetrics }) {
+function MetricsView({
+  metrics,
+  basicOnly = false,
+}: {
+  metrics: ComplexityMetrics;
+  /** The log lacks the XES attributes the enriched view needs. */
+  basicOnly?: boolean;
+}) {
   return (
-    <div className="space-y-4">
-      <EntropyTable metrics={metrics} />
+    <PanelBody className="xl:grid xl:grid-cols-2 xl:items-start">
+      <EntropyTable metrics={metrics} basicOnly={basicOnly} />
       <StructuralTable metrics={metrics} />
-    </div>
+    </PanelBody>
   );
 }
 
 // ── Detailed tables ──────────────────────────────────────────────────────────
 
-function EntropyTable({ metrics }: { metrics: ComplexityMetrics }) {
+function EntropyTable({ metrics, basicOnly }: { metrics: ComplexityMetrics; basicOnly: boolean }) {
   const k = metrics.exponential_k;
   const rows: { key: string; label: string; raw: number | null; norm: number | null }[] = [
     {
@@ -116,36 +97,35 @@ function EntropyTable({ metrics }: { metrics: ComplexityMetrics }) {
   ];
 
   return (
-    <Card>
-      <CardContent>
-        <h3 className="mb-3 text-sm font-semibold">Entropy measures</h3>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs text-muted-foreground">
-              <tr>
-                <th className="py-1.5 pr-4 font-medium">Measure</th>
-                <th className="py-1.5 pr-4 font-medium tabular-nums">Value</th>
-                <th className="py-1.5 font-medium tabular-nums">Normalised (0–1)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.key} className="border-t border-border/60">
-                  <td className="py-1.5 pr-4">
-                    <span className="inline-flex items-center gap-1.5">
-                      {r.label}
-                      <MetricInfoHint metricKey={r.key} />
-                    </span>
-                  </td>
-                  <td className="py-1.5 pr-4 tabular-nums">{fmt(r.raw, 3)}</td>
-                  <td className="py-1.5 tabular-nums">{fmt(r.norm, 3)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </CardContent>
-    </Card>
+    <PanelSection
+      title="Entropy measures"
+      description={
+        basicOnly
+          ? "Basic only: the log lacks the XES standard attributes the enriched view needs."
+          : undefined
+      }
+    >
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="pl-0">Measure</TableHead>
+            <TableHead className="text-right">Value</TableHead>
+            <TableHead className="pr-0 text-right whitespace-normal">Normalised (0–1)</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((r) => (
+            <TableRow key={r.key}>
+              <TableCell className="w-full pl-0 whitespace-normal">
+                {r.label} <MetricInfoHint metricKey={r.key} className="align-middle" />
+              </TableCell>
+              <TableCell className="text-right tabular-nums">{fmt(r.raw, 3)}</TableCell>
+              <TableCell className="pr-0 text-right tabular-nums">{fmt(r.norm, 3)}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </PanelSection>
   );
 }
 
@@ -235,38 +215,27 @@ function StructuralTable({ metrics }: { metrics: ComplexityMetrics }) {
   ];
 
   return (
-    <Card>
-      <CardContent>
-        <h3 className="mb-3 text-sm font-semibold">Selected measures</h3>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs text-muted-foreground">
-              <tr>
-                <th className="py-1.5 pr-4 font-medium">Measure</th>
-                <th className="py-1.5 pr-4 font-medium tabular-nums">Value</th>
-                <th className="py-1.5 font-medium">Description</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.key} className="border-t border-border/60">
-                  <td className="py-1.5 pr-4">
-                    <span className="inline-flex items-center gap-1.5">
-                      {r.label}
-                      <MetricInfoHint metricKey={r.key} />
-                    </span>
-                  </td>
-                  <td className="py-1.5 pr-4 tabular-nums">{r.value}</td>
-                  <td className="py-1.5 text-xs text-muted-foreground">
-                    {r.description}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </CardContent>
-    </Card>
+    <PanelSection title="Selected measures">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="pl-0">Measure</TableHead>
+            <TableHead className="pr-0 text-right">Value</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((r) => (
+            <TableRow key={r.key}>
+              <TableCell className="w-full pl-0 whitespace-normal">
+                {r.label} <MetricInfoHint metricKey={r.key} className="align-middle" />
+                <div className="text-xs text-muted-foreground">{r.description}</div>
+              </TableCell>
+              <TableCell className="pr-0 text-right align-top tabular-nums">{r.value}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </PanelSection>
   );
 }
 
@@ -275,7 +244,8 @@ function StructuralTable({ metrics }: { metrics: ComplexityMetrics }) {
 function fmt(v: number | null | undefined, d: number): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "–";
   if (!Number.isFinite(v)) return "–";
-  return v.toFixed(d);
+  if (Math.abs(v) >= 1e12) return v.toExponential(2);
+  return v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
 function formatK(k: number | undefined): string {

@@ -18,7 +18,7 @@ import structlog
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from mate.api.ai_config import Provider
+from mate.api.ai_config import Provider, openai_compat_base_url
 from mate.api.net_guard import ProviderTransport
 
 log = structlog.get_logger(__name__)
@@ -95,8 +95,8 @@ async def fetch_provider_models(
     """List models for ``provider`` using the supplied credentials.
 
     Proxied server-side so keys stay off the browser and provider CORS is moot.
-    Anthropic/OpenAI use their fixed endpoints; UniGPT/Custom hit the supplied
-    OpenAI-compatible ``base_url``.
+    Anthropic uses its fixed endpoint, OpenAI its own unless a ``base_url`` is saved;
+    UniGPT/Custom hit the supplied OpenAI-compatible ``base_url``.
     """
     try:
         async with httpx.AsyncClient(timeout=20.0, transport=ProviderTransport()) as client:
@@ -124,7 +124,7 @@ async def fetch_provider_models(
                 )
 
             if provider == "openai":
-                url = "https://api.openai.com/v1/models"
+                url = _openai_compat_models_url(openai_compat_base_url(provider, base_url))
                 r = await client.get(
                     url,
                     headers={"Authorization": f"Bearer {api_key}"},

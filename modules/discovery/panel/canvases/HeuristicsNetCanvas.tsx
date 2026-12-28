@@ -1,10 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useMemo } from "react";
 import {
   MarkerType,
-  useEdgesState,
-  useNodesState,
   type Edge,
   type Node,
   type NodeMouseHandler,
@@ -12,12 +10,16 @@ import {
 
 import { formatNumber } from "@/lib/format";
 
-import { runAfterPaint } from "../after-paint";
-import { elkLayout } from "../layout/layered";
 import { mapDirection, mapEdgeRouting, mapEdgeType, truncate } from "../layout/direction";
 import { ActivityNode, type ActivityNodeData } from "../nodes/activity-node";
 import type { DfgData } from "../types";
-import { CanvasShell } from "@/components/visualizations/canvases/shared/canvas-shell";
+import { PanelError } from "@/components/module-panel";
+import {
+  CanvasMessage,
+  CanvasShell,
+  useElkGraph,
+  type ElkGraph,
+} from "@/components/visualizations/canvases/shared/canvas-shell";
 import { CanvasLayoutSkeleton } from "@/components/visualizations/canvases/shared/canvas-skeleton";
 import { HeuristicsCanvasSettings } from "../heuristics-canvas-controls";
 import {
@@ -29,6 +31,7 @@ import {
 } from "../discovery-settings-context";
 
 const nodeTypes = { activity: ActivityNode } as const;
+const NODE_SIZE = { width: 200, height: 64 } as const;
 
 interface HeuristicsNetCanvasProps {
   data: DfgData;
@@ -43,21 +46,7 @@ export function HeuristicsNetCanvas({ data, busy }: HeuristicsNetCanvasProps) {
   const persist = usePersistNodePositions("heuristics");
   const resetPositions = useResetPositions();
 
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
-  const [laid, setLaid] = useState(false);
-  // First layout is deferred past first paint (skeleton) so elkjs' synchronous
-  // main-thread solver doesn't block it; re-layouts run inline.
-  const didFirstLayout = useRef(false);
-  // Last ELK result BEFORE persisted drags are merged in – what "Reset layout"
-  // puts back. `positions` is deliberately not an effect dep (it changes on
-  // every drag persist and would re-run the solver), so clearing the store
-  // alone leaves the dragged nodes on screen; reset has to re-seed too.
-  const autoNodesRef = useRef<Node[]>([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let cancelScheduled: (() => void) | undefined;
+  const graph = useMemo<ElkGraph>(() => {
     const maxFreq = data.activities.reduce((m, a) => Math.max(m, a.frequency), 1);
     const maxEdgeFreq = data.edges.reduce((m, e) => Math.max(m, e.frequency), 1);
     const startSet = new Set(Object.keys(data.start_activities));
@@ -115,35 +104,17 @@ export function HeuristicsNetCanvas({ data, busy }: HeuristicsNetCanvasProps) {
       };
     });
 
-    const runLayout = () => {
-      didFirstLayout.current = true;
-      elkLayout(initialNodes, initialEdges, {
+    return {
+      nodes: initialNodes,
+      edges: initialEdges,
+      options: {
         direction: mapDirection(general.layoutDirection),
         edgeRouting: mapEdgeRouting(general.edgeRouting),
         nodeNode: 50,
         nodeNodeBetweenLayers: 120,
-        defaultSize: { width: 200, height: 64 },
-      }).then((result) => {
-        if (cancelled) return;
-        autoNodesRef.current = result.nodes;
-        const merged = result.nodes.map((n) => {
-          const p = positions[n.id];
-          return p ? { ...n, position: p } : n;
-        });
-        setNodes(merged);
-        setEdges(result.edges);
-        setLaid(true);
-      });
+        nodeSize: NODE_SIZE,
+      },
     };
-
-    if (didFirstLayout.current) runLayout();
-    else cancelScheduled = runAfterPaint(runLayout);
-
-    return () => {
-      cancelled = true;
-      cancelScheduled?.();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     data,
     general.layoutDirection,
@@ -154,6 +125,7 @@ export function HeuristicsNetCanvas({ data, busy }: HeuristicsNetCanvasProps) {
     heur.edgeLabel,
     heur.hideRareArcs,
   ]);
+  const elk = useElkGraph(graph, positions);
 
   const onNodeDragStop = useCallback<NodeMouseHandler>(
     (_, node) => {
@@ -162,23 +134,29 @@ export function HeuristicsNetCanvas({ data, busy }: HeuristicsNetCanvasProps) {
     [persist],
   );
 
-  if (!laid) return <CanvasLayoutSkeleton />;
+  if (elk.error)
+    return (
+      <CanvasMessage settings={<HeuristicsCanvasSettings />} busy={elk.laying}>
+        <PanelError error={elk.error} what="the heuristics net" onRetry={elk.retry} />
+      </CanvasMessage>
+    );
+  if (elk.version === 0) return <CanvasLayoutSkeleton />;
   return (
     <CanvasShell
-      nodes={nodes}
-      edges={edges}
+      nodes={elk.nodes}
+      edges={elk.edges}
       nodeTypes={nodeTypes}
-      fitViewKey={`hn-${data.activities.length}`}
+      fitViewKey={`${elk.nodes.length}-${elk.edges.length}-${elk.nodes[0]?.sourcePosition}`}
       miniMap={general.showMinimap}
       showGrid={general.showGrid}
-      busy={busy}
+      busy={busy || elk.laying}
       settings={<HeuristicsCanvasSettings />}
       onReset={() => {
         resetPositions("heuristics");
-        setNodes([...autoNodesRef.current]);
+        elk.reset();
       }}
-      onNodesChange={onNodesChange}
-      onEdgesChange={onEdgesChange}
+      onNodesChange={elk.onNodesChange}
+      onEdgesChange={elk.onEdgesChange}
       onNodeDragStop={onNodeDragStop}
     />
   );

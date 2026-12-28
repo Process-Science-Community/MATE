@@ -68,7 +68,7 @@ export default function ProcessOverview({
   const shown = chosen ? FIGURES.filter((f) => chosen.includes(f.id)) : FIGURES;
 
   return (
-    <CardShell loading={isLoading} error={isError} empty={!d || shown.length === 0}>
+    <CardShell loading={isLoading} error={isError && !data} empty={!d || shown.length === 0}>
       {d && (
         <KpiGrid minTileWidth={130}>
           {shown.map((f) => (

@@ -1,6 +1,6 @@
 id: complexity_v2
 name: Complexity V2
-version: 1.0.3
+version: 1.0.4
 category: advanced
 description: >-
   A complete complexity suite of 28 metrics spanning entropy, size, variation,
@@ -122,11 +122,6 @@ frontend:
         what: "Complexity broken down by category."
         read: "Shows WHERE the complexity comes from — structure, behaviour, or data — which points at what kind of intervention would help."
         computed: "Category aggregation of the extended measure suite."
-  page_layout:
-    - section: Overview
-      widgets: [complexity-v2-suite]
-    - section: All metrics
-      widgets: [complexity-v2-categories]
 
 permissions:
   - read:event_log

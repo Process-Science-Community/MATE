@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.4
+
+- **Lead time** is called **Avg cycle time (lead time)**, because it is the same figure under another name.
+- The controls are called **Slice by**, **Period**, **Slices**, **Metrics** and **Same scale (0–1)**, and look like those of the other modules.
+- The chart stays visible while new slices are computed. When loading fails, the page says so, offers **Try again** and keeps the controls.
+- A drift in the last slice was counted in the legend but not drawn. With slices shorter than a day, drifts could be shaded in the wrong place. Both are fixed, and the tooltip names the drift.
+- Metrics keep their colour when another one is removed. One chart shows at most 8 metrics, so no two lines share a colour.
+- The page says when slices lack a value and when a sliding window stops before the end of the log.
+- The dashboard card uses the platform's chart colours and says when it could not load.
+
 ## 1.0.3
 
 - Opens much faster on large logs and needs less memory. The figures are the same as before.

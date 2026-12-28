@@ -26,5 +26,5 @@ ENV MATE_PROM_PORT=8095 \
 EXPOSE 8095
 VOLUME /prom/extensions
 HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
-  CMD curl -sf http://localhost:8095/health >/dev/null || exit 1
+  CMD curl -sf -H "X-Mate-Prom-Token: $MATE_PROM_TOKEN" http://localhost:8095/health >/dev/null || exit 1
 CMD ["./start.sh"]

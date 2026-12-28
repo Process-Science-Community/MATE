@@ -49,6 +49,17 @@ const KILL_ROGUE_SW = `
 })();
 `;
 
+// Weak computer (at most 4 logical cores or 4 GB) or "reduce transparency": stamped before the
+// first paint; globals.css then drops blur and decorative animation. Firefox and Safari have no
+// deviceMemory, there the cores decide.
+const LOW_POWER = `
+try {
+  if (navigator.hardwareConcurrency <= 4 || navigator.deviceMemory <= 4 ||
+      matchMedia('(prefers-reduced-transparency: reduce)').matches)
+    document.documentElement.setAttribute('data-low-power', '');
+} catch (e) {}
+`;
+
 export default async function RootLayout({
   children,
 }: {
@@ -62,7 +73,7 @@ export default async function RootLayout({
         <script
           nonce={nonce}
           suppressHydrationWarning
-          dangerouslySetInnerHTML={{ __html: KILL_ROGUE_SW }}
+          dangerouslySetInnerHTML={{ __html: LOW_POWER + KILL_ROGUE_SW }}
         />
       </head>
       <body className="min-h-screen bg-background text-foreground antialiased">

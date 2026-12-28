@@ -33,6 +33,16 @@ class ProviderConfig(BaseModel):
     base_url: str | None = None
 
 
+OPENAI_BASE_URL = "https://api.openai.com/v1"
+
+
+def openai_compat_base_url(provider: Provider, base_url: str | None) -> str:
+    """Where requests for an OpenAI-compatible provider go, "" when nobody said. An address
+    saved for OpenAI (a proxy, a gateway) wins over OpenAI's own: ignoring it would send data
+    to a place the user had replaced."""
+    return base_url or (OPENAI_BASE_URL if provider == "openai" else "")
+
+
 class AiConfigPayload(BaseModel):
     system_prompt: str = ""
     anthropic: ProviderConfig = Field(default_factory=ProviderConfig)

@@ -25,7 +25,7 @@ The panel has no controls apart from the two tabs described below. The module ha
 
 ## Reading the results
 
-A badge above the tables tells which attribute set the module found: "Enriched attribute set detected", or "Basic only (XES standard attributes missing)". With the enriched set there are two tabs, **Basic** and **Enriched EPA**, each with the same two tables; otherwise there is one view. **Enriched EPA** needs these XES attributes, on traces `variant`, `concept:name`, `creator` and `variant-index`, and on events `time:timestamp`, `Resource`, `lifecycle:transition`, `concept:name`, `Activity` and `org:resource`. It builds the automaton behind the entropies with steps told apart by those attributes. The entropies and Pentland's task complexity are recomputed on that automaton, and all other measures are the same in both views.
+When the log carries the enriched attribute set, there are two tabs, **Basic** and **Enriched EPA**, each with the same two tables. Otherwise there is one view, and a line under **Entropy measures** says "Basic only: the log lacks the XES standard attributes the enriched view needs." **Enriched EPA** needs these XES attributes, on traces `variant`, `concept:name`, `creator` and `variant-index`, and on events `time:timestamp`, `Resource`, `lifecycle:transition`, `concept:name`, `Activity` and `org:resource`. It builds the automaton behind the entropies with steps told apart by those attributes. The entropies and Pentland's task complexity are recomputed on that automaton, and all other measures are the same in both views.
 
 Most measures have an info icon with a short explanation and the author who introduced the measure.
 
@@ -41,7 +41,7 @@ Higher entropy means less predictable behaviour. The normalised value divides by
 
 ### Selected measures
 
-One row per measure with its **Value** and a short **Description**.
+One row per measure, with a short description under its name and its **Value** on the right.
 
 - **Magnitude**: the number of events. **Support**: the number of cases. **Variety**: the number of distinct activities. These are size measures.
 - **Level of detail**: the average number of distinct activities per case.

@@ -183,6 +183,17 @@ def serialize_prefix_tree(cases: list[list[str]]) -> dict[str, Any]:
     return {"kind": "prefix_tree", "nodes": list(node_store.values())}
 
 
+def most_frequent_prefixes(tree: dict[str, Any], limit: int) -> dict[str, Any]:
+    """The ``limit`` most frequent nodes of a serialized prefix tree, still one tree.
+
+    A prefix is never rarer than its continuations and is listed before them, so a stable
+    sort by frequency never keeps a node without its parent.
+    """
+    nodes = tree["nodes"]
+    kept = {n["id"] for n in sorted(nodes, key=lambda n: -n["frequency"])[:limit]}
+    return {**tree, "nodes": [n for n in nodes if n["id"] in kept], "total": len(nodes)}
+
+
 def serialize_bpmn(bpmn_graph: Any) -> dict[str, Any]:
     """Serialise a pm4py BPMN graph to its standard XML form.
 

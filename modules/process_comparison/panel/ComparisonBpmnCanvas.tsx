@@ -31,11 +31,12 @@ import minimapModule from "diagram-js-minimap";
 
 import {
   applyComparisonOverlay,
+  buildActivityMap,
   injectComparisonStyles,
   BPMN_THEME_COLORS,
-  type ActivityMap,
   type BpmnModelerLike,
 } from "./comparison-decorate";
+import type { DfgDiffNode } from "./types";
 
 // pm4py BPMN has no BPMNDI (coordinates). bpmn-auto-layout idempotently fills
 // them in; files that already have DI pass through unchanged.
@@ -47,16 +48,11 @@ async function ensureLayout(xml: string): Promise<string> {
   }
 }
 
-export interface ComparisonDecor {
-  heatmap: boolean;
-  labels: boolean;
-}
-
 export interface ComparisonBpmnCanvasProps {
   /** Initial BPMN XML. Updates after mount are ignored - re-mount via a `key`. */
   xml: string;
-  map?: ActivityMap;
-  decor?: ComparisonDecor;
+  /** The per-activity diff the tasks are coloured by. */
+  activities: DfgDiffNode[];
   /** Bump to re-fit the diagram after an external container resize (e.g. a layout
    *  toggle switching this pane from half- to full-width). Skips the mount run. */
   refitKey?: string | number;
@@ -70,12 +66,10 @@ type ModelerHandle = BpmnModelerLike & {
   importXML: (xml: string) => Promise<unknown>;
 };
 
-const DEFAULT_DECOR: ComparisonDecor = { heatmap: true, labels: true };
-
-export function ComparisonBpmnCanvas({
+// The default export of a `lazy()` import: see `index.tsx`.
+export default function ComparisonBpmnCanvas({
   xml,
-  map,
-  decor,
+  activities,
   refitKey,
   settings,
 }: ComparisonBpmnCanvasProps) {
@@ -143,17 +137,20 @@ export function ComparisonBpmnCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-apply the comparison overlay whenever the data or toggles change.
+  // Re-apply the comparison overlay whenever the data changes.
   useEffect(() => {
     const modeler = modelerRef.current;
-    if (!ready || !modeler || !map) return;
-    const d = decor ?? DEFAULT_DECOR;
+    if (!ready || !modeler) return;
     try {
-      applyComparisonOverlay(modeler, { map, heatmap: d.heatmap, labels: d.labels });
+      applyComparisonOverlay(modeler, {
+        map: buildActivityMap(activities),
+        heatmap: true,
+        labels: true,
+      });
     } catch (err) {
       console.error("ComparisonBpmnCanvas: applyComparisonOverlay failed", err);
     }
-  }, [ready, map, decor]);
+  }, [ready, activities]);
 
   // Re-fit on fullscreen enter/exit (the viewport just resized). Skip mount.
   const didMountFs = useRef(false);

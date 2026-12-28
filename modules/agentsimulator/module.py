@@ -9,11 +9,7 @@ reach the event log + cache + progress over the SDK's RPC bridge.
 The heavy work happens in `adapter.py`, inside that worker; this
 class only orchestrates: load log → run → score fidelity → cache for the panel.
 
-Note on `**_kw`: in subprocess mode the host forwards the route stub's
-``*args/**kwargs`` to the handler as ``args=None, kwargs=None`` (the worker can't
-see the real signature). Every handler swallows them; `/simulated-log` also
-*reads* them - `?args=<i>` is the only query-param channel into a subprocess
-route, and it carries the requested run index (see `_parse_log_index`).
+Query parameters reach a handler only when its signature names them.
 """
 
 from __future__ import annotations
@@ -53,37 +49,6 @@ def _result_is_current(cached: Any) -> bool:
     return all(k in cached for k in _REQUIRED_RESULT_KEYS)
 
 
-def _parse_log_index(kw: dict[str, Any]) -> int:
-    """Requested simulated-log index from a subprocess route's query params.
-
-    A subprocess route stub's FastAPI signature is derived from the stub's own
-    ``(ctx, *args, **kwargs)``, so the only query params that reach the handler
-    are the two literal passthroughs ``args`` and ``kwargs``. The panel sends the
-    run index as ``?args=<i>`` and the export format as ``?kwargs=<fmt>`` (see
-    ``_parse_format``). Defaults to 0, clamped to the manifest's
-    ``num_simulations`` ceiling (10). Pure (no ctx) so it's unit-testable.
-    """
-    v = kw.get("args")
-    try:
-        return max(0, min(9, int(str(v).strip())))
-    except (TypeError, ValueError):
-        return 0
-
-
-def _parse_format(kw: dict[str, Any]) -> str:
-    """Requested export format from a subprocess route's query params.
-
-    Shares the ``args``/``kwargs`` passthrough channel with the run index: the
-    panel sends the format as ``?kwargs=<csv|xes>``. Anything other than ``xes``
-    (a missing value, ``csv``, junk) falls back to ``csv`` so callers predating
-    the format param keep receiving CSV. Pure (no ctx) so it's unit-testable.
-    """
-    v = kw.get("kwargs")
-    if v is not None and str(v).strip().lower() == "xes":
-        return "xes"
-    return "csv"
-
-
 class AgentSimulatorModule(Module):
     id = "agentsimulator"
 
@@ -108,6 +73,8 @@ class AgentSimulatorModule(Module):
         rows, simulated or real. Reads only ``ctx.cache`` (restricted-context
         safe). Returns ``None`` until a current-schema run is cached.
         """
+        if not await ctx.cache.is_current("result", since="0"):
+            return None
         cached = await ctx.cache.get("result")
         if not _result_is_current(cached):
             return None
@@ -149,23 +116,25 @@ class AgentSimulatorModule(Module):
         treated as empty so the panel prompts for a fresh run rather than
         rendering a partial result.
         """
-        # A result of other data (a filter, an edit) is not this log's result.
-        cached = await ctx.cache.get("result") if await ctx.cache.is_current("result") else None
+        # A result of other data (a filter, an edit) is not this log's result. One of an
+        # earlier module version is, as long as `RESULT_SCHEMA` stays.
+        current = await ctx.cache.is_current("result", since="0")
+        cached = await ctx.cache.get("result") if current else None
         return cached if _result_is_current(cached) else {"status": "empty"}
 
     @route.get("/simulated-log")
-    async def simulated_log(self, ctx: ModuleContext, **_kw: Any) -> dict[str, Any]:
+    async def simulated_log(
+        self, ctx: ModuleContext, run: int = 0, format: str = "csv"
+    ) -> dict[str, Any]:
         """One simulated log as CSV or XES text (per-run download buttons).
 
-        The run index arrives as ``?args=<i>`` and the export format as
-        ``?kwargs=<csv|xes>`` (see `_parse_log_index` / `_parse_format`); format
-        defaults to ``csv`` for backward compatibility. Index 0 falls back to the
-        legacy single `download_csv` key so CSV caches written before per-run
-        downloads still serve their one log. XES is only served from caches
-        written by the current code - older caches have no XES key -> `empty`.
+        Run 0 falls back to the legacy single `download_csv` key so CSV caches
+        written before per-run downloads still serve their one log. XES is only
+        served from caches written by the current code - older caches have no XES
+        key -> `empty`.
         """
-        idx = _parse_log_index(_kw)
-        fmt = _parse_format(_kw)
+        idx = max(0, run or 0)
+        fmt = "xes" if format == "xes" else "csv"
         content = await ctx.cache.get(f"download_{fmt}_{idx}")
         if not content and fmt == "csv" and idx == 0:
             content = await ctx.cache.get("download_csv")
@@ -183,7 +152,7 @@ class AgentSimulatorModule(Module):
     # ── the simulation run ─────────────────────────────────────────────────
 
     @route.post("/simulate")
-    @job(progress=True, title="AgentSimulator - generate logs", cancellable=True)
+    @job(progress=True, long=True, title="AgentSimulator - generate logs", cancellable=True)
     async def simulate(self, ctx: ModuleContext, **_kw: Any) -> dict[str, Any]:
         import time
 
@@ -258,7 +227,7 @@ class AgentSimulatorModule(Module):
             **summaries,
         }
         # Every simulated run is downloadable as CSV or XES
-        # (`/simulated-log?args=<i>&kwargs=<fmt>`). Write both *before* the result
+        # (`/simulated-log?run=<i>&format=<fmt>`). Write both *before* the result
         # so the panel never lists a download that isn't in the cache yet.
         # `download_csv` (= run 0) predates per-run downloads and stays for old
         # caches/panels; there is no legacy single-XES key (XES is newer).

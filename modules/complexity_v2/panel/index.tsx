@@ -1,135 +1,113 @@
 "use client";
 
-import { Card, CardContent } from "@/components/ui/card";
+import Link from "next/link";
+
+import { seriesColor } from "@/components/dashboards/kit";
+import {
+  PanelBody,
+  PanelError,
+  PanelLoading,
+  PanelSection,
+} from "@/components/module-panel";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { activityHref } from "@/lib/dashboards/drill";
+import { formatNumber } from "@/lib/format";
 
 import { MetricInfoHint } from "./metric-info";
 import {
   formatMetric,
   useComplexityV2,
   useTransitionMatrix,
+  type ComplexityV2Payload,
   type MetricGroup,
   type TransitionMatrix,
 } from "./queries";
 
-export default function ComplexityV2Panel({
-  logId,
-}: {
-  logId: string;
-  moduleId: string;
-}) {
+export default function ComplexityV2Panel({ logId }: { logId: string; moduleId: string }) {
   const q = useComplexityV2(logId);
 
-  if (q.isLoading) {
+  if (q.isLoading) return <PanelLoading />;
+  if (!q.data) {
     return (
-      <div className="space-y-4">
-        <Skeleton className="h-8 w-56" />
-        <Skeleton className="h-40 w-full" />
-        <Skeleton className="h-96 w-full" />
-      </div>
-    );
-  }
-
-  if (q.isError || !q.data) {
-    return (
-      <Card>
-        <CardContent className="text-sm text-muted-foreground">
-          Could not load complexity metrics. Re-import the log or check the
-          module&rsquo;s logs.
-        </CardContent>
-      </Card>
+      <PanelError error={q.error} what="the complexity metrics" onRetry={() => void q.refetch()} />
     );
   }
 
   const data = q.data;
-
   return (
-    <div className="space-y-6">
-      <div className="grid gap-4 xl:grid-cols-2">
+    <PanelBody>
+      <div className="grid items-start gap-4 xl:grid-cols-2">
         {data.groups.map((group) => (
-          <MetricTable
-            key={group.category}
-            group={group}
-            values={data.values}
-            enrichedSupported={data.enriched_supported}
-          />
+          <MetricTable key={group.category} group={group} data={data} />
         ))}
       </div>
       <TransitionHeatmap logId={logId} />
-    </div>
+    </PanelBody>
   );
 }
 
-// ── Per-category metric table ─────────────────────────────────────────────────
+/** What the reader has to know about a whole category before trusting its values. */
+function groupNote(group: MetricGroup, data: ComplexityV2Payload): string | null {
+  if (group.category === "Enriched Entropy" && !data.enriched_supported) {
+    return "XES standard attributes missing";
+  }
+  if (group.category === "Distance" && data.downsampled) {
+    return `The edit distance and the structural variety use the ${formatNumber(data.distance_variants_used)} most frequent of ${formatNumber(data.n_variants)} variants.`;
+  }
+  return null;
+}
 
-function MetricTable({
-  group,
-  values,
-  enrichedSupported,
-}: {
-  group: MetricGroup;
-  values: Record<string, number | null>;
-  enrichedSupported: boolean;
-}) {
-  const enrichedUnavailable = group.category === "Enriched Entropy" && !enrichedSupported;
-  const uniformSource =
-    group.items.length > 0 && group.items.every((i) => i.source === group.items[0].source)
-      ? group.items[0].source
-      : null;
+function MetricTable({ group, data }: { group: MetricGroup; data: ComplexityV2Payload }) {
+  const sources = new Set(group.items.map((i) => i.source));
+  const sharedSource = sources.size === 1 ? group.items[0].source : null;
 
   return (
-    <Card>
-      <CardContent>
-        <div className="mb-3 flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <h3 className="text-sm font-semibold">{group.category}</h3>
-            {uniformSource ? (
-              <div className="text-[11px] text-muted-foreground">{uniformSource}</div>
-            ) : null}
-          </div>
-          {enrichedUnavailable ? (
-            <span className="shrink-0 text-[11px] text-muted-foreground">
-              XES standard attributes missing
-            </span>
-          ) : null}
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs text-muted-foreground">
-              <tr>
-                <th className="py-1.5 pr-3 font-medium">Metric</th>
-                <th className="py-1.5 pr-3 font-medium tabular-nums">Value</th>
-                <th className="hidden py-1.5 font-medium sm:table-cell">Description</th>
-              </tr>
-            </thead>
-            <tbody>
-              {group.items.map((item) => (
-                <tr key={item.key} className="border-t border-border/60 align-top">
-                  <td className="py-1.5 pr-3">
-                    <div className="flex items-center gap-2">
-                      <code className="rounded bg-muted px-1.5 py-0.5 text-[11px] tabular-nums">
-                        {item.label}
-                      </code>
-                      <span>{item.name}</span>
-                      <MetricInfoHint metricKey={item.key} />
-                    </div>
-                    {uniformSource ? null : (
-                      <div className="text-[11px] text-muted-foreground">{item.source}</div>
-                    )}
-                  </td>
-                  <td className="py-1.5 pr-3 tabular-nums">
-                    {formatMetric(item.key, item.value, values)}
-                  </td>
-                  <td className="hidden py-1.5 text-xs text-muted-foreground sm:table-cell">
-                    {item.description}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </CardContent>
-    </Card>
+    <PanelSection
+      // An odd last card takes the whole row instead of leaving half of it empty.
+      className="xl:last:odd:col-span-2"
+      title={group.category}
+      description={[sharedSource, groupNote(group, data)].filter(Boolean).join(" · ") || undefined}
+    >
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="pl-0">Metric</TableHead>
+            <TableHead className="pr-0 text-right">Value</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {group.items.map((item) => (
+            <TableRow key={item.key}>
+              <TableCell className="w-full pl-0 whitespace-normal">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>
+                    {item.name} <MetricInfoHint metricKey={item.key} className="align-middle" />
+                  </span>
+                  <code className="rounded bg-muted px-1.5 py-0.5 text-[11px] whitespace-nowrap">
+                    {item.label}
+                  </code>
+                </div>
+                <div className="mt-0.5 text-xs text-muted-foreground">
+                  {item.description}
+                  {!sharedSource && ` ${item.source}`}
+                </div>
+              </TableCell>
+              <TableCell className="pr-0 text-right align-top tabular-nums">
+                {formatMetric(item.key, item.value, data.values)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </PanelSection>
   );
 }
 
@@ -137,100 +115,93 @@ function MetricTable({
 
 function TransitionHeatmap({ logId }: { logId: string }) {
   const q = useTransitionMatrix(logId);
-  const data = q.data;
-
+  if (q.isError && !q.data) {
+    return (
+      <PanelError error={q.error} what="the transition matrix" onRetry={() => void q.refetch()} />
+    );
+  }
   return (
-    <Card>
-      <CardContent>
-        <div className="mb-1 flex items-center gap-2">
-          <h3 className="text-sm font-semibold">Probability of action pairs</h3>
-          <code className="rounded bg-muted px-1.5 py-0.5 text-[11px]">prob-act-pairs</code>
-          <MetricInfoHint metricKey="prob_act_pairs" />
-        </div>
-        <p className="mb-3 text-xs text-muted-foreground">
-          Row-stochastic directly-follows transition matrix (Grisold et al., 2022).
-          Cell (row → column) is P(next activity | current activity).
-          {data?.truncated ? " Showing the 25 most frequent activities." : ""}
-        </p>
-        {q.isLoading ? (
-          <Skeleton className="h-72 w-full" />
-        ) : !data || data.activities.length === 0 ? (
-          <div className="text-sm text-muted-foreground">No transitions to display.</div>
-        ) : (
-          <HeatmapGrid matrix={data} />
-        )}
-      </CardContent>
-    </Card>
+    <PanelSection
+      title={
+        <>
+          Probability of action pairs
+          <code className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal whitespace-nowrap">prob-act-pairs</code>
+        </>
+      }
+      hint={<MetricInfoHint metricKey="prob_act_pairs" />}
+      description={
+        <>
+          How often the activity of a column directly follows the activity of a row, in percent of
+          all steps out of that row (Grisold et al., 2022).
+          {q.data?.truncated ? " Showing the 25 most frequent activities." : ""}
+        </>
+      }
+    >
+      {!q.data ? (
+        <Skeleton className="h-72 w-full" />
+      ) : q.data.activities.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No transitions to display.</p>
+      ) : (
+        <HeatmapGrid logId={logId} matrix={q.data} />
+      )}
+    </PanelSection>
   );
 }
 
-function HeatmapGrid({ matrix }: { matrix: TransitionMatrix }) {
-  const { activities, matrix: m } = matrix;
-  const n = activities.length;
-
+function HeatmapGrid({ logId, matrix }: { logId: string; matrix: TransitionMatrix }) {
+  const { activities, matrix: rows } = matrix;
   return (
-    <div className="overflow-auto">
-      <div
-        className="grid gap-px text-[10px]"
-        style={{ gridTemplateColumns: `minmax(80px, 140px) repeat(${n}, 16px)` }}
-      >
-        {/* Header row: empty corner + activity names rotated to fit the 16px columns */}
-        <div />
-        {activities.map((act, j) => (
-          <div
-            key={`h${j}`}
-            className="flex items-end justify-center overflow-hidden text-muted-foreground"
-            style={{ height: 140 }}
-            title={act}
-          >
-            <span
-              className="whitespace-nowrap"
-              style={{
-                writingMode: "vertical-rl",
-                transform: "rotate(180deg)",
-                maxHeight: 136,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                lineHeight: "16px",
-              }}
+    <Table className="w-auto border-separate border-spacing-px text-[11px]">
+      <TableHeader>
+        <tr>
+          <td />
+          {activities.map((act) => (
+            <th
+              key={act}
+              scope="col"
+              title={act}
+              className="h-36 min-w-7 align-bottom font-normal text-muted-foreground"
             >
-              {act}
-            </span>
-          </div>
-        ))}
-        {/* Body */}
+              {/* The row labels carry the full name too, so a cut one is not lost. */}
+              <span className="inline-block max-h-34 rotate-180 truncate [writing-mode:vertical-rl]">
+                {act}
+              </span>
+            </th>
+          ))}
+        </tr>
+      </TableHeader>
+      <tbody>
         {activities.map((act, i) => (
-          <Row key={`r${i}`} index={i} label={act} row={m[i]} />
+          <tr key={act}>
+            <th scope="row" title={act} className="sticky left-0 max-w-28 truncate bg-card pr-2 text-right font-normal sm:max-w-56">
+              <Link
+                href={activityHref(logId, act)}
+                className="rounded-sm text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                {act}
+              </Link>
+            </th>
+            {rows[i].map((p, j) => (
+              <td
+                key={j}
+                className="h-7 w-10 rounded-[3px] text-center tabular-nums"
+                style={{ backgroundColor: cellColor(p) }}
+                title={`${act} → ${activities[j]}: ${(p * 100).toFixed(1)} %`}
+              >
+                {p > 0 && (p < 0.01 ? "<1" : Math.round(p * 100))}
+              </td>
+            ))}
+          </tr>
         ))}
-      </div>
-    </div>
+      </tbody>
+    </Table>
   );
 }
 
-function Row({ index, label, row }: { index: number; label: string; row: number[] }) {
-  return (
-    <>
-      <div className="truncate pr-2 text-right text-muted-foreground tabular-nums" title={label}>
-        <span className="mr-1 font-medium">{index + 1}.</span>
-        {label}
-      </div>
-      {row.map((p, j) => (
-        <div
-          key={j}
-          className="h-4 w-4"
-          style={{ backgroundColor: cellColor(p) }}
-          title={`${(p * 100).toFixed(1)}%`}
-        />
-      ))}
-    </>
-  );
-}
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
+/** One hue, kept pale enough that the number in the cell stays readable in both themes. */
 function cellColor(p: number): string {
-  if (!Number.isFinite(p) || p <= 0) return "rgba(99,102,241,0.06)";
-  // Indigo, opacity scaled by probability (eased so small values stay visible).
-  const alpha = 0.12 + 0.88 * Math.sqrt(Math.min(1, p));
-  return `rgba(79,70,229,${alpha.toFixed(3)})`;
+  if (!(p > 0)) return "var(--muted)";
+  // Eased, so small values stay visible.
+  const share = Math.round(8 + 47 * Math.sqrt(Math.min(1, p)));
+  return `color-mix(in oklab, ${seriesColor(0)} ${share}%, transparent)`;
 }

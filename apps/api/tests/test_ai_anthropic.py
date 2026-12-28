@@ -1,6 +1,6 @@
-"""The Anthropic calls against a stand-in Messages API.
+"""The provider calls against a stand-in API.
 
-It answers like current models do: 400 for a forced tool call, 200 with
+The one for Anthropic answers like current models do: 400 for a forced tool call, 200 with
 ``stop_reason: refusal`` for a declined request.
 """
 
@@ -14,7 +14,8 @@ import pytest
 
 from mate.api import ai_guidance
 from mate.api.ai_config import AiConfigPayload, ProviderConfig
-from mate.api.routes.ai import ChatMessage, _stream_anthropic
+from mate.api.ai_models import fetch_provider_models
+from mate.api.routes.ai import ChatMessage, _stream_anthropic, _stream_chat
 
 _REAL_CLIENT = httpx.AsyncClient
 
@@ -71,3 +72,40 @@ async def test_refusal_is_reported_as_such(monkeypatch: pytest.MonkeyPatch) -> N
     chat = [c async for c in _stream_anthropic(CFG, [ChatMessage(role="user", content="hi")])]
     assert len(chat) == 1
     assert "declined this request (bio)" in chat[0]
+
+
+async def test_an_address_saved_for_openai_gets_the_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It was stored and ignored: data meant for the user's own gateway went to OpenAI."""
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": []})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **_k: _REAL_CLIENT(transport=httpx.MockTransport(handler))
+    )
+    gateway = "https://gateway.example/v1"
+    cfg = AiConfigPayload(
+        openai=ProviderConfig(api_key="k", base_url=gateway),
+        selected_provider="openai",
+        selected_model="m",
+    )
+    await ai_guidance.structured_completion(
+        cfg, system_prompt="s", payload={}, schema={"type": "object"}, tool_name="emit"
+    )
+    assert not [
+        c async for c in ai_guidance.stream_interpretation(cfg, system_prompt="s", payload={})
+    ]
+    chat = [c async for c in _stream_chat(cfg, [ChatMessage(role="user", content="hi")])]
+    assert not any("error" in c for c in chat)
+    await fetch_provider_models("openai", "k", gateway)
+    assert asked == [f"{gateway}/chat/completions"] * 3 + [f"{gateway}/models"]
+
+    asked.clear()
+    await fetch_provider_models("openai", "k", None)
+    assert asked == ["https://api.openai.com/v1/models"]

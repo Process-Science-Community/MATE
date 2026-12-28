@@ -7,7 +7,11 @@ import { metricInfoContent } from "../panel/metric-info";
 import { useComplexityMetrics } from "../panel/queries";
 
 const fmt = (n: number | null | undefined, digits = 2) =>
-  n == null ? "–" : n.toLocaleString(undefined, { maximumFractionDigits: digits });
+  n == null
+    ? "–"
+    : Math.abs(n) >= 1e12
+      ? n.toExponential(2)
+      : n.toLocaleString(undefined, { maximumFractionDigits: digits });
 
 type Basic = {
   magnitude: number;
@@ -41,7 +45,7 @@ const FIGURES: {
   {
     id: "distinct_traces_pct",
     label: "Distinct traces",
-    value: (m) => `${fmt(m.distinct_traces_pct * 100, 1)}%`,
+    value: (m) => `${fmt(m.distinct_traces_pct, 1)} %`,
   },
   { id: "trace_length", label: "Avg trace len", value: (m) => fmt(m.trace_length_avg, 1) },
   {
@@ -80,7 +84,7 @@ export default function ComplexityMetrics({
   const shown = chosen ? FIGURES.filter((f) => chosen.includes(f.id)) : FIGURES;
 
   return (
-    <CardShell loading={isLoading} error={isError} empty={!m || shown.length === 0}>
+    <CardShell scroll loading={isLoading} error={isError && !data} empty={!m || shown.length === 0}>
       {m && (
         <KpiGrid minTileWidth={140}>
           {shown.map((f) => (

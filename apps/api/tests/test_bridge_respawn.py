@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from mate.api.modules import subprocess_host
 from mate.api.modules.runtimes.base import WorkerLaunchSpec
 from mate.api.modules.subprocess_host import SubprocessBridge, SubprocessHostError
 from mate.sdk.manifest import Manifest
@@ -110,25 +111,6 @@ async def test_crash_loop_lands_in_failed_state_and_fails_calls_fast(bridge, mon
 
 
 @pytest.mark.asyncio
-async def test_stable_uptime_resets_attempt_counter(bridge, monkeypatch) -> None:
-    spawned: list[int] = []
-    monkeypatch.setattr(bridge, "_spawn_worker", _fake_spawn(bridge, spawned))
-
-    # Pretend a long-ago incident maxed the counter, then the worker ran
-    # stably for well over the reset window before crashing again.
-    bridge._respawn_attempts = bridge._respawn_max_attempts
-    bridge._last_ready_monotonic = asyncio.get_running_loop().time() - 3600.0
-
-    bridge._ready_evt.clear()
-    bridge._schedule_respawn()
-    await _wait_respawn_task(bridge)
-
-    assert spawned == [1]  # respawned instead of entering failed state
-    assert bridge._failed is None
-    assert bridge._respawn_attempts == 1  # reset to 0, then this attempt
-
-
-@pytest.mark.asyncio
 async def test_stop_suppresses_respawn(bridge, monkeypatch) -> None:
     spawned: list[int] = []
     monkeypatch.setattr(bridge, "_spawn_worker", _fake_spawn(bridge, spawned))
@@ -174,3 +156,31 @@ async def test_protocol_mismatch_on_respawn_is_terminal(bridge, monkeypatch) -> 
 
     assert bridge._failed is not None
     assert "protocol" in bridge._failed
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_never_gets_ready_is_not_left_running(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Each restart used to leave the slow worker before it alive, with its memory."""
+    monkeypatch.setattr(subprocess_host, "_READY_TIMEOUT_SECONDS", 0.2)
+    launch = WorkerLaunchSpec(argv=(sys.executable, "-c", "import time; time.sleep(60)"))
+    bridge = SubprocessBridge(_manifest(), tmp_path, launch)
+    bridge._respawn_backoff_cap = 0.01
+    bridge._respawn_max_attempts = 2
+    started: list[asyncio.subprocess.Process] = []
+    launch_process = bridge._launch_process
+
+    async def record(cmd: list[str]) -> asyncio.subprocess.Process:
+        started.append(await launch_process(cmd))
+        return started[-1]
+
+    monkeypatch.setattr(bridge, "_launch_process", record)
+    bridge._schedule_respawn()
+    await _wait_respawn_task(bridge)
+
+    assert bridge.failure is not None
+    assert len(started) == 2
+    async with asyncio.timeout(5):
+        assert [await p.wait() for p in started] == [-9, -9]
+    await bridge.stop()

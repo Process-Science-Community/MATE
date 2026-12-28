@@ -37,7 +37,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-import glob
 import hashlib
 import json
 import os
@@ -61,6 +60,9 @@ MODULE_DIR = Path(__file__).resolve().parent
 RUNNER_DIR = MODULE_DIR / "runner"
 RUNNER_SCRIPT = RUNNER_DIR / "run.py"
 REQUIREMENTS = RUNNER_DIR / "requirements.txt"
+# The exact versions a new runtime gets. Not part of the hash: a new pin alone does not
+# make an installed runtime outdated.
+CONSTRAINTS = RUNNER_DIR / "constraints.txt"
 RUNNER_PYTHON_SPEC = "3.13"  # what Ocelescope itself ships on (python:3.13 image)
 
 # A stored output file above this size is not kept (no chaining / download).
@@ -73,6 +75,9 @@ MAX_PLUGIN_ZIP_BYTES = 200 * 1024 * 1024
 # One runtime install at a time; one writer of a log's run index at a time.
 _install_lock = asyncio.Lock()
 _index_lock = asyncio.Lock()
+_describe_lock = asyncio.Lock()
+# Choice lists are computed outside the job queue, and each takes a process of about 300 MB.
+_computed_slots = asyncio.Semaphore(2)
 # Runs in progress in this process; any other "running" entry of an index was interrupted.
 _active_runs: set[str] = set()
 
@@ -120,30 +125,36 @@ async def invoke_runner(
             "The Ocelescope runtime is not set up yet. Run 'Set up runtime' on the module page."
         )
     with tempfile.TemporaryDirectory(prefix="ocelescope-req-") as tmp:
-        req_path, res_path = Path(tmp) / "request.json", Path(tmp) / "response.json"
-        req_path.write_text(json.dumps(request))
-        proc = await asyncio.create_subprocess_exec(
-            str(runner_python()),
-            "-I",  # isolated: never import from the CWD or user site
-            str(RUNNER_SCRIPT),
-            command,
-            str(req_path),
-            str(res_path),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            cwd=tmp,
-            env={**_runner_env(), "PYTHONUNBUFFERED": "1"},
-            # Own process group, so a kill also reaches what the plugin spawned.
-            start_new_session=True,
+        req_path, res_path, log_path = (
+            Path(tmp) / n for n in ("request.json", "response.json", "log")
         )
+        req_path.write_text(json.dumps(request))
+        # A file, not a pipe: what a plugin prints must not pile up in the API's memory.
+        with log_path.open("wb") as log:
+            proc = await asyncio.create_subprocess_exec(
+                str(runner_python()),
+                "-I",  # isolated: never import from the CWD or user site
+                str(RUNNER_SCRIPT),
+                command,
+                str(req_path),
+                str(res_path),
+                stdout=log,
+                stderr=asyncio.subprocess.STDOUT,
+                cwd=tmp,
+                env={**_runner_env(), "PYTHONUNBUFFERED": "1"},
+                # Own process group, so a kill also reaches what the plugin spawned.
+                start_new_session=True,
+            )
         try:
-            out = await _wait(proc, timeout, ctx)
+            await _wait(proc, timeout, ctx)
         except TimeoutError as exc:
             raise RunnerError(f"Ocelescope plugin timed out after {int(timeout)} s") from exc
         if not res_path.exists():
-            tail = out.decode(errors="replace")[-4000:]
+            with log_path.open("rb") as log:
+                log.seek(max(0, log_path.stat().st_size - 4000))
+                tail = log.read().decode(errors="replace")
             raise RunnerError(f"Ocelescope runner exited with code {proc.returncode}", tail)
-        res = json.loads(res_path.read_text())
+        res = json.loads(await asyncio.to_thread(res_path.read_bytes))
     if not res.get("ok"):
         raise RunnerError(res.get("error") or "Ocelescope runner failed", res.get("trace"))
     return res
@@ -157,32 +168,24 @@ def _runner_env() -> dict[str, str]:
 
 async def _wait(
     proc: asyncio.subprocess.Process, timeout: float, ctx: ModuleContext | None
-) -> bytes:
+) -> None:
     """Wait for *proc*; kill it on timeout or when the job is cancelled."""
-    reader = asyncio.ensure_future(proc.communicate())
+    ended = asyncio.ensure_future(proc.wait())
     deadline = time.monotonic() + timeout
     try:
-        while True:
-            done, _ = await asyncio.wait({reader}, timeout=1.0)
-            if done:
-                return reader.result()[0] or b""
-            if ctx is not None and ctx.is_cancelled():
-                _kill(proc)
+        while not (await asyncio.wait({ended}, timeout=1.0))[0]:
+            if ctx is not None:
                 await ctx.check_cancelled()
             if time.monotonic() > deadline:
-                _kill(proc)
                 raise TimeoutError
     finally:
-        if proc.returncode is None:
-            _kill(proc)
+        _kill(proc)  # after a normal end too: the plugin may have left processes behind
+        await asyncio.wait({ended})
 
 
 def _kill(proc: asyncio.subprocess.Process) -> None:
-    try:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, AttributeError):
-        if proc.returncode is None:
-            proc.kill()
 
 
 async def install_runtime(progress: Any = None) -> str:
@@ -201,7 +204,10 @@ async def _install(progress: Any) -> str:
     shutil.rmtree(venv, ignore_errors=True)
     steps = [
         [uv, "venv", str(venv), "--python", RUNNER_PYTHON_SPEC],
-        [uv, "pip", "install", "--python", str(venv), "-r", str(REQUIREMENTS)],
+        [
+            *(uv, "pip", "install", "--python", str(venv)),
+            *("-r", str(REQUIREMENTS), "-c", str(CONSTRAINTS)),
+        ],
     ]
     for n, cmd in enumerate(steps):
         if progress is not None:
@@ -242,6 +248,11 @@ def _plugin_dir_fingerprint() -> str:
 
 async def describe_plugins() -> dict[str, Any]:
     """Every installed plugin, each with the id of the module that runs it."""
+    async with _describe_lock:  # requests that arrive together start one process, not one each
+        return await _describe_plugins()
+
+
+async def _describe_plugins() -> dict[str, Any]:
     fp = _plugin_dir_fingerprint()
     if _describe_cache.get("fp") != fp:
         d = plugin_dir()
@@ -308,19 +319,10 @@ async def export_ocel(ctx: ModuleContext, target: Path) -> None:
         raise HTTPException(400, "Ocelescope plugins need an object-centric (OCEL) log.")
     target.mkdir(parents=True, exist_ok=True)
     async with ctx.object_log as ol:
-        tables = {
-            "events": await ol.events_pandas(),
-            "objects": await ol.objects_pandas(),
-            "relations": await ol.relations_pandas(),
-            "o2o": await ol.o2o_pandas(),
-        }
-
-    def _write() -> None:
-        for name, df in tables.items():
+        for name in ("events", "objects", "relations", "o2o"):  # one in memory at a time
+            df = await getattr(ol, f"{name}_pandas")()
             if df is not None:
-                df.to_parquet(target / f"{name}.parquet", index=False)
-
-    await asyncio.to_thread(_write)
+                await asyncio.to_thread(df.to_parquet, target / f"{name}.parquet", index=False)
 
 
 def _http_error(exc: RunnerError) -> HTTPException:
@@ -395,7 +397,7 @@ class OcelescopeBridge(Module):
         }
 
     @route.post("/setup")
-    @job(progress=True, title="Ocelescope Bridge - set up runtime", cancellable=False)
+    @job(progress=True, long=True, title="Ocelescope Bridge - set up runtime", cancellable=False)
     async def setup(self, ctx: ModuleContext) -> dict[str, Any]:
         _require_admin(ctx)
         try:
@@ -463,10 +465,7 @@ class OcelescopeBridge(Module):
             shutil.rmtree(target)
         else:
             target.unlink()
-        # Only this zip's own `<stem>-<digest>`: "foo-*" would also match "foo-extra.zip".
-        digest = "[0-9a-f]" * 12
-        for extracted in (d / ".extracted").glob(f"{glob.escape(Path(name).stem)}-{digest}"):
-            shutil.rmtree(extracted, ignore_errors=True)
+        # The next `describe` deletes the unpacked copy, unless a run still imports from it.
         _describe_cache.clear()
         ctx.logger.info("ocelescope.plugin_removed", file=name)
         await ctx.refresh_submodules()
@@ -534,7 +533,8 @@ class PluginModule(Module):
         def _qualifiers(df: Any) -> list[dict[str, Any]]:
             if df is None or "ocel:qualifier" not in df.columns:
                 return []
-            return _counts(df["ocel:qualifier"].dropna())
+            named = df["ocel:qualifier"].dropna()
+            return _counts(named[named != ""])
 
         ts = events["ocel:timestamp"] if "ocel:timestamp" in events.columns else None
         return {
@@ -552,24 +552,33 @@ class PluginModule(Module):
         """Options for COMPUTED_SELECTION fields, computed by the plugin on this log."""
         plugin = await self._plugin()
         _find_method(plugin, body.method)
+        # Kept with the log's results, so opening the page again starts no process.
+        asked = json.dumps([_describe_cache.get("fp"), plugin["id"], body.model_dump()])
+        key = f"computed:{hashlib.sha256(asked.encode()).hexdigest()[:32]}"
+        if await ctx.cache.is_current(key):
+            return await ctx.cache.get(key)
         try:
-            with tempfile.TemporaryDirectory(prefix="ocelescope-ocel-") as tmp:
-                await export_ocel(ctx, Path(tmp))
-                res = await invoke_runner(
-                    "computed",
-                    {
-                        "plugin_dir": str(plugin_dir()),
-                        "plugin_id": plugin["id"],
-                        "method": body.method,
-                        "providers": body.providers,
-                        "input": body.input,
-                        "ocel_dir": tmp,
-                    },
-                    timeout=300,
-                )
+            async with _computed_slots:
+                with tempfile.TemporaryDirectory(prefix="ocelescope-ocel-") as tmp:
+                    await export_ocel(ctx, Path(tmp))
+                    res = await invoke_runner(
+                        "computed",
+                        {
+                            "plugin_dir": str(plugin_dir()),
+                            "plugin_id": plugin["id"],
+                            "method": body.method,
+                            "providers": body.providers,
+                            "input": body.input,
+                            "ocel_dir": tmp,
+                        },
+                        timeout=300,
+                    )
         except RunnerError as exc:
             raise _http_error(exc) from exc
-        return {"values": res["values"], "errors": res.get("errors", {})}
+        found = {"values": res["values"], "errors": res.get("errors", {})}
+        if not found["errors"]:
+            await ctx.cache.set(key, found)
+        return found
 
     @route.get("/runs")
     async def runs(self, ctx: ModuleContext) -> dict[str, Any]:
@@ -625,7 +634,7 @@ class PluginModule(Module):
         )
 
     @route.post("/run")
-    @job(progress=True, title="Ocelescope plugin run", cancellable=True)
+    @job(progress=True, long=True, title="Ocelescope plugin run", cancellable=True)
     async def run(self, ctx: ModuleContext, body: RunRequest) -> dict[str, Any]:
         run_id = _safe(str(getattr(ctx, "_ff_job_id", "") or f"r{int(time.time() * 1000)}"))
         plugin = await self._plugin()
@@ -711,6 +720,7 @@ class PluginModule(Module):
             stopped = not isinstance(exc, Exception)
             summary.update(
                 status="failed",
+                stopped=stopped and ctx.is_cancelled(),
                 outputs=[],
                 error="The run was stopped before it finished."
                 if stopped
@@ -817,14 +827,19 @@ async def _run_index(ctx: ModuleContext) -> list[dict[str, Any]]:
 
 async def _stored_runs(ctx: ModuleContext) -> list[dict[str, Any]]:
     """The runs on the log's current data; a data change clears the ones before it."""
-    if not await ctx.cache.is_current("runs"):
-        return []
-    return await ctx.cache.get("runs") or []
+    runs = await ctx.cache.get("runs") or []
+    return runs if await _on_current_data(ctx) else []
+
+
+async def _on_current_data(ctx: ModuleContext) -> bool:
+    """Whether the run index was made on the log's current data, by any version of the bridge:
+    an update must not delete the results, as nothing computes them again by itself."""
+    return await ctx.cache.is_current("runs", since="0")
 
 
 async def _store_runs(ctx: ModuleContext, runs: list[dict[str, Any]]) -> None:
-    if not await ctx.cache.is_current("runs"):  # drop what the earlier data's runs left
-        kept = {r["id"] for r in runs}
+    kept = {r["id"] for r in runs}
+    if not await _on_current_data(ctx):  # drop what the earlier data's runs left
         for old in await ctx.cache.get("runs") or []:
             if old["id"] not in kept:
                 await _forget_run(ctx, old["id"])

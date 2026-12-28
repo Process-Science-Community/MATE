@@ -11,6 +11,12 @@ import { Maximize2, Minimize2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 
+/**
+ * Height of a canvas on a module page. The bars, the filter row and the tabs above it take
+ * about 190px, so the whole canvas is on screen on a 1366 x 768 laptop.
+ */
+export const CANVAS_HEIGHT = "h-[clamp(360px,calc(100dvh-13.5rem),640px)]";
+
 // Cross-fade timings for entering/leaving pseudo-fullscreen.
 const FS_ENTER_MS = 180;
 const FS_EXIT_MS = 180;
@@ -263,19 +269,42 @@ export function useCanvasIdleVisibility({ idleMs = 1200 }: { idleMs?: number } =
 /** Minimal structural view of the diagram-js `canvas` service we need here. */
 type BpmnCanvasLike = { zoom: (scale?: number | string, center?: string) => number };
 
+/** Centre and scale that show the whole diagram; `null` while there is nothing to measure. */
+function fitFraming({ inner, outer }: BpmnViewbox, margin: number) {
+  if (!(inner.width > 0 && inner.height > 0 && outer.width > 0 && outer.height > 0)) return null;
+  return {
+    cx: inner.x + inner.width / 2,
+    cy: inner.y + inner.height / 2,
+    s: Math.min(1, outer.width / inner.width, outer.height / inner.height) * (1 - 2 * margin),
+  };
+}
+
 /**
  * Fit a bpmn-js diagram into its viewport, centred on **both** axes with even
- * breathing room on every side.
+ * breathing room on every side: `margin` is the fraction left blank per side.
  *
- * diagram-js's own `zoom("fit-viewport")` (a) pins the diagram top-left unless a
- * center reference is passed and (b) has no padding knob, so it fits edge-to-edge.
- * We fix both: `"auto"` centres the fit, then a second zoom shrinks around the
- * (now centred) viewport midpoint to inset the content. `margin` is the fraction
- * of the viewport left blank per side (0.05 ⇒ ~5% each side).
+ * One step, unlike `zoom("fit-viewport")` and then a smaller `zoom()`. The second one reads
+ * the position from `getCTM()`, which is still the old one while a CSS transition runs, and
+ * our reduced-motion rule gives every element a transition: the diagram ended up off-centre.
  */
 export function fitBpmnViewport(canvas: BpmnCanvasLike, margin = 0.05): void {
-  canvas.zoom("fit-viewport", "auto");
-  canvas.zoom(canvas.zoom() * (1 - 2 * margin), "auto");
+  if (!("viewbox" in canvas)) {
+    // A caller from before `viewbox` was needed, such as an uploaded module, may pass only `zoom`.
+    canvas.zoom("fit-viewport", "auto");
+    canvas.zoom(canvas.zoom() * (1 - 2 * margin), "auto");
+    return;
+  }
+  const view = (canvas as BpmnZoomCanvas).viewbox();
+  const to = fitFraming(view, margin);
+  if (!to) return;
+  const width = view.outer.width / to.s;
+  const height = view.outer.height / to.s;
+  (canvas as BpmnZoomCanvas).viewbox({
+    x: to.cx - width / 2,
+    y: to.cy - height / 2,
+    width,
+    height,
+  });
 }
 
 // --------------------------------------------------------------------------
@@ -456,28 +485,12 @@ export function useSmoothBpmnZoom(
 
     const m = marginRef.current;
     const vb = canvas.viewbox();
-    const { inner, outer } = vb;
-    // Nothing measurable yet – an empty diagram, no element bbox, or a viewport
-    // with no size. Nothing to interpolate towards, so just land on it.
-    if (
-      !(inner.width > 0) ||
-      !(inner.height > 0) ||
-      !(outer.width > 0) ||
-      !(outer.height > 0) ||
-      !(vb.scale > 0) ||
-      prefersReducedMotion()
-    ) {
+    const { outer } = vb;
+    const to = fitFraming(vb, m);
+    if (!to || !(vb.scale > 0) || prefersReducedMotion()) {
       fitBpmnViewport(canvas, m);
       return;
     }
-    // The framing `fitBpmnViewport` lands on, computed rather than applied so we
-    // can animate into it: diagram-js's fit scale, inset by `margin` per side,
-    // centred on the element bbox.
-    const to = {
-      cx: inner.x + inner.width / 2,
-      cy: inner.y + inner.height / 2,
-      s: Math.min(1, outer.width / inner.width, outer.height / inner.height) * (1 - 2 * m),
-    };
     const from = { cx: vb.x + vb.width / 2, cy: vb.y + vb.height / 2, s: vb.scale };
     const ratio = to.s / from.s;
     const t0 = performance.now();

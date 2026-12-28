@@ -160,7 +160,9 @@ class Cv4cddModule(Module):
         "in an event log. Each drift has a type (sudden/gradual/incremental/"
         "recurring), a confidence score, and a time window. Explain what kind "
         "of change the model is signalling, flag low-confidence detections as "
-        "uncertain, and suggest where the analyst should investigate first."
+        "uncertain, and suggest where the analyst should investigate first. "
+        "The last empty_windows windows hold no case: a drift that reaches into them "
+        "comes from the small log, not from the process."
     )
 
     async def guidance_payload(self, ctx: ModuleContext) -> dict[str, Any] | None:
@@ -172,13 +174,14 @@ class Cv4cddModule(Module):
         return {
             "drifts": detections.get("drifts", []),
             "n_windows": detections.get("n_windows"),
+            "empty_windows": detections.get("empty_windows", 0),
             "confidence_threshold": detections.get("confidence_threshold"),
         }
 
     # ── Triggers ──────────────────────────────────────────────────────────────
 
     @on_event("log.imported")
-    @job(progress=True, title="CV4CDD - auto-detecting drifts")
+    @job(progress=True, long=True, title="CV4CDD - auto-detecting drifts")
     async def on_log_imported(self, ctx: ModuleContext, payload: dict[str, Any]) -> dict[str, Any]:
         """Auto-run detection right after a log finishes importing.
 
@@ -191,7 +194,7 @@ class Cv4cddModule(Module):
         return await self._do_detect(ctx)
 
     @route.post("/detect")
-    @job(progress=True, title="CV4CDD - concept-drift detection")
+    @job(progress=True, long=True, title="CV4CDD - concept-drift detection")
     async def detect(self, ctx: ModuleContext) -> dict[str, Any]:
         return await self._do_detect(ctx)
 
@@ -234,6 +237,8 @@ class Cv4cddModule(Module):
                 "kind": "cv4cdd_detections",
                 "drifts": result["drifts"],
                 "n_windows": result["n_windows"],
+                # One case per window at least: with fewer cases the last windows hold none.
+                "empty_windows": max(0, n_windows - df["case_id"].nunique()),
                 "confidence_threshold": threshold,
             },
         )

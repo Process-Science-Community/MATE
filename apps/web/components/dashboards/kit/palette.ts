@@ -119,3 +119,12 @@ export const CHART_CHROME = {
    * one series in colour, the rest in this. */
   muted: "var(--muted-foreground)",
 } as const;
+
+/** `contentStyle` of a recharts tooltip, which recharts paints white in dark mode too. */
+export const CHART_TOOLTIP_STYLE = {
+  background: "var(--popover)",
+  color: "var(--popover-foreground)",
+  borderColor: "var(--border)",
+  borderRadius: 6,
+  fontSize: 12,
+} as const;

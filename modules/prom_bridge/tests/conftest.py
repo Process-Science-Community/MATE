@@ -72,19 +72,25 @@ class FakeEventLog:
 
 
 class MemoryCache:
+    """Like the real cache: an entry stays readable after the log's data changed, but is not current."""
+
     def __init__(self) -> None:
         self.d: dict[str, Any] = {}
+        self.stamp: dict[str, int] = {}
+        self.revision = 1
 
     async def get(self, key: str) -> Any:
         return self.d.get(key)
 
     async def set(self, key: str, value: Any) -> None:
         self.d[key] = value
+        self.stamp[key] = self.revision
 
     async def exists(self, key: str) -> bool:
         return key in self.d
 
-    is_current = exists
+    async def is_current(self, key: str, *, since: str | None = None) -> bool:
+        return key in self.d and self.stamp[key] == self.revision
 
     async def delete(self, key: str) -> None:
         self.d.pop(key, None)
@@ -106,10 +112,11 @@ class FakeCtx:
         self.module_id = "prom_bridge"
         self.is_admin = False
         self.logger = structlog.get_logger("test")
+        self.cancelled = False
         self._n = 0
 
     def is_cancelled(self) -> bool:
-        return False
+        return self.cancelled
 
     async def check_cancelled(self) -> None:
         return None

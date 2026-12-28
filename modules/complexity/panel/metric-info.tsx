@@ -2,7 +2,7 @@
 
 import type { ReactNode } from "react";
 
-import { InfoHint } from "./info-hint";
+import { InfoHint } from "@/components/dashboards/kit";
 
 /**
  * Plain-language hover explanations for the measures this module surfaces.

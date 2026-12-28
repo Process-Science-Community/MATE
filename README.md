@@ -349,7 +349,7 @@ All modules under [`modules/`](./modules/) are discovered at startup. They are e
 | `ocel_discovery` | Object-centric discovery: object types, activities and the object-centric directly-follows graph |
 | `conformance` | Conformance checking against a BPMN model: fitness, precision and deviations per activity |
 | `activity_summary` | Events and cases per activity, busiest first |
-| `performance` | Throughput, cycle and lead times, 90th-percentile cycle time, bottlenecks |
+| `performance` | Throughput, cycle times (average, median, P90), slowest steps |
 | `performance_java` | Cycle time, throughput, longest waiting activities and slowest hand-offs (JVM module) |
 | `performance_over_time` | Performance indicators per time slice |
 | `actor_performance` | Decomposition of waiting times by actor behaviour, based on event knowledge graphs (requires Neo4j) |

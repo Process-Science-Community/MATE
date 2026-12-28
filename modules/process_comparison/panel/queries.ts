@@ -71,7 +71,7 @@ export function useComparisonLogs() {
 /** A log's committed Events-tab filter — seeds a side when its log is picked so
  *  the panel shows (and lets the user edit) the filter that would otherwise
  *  apply invisibly. */
-export function useLogFilterDetail(logId: string | null) {
+export function useLogFilterDetail(logId: string) {
   return useQuery<LogFilterDetail>({
     queryKey: ["modules", "process_comparison", "log-detail", logId],
     queryFn: () => api<LogFilterDetail>(`/api/v1/event-logs/${logId}`),

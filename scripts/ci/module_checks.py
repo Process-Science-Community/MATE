@@ -55,12 +55,6 @@ KNOWN_FINDINGS = {
 VENDORED = (
     ("complexity/complexity_core.py", "complexity_over_time/complexity_core.py"),
     ("complexity_v2/metrics_core.py", "complexity_v2_over_time/metrics_core.py"),
-    (
-        "complexity/panel/info-hint.tsx",
-        "complexity_over_time/panel/info-hint.tsx",
-        "complexity_v2/panel/info-hint.tsx",
-        "complexity_v2_over_time/panel/info-hint.tsx",
-    ),
 )
 
 

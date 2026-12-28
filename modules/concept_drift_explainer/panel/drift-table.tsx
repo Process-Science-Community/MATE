@@ -1,15 +1,6 @@
 "use client";
 
-import {
-  Sparkles,
-  TrendingDown,
-  TrendingUp,
-  Waves,
-  Zap,
-} from "lucide-react";
-import type { LucideIcon } from "lucide-react";
-
-import { Badge } from "@/components/ui/badge";
+import { LegendDot } from "@/components/dashboards/kit";
 import {
   Table,
   TableBody,
@@ -18,27 +9,26 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-
 import { formatLogTime } from "@/lib/format";
 
 import type { CdeDrift } from "./queries";
 
-const DRIFT_META: Record<
-  string,
-  { icon: LucideIcon; colour: string; label: string }
-> = {
-  sudden: { icon: Zap, colour: "rgb(120,120,120)", label: "Sudden" },
-  gradual: { icon: TrendingUp, colour: "rgb(30,144,255)", label: "Gradual" },
-  incremental: {
-    icon: TrendingDown,
-    colour: "rgb(217,70,239)",
-    label: "Incremental",
-  },
-  recurring: { icon: Waves, colour: "rgb(34,211,238)", label: "Recurring" },
+// Same colours as CV4CDD's drift map and the platform's over-time charts.
+const DRIFT_COLORS: Record<string, string> = {
+  sudden: "rgb(220 38 38)",
+  gradual: "rgb(30 144 255)",
+  incremental: "rgb(217 70 239)",
+  recurring: "rgb(6 182 212)",
 };
 
-function fmtTs(iso: string): string {
-  return formatLogTime(iso, { dateStyle: "medium", timeStyle: "short" });
+function DriftType({ type, count }: { type: string; count?: number }) {
+  const label = type.charAt(0).toUpperCase() + type.slice(1);
+  return (
+    <LegendDot
+      color={DRIFT_COLORS[type] ?? "rgb(202 138 4)"}
+      label={count === undefined ? label : `${label} ×${count}`}
+    />
+  );
 }
 
 export function DriftTable({
@@ -47,104 +37,62 @@ export function DriftTable({
   onSelect,
 }: {
   drifts: CdeDrift[];
-  selectedKey: string | null;
+  selectedKey: string;
   onSelect: (key: string) => void;
 }) {
-  if (drifts.length === 0) {
-    return (
-      <p className="py-6 text-center text-xs text-muted-foreground">
-        No drifts available yet – run CV4CDD against this log first.
-      </p>
-    );
-  }
-
   return (
-    <div className="rounded-md border">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead className="text-xs">Type</TableHead>
-            <TableHead className="text-xs">Start</TableHead>
-            <TableHead className="text-xs">Activities</TableHead>
-            <TableHead className="text-right text-xs">Confidence</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {drifts.map((d) => {
-            const meta = DRIFT_META[d.type] ?? {
-              icon: Sparkles,
-              colour: "var(--foreground)",
-              label: d.type,
-            };
-            const Icon = meta.icon;
-            const isSelected = d.drift_key === selectedKey;
-            return (
-              <TableRow
-                key={d.drift_key}
-                onClick={() => onSelect(d.drift_key)}
-                data-state={isSelected ? "selected" : undefined}
-                className="cursor-pointer"
-              >
-                <TableCell className="text-xs">
-                  <span
-                    className="inline-flex items-center gap-1.5 font-medium"
-                    style={{ color: meta.colour }}
-                  >
-                    <Icon className="h-3 w-3" />
-                    {meta.label}
-                  </span>
-                </TableCell>
-                <TableCell className="text-xs tabular-nums text-muted-foreground">
-                  {fmtTs(d.start_timestamp)}
-                </TableCell>
-                <TableCell className="text-xs">
-                  <div className="flex flex-col gap-0.5">
-                    <span className="truncate">
-                      {d.start_activity || <em>–</em>}
-                    </span>
-                    <span className="text-muted-foreground">↓</span>
-                    <span className="truncate">
-                      {d.end_activity || <em>–</em>}
-                    </span>
-                  </div>
-                </TableCell>
-                <TableCell className="text-right text-xs tabular-nums">
-                  {(d.confidence * 100).toFixed(1)}%
-                </TableCell>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </Table>
-    </div>
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Type</TableHead>
+          <TableHead>Start</TableHead>
+          <TableHead>Activities</TableHead>
+          <TableHead className="text-right">Confidence</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {drifts.map((d, i) => {
+          const selected = d.drift_key === selectedKey;
+          return (
+            <TableRow
+              key={`${d.drift_key}-${i}`}
+              onClick={() => onSelect(d.drift_key)}
+              data-state={selected ? "selected" : undefined}
+              className="cursor-pointer"
+            >
+              <TableCell>
+                {/* For the keyboard; its click reaches the row's handler. */}
+                <button
+                  type="button"
+                  aria-pressed={selected}
+                  className="cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <DriftType type={d.type} />
+                </button>
+              </TableCell>
+              <TableCell className="tabular-nums text-muted-foreground">
+                {formatLogTime(d.start_timestamp, { dateStyle: "medium", timeStyle: "short" })}
+              </TableCell>
+              <TableCell className="min-w-40 whitespace-normal break-words">
+                {d.start_activity || "–"} → {d.end_activity || "–"}
+              </TableCell>
+              <TableCell className="text-right tabular-nums">
+                {(d.confidence * 100).toFixed(1)}%
+              </TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
   );
 }
 
 export function DriftTypeLegend({ drifts }: { drifts: CdeDrift[] }) {
-  const counts: Record<string, number> = {};
-  for (const d of drifts) counts[d.type] = (counts[d.type] ?? 0) + 1;
-  if (Object.keys(counts).length === 0) return null;
-
   return (
-    <div className="flex flex-wrap gap-1.5">
-      {Object.entries(counts).map(([type, n]) => {
-        const meta = DRIFT_META[type];
-        const Icon = meta?.icon ?? Sparkles;
-        return (
-          <Badge
-            key={type}
-            variant="secondary"
-            className="gap-1 border-0 px-2 py-0.5 text-[10px]"
-            style={{
-              background: `${meta?.colour ?? "var(--muted)"}22`,
-              color: meta?.colour ?? "var(--foreground)",
-            }}
-          >
-            <Icon className="h-3 w-3" />
-            {meta?.label ?? type} · {n}
-          </Badge>
-        );
-      })}
-    </div>
+    <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      {[...new Set(drifts.map((d) => d.type))].map((type) => (
+        <DriftType key={type} type={type} count={drifts.filter((d) => d.type === type).length} />
+      ))}
+    </span>
   );
 }

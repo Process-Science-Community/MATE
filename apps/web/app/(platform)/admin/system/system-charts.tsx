@@ -12,6 +12,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { CHART_TOOLTIP_STYLE } from "@/components/dashboards/kit/palette";
 import type { ResourceBreakdownSlice, ResourceSample } from "@/lib/api-types";
 
 // recharts-backed chart primitives for the admin system view. Split into their
@@ -61,7 +62,7 @@ export function TimeAreaChart({
           allowDecimals={false}
         />
         <Tooltip
-          contentStyle={{ fontSize: 12 }}
+          contentStyle={CHART_TOOLTIP_STYLE}
           labelFormatter={(l) => clockTick(Number(l))}
           formatter={(v) => [tipFormat(Number(v)), ""]}
         />
@@ -110,7 +111,7 @@ export function BreakdownDonut({
             <Cell key={`${s.source}-${s.label}`} fill={colors[i]} />
           ))}
         </Pie>
-        <Tooltip contentStyle={{ fontSize: 12 }} formatter={(v) => [format(Number(v)), ""]} />
+        <Tooltip contentStyle={CHART_TOOLTIP_STYLE} formatter={(v) => [format(Number(v)), ""]} />
       </PieChart>
     </ResponsiveContainer>
   );

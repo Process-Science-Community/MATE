@@ -2,26 +2,14 @@
   "version": 1,
   "items": [
     {
-      "i": "intro",
-      "kind": "text",
-      "mapping": {},
-      "x": 0,
-      "y": 0,
-      "w": 12,
-      "h": 3,
-      "config": {
-        "markdown": "## Activity summary\nEvents and cases per activity. Pick how many activities to show."
-      }
-    },
-    {
       "i": "params",
       "kind": "controls",
       "module_id": "activity_summary",
       "mapping": {},
-      "title": "Parameters",
+      "title": "Settings",
       "x": 0,
-      "y": 3,
-      "w": 12,
+      "y": 0,
+      "w": 5,
       "h": 4,
       "config": {
         "source": "params",
@@ -31,7 +19,7 @@
       }
     },
     {
-      "i": "summary-table",
+      "i": "counts-table",
       "kind": "viz",
       "module_id": "activity_summary",
       "output_ref": {
@@ -40,28 +28,34 @@
       },
       "viz_id": "table",
       "mapping": {},
-      "title": "Activity summary",
+      "title": "Events and cases per activity",
       "x": 0,
-      "y": 7,
-      "w": 6,
+      "y": 4,
+      "w": 5,
       "h": 16,
       "config": {}
     },
     {
-      "i": "d1b0b693-5946-48b0-b9c0-84aef61d7c5b",
+      "i": "events-chart",
       "kind": "viz",
+      "module_id": "activity_summary",
       "output_ref": {
         "module_id": "activity_summary",
         "output_id": "summary"
       },
       "viz_id": "bar",
-      "mapping": {},
-      "title": "Activity summary",
-      "x": 6,
-      "y": 7,
-      "w": 6,
-      "h": 16,
-      "config": {}
+      "mapping": {
+        "x": "activity",
+        "y": "events"
+      },
+      "title": "Most frequent activities",
+      "x": 5,
+      "y": 0,
+      "w": 7,
+      "h": 20,
+      "config": {
+        "orientation": "horizontal"
+      }
     }
   ]
 }

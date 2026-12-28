@@ -56,16 +56,17 @@ def _result_is_current(cached: Any) -> bool:
 
 
 def _setup_hint(detail: str, settings: conn.GraphSettings) -> str:
-    """One actionable sentence for the run-failure toast / panel setup card."""
+    """Why the engine cannot be used, in words for everyone: the reader of a failed run
+    may not be an administrator, so the commands to start it stay in the panel, which
+    knows the role (a worker's ctx does not carry it)."""
     if detail == "auth-failed":
         return (
-            f"Neo4j at {settings.uri} rejected user '{settings.user}' - check the "
-            "module settings password (or MATE_NEO4J_PASSWORD / NEO4J_PASSWORD in .env)."
+            f"Neo4j at {settings.uri} rejected user '{settings.user}'. Check the Neo4j "
+            "fields in the module settings, or ask an administrator."
         )
     return (
-        f"Neo4j is not reachable at {settings.uri}. Start the graph sidecar "
-        "(COMPOSE_PROFILES=graph, see DEPLOY.md §4b) or, in host-mode dev, the "
-        "docker run one-liner in modules/actor_performance/README.md."
+        f"The graph engine is not reachable at {settings.uri}. Ask an administrator to "
+        "start it (DEPLOY.md §4b)."
     )
 
 
@@ -88,6 +89,8 @@ class ActorPerformanceModule(Module):
     async def guidance_payload(self, ctx: ModuleContext) -> dict[str, Any] | None:
         """Aggregates only (cache-read, restricted-context safe): run params, log
         sizes, graph sizes, the log-wide behavior totals and the top transitions."""
+        if not await ctx.cache.is_current("result", since="0"):
+            return None
         cached = await ctx.cache.get("result")
         if not _result_is_current(cached):
             return None
@@ -140,14 +143,21 @@ class ActorPerformanceModule(Module):
     @route.get("/results")
     async def results(self, ctx: ModuleContext, **_kw: Any) -> dict[str, Any]:
         """Latest decomposition for this log, or `{status: empty}`."""
-        # A result of other data (a filter, an edit) is not this log's result.
-        cached = await ctx.cache.get("result") if await ctx.cache.is_current("result") else None
+        # A result of other data (a filter, an edit) is not this log's result. One of an
+        # earlier module version is, as long as `RESULT_SCHEMA` stays.
+        current = await ctx.cache.is_current("result", since="0")
+        cached = await ctx.cache.get("result") if current else None
         return cached if _result_is_current(cached) else {"status": "empty"}
 
     # ── the analysis run ────────────────────────────────────────────────────
 
     @route.post("/run")
-    @job(progress=True, title="Actor performance - decompose waiting times", cancellable=True)
+    @job(
+        progress=True,
+        long=True,
+        title="Actor performance - decompose waiting times",
+        cancellable=True,
+    )
     async def run(self, ctx: ModuleContext, **_kw: Any) -> dict[str, Any]:
         from .pipeline import prep
         from .pipeline.run import GraphPipeline
@@ -230,8 +240,8 @@ class ActorPerformanceModule(Module):
                 if not graph_stats["df_case_edges"] or not graph_stats["task_instances"]:
                     raise RuntimeError(
                         "The graph build produced no case transitions or task instances "
-                        f"(stats: {graph_stats}). Check the Neo4j container logs "
-                        "(docker logs mate-neo4j) - a failed batch import is the usual cause."
+                        f"(stats: {graph_stats}). A failed batch import is the usual cause; "
+                        "an administrator finds the reason in the log of the Neo4j server."
                     )
 
                 await ctx.progress.update(0.62, "Listing transitions")

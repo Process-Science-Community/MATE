@@ -10,7 +10,7 @@ import { useOcelSummary } from "../panel/queries";
 export default function ObjectTypeSummary({ logId }: { logId: string }) {
   const { data, isLoading, isError } = useOcelSummary(logId);
   return (
-    <CardShell loading={isLoading} empty={isError || !data}>
+    <CardShell loading={isLoading} error={isError && !data} empty={!data}>
       {data && (
         <div className="space-y-3">
           <div className="grid grid-cols-3 gap-2">

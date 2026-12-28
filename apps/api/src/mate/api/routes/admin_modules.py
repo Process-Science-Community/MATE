@@ -42,6 +42,7 @@ from mate.api.modules.defaults import (
 )
 from mate.api.modules.feedback import AdminFeedback, delete_feedback, feedback_counts, for_admins
 from mate.api.modules.install_jobs import approve_staged
+from mate.api.modules.installer import install_problems
 from mate.api.modules.installs import record_install, user_owns_module
 from mate.api.modules.processing import get_coordinator
 from mate.api.modules.reviews import (
@@ -114,8 +115,10 @@ class AdminModuleRow(BaseModel):
     review_status: ReviewStatus | None = None
     # A new version of an approved module that waits for a decision.
     pending_version: str | None = None
-    # Why the module is on disk but not running.
+    # Why the module does not run: it did not start, or its worker keeps crashing.
     load_error: str | None = None
+    # Why its packages could not be installed, while it runs without them or on its old ones.
+    install_problem: str | None = None
     feedback_count: int = 0
     # Null when the module has no import-time precompute - nothing to switch.
     precompute: AdminPrecompute | None = None
@@ -171,6 +174,7 @@ class _RowExtra(NamedTuple):
     pending_version: str | None = None
     load_error: str | None = None
     feedback_count: int = 0
+    install_problem: str | None = None
 
 
 async def _row_extras(session: SessionDep) -> dict[str, _RowExtra]:
@@ -181,10 +185,12 @@ async def _row_extras(session: SessionDep) -> dict[str, _RowExtra]:
         waiting = pending_version(row)
         if waiting is not None and waiting.status == "requested":
             pending[row.module_id] = waiting.version
-    errors = {mid: error for mid, (_, error) in get_module_loader().load_errors.items()}
+    loader = get_module_loader()
+    errors = loader.problems()
+    missing = {m: why for m, why in install_problems.items() if m in loader.loaded}
     return {
-        mid: _RowExtra(pending.get(mid), errors.get(mid), counts.get(mid, 0))
-        for mid in counts.keys() | pending.keys() | errors.keys()
+        mid: _RowExtra(pending.get(mid), errors.get(mid), counts.get(mid, 0), missing.get(mid))
+        for mid in counts.keys() | pending.keys() | errors.keys() | missing.keys()
     }
 
 
@@ -219,6 +225,7 @@ def _make_row(
         review_status=review_status,
         pending_version=extra.pending_version,
         load_error=extra.load_error,
+        install_problem=extra.install_problem,
         feedback_count=extra.feedback_count,
     )
 
@@ -319,7 +326,7 @@ async def list_admin_modules(session: SessionDep, user: AdminUserDep) -> list[Ad
 
     precompute = await _precompute_info(session)
     extras = await _row_extras(session)
-    all_ids = set(owners_by_mod) | set(loaded) | set(loader.load_errors)
+    all_ids = set(owners_by_mod) | set(loaded) | set(loader.problems())
     out: list[AdminModuleRow] = []
     for mid in sorted(all_ids):
         loaded_mod = loaded.get(mid)

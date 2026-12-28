@@ -28,6 +28,8 @@ export function contentSecurityPolicy(nonce: string): string {
     // The dev server evaluates its hot-reload updates.
     "script-src": [`'nonce-${nonce}'`, "'strict-dynamic'", dev ? "'unsafe-eval'" : ""],
     "style-src": ["'self'", "'unsafe-inline'"],
+    // The graph layout worker (`canvases/shared/elk-layout.ts`); the dev server wraps it in a blob.
+    "worker-src": ["'self'", dev ? "blob:" : ""],
     "img-src": ["'self'", "data:", "blob:"],
     "font-src": ["'self'", "data:"],
     // The browser calls the API directly; in production it is the same origin.

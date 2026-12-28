@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import pytest_asyncio
@@ -46,13 +48,20 @@ async def test_submodule_is_a_module_of_its_own(
     log_id = await _seed_sample_log(client)
     await client.post(f"{M}/host_mod_alpha/note?log_id={log_id}")
     assert (await client.get(f"{M}/host_mod/note?log_id={log_id}")).json() == {"note": "alpha"}
+    # Each of the two names only what it computed itself, with its own version.
+    origin = f"/api/v1/event-logs/{log_id}/modules/{{}}/origin"
+    computed = (await client.get(origin.format("host_mod_alpha"))).json()["computed"]
+    assert computed["module_version"].startswith("1.0")
+    assert computed["last_at"] is not None
+    assert (await client.get(origin.format("host_mod"))).json()["computed"] is None
     # MCP and the AI chat read them there as well, without another submodule's.
     from mate.api.mcp.toolsets.analysis import _module_results
     from mate.api.modules import get_module_loader
-    from mate.api.modules.cache import ResultCache
     from mate.api.routes.ai import ChatContext, _build_context_block
 
-    cache = ResultCache(log_id, "host_mod", TEST_USER_ID)
+    ctx = await cast(Any, get_module_loader())._make_context("host_mod", log_id, TEST_USER_ID)
+    shutil.rmtree(ctx.workdir)
+    cache = ctx.cache
     own, other = {"module_id": "host_mod_alpha"}, {"module_id": "host_mod_beta"}
     await cache.set("runs", [own, other])
     await cache.set("run-beta", other)

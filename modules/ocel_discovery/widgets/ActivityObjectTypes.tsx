@@ -9,7 +9,7 @@ import {CardShell} from "@/components/dashboards/kit";
 export default function ActivityObjectTypes({ logId }: { logId: string }) {
   const { data, isLoading, isError } = useActivityObjectTypes(logId);
   return (
-    <CardShell loading={isLoading} empty={isError || !data || data.cells.length === 0}>
+    <CardShell loading={isLoading} error={isError && !data} empty={!data || data.cells.length === 0}>
       {data && (
         <div className="h-full overflow-auto">
           <MatrixHeatmap data={data} metric="events" compact />

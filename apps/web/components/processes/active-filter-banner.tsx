@@ -14,7 +14,7 @@ export function ActiveFilterBanner({ log }: { log: EventLogDetail }) {
   return (
     <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
       <Filter className="h-4 w-4 shrink-0" aria-hidden />
-      <span className="flex-1">
+      <span className="min-w-48 flex-1">
         A filter is applied to this log.
         {counts &&
           ` All tabs and modules use ${formatNumber(counts.cases_count)} of ${formatNumber(log.cases_count)} cases and ${formatNumber(counts.events_count)} of ${formatNumber(log.events_count)} events.`}

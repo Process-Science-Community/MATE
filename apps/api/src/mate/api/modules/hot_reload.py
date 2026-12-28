@@ -129,6 +129,7 @@ class _ModuleEventHandler(FileSystemEventHandler):
     async def _reload(self, folder_name: str) -> None:
         folder = self._loader.modules_dir / folder_name
         manifest_path = folder / "manifest.yaml"
+        self._loader.invalid_manifests.pop(folder_name, None)
         if not folder.exists() or not manifest_path.exists():
             # Folder deleted → unload (the loader handles missing gracefully).
             module_id = self._loaded_id_for(folder)
@@ -143,6 +144,7 @@ class _ModuleEventHandler(FileSystemEventHandler):
             manifest = Manifest.load_yaml(manifest_path)
         except ModuleManifestError as exc:
             log.error("modules.hot_reload.manifest_invalid", folder=folder_name, error=str(exc))
+            self._loader.invalid_manifests[folder_name] = str(exc)
             return
         module_id = manifest.id
         only = get_settings().modules_only_ids

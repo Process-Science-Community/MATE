@@ -138,14 +138,7 @@ export const GRID = {
  * for any real card. */
 export const STACK_BELOW_PX = 720;
 
-/**
- * Convert an absolute pixel floor into a row count on the grid.
- *
- * This is the half of the min-size fix that a column count can't express: rows
- * are a fixed height, so `min_px_h` maps to rows independently of how wide the
- * board is. (The horizontal floor, `min_px_w`, has to be resolved against the
- * measured column width instead — see `constraintsFor` in dashboard-canvas.)
- */
+/** @deprecated Not used by the platform. Kept because uploaded panels may import it. */
 export function rowsForPx(px: number): number {
   if (!Number.isFinite(px) || px <= 0) return 0;
   return Math.ceil((px + GRID.margin[1]) / (GRID.rowHeight + GRID.margin[1]));

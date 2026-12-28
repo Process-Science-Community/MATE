@@ -11,88 +11,89 @@ import {
   YAxis,
 } from "recharts";
 
-import { formatDuration } from "@/lib/format";
-import type { CycleTimeDistribution } from "./queries";
+import { CHART_CHROME, CHART_TOOLTIP_STYLE, ChartFrame, seriesColor } from "@/components/dashboards/kit";
+import { formatDuration, formatNumber } from "@/lib/format";
 
-interface CycleTimeHistogramProps {
-  data: CycleTimeDistribution;
-}
+import { type CycleTimeDistribution } from "./queries";
 
-export function CycleTimeHistogram({ data }: CycleTimeHistogramProps) {
+const AXIS = {
+  stroke: CHART_CHROME.axis,
+  tick: { fontSize: 10, fill: CHART_CHROME.muted },
+} as const;
+
+/** `data` is missing while it loads. */
+export function CycleTimeHistogram({ data }: { data?: CycleTimeDistribution }) {
+  if (!data) return <ChartFrame loading>{null}</ChartFrame>;
+
   const chartData = data.buckets.map((b) => ({
-    label: formatDuration((b.bucket_min + b.bucket_max) / 2),
     midpoint: (b.bucket_min + b.bucket_max) / 2,
     count: b.count,
   }));
 
-  const labelAtOrAbove = (threshold: number): string | undefined =>
-    chartData.find((d) => d.midpoint >= threshold)?.label;
+  // The first bar at or above the value; a value past the last bar's middle belongs to that bar.
+  const barAt = (threshold: number): number | undefined =>
+    (chartData.find((d) => d.midpoint >= threshold) ?? chartData.at(-1))?.midpoint;
 
   // Percentiles that fall into the same bucket land on the same x position, so
   // their reference lines and labels would be drawn on top of each other.
   // Collapse them into a single line with a merged label.
-  const markers = [
-    { name: "median", color: "var(--chart-2)", at: labelAtOrAbove(data.stats.median_cycle_time_s) },
-    { name: "p90", color: "var(--chart-4)", at: labelAtOrAbove(data.stats.p90_cycle_time_s) },
-    { name: "p95", color: "var(--chart-1)", at: labelAtOrAbove(data.stats.p95_cycle_time_s) },
-  ];
-
-  const referenceLines = markers.reduce<{ at: string; names: string[]; color: string }[]>(
-    (acc, m) => {
-      if (m.at === undefined) return acc;
-      const existing = acc.find((r) => r.at === m.at);
-      if (existing) existing.names.push(m.name);
-      else acc.push({ at: m.at, names: [m.name], color: m.color });
-      return acc;
-    },
-    [],
-  );
+  const referenceLines = new Map<number, string[]>();
+  for (const [name, value] of [
+    ["median", data.stats.median_cycle_time_s],
+    ["p90", data.stats.p90_cycle_time_s],
+    ["p95", data.stats.p95_cycle_time_s],
+  ] as const) {
+    const at = barAt(value);
+    if (at !== undefined) referenceLines.set(at, [...(referenceLines.get(at) ?? []), name]);
+  }
 
   return (
-    <div className="w-full">
-      <ResponsiveContainer width="100%" height={288} initialDimension={{ width: 1, height: 1 }}>
+    <ChartFrame empty={chartData.length === 0}>
+      <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         {/* top margin leaves room for the ReferenceLine labels, which render above the plot area */}
-        <BarChart data={chartData} margin={{ top: 20, right: 32, left: 0, bottom: 16 }}>
-          <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+        <BarChart data={chartData} margin={{ top: 20, right: 16, left: 0, bottom: 4 }}>
+          <CartesianGrid stroke={CHART_CHROME.grid} vertical={false} />
           <XAxis
-            dataKey="label"
-            tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
+            dataKey="midpoint"
+            tickFormatter={formatDuration}
             interval="preserveStartEnd"
-            stroke="var(--border)"
+            {...AXIS}
           />
-          <YAxis
-            tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
-            stroke="var(--border)"
-            allowDecimals={false}
-          />
+          <YAxis allowDecimals={false} width={44} {...AXIS} />
           <Tooltip
             cursor={{ fill: "var(--muted)" }}
-            contentStyle={{
-              background: "var(--card)",
-              border: "1px solid var(--border)",
-              borderRadius: 8,
-              fontSize: 12,
-            }}
-            labelStyle={{ color: "var(--card-foreground)" }}
-            formatter={(value) => [String(value), "cases"]}
+            contentStyle={CHART_TOOLTIP_STYLE}
+            labelFormatter={(midpoint) => formatDuration(Number(midpoint))}
+            formatter={(value) => [formatNumber(Number(value)), "cases"]}
           />
-          <Bar dataKey="count" fill="var(--primary)" radius={[4, 4, 0, 0]} />
-          {referenceLines.map((line) => (
+          <Bar
+            dataKey="count"
+            fill={seriesColor(0)}
+            radius={[3, 3, 0, 0]}
+            isAnimationActive={false}
+          />
+          {[...referenceLines].map(([at, names], i, lines) => (
             <ReferenceLine
-              key={line.at}
-              x={line.at}
-              stroke={line.color}
+              key={at}
+              x={at}
+              stroke="var(--foreground)"
               strokeDasharray="3 3"
-              label={{
-                value: line.names.join(" · "),
-                fill: line.color,
-                position: "top",
-                fontSize: 10,
-              }}
+              // The last label starts at its line, the others end there: p90 and p95 are often close.
+              label={({ viewBox }: { viewBox?: { x?: number; y?: number } }) => (
+                <text
+                  x={viewBox?.x}
+                  y={(viewBox?.y ?? 0) - 6}
+                  textAnchor={i === lines.length - 1 ? "start" : "end"}
+                  fontSize={10}
+                  fill="var(--foreground)"
+                >
+                  {names.join(" · ")}
+                </text>
+              )}
             />
           ))}
         </BarChart>
       </ResponsiveContainer>
-    </div>
+    </ChartFrame>
   );
 }

@@ -1,13 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
-import {
-  Handle,
-  useNodeId,
-  useUpdateNodeInternals,
-  type Node,
-  type NodeProps,
-} from "@xyflow/react";
+import { Handle, type Node, type NodeProps } from "@xyflow/react";
 
 import { cn } from "@/lib/cn";
 import type { LayoutDirection } from "@/lib/stores/visualization-settings";
@@ -25,15 +18,6 @@ export type PlaceNode = Node<PlaceNodeData, "place">;
 
 export function PlaceNode({ data, selected }: NodeProps<PlaceNode>) {
   const { source, target } = handlePositions(data.direction);
-
-  // xyflow only re-measures `handleBounds` when the node's measured size
-  // changes – moving a `<Handle>` to another side leaves the old bounds cached,
-  // so the drag-fallback bezier would keep leaving from the pre-flip side.
-  const id = useNodeId();
-  const update = useUpdateNodeInternals();
-  useEffect(() => {
-    if (id) update(id);
-  }, [id, data.direction, update]);
 
   return (
     // `h-full w-full`: the canvas pins this wrapper to exactly the size ELK was

@@ -136,7 +136,7 @@ export function EventsTab({ logId, log }: { logId: string; log: EventLogDetail }
     });
   }, [applyFilter]);
 
-  if (isError) {
+  if (isError && !data) {
     return (
       <div className="rounded-lg border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
         Could not load events: {(error as Error)?.message ?? "Unknown error"}

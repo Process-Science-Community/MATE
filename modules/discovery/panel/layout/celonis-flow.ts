@@ -15,7 +15,7 @@ import { Position, type Edge, type Node } from "@xyflow/react";
  *
  * Passes: (1) temporal orientation → forward DAG, (2) DP spine, (3) longest-
  * path layering, (4) barycenter slot assignment, (5) edge classification +
- * geometry, (6) label collision. Deterministic throughout (stable tie-breaks
+ * routing plans. Deterministic throughout (stable tie-breaks
  * on frequency then id), synchronous — the canvas's morph animation and the
  * settings-driven re-layouts stay same-tick.
  */
@@ -41,49 +41,6 @@ export interface CelonisFlowOptions {
   /** Ids of the injected terminal pseudo-nodes, when present in `nodes`. */
   startTerminalId?: string;
   endTerminalId?: string;
-  /** Edge routing style. "curved" (default) = vertical-tangent beziers +
-   *  side-entry lanes. "ortho" = rounded-orthogonal doglegs. "celonis" =
-   *  1:1 clone of Celonis Process Explorer geometry (see
-   *  celonis-reference.json, measured from a live instance): near-straight
-   *  chord cubics, smooth lane arcs with angled entries, arrowheads whose
-   *  line stops 12px short of the node. */
-  routing?: "curved" | "ortho" | "celonis";
-  /** Classic Celonis styling: renderer draws small arrowheads and skips the
-   *  animated flow overlay (stroke styling handled by the canvas). */
-  classic?: boolean;
-}
-
-export type CelonisEdgeKind = "forward" | "twin" | "lane" | "selfloop" | "terminal";
-
-export interface CelonisEdgeGeometry extends Record<string, unknown> {
-  kind: CelonisEdgeKind;
-  /** Path waypoints. Beziers carry exactly [source, target] anchors; lanes
-   *  carry the full rounded-polyline waypoint list; self-loops carry
-   *  [start, apex, end]. */
-  points: { x: number; y: number }[];
-  /** Collision-adjusted label anchor. Renderer falls back to the midpoint. */
-  labelPos?: { x: number; y: number };
-  /** Sideways bend (px, signed) of a bezier's control points — set on long
-   *  center-channel edges so they don't coincide with the straight chain. */
-  bow?: number;
-  /** Terminal edge styling hint (fainter stroke; the flow overlay still
-   *  animates like every other edge). */
-  dashed?: boolean;
-  /** Classic mode: renderer adds a small arrowhead and skips the animation. */
-  classic?: boolean;
-  /** Pre-built SVG path ("celonis" routing) — renderer uses it verbatim. */
-  path?: string;
-  /** Arrowhead spec ("celonis" routing): tip position, tangent angle (deg),
-   *  scale of the measured Celonis triangle (0.5 thin … 1 thick). */
-  arrow?: { x: number; y: number; angle: number; scale: number };
-  /** Live routing plan ("celonis" routing): the renderer rebuilds the path
-   *  every render from the CURRENT node rects via `buildCelonisEdgePath`, so
-   *  dragged nodes keep fully-routed Celonis edges instead of falling back. */
-  plan?: CelonisRoutePlan;
-  /** xyflow handle coordinates at layout time — the renderer compares them
-   *  with the live handle props to detect node drags (then falls back to a
-   *  plain bezier, same contract as elk-spline-edge). */
-  expected: { sx: number; sy: number; tx: number; ty: number };
 }
 
 interface Box {
@@ -152,7 +109,7 @@ function entryOnRect(tgt: CelonisRect, from: { x: number; y: number }) {
 
 /**
  * Build the Celonis edge geometry from LIVE node rects. Pure — called by the
- * renderer on every render (and once at layout time for the initial label).
+ * renderer on every render.
  */
 export function buildCelonisEdgePath(
   src: CelonisRect,
@@ -723,13 +680,6 @@ export function celonisFlowLayout<
   const laneRequests: LaneRequest[] = [];
   let bezierRequests: BezierRequest[] = [];
   const selfLoops: Edge<TE>[] = [];
-  const geoByEdgeId = new Map<string, CelonisEdgeGeometry>();
-
-  const expectedOf = (e: Edge<TE>): CelonisEdgeGeometry["expected"] => {
-    const s = box.get(e.source)!;
-    const t = box.get(e.target)!;
-    return { sx: s.cx, sy: s.bottom, tx: t.cx, ty: t.top };
-  };
 
   for (const e of edges) {
     const s = box.get(e.source);
@@ -922,23 +872,14 @@ export function celonisFlowLayout<
   // the gap's corridor index (crossing-free by construction); side faces by
   // vertical direction then lane depth.
 
-  const ortho = opts.routing === "ortho";
-  const exact = opts.routing === "celonis";
-  const classicFlag = (opts.classic === true || exact) || undefined;
-
-  // "celonis" routing helpers — constants measured from the live product
-  // (celonis-reference.json): the visible line stops 12px short of the node
-  // border, the arrow triangle fills the gap; lane arcs blend over ~70px.
-  const ARROW_GAP = 12;
-  const ARC = 70;
+  // The line stops 12px short of the node border and the arrow triangle fills the gap
+  // (`EXACT_ARROW_GAP`); a rare edge gets the smaller triangle.
   const arrowScale = (f: number, fMax: number) => (f / Math.max(fMax, 1) < 0.2 ? 0.5 : 1);
-  let exactMaxFreq = 1;
-  if (exact) {
-    for (const e of edges) {
-      if (e.source === e.target) continue;
-      const f = opts.edgeFrequency(e.source, e.target);
-      if (f > exactMaxFreq) exactMaxFreq = f;
-    }
+  let maxFreq = 1;
+  for (const e of edges) {
+    if (e.source === e.target) continue;
+    const f = opts.edgeFrequency(e.source, e.target);
+    if (f > maxFreq) maxFreq = f;
   }
 
   interface FaceItem {
@@ -949,7 +890,7 @@ export function celonisFlowLayout<
     tie: string;
   }
   const faceMap = new Map<string, FaceItem[]>();
-  const pushFace = (nodeId: string, face: "bottom" | "top" | "left" | "right", item: FaceItem) => {
+  const pushFace = (nodeId: string, face: "bottom" | "top" | "right", item: FaceItem) => {
     const key = `${nodeId}|${face}`;
     const list = faceMap.get(key);
     if (list) list.push(item);
@@ -975,40 +916,27 @@ export function celonisFlowLayout<
   }
   for (const r of laneRequests) {
     const e = r.edge;
-    const s = box.get(e.source)!;
-    const t = box.get(e.target)!;
-    if (!ortho && !exact) {
-      const face = r.side === 1 ? "right" : "left";
-      // Upward-heading endpoints sit in the upper part of the face, downward
-      // in the lower; within a group, inner lanes first.
-      pushFace(e.source, face, { edgeId: e.id, endpoint: "s", k1: t.cy < s.cy ? 0 : 1, k2: r.laneX * r.side, tie: e.id });
-      pushFace(e.target, face, { edgeId: e.id, endpoint: "t", k1: s.cy < t.cy ? 0 : 1, k2: r.laneX * r.side, tie: e.id });
-    } else {
-      // Ortho routing (Celonis): no side entries. Forward/same-layer lanes
-      // leave the source's BOTTOM; loop-backs leave its TOP; the target is
-      // always entered from ABOVE (top face). Anchors sit at the lane-side
-      // extreme of the face (k1 ±1e6), outside the gap's corridor bundle,
-      // inner lanes first (k2).
-      const upward = layerOf(e.target) < layerOf(e.source);
-      const k1 = r.side === 1 ? 1e6 : -1e6;
-      const k2 = r.laneX * r.side;
-      pushFace(e.source, upward ? "top" : "bottom", { edgeId: e.id, endpoint: "s", k1, k2, tie: e.id });
-      pushFace(e.target, "top", { edgeId: e.id, endpoint: "t", k1, k2, tie: e.id });
-    }
+    // No side exits: forward and same-layer lanes leave the source's bottom, loop-backs
+    // its top. Anchors sit at the lane-side extreme of the face (k1 ±1e6), outside the
+    // gap's corridor bundle, inner lanes first (k2).
+    const upward = layerOf(e.target) < layerOf(e.source);
+    const k1 = r.side === 1 ? 1e6 : -1e6;
+    const k2 = r.laneX * r.side;
+    pushFace(e.source, upward ? "top" : "bottom", { edgeId: e.id, endpoint: "s", k1, k2, tie: e.id });
+    pushFace(e.target, "top", { edgeId: e.id, endpoint: "t", k1, k2, tie: e.id });
   }
   for (const e of selfLoops) {
     const s = box.get(e.source)!;
-    // Self-loops sit between the upward and downward lane groups.
     pushFace(e.source, "right", { edgeId: e.id, endpoint: "s", k1: 0.5, k2: s.right + 44, tie: e.id });
   }
 
-  const srcAnchor = new Map<string, { x: number; y: number }>();
-  const tgtAnchor = new Map<string, { x: number; y: number }>();
+  /** Where each edge leaves its source: the offset from the middle of the face it uses. */
+  const exitOffset = new Map<string, number>();
 
   for (const [key, items] of faceMap) {
     const sep = key.lastIndexOf("|");
     const nodeId = key.slice(0, sep);
-    const face = key.slice(sep + 1) as "bottom" | "top" | "left" | "right";
+    const face = key.slice(sep + 1) as "bottom" | "top" | "right";
     const b = box.get(nodeId)!;
     const horizontal = face === "bottom" || face === "top";
     const w = b.right - b.left;
@@ -1022,218 +950,48 @@ export function celonisFlowLayout<
     const start = -step * (n - 1) / 2;
     items.forEach((item, i) => {
       const off = start + i * step;
-      const anchor = horizontal
-        ? { x: b.cx + off, y: face === "bottom" ? b.bottom : b.top }
-        : { x: face === "right" ? b.right : b.left, y: b.cy + off };
-      (item.endpoint === "s" ? srcAnchor : tgtAnchor).set(item.edgeId, anchor);
+      if (item.endpoint === "s") exitOffset.set(item.edgeId, off);
     });
   }
 
-  // ── Geometry emission ──────────────────────────────────────────────────────
+  // ── Routing plans ──────────────────────────────────────────────────────────
+  // The renderer builds the path from the plan and the node rects of the moment, so an
+  // edge keeps its route while a node is dragged.
 
-  const rectOf = (id: string): CelonisRect => {
-    const b = box.get(id)!;
-    return { x: b.left, y: b.top, w: b.right - b.left, h: b.bottom - b.top };
-  };
-
-  const STUB = 24; // vertical run before the first ortho corner
+  const plans = new Map<string, CelonisRoutePlan>();
 
   for (const r of bezierRequests) {
     const e = r.edge;
-    const terminal = isTerminal(e.source) || isTerminal(e.target);
-    const a = srcAnchor.get(e.id)!;
-    const z = tgtAnchor.get(e.id)!;
-
-    if (exact) {
-      // Live-routed Celonis edge: emit a routing PLAN; the renderer rebuilds
-      // the path from current node rects every render (drag-proof).
-      const f = opts.edgeFrequency(e.source, e.target);
-      const src = box.get(e.source)!;
-      const plan: CelonisRoutePlan = {
-        kind: r.bow !== 0 ? "lane" : "chord",
-        exitOffsetX: a.x - src.cx,
-        ...(r.bow !== 0 ? { laneX: src.cx + r.bow } : {}),
-        ...(r.kind === "twin"
-          ? {
-              twinBow: (a.x >= src.cx ? 1 : -1) * 14,
-              labelT: 0.3,
-              labelDX: r.downward ? -26 : 26,
-            }
-          : {}),
-        arrowScale: arrowScale(f, exactMaxFreq),
-      };
-      const built = buildCelonisEdgePath(rectOf(e.source), rectOf(e.target), plan);
-      geoByEdgeId.set(e.id, {
-        kind: r.kind,
-        points: [a, z],
-        plan,
-        labelPos: built.labelPoint,
-        classic: true,
-        expected: expectedOf(e),
-      });
-      continue;
-    }
-
-    let pts: { x: number; y: number }[];
-    let bow: number | undefined;
-    if (!ortho) {
-      pts = [a, z];
-      bow = r.bow !== 0 ? r.bow : undefined;
-    } else if (r.bow !== 0) {
-      // Long center-channel edge: vertical run through the (empty) center
-      // channel at the bow offset, entering the target from above.
-      const bx = box.get(e.source)!.cx + r.bow;
-      pts = r.downward
-        ? [a, { x: a.x, y: a.y + STUB }, { x: bx, y: a.y + STUB }, { x: bx, y: z.y - STUB }, { x: z.x, y: z.y - STUB }, z]
-        : [a, { x: a.x, y: a.y - STUB }, { x: bx, y: a.y - STUB }, { x: bx, y: z.y + STUB }, { x: z.x, y: z.y + STUB }, z];
-    } else if (Math.abs(a.x - z.x) < 0.5) {
-      pts = [a, z]; // same column — straight vertical
-    } else {
-      // Celonis dogleg: down/up to the gap middle, across, into the target.
-      const midY = (a.y + z.y) / 2;
-      pts = [a, { x: a.x, y: midY }, { x: z.x, y: midY }, z];
-    }
-
-    geoByEdgeId.set(e.id, {
-      kind: r.kind,
-      points: pts,
-      bow,
-      dashed: terminal || undefined,
-      classic: classicFlag,
-      expected: expectedOf(e),
+    const exitOffsetX = exitOffset.get(e.id)!;
+    plans.set(e.id, {
+      kind: r.bow !== 0 ? "lane" : "chord",
+      exitOffsetX,
+      ...(r.bow !== 0 ? { laneX: box.get(e.source)!.cx + r.bow } : {}),
+      ...(r.kind === "twin"
+        ? { twinBow: (exitOffsetX >= 0 ? 1 : -1) * 14, labelT: 0.3, labelDX: r.downward ? -26 : 26 }
+        : {}),
+      arrowScale: arrowScale(opts.edgeFrequency(e.source, e.target), maxFreq),
     });
   }
-
   for (const r of laneRequests) {
     const e = r.edge;
-    const terminal = isTerminal(e.source) || isTerminal(e.target);
-    const a = srcAnchor.get(e.id)!;
-    const z = tgtAnchor.get(e.id)!;
-
-    if (exact) {
-      const f = opts.edgeFrequency(e.source, e.target);
-      const src = box.get(e.source)!;
-      const plan: CelonisRoutePlan = {
-        kind: "lane",
-        exitOffsetX: a.x - src.cx,
-        laneX: r.laneX,
-        arrowScale: arrowScale(f, exactMaxFreq),
-      };
-      const built = buildCelonisEdgePath(rectOf(e.source), rectOf(e.target), plan);
-      geoByEdgeId.set(e.id, {
-        kind: "lane",
-        points: [a, { x: r.laneX, y: a.y }, { x: r.laneX, y: z.y }, z],
-        plan,
-        labelPos: built.labelPoint,
-        classic: true,
-        expected: expectedOf(e),
-      });
-      continue;
-    }
-
-    let pts: { x: number; y: number }[];
-    let labelPos: { x: number; y: number };
-    if (!ortho) {
-      pts = [a, { x: r.laneX, y: a.y }, { x: r.laneX, y: z.y }, z];
-      labelPos = { x: r.laneX, y: (a.y + z.y) / 2 };
-    } else {
-      // Stub out of the horizontal face, run the outside lane vertically,
-      // re-enter the target from ABOVE — the Celonis loop-back shape.
-      const sOut = a.y > box.get(e.source)!.cy ? a.y + STUB : a.y - STUB;
-      const tIn = z.y - STUB;
-      pts = [a, { x: a.x, y: sOut }, { x: r.laneX, y: sOut }, { x: r.laneX, y: tIn }, { x: z.x, y: tIn }, z];
-      labelPos = { x: r.laneX, y: (sOut + tIn) / 2 };
-    }
-
-    geoByEdgeId.set(e.id, {
+    plans.set(e.id, {
       kind: "lane",
-      points: pts,
-      labelPos,
-      dashed: terminal || undefined,
-      classic: classicFlag,
-      expected: expectedOf(e),
+      exitOffsetX: exitOffset.get(e.id)!,
+      laneX: r.laneX,
+      arrowScale: arrowScale(opts.edgeFrequency(e.source, e.target), maxFreq),
     });
   }
-
   for (const e of selfLoops) {
-    const s = box.get(e.source)!;
-    const y0 = srcAnchor.get(e.id)?.y ?? s.cy;
-    if (exact) {
-      const plan: CelonisRoutePlan = {
-        kind: "selfloop",
-        exitOffsetX: y0 - s.cy,
-        arrowScale: 0.5,
-      };
-      const built = buildCelonisEdgePath(rectOf(e.source), rectOf(e.source), plan);
-      geoByEdgeId.set(e.id, {
-        kind: "selfloop",
-        points: [
-          { x: s.right, y: y0 - 10 },
-          { x: s.right + 44, y: y0 },
-          { x: s.right, y: y0 + 10 },
-        ],
-        plan,
-        labelPos: built.labelPoint,
-        classic: true,
-        expected: expectedOf(e),
-      });
-      continue;
-    }
-    geoByEdgeId.set(e.id, {
-      kind: "selfloop",
-      points: [
-        { x: s.right, y: y0 - 10 },
-        { x: s.right + 44, y: y0 },
-        { x: s.right, y: y0 + 10 },
-      ],
-      labelPos: { x: s.right + 48, y: y0 },
-      classic: classicFlag,
-      expected: expectedOf(e),
-    });
-  }
-
-  // ── Pass 6: label collision for the bezier kinds ───────────────────────────
-
-  const bezierByLayer = new Map<number, { id: string; midX: number; midY: number; geo: CelonisEdgeGeometry }[]>();
-  for (const e of edges) {
-    const geo = geoByEdgeId.get(e.id);
-    if (!geo || (geo.kind !== "forward" && geo.kind !== "terminal" && geo.kind !== "twin")) continue;
-    const [p0, p1] = [geo.points[0]!, geo.points[geo.points.length - 1]!];
-    const l = Math.min(layerOf(e.source), layerOf(e.target));
-    (bezierByLayer.get(l) ?? bezierByLayer.set(l, []).get(l)!).push({
-      id: e.id,
-      midX: (p0.x + p1.x) / 2,
-      midY: (p0.y + p1.y) / 2,
-      geo,
-    });
-  }
-  for (const group of bezierByLayer.values()) {
-    group.sort((a, b) => a.midX - b.midX);
-    group.forEach((item, i) => {
-      if (item.geo.kind === "twin") {
-        // Stagger the pair: each label sits 30% along ITS OWN path — since the
-        // two paths run in opposite directions that lands them at 30% vs 70%
-        // of the shared gap (0.4·gap apart vertically), plus a horizontal
-        // nudge toward each edge's own side.
-        const [p0, p1] = [item.geo.points[0]!, item.geo.points[1]!];
-        const downward = p1.y > p0.y;
-        const tt = 0.3;
-        item.geo.labelPos = {
-          x: p0.x + (p1.x - p0.x) * tt + (downward ? -26 : 26),
-          y: p0.y + (p1.y - p0.y) * tt,
-        };
-      } else {
-        item.geo.labelPos = { x: item.midX, y: item.midY + (i % 2 === 0 ? -9 : 9) };
-      }
-    });
+    plans.set(e.id, { kind: "selfloop", exitOffsetX: exitOffset.get(e.id) ?? 0, arrowScale: 0.5 });
   }
 
   // ── Commit ────────────────────────────────────────────────────────────────
 
   const outEdges = edges.map((e) => {
-    const geo = geoByEdgeId.get(e.id);
-    if (!geo) return e;
-    return { ...e, data: { ...(e.data ?? {}), celonis: geo } } as unknown as Edge<TE>;
+    const plan = plans.get(e.id);
+    if (!plan) return e;
+    return { ...e, data: { ...(e.data ?? {}), celonis: plan } } as unknown as Edge<TE>;
   });
 
   return { nodes: positioned, edges: outEdges };

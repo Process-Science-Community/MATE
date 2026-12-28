@@ -206,12 +206,48 @@ export function DetailSkeleton() {
   );
 }
 
-/** A module panel shell: the panel owns its own chrome, so just reserve the
- *  canvas the route will fill. */
+/** First load of a panel. `toolbar` reserves the control row, so the result does not jump
+ *  down later. Panels get it from `@/components/module-panel`. */
+export function PanelLoading({
+  toolbar = false,
+  className = "h-96",
+}: {
+  toolbar?: boolean;
+  /** Height of the result that will appear. */
+  className?: string;
+}) {
+  return (
+    <div role="status" aria-label="Loading" className="flex flex-col gap-4">
+      {toolbar && <Skeleton className="h-24 w-full rounded-[18px]" />}
+      <Skeleton className={cn("w-full rounded-[18px]", className)} />
+    </div>
+  );
+}
+
+/** The one placeholder of a module page, from the route to the panel bundle. */
+export function PanelBodySkeleton({ filterBar = false }: { filterBar?: boolean }) {
+  return (
+    <div className="flex flex-col gap-4">
+      {filterBar && <FilterStripSkeleton />}
+      <PanelLoading toolbar />
+    </div>
+  );
+}
+
+/** As tall as the module page's filter strip: one row when wide, three when narrow. */
+export function FilterStripSkeleton() {
+  return (
+    <div className="@container">
+      <Skeleton className="h-[110px] w-full rounded-xl @lg:h-[66px] @4xl:h-[34px]" />
+    </div>
+  );
+}
+
+/** `PanelBodySkeleton` for a route that has no `PageContainer` yet. */
 export function PanelSkeleton() {
   return (
     <PageContainer>
-      <Skeleton className="h-[70vh] w-full rounded-xl" />
+      <PanelBodySkeleton />
     </PageContainer>
   );
 }

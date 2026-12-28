@@ -50,7 +50,7 @@ A modular process analysis platform that turns methods from papers into tools ot
 | BPMN render | bpmn-js (read-only `NavigatedViewer`) + bpmn-auto-layout — bundled per-panel, not externalized |
 | Realtime | SSE over `fetch` with a `Bearer` header (`apps/web/lib/ws.ts`, name kept from the WebSocket days) |
 | Validation | Zod |
-| Type sync | `openapi-typescript` codegen from `/openapi.json` |
+| API types | `apps/web/lib/api-types.ts`, written by hand to match the API |
 
 ---
 
@@ -157,7 +157,7 @@ id: performance                     # globally unique snake_case
 name: Performance                   # human-readable
 version: 1.2.0
 category: foundation                # foundation | attribute | external_input | advanced | comparison | other
-description: Throughput, lead time, waiting / sojourn time, bottleneck detection.
+description: Throughput, cycle times, time spent per activity, slowest steps.
 source: []                          # cited works ({title, fullCitation, url?}, max 20); also
                                     # artifacts: for repo/dataset links – see modules/README.md §3
 license: MIT
@@ -283,11 +283,11 @@ The manifest sets `dependencies.python.isolation: subprocess` explicitly. Auto-p
 
 Same story, with one architectural choice worth flagging: module bundles **must share the host's React, shadcn primitives, and TanStack Query instances** so hook context flows across module boundaries and modules pick up the host's theme automatically. We solve that with a shared runtime contract rather than bundling everything per-module.
 
-- The web container runs [apps/web/scripts/bundle-modules.mjs](../apps/web/scripts/bundle-modules.mjs) – esbuilds each module's `frontend.panel` (and any declared `frontend.widgets`) into `modules/<folder>/.dist/<entry>.js` as a **CJS** bundle with every shared dep marked as `external`. The dev script runs it in `--watch` mode alongside `next dev`; the production Docker image runs it once at container start.
+- The web container runs [apps/web/scripts/bundle-modules.mjs](../apps/web/scripts/bundle-modules.mjs) – esbuilds each module's `frontend.panel` (and any declared `frontend.widgets`) into `modules/<folder>/.dist/<entry>.js` as a **CJS** bundle with every shared dep marked as `external`, except `lucide-react`: a panel carries the few icons it uses. A one-shot build splits a panel at each `import("./X")` into chunk files beside `panel.js`, fetched when they are needed. The dev script runs it in `--watch` mode alongside `next dev`, unsplit; the production Docker image runs it once at container start.
 - **The shared runtime.** [apps/web/lib/module-runtime.ts](../apps/web/lib/module-runtime.ts) lazily imports what a bundle asks for – React, ReactDOM, TanStack Query, xyflow, lucide, recharts, sonner, radix, d3-hierarchy, elkjs, `next/link`, shadcn primitives, the dashboard kit, the shared canvases, and helpers such as `@/lib/api`, `@/lib/format` and `@/lib/ws` – and assigns it to `window.__FF_RUNTIME__`. The list is authoritative: it lives in [apps/web/lib/runtime-externals.json](../apps/web/lib/runtime-externals.json) and is read by both the bundler (as the `external:` array) and the runtime installer (which asserts the two stay in sync).
 - **Lazy install.** `installModuleRuntime(specifiers)` returns a Promise and dynamic-imports only the externals a bundle requires, so non-module pages never pay the cost – important because some of those packages (xyflow, recharts) inject styles at import time and would otherwise force hydration mismatches on every page.
 - **Serving.** Built bundles are served by FastAPI under `/api/v1/modules/{id}/assets/<path>` ([apps/api/src/mate/api/routes/modules.py](../apps/api/src/mate/api/routes/modules.py)) – strict path-traversal check, `application/javascript` MIME.
-- **Loader.** [apps/web/lib/module-panels.tsx](../apps/web/lib/module-panels.tsx) fetches the bundle text, awaits `installModuleRuntime()`, then executes via `new Function(module, exports, require, source)` with a `require()` shim that reads from `window.__FF_RUNTIME__`. Picks `Panel`, `default`, or the first React-component-looking export. `getModulePanel(moduleId, { hasFrontend })` returns the wrapper for any module declaring `frontend.panel` and `null` otherwise (so the placeholder card renders without a 404 fetch).
+- **Loader.** [apps/web/lib/module-panels.tsx](../apps/web/lib/module-panels.tsx) fetches the bundle text, awaits `installModuleRuntime()`, then runs it as an inline script with the page's nonce ([run-bundle.ts](../apps/web/lib/run-bundle.ts)), because the Content Security Policy ([csp.ts](../apps/web/lib/csp.ts)) allows no `eval` or `new Function`. The `require()` shim reads from `window.__FF_RUNTIME__`; its `require.chunk()` fetches and runs a chunk the same way. Picks `Panel`, `default`, or the first React-component-looking export. `getModulePanel(moduleId, { hasFrontend })` returns the wrapper for any module declaring `frontend.panel` and `null` otherwise (so the placeholder card renders without a 404 fetch).
 - **Cross-module widgets.** [apps/web/lib/module-widgets.tsx](../apps/web/lib/module-widgets.tsx) exposes `useWidget(sourceModuleId, widgetId)` which resolves a widget bundle via the same loader.
 - **Deletion.** Removing the folder removes both `.venv/` and `.dist/`. Nothing in `apps/web/package.json` to revert.
 
@@ -425,6 +425,7 @@ Decorator parameters:
 | `title` | derived from handler name | Toast + drawer headline. Can also be a callable `(ctx_stub, payload) -> str` resolved at submission time (the loader passes a minimal `{log_id, module_id}` stub since the real `ModuleContext` doesn't exist yet – the job hasn't run). Any exception in the callable falls back to the static default. |
 | `subtitle` | derived from `module_id` + route | Drawer subtitle. Also supports the same callable form as `title`. |
 | `priority` | `0` | Higher = sooner among the same user's queued jobs; it never overtakes another user's (`jobs/queue.py`). |
+| `long` | `False` | The run can take minutes or gigabytes. Long jobs leave one worker free for the others (with a single worker they still run). |
 | `cancellable` | `True` | Whether the *Cancel* button is enabled in the drawer. |
 | `result_url` | `None` | Optional template (`/processes/{log_id}/modules/{module_id}`) for the toast's *Open* action on success. Accepted, but the frontend does not read it yet. |
 
@@ -475,8 +476,8 @@ The producer does nothing special — the platform **auto-emits `<module_id>.com
 When the user opens a process page:
 
 - The platform checks each module's `requirements.event_log` against the log's detected schema → **available / unavailable** (e.g. *"This module needs a `resource` column on events"*).
-- The platform checks `requirements.modules` (hard) and `optional_modules` (soft) against the loaded module set → status badge on the module card (*Limited* or *Unavailable*, with the reason as a tooltip).
-- Unavailable modules are rendered **greyed-out** with an inline tooltip explaining what is missing and (where applicable) how to fix it (install the missing module, add the required column, etc.).
+- The platform checks `requirements.modules` (hard) and `optional_modules` (soft) against the loaded module set → status badge on the module card (*Limited* or *Unavailable*, with the reason on the card).
+- Unavailable modules are rendered **greyed-out** with a line on the card explaining what is missing and (where applicable) how to fix it (install the missing module, add the required column, etc.).
 
 ### 5.9 Submodules
 
@@ -529,7 +530,7 @@ The main routes. The complete, generated table is in the manual ([`40-interfaces
 | `GET /system/diagnostics` | Single JSON blob for the *Copy diagnostics* button (§7.6.3) |
 | `GET /events` | SSE stream of the user's events for live UI updates (`?topic=` repeatable; `module.log.*` carries per-module log lines) |
 
-OpenAPI is generated by FastAPI; `apps/web` consumes the schema via `openapi-typescript` codegen – no hand-written API types.
+FastAPI serves the schema at `/openapi.json`. The types `apps/web` uses are written by hand in [api-types.ts](../apps/web/lib/api-types.ts): change them together with a route or schema. `make codegen` would replace that file and the names the web app imports.
 
 ---
 
@@ -608,7 +609,7 @@ Each module card (shadcn `Card`):
 | State | Visual | Behaviour |
 |---|---|---|
 | **available** | Full colour, hover lift, `cursor-pointer` | Clicking opens `/processes/{logId}/modules/{moduleId}`. Card body shows the module's lightweight summary (`frontend.panel` may export a `Summary` component; otherwise a default 2-line description). |
-| **unavailable – log requirements unmet** | Greyed (`opacity-60`, no hover lift), `cursor-not-allowed` | Click is suppressed. A `Tooltip` lists the unmet `requirements.event_log` (e.g. *"Needs a `cost` column on events"*, *"Needs at least 100 events; this log has 23"*). A `Badge` reads "Unavailable". |
+| **unavailable – log requirements unmet** | Greyed (`opacity-60`, no hover lift), `cursor-not-allowed` | Click is suppressed. The card lists the unmet `requirements.event_log` (e.g. *"Needs a `cost` column on events"*, *"Needs at least 100 events; this log has 23"*). A `Badge` reads "Unavailable". |
 | **unavailable – missing hard module dep** | Greyed | `Tooltip`: *"Requires the *Discovery* module – not currently installed. "*. |
 | **degraded – missing optional module dep** | Full colour, but with an amber `Badge` "Limited" | Clickable. Inline note explains what's missing and what feature is unavailable. |
 | **disabled by user (in Settings)** | Hidden by default; toggle in section header to show greyed | Clicking is suppressed; the card carries a "Disabled" badge. |
@@ -842,7 +843,7 @@ Several modules ship bundled in `modules/` and load at platform startup. The **f
 | Module id | Category | Scope |
 |---|---|---|
 | `discovery` | foundation | pm4py inductive / heuristics / alpha; outputs Petri net / DFG / process tree / prefix tree |
-| `performance` | foundation | Lead / sojourn / wait time, throughput, bottleneck detection |
+| `performance` | foundation | Throughput, cycle times, time spent per activity, slowest steps |
 | `performance_java` | foundation | Timing metrics from a Java jar; the reference for the JVM runtime |
 | `ocel_discovery` | foundation | Object-centric (OCEL) discovery over the events / objects / relations / o2o tables |
 

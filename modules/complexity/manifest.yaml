@@ -1,6 +1,6 @@
 id: complexity
 name: Complexity
-version: 1.0.3
+version: 1.0.4
 category: advanced
 description: >-
   Measures how complex your process is with entropy-based metrics over its

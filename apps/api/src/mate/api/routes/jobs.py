@@ -28,6 +28,7 @@ from mate.api.auth import (
     CurrentUserDep,
     get_owned_job,
 )
+from mate.api.db.engine import get_sessionmaker
 from mate.api.db.models import Job
 from mate.api.db.session import SessionDep
 from mate.api.events import get_event_bus
@@ -39,6 +40,8 @@ from mate.api.shutdown import is_shutting_down
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/jobs", tags=["jobs"])
+
+_ENDED = frozenset({"completed", "failed", "cancelled"})
 
 
 @router.get("", response_model=list[JobDetail])
@@ -162,21 +165,28 @@ async def stream_job(job_id: str, session: SessionDep, user: CurrentUserDep) -> 
     Subscribes to `job.progress` / `job.started` / `job.completed` / etc. and
     filters by id. Spec §7.9.5: we send an initial `job.snapshot` of the row so
     a late subscriber (or a reconnect) paints immediately without missing the
-    early lifecycle events.
+    early lifecycle events. A job that already ended gets its terminal event too:
+    a short one is often over before the client has opened the stream, and a client
+    that only waits for `job.completed` would wait forever.
     """
     bus = get_event_bus()
 
     row = await session.get(Job, job_id)
     if row is None or row.user_id != user.id:
         raise HTTPException(status_code=404, detail="Job not found")
-    snapshot = {
-        "topic": "job.snapshot",
-        "payload": JobDetail.model_validate(row).model_dump(mode="json"),
-    }
 
     async def _gen() -> AsyncIterator[str]:
-        yield _sse(snapshot)
         async with bus.subscribe(["job.*"]) as stream:
+            # Read after subscribing, so an end in between is in the row or on the bus.
+            async with get_sessionmaker()() as fresh:
+                job = await fresh.get(Job, job_id)
+            if job is None:
+                return
+            detail = JobDetail.model_validate(job).model_dump(mode="json")
+            yield _sse({"topic": "job.snapshot", "payload": detail})
+            if job.status in _ENDED:
+                yield _sse({"topic": f"job.{job.status}", "payload": detail})
+                return
             # One pending pull kept alive across idle ticks - see events_sse._gen:
             # `asyncio.wait(timeout=)` doesn't cancel on timeout, so a quiet
             # interval no longer closes the bus generator (which used to end the

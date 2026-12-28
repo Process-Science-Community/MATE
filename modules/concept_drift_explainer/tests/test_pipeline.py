@@ -47,7 +47,7 @@ class _StubChatModel:
     def invoke(self, prompt):
         return SimpleNamespace(content="stub")
 
-    def with_structured_output(self, schema):
+    def with_structured_output(self, schema, **kwargs):
         return self
 
 

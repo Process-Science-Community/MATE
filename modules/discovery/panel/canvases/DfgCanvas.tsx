@@ -11,7 +11,7 @@ import {
 } from "@xyflow/react";
 import { toast } from "sonner";
 
-import { formatDuration, formatNumber } from "@/lib/format";
+import { formatDuration } from "@/lib/format";
 
 import { runAfterPaint } from "../after-paint";
 import { celonisFlowLayout } from "../layout/celonis-flow";
@@ -48,13 +48,10 @@ const edgeTypes = { celonis: CelonisEdge, waypoint: WaypointEdge, routed: Routed
  *  activity ids are the activity labels themselves). */
 const START_ID = "__START__";
 const END_ID = "__END__";
-/** Terminal pill size — must match what celonisFlowLayout assumes. Wide
- *  enough that "PROCESS START" + case count render on one line. */
-const TERMINAL_SIZE = { width: 184, height: 36 } as const;
 /** Sizes measured from Celonis for the 1:1 clone mode. Height = their
  *  two-line card (59px) so long names always fit 2 clamped lines + count. */
-const CELONIS_NODE_SIZE = { width: 220, height: 59 } as const;
-const CELONIS_TERMINAL_SIZE = { width: 112, height: 43 } as const;
+const CELONIS_NODE_SIZE = { width: 220, height: 59 };
+const CELONIS_TERMINAL_SIZE = { width: 112, height: 43 };
 
 /** Celonis-style compact count: 965, 1K, 36.7K, 1.2M. */
 function compactCount(n: number): string {
@@ -72,10 +69,6 @@ function easeInOutCubic(t: number): number {
 
 interface DfgCanvasProps {
   data: DfgData;
-  /** "frequency" → edges labelled with event counts; "performance" → mean duration. */
-  metric?: "frequency" | "performance";
-  /** Optional id of an activity to highlight. */
-  highlightedActivityId?: string | null;
   /** Currently-selected element id (matches `selectionKind`). */
   selectedNodeId?: string | null;
   /** Currently-selected edge id (matches `selectionKind`). */
@@ -93,8 +86,6 @@ interface DfgCanvasProps {
 
 export function DfgCanvas({
   data,
-  metric = "frequency",
-  highlightedActivityId,
   selectedNodeId,
   selectedEdgeId,
   onSelect,
@@ -209,8 +200,6 @@ export function DfgCanvas({
     // or a server-computed layout (backbone / sugiyama). A failed or empty
     // server request falls back to the Celonis path so the map never blanks.
     const isCelonis = !isServerLayout || serverLayoutFailed || layoutRequest === null;
-    // The node/edge SKIN stays the measured Celonis look in every mode.
-    const isClassic = true;
 
     const activityNodes: Node<ActivityNodeData>[] = visibleActivities.map((a) => ({
       id: a.id,
@@ -228,16 +217,11 @@ export function DfgCanvas({
           general.theme === "monochrome"
             ? 0
             : (a.frequency / Math.max(maxFreq, 1)) * general.colorIntensity,
-        highlighted: a.id === highlightedActivityId,
         // Every mode is top-down: source handle bottom, target handle top.
         handleOrientation: "vertical" as const,
-        ...(isClassic
-          ? {
-              variant: "celonis" as const,
-              countLabel: compactCount(a.frequency),
-              freqRatio: a.frequency / Math.max(maxFreq, 1),
-            }
-          : {}),
+        variant: "celonis" as const,
+        countLabel: compactCount(a.frequency),
+        freqRatio: a.frequency / Math.max(maxFreq, 1),
       },
     }));
 
@@ -255,7 +239,7 @@ export function DfgCanvas({
       let label: string | undefined;
       if (dfg.edgeLabel === "off") {
         label = undefined;
-      } else if (dfg.edgeLabel === "duration" || metric === "performance") {
+      } else if (dfg.edgeLabel === "duration") {
         label =
           typeof e.performance_seconds === "number"
             ? formatDuration(e.performance_seconds)
@@ -270,9 +254,9 @@ export function DfgCanvas({
         source: e.source,
         target: e.target,
         label,
-        labelStyle: { fill: "var(--muted-foreground)", fontSize: isClassic ? 11 : 10 },
+        labelStyle: { fill: "var(--muted-foreground)", fontSize: 11 },
         labelBgPadding: [4, 2] as [number, number],
-        labelBgBorderRadius: isClassic ? 11 : 4,
+        labelBgBorderRadius: 11,
         labelBgStyle: { fill: "var(--card)", stroke: "var(--border)", strokeWidth: 1 },
         type: edgeType,
         animated: false,
@@ -311,7 +295,7 @@ export function DfgCanvas({
             kind: "start",
             caseCount: total,
             orientation: "vertical",
-            ...(isClassic ? { variant: "celonis" as const } : {}),
+            variant: "celonis",
           } satisfies TerminalNodeData,
         });
         for (const a of visibleStarts) {
@@ -321,14 +305,9 @@ export function DfgCanvas({
             source: START_ID,
             target: a.id,
             type: edgeType,
-            label:
-              dfg.edgeLabel === "count" && metric !== "performance"
-                ? isClassic
-                  ? `# ${compactCount(c)}`
-                  : formatNumber(c)
-                : undefined,
-            labelStyle: { fill: "var(--muted-foreground)", fontSize: isClassic ? 11 : 10 },
-            ...(isClassic ? { labelBgBorderRadius: 11 } : {}),
+            label: dfg.edgeLabel === "count" ? `# ${compactCount(c)}` : undefined,
+            labelStyle: { fill: "var(--muted-foreground)", fontSize: 11 },
+            labelBgBorderRadius: 11,
             style: terminalStyle,
           });
         }
@@ -343,7 +322,7 @@ export function DfgCanvas({
             kind: "end",
             caseCount: total,
             orientation: "vertical",
-            ...(isClassic ? { variant: "celonis" as const } : {}),
+            variant: "celonis",
           } satisfies TerminalNodeData,
         });
         for (const a of visibleEnds) {
@@ -353,14 +332,9 @@ export function DfgCanvas({
             source: a.id,
             target: END_ID,
             type: edgeType,
-            label:
-              dfg.edgeLabel === "count" && metric !== "performance"
-                ? isClassic
-                  ? `# ${compactCount(c)}`
-                  : formatNumber(c)
-                : undefined,
-            labelStyle: { fill: "var(--muted-foreground)", fontSize: isClassic ? 11 : 10 },
-            ...(isClassic ? { labelBgBorderRadius: 11 } : {}),
+            label: dfg.edgeLabel === "count" ? `# ${compactCount(c)}` : undefined,
+            labelStyle: { fill: "var(--muted-foreground)", fontSize: 11 },
+            labelBgBorderRadius: 11,
             style: terminalStyle,
           });
         }
@@ -431,7 +405,7 @@ export function DfgCanvas({
         if (modeChanged || !laid) setFitNonce((v) => v + 1);
       };
 
-      if (!laid || !moves) {
+      if (!laid || !moves || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
         finish();
         return;
       }
@@ -489,8 +463,6 @@ export function DfgCanvas({
             rankByNode: (id) => positionByActivity.get(id),
             startTerminalId: START_ID,
             endTerminalId: END_ID,
-            routing: "celonis",
-            classic: true,
           }) as { nodes: Node<ActivityNodeData>[]; edges: Edge[] },
         );
       };
@@ -565,8 +537,6 @@ export function DfgCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     data,
-    metric,
-    highlightedActivityId,
     general.colorIntensity,
     general.theme,
     dfg.activitiesShown,
@@ -653,11 +623,14 @@ export function DfgCanvas({
 
   // Ensure the externally-controlled selectedNodeId is visually selected.
   // Don't clear other nodes' selection so rubber-band multi-select is preserved.
-  const decoratedNodes = nodes.map((n) =>
-    n.id === selectedNodeId && !n.selected ? { ...n, selected: true } : n,
+  const decoratedNodes = useMemo(
+    () => nodes.map((n) => (n.id === selectedNodeId && !n.selected ? { ...n, selected: true } : n)),
+    [nodes, selectedNodeId],
   );
-  const decoratedEdges = edges.map((e) =>
-    e.id === selectedEdgeId && !e.selected ? { ...e, selected: true } : e,
+  // Separate from the nodes: a drag changes those on every frame.
+  const decoratedEdges = useMemo(
+    () => edges.map((e) => (e.id === selectedEdgeId && !e.selected ? { ...e, selected: true } : e)),
+    [edges, selectedEdgeId],
   );
 
   if (!laid) return <CanvasLayoutSkeleton />;
@@ -671,8 +644,8 @@ export function DfgCanvas({
       fitViewKey={`${data.kind}-${data.activities.length}-${fitNonce}`}
       miniMap={general.showMinimap}
       showGrid={general.showGrid}
+      busy={isServerLayout && layoutQuery.isFetching}
       settings={<DfgCanvasSettings data={data} />}
-      settingsTourId="discovery-filters"
       onReset={() => resetPositions()}
       resetDescription="All dragged node positions for this module on this log will be discarded and the auto-layout will be reapplied. This cannot be undone."
       overlay={

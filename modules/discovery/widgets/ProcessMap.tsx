@@ -21,7 +21,8 @@ export default function ProcessMap({ logId }: { logId: string }) {
   return (
     <CardShell
       loading={isLoading}
-      empty={isError || !data || data.activities.length === 0}
+      error={isError && !data}
+      empty={!data || data.activities.length === 0}
       emptyText="No process map for the current filter."
     >
       {data && (

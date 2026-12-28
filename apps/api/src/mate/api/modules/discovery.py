@@ -44,7 +44,7 @@ class DiscoveredModule:
         return self.manifest.id
 
 
-def discover(*roots: Path) -> list[DiscoveredModule]:
+def discover(*roots: Path, invalid: dict[str, str] | None = None) -> list[DiscoveredModule]:
     """Return the union of filesystem-discovered + entry-point-discovered
     modules. Filesystem entries take precedence: if both surface the same
     `id`, the entry-point copy is ignored with a warning (lets a developer
@@ -58,7 +58,8 @@ def discover(*roots: Path) -> list[DiscoveredModule]:
     every module at boot. Rejecting an id collision is the upload path's job.
 
     Same policy for a folder whose ``manifest.yaml`` no longer validates: log
-    and skip. Discovery never raises on one bad folder.
+    and skip. Discovery never raises on one bad folder. ``invalid`` collects those,
+    folder name -> reason, so that the skip is not only in the log.
     """
 
     discovered: list[DiscoveredModule] = []
@@ -86,6 +87,8 @@ def discover(*roots: Path) -> list[DiscoveredModule]:
                 # everything else still loads. The upload path validates before
                 # writing, so this only catches folders already on disk.
                 log.error("modules.discovery.manifest_invalid", folder=str(entry), error=str(exc))
+                if invalid is not None:
+                    invalid[entry.name] = str(exc)
                 continue
             if manifest.id in seen_ids:
                 # Roots are scanned defaults-first, so the first-seen copy wins

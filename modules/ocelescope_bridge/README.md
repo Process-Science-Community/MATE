@@ -18,7 +18,9 @@ panel ──HTTP──▶ module.py (MATE API process)
 - `module.py` never imports `ocelescope` or plugin code. Ocelescope pins
   pm4py, duckdb, polars and pandas versions of its own, and plugins are
   third-party code; a separate interpreter keeps both away from the platform.
-  The runner gets a minimal environment (no platform secrets).
+  The runner gets a minimal environment, but it is no sandbox: it runs as the API's
+  user, with its files (every account's logs), its network and, through `/proc`, its
+  environment. Install only plugins whose code somebody has read.
 - `runner/run.py` mirrors Ocelescope's own backend: plugin discovery (package
   folder with `__init__.py`, optional `wheels/`), `Plugin.method_map()`,
   `configuration_input(**config)`, resource loading by schema hash, and
@@ -38,6 +40,14 @@ panel ──HTTP──▶ module.py (MATE API process)
   method take another plugin's result as input.
 - Runs, their views and their output files are stored in `ctx.cache`,
   so a log's data change clears them and resource chaining works across runs.
+- `runner/constraints.txt` pins every package of a new runtime. Its comment says how to
+  update it. A change of `requirements.txt` makes the installed runtime outdated: the
+  plugin modules are gone until an administrator runs *Set up runtime* again.
+- Every call starts an interpreter, and importing Ocelescope (mostly pm4py) takes about
+  4 s and 280 MB. Choice lists are therefore kept in `ctx.cache`, at most two are
+  computed at once, and runs wait in the job queue.
+- The runner ends when the API dies, holds a lock on its plugin's unpacked files so that
+  an update leaves them alone, and is the first process Linux kills when memory runs out.
 - The runtime is built by the `POST /setup` job with `uv` (needs network
   access to fetch Python 3.13 and the packages; in Docker, uv's Pythons live
   in `UV_PYTHON_INSTALL_DIR=/app/data/uv-python`, so the venv survives
@@ -58,7 +68,7 @@ panel ──HTTP──▶ module.py (MATE API process)
 - `OCEL.from_pm4py` fails on pm4py's default empty `object_changes` (untyped
   timestamp column); the runner always passes a typed frame.
 - Plugins built against older Ocelescope versions may use renamed classes in
-  `visualize()` (e.g. pm4py-discovery's token-based replay result uses `Table`
+  `visualize()` (e.g. the token-based replay result of pm4py-discovery 1.0.6 uses `Table`
   where 0.13 expects `TableViz`); the bridge shows that output's error and
   keeps the result downloadable.
 

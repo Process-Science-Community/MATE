@@ -28,17 +28,16 @@ export function ObjectTypeNode({ data, selected }: NodeProps<ObjectTypeNode>) {
   return (
     <div
       className={cn(
-        "relative rounded-xl border bg-card text-card-foreground shadow-sm transition-all",
+        "relative flex h-full w-full flex-col justify-center rounded-xl border bg-card text-card-foreground shadow-sm transition-all",
         selected && "ring-2 ring-primary ring-offset-2 ring-offset-background",
       )}
-      style={{ minWidth: 150 }}
     >
       <Handle type="target" position={target} className="!h-2 !w-2 !border-0 !bg-muted-foreground" />
 
       <div className="flex items-center gap-2 px-3 py-2">
         <Layers className="size-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0">
-          <div className="truncate text-sm font-medium">{data.label}</div>
+          <div className="truncate text-sm font-medium" title={data.label}>{data.label}</div>
           <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
             <span className="tabular-nums">{formatNumber(data.count)} objects</span>
             {intra > 0 && (

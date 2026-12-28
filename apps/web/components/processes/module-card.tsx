@@ -39,9 +39,13 @@ export function ModuleCard({ module, logId }: ModuleCardProps) {
   const isDegraded = !isDisabled && status === "degraded";
   const isUnavailable = !isDisabled && status === "unavailable";
 
-  const tooltipReasons = isDisabled
-    ? ["Disabled on the Modules page. Enable it there to open the module."]
-    : reasons;
+  // Said on the card, not in a tooltip: a touch screen and a keyboard cannot hover, and
+  // "unavailable" alone reads like a fault.
+  const blocked = isDisabled
+    ? { title: "Disabled.", reason: "Enable it on the Modules page to open it." }
+    : isUnavailable
+      ? { title: "Unavailable.", reason: reasons.join(" ") }
+      : null;
 
   // A real <Link> (not router.push) so navigation flows through an <a>: that
   // lets the global RouteProgress capture-listener fire the top loading bar,
@@ -82,26 +86,21 @@ export function ModuleCard({ module, logId }: ModuleCardProps) {
               Failed
             </Badge>
           )}
-          {isDisabled && (
-            <Badge className="h-5 border-0 bg-muted px-2 py-0 text-[9px] font-medium text-muted-foreground">
-              Disabled
-            </Badge>
-          )}
           {!isDisabled && isDegraded && (
             <Badge className="h-5 border-0 bg-amber-500/15 px-2 py-0 text-[9px] font-medium text-amber-700 dark:text-amber-400">
               Limited
             </Badge>
           )}
-          {!isDisabled && isUnavailable && (
-            <Badge className="h-5 border-0 bg-destructive/10 px-2 py-0 text-[9px] font-medium text-destructive">
-              Unavailable
-            </Badge>
-          )}
         </div>
+        {blocked && (
+          <p className="text-[11px] leading-snug">
+            <span className="font-medium">{blocked.title}</span> {blocked.reason}
+          </p>
+        )}
 
         {/* Description */}
         {module.description && (
-          <p className="line-clamp-2 flex-1 text-xs leading-snug text-muted-foreground">
+          <p className="line-clamp-2 text-xs leading-snug text-muted-foreground">
             {module.description}
           </p>
         )}
@@ -126,14 +125,14 @@ export function ModuleCard({ module, logId }: ModuleCardProps) {
     card
   );
 
-  if (tooltipReasons.length === 0) return content;
+  if (blocked || reasons.length === 0) return content;
 
   return (
     <Tooltip>
       <TooltipTrigger asChild>{content}</TooltipTrigger>
       <TooltipContent side="bottom" className="max-w-sm">
         <ul className="list-disc pl-4 text-xs">
-          {tooltipReasons.map((r, i) => (
+          {reasons.map((r, i) => (
             <li key={i}>{r}</li>
           ))}
         </ul>

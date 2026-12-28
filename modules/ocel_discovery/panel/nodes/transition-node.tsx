@@ -21,11 +21,11 @@ export function TransitionNode({ data, selected }: NodeProps<TransitionNode>) {
 
   if (data.silent) {
     return (
-      <div className="relative">
+      <div className="relative h-full w-full">
         <Handle type="target" position={target} className="!h-2 !w-2 !border-0 !bg-muted-foreground" />
         <div
           className={cn(
-            "h-7 w-12 rounded-md bg-foreground shadow-sm transition-all",
+            "h-full w-full rounded-md bg-foreground shadow-sm transition-all",
             selected && "ring-2 ring-primary ring-offset-2 ring-offset-background",
           )}
           title="τ (silent transition)"
@@ -36,11 +36,11 @@ export function TransitionNode({ data, selected }: NodeProps<TransitionNode>) {
   }
 
   return (
-    <div className="relative">
+    <div className="relative h-full w-full">
       <Handle type="target" position={target} className="!h-2 !w-2 !border-0 !bg-muted-foreground" />
       <div
         className={cn(
-          "flex h-9 min-w-[120px] items-center justify-center rounded-md border bg-card px-3 text-sm font-medium shadow-sm transition-all",
+          "flex h-full w-full items-center justify-center rounded-md border bg-card px-3 text-sm font-medium shadow-sm transition-all",
           selected && "ring-2 ring-primary ring-offset-2 ring-offset-background",
         )}
         title={data.label}

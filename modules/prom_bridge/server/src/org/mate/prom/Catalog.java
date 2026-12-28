@@ -61,8 +61,13 @@ public final class Catalog {
 	private Catalog() {
 	}
 
+	/** Names the Java method, not its index: ProM numbers a plugin's methods anew at every start. */
 	public static String variantId(PluginDescriptor p, int method) {
-		return p.getID().toString() + "#" + method;
+		StringBuilder signature = new StringBuilder(String.valueOf(methodName(p, method)));
+		for (Class<?> type : p.getParameterTypes(method)) {
+			signature.append(',').append(type.getName());
+		}
+		return p.getID().toString() + "#" + Server.sha256(signature.toString());
 	}
 
 	public static JsonObject describe(PluginManager manager) {
@@ -121,7 +126,8 @@ public final class Catalog {
 	 * ProM labels most variants of a plugin alike; they differ by parameter
 	 * types (Petri net / reset net / ...) or by the Java method (Alpha classic /
 	 * plus / ...). Give same-labelled variants a suffix naming what differs, drop
-	 * exact duplicates, and list variants that need no earlier result first.
+	 * exact duplicates, and list variants that need no earlier result first, then
+	 * those with fewer parameters.
 	 */
 	static JsonArray disambiguate(PluginDescriptor p, List<JsonObject> found, List<Integer> methods) {
 		Map<String, Integer> labelCount = new HashMap<>();
@@ -164,7 +170,9 @@ public final class Catalog {
 				kept.add(v);
 			}
 		}
-		kept.sort((a, b) -> Boolean.compare(a.get("needs_results").getAsBoolean(), b.get("needs_results").getAsBoolean()));
+		kept.sort(java.util.Comparator.<JsonObject, Boolean>comparing(v -> v.get("needs_results").getAsBoolean())
+				.thenComparing(v -> v.getAsJsonArray("params").size())
+				.thenComparing(v -> v.get("label").getAsString()).thenComparing(v -> v.get("id").getAsString()));
 		JsonArray out = new JsonArray();
 		kept.forEach(out::add);
 		return out;

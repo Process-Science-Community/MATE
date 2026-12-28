@@ -15,7 +15,7 @@ dependencies = [
     # platform's. zstandard is required by module.py to decompress uploaded
     # .tar.zst model archives.
     "tensorflow>=2.18,<2.21",
-    "Pillow>=10.0",
+    "Pillow>=10.1",
     "zstandard>=0.22",
 ]
 

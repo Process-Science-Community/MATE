@@ -275,7 +275,7 @@ export const chartSpecs: VizSpec[] = [
     accepts: ["table", "kpi"],
     fields: CATEGORY_FIELDS,
     options: options({
-      top_n: { ...TOP_N, title: "Top N slices (rest = Other)", description: "0 keeps data order (first 12)." },
+      top_n: { ...TOP_N, title: "Top N slices (rest = Other)", description: "0 keeps the order of the data. At most 8, then Other." },
     }),
     defaults: { w: 3, h: 8, minW: 2, minH: 5 },
     Component: PieViz,

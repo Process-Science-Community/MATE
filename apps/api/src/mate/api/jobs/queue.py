@@ -7,7 +7,8 @@ workers, so a slow module never keeps anyone from getting their data in. Within 
     forty queued jobs of one account cost another account one job of waiting, not forty;
   - a user's own jobs go by priority, then in the order they were queued. Priority only
     orders one user's jobs: module authors set it, and it must not overtake other people;
-  - only one ``big`` job of the import lane runs at a time (memory), smaller ones pass it;
+  - ``big`` jobs of a lane never occupy all of its workers, smaller ones pass them: a big
+    import (memory) runs alone, and a module's ``@job(long=True)`` leaves a worker free;
   - the jobs of a user who paused their queue stay where they are.
 """
 
@@ -81,14 +82,16 @@ class JobQueue:
         finally:
             self._changed.discard(future)
 
-    def take(self, lane: Lane) -> QueuedJob | None:
+    def take(self, lane: Lane, max_big: int = 1) -> QueuedJob | None:
         """The next job of *lane*, counted as running until ``done``."""
         running = Counter(job.user_id for job in self._running.values())
-        big_running = any(job.big for job in self._running.values())
+        big_running = sum(job.big and job.lane == lane for job in self._running.values())
         ready = [
             job
             for job in self._waiting.values()
-            if job.lane == lane and job.user_id not in self.paused and not (job.big and big_running)
+            if job.lane == lane
+            and job.user_id not in self.paused
+            and not (job.big and big_running >= max_big)
         ]
         if not ready:
             return None

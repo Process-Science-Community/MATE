@@ -57,7 +57,7 @@ run with unbuffered/line-buffered stdout+stderr - both pipes are captured by
 the host, logged, and mirrored into the per-job log ring, so `stderr` is the
 right place for crash tracebacks.
 
-After connecting, the worker MUST send `ready` (§4) within **30 seconds** of
+After connecting, the worker MUST send `ready` (§4) within **60 seconds** of
 being spawned, or the host kills it and the module fails to mount.
 
 ### Parent-death guard (required)
@@ -132,6 +132,7 @@ sends one notification:
       "job": {                                                              // optional
         "progress": true,        // handler reports progress ticks
         "priority": 0,
+        "long": false,           // may take minutes; never occupies every worker
         "cancellable": true,
         "result_url": null,      // route path a finished job's UI links to
         "title": "Alpha Miner",  // static string or null
@@ -212,12 +213,13 @@ Immutable per-call facts the worker answers locally, without a round-trip:
 | `workdir` | string | Absolute path of a per-call scratch directory on a filesystem **shared with the host**. Deleted by the host when the call ends. |
 | `config` | object | The module's config values: the user's own values merged with the log's dataset-scoped ones. |
 | `capabilities` | string[] | Module ids + capability names visible to the calling user - answers `registry.has(...)` locally. |
+| `is_admin` | boolean? | Whether the calling user has the platform's admin role. Absent = `false`. |
 | `events_path` | string? | Absolute path of the log's raw `events.parquet`. |
 | `cases_path` | string? | Absolute path of `cases.parquet` (when the log has one). |
 | `active_filter` | array? | The committed event-filter definition (JSON), `null`/absent = no filter. NOTE: `events_path` is the **unfiltered** file - use `ctx.event_log.materialize` or the `events` SQL view for filter-aware data. |
 | `cache_dir` | string? | Absolute path of the module's result-cache directory for this log (shared filesystem). |
 
-**Data-wall rule:** the optional keys may be **absent** (AI/restricted
+**Data-wall rule:** the optional path keys may be **absent** (AI/restricted
 contexts deliberately omit the raw-data paths). An SDK MUST surface "absent"
 as an explicit error when the author touches that surface (e.g. a
 `DataWallException`), and MUST NOT guess paths or fall back to defaults.
@@ -236,7 +238,7 @@ cancel sentinel (§8) - that is the cooperative cancellation poll point.
 | `ctx.cache.get` | `key`: string | cache envelope (below) |
 | `ctx.cache.set` | `key`: string, `value`: cache envelope | null |
 | `ctx.cache.exists` | `key`: string | bool |
-| `ctx.cache.is_current` | `key`: string | bool: the entry exists and was computed on the log's current data by the installed module version |
+| `ctx.cache.is_current` | `key`: string, `since`: string? | bool: the entry exists and was computed on the log's current data by the installed module version, or by any from version `since` on |
 | `ctx.cache.delete` | `key`: string | null |
 | `ctx.registry.call` | `capability`: string, `kwargs`: object | any JSON |
 | `ctx.progress.update` | `current`: number, `message`: string?, `total`: number?, `stage`: string? | null |
@@ -326,7 +328,8 @@ EOF outside a deliberate shutdown, the host fails all in-flight calls and
 counter resets after the worker has been up for a stable period). If the
 worker crash-loops past the attempt cap, the bridge enters a failed state and
 every call errors immediately until the module is fixed/reloaded. Workers
-should therefore be safe to restart at any time and treat every `call` as
+and the workers started with the platform are stopped once their handlers are known and
+started again by the first call. Workers should therefore be safe to restart at any time and treat every `call` as
 potentially the first after a restart (no cross-call in-memory state).
 
 ## 9. Bridge-mounted module limitations (v1)
@@ -348,7 +351,8 @@ Relative to Python in-process modules:
 ### In the module sandbox
 
 An uploaded module's worker (`modules/sandbox.py`, Python only) gets less. The snapshot
-carries `"sandbox": true`, `log_id`, `module_id`, `workdir`, `config` and `active_filter`.
+carries `"sandbox": true`, `log_id`, `module_id`, `workdir`, `config` and `active_filter`,
+but not `is_admin`: `ctx.is_admin` is `False` for everyone there.
 Of §7 the host answers `ctx.cache.*` (JSON envelopes), `ctx.progress.update`,
 `ctx.logger.log`, `ctx.cancel.check` and `ctx.event_log.export`, which returns the paths of
 a private copy of the log, `{"events": path, "cases": path?}`, for the worker to query
@@ -360,7 +364,7 @@ are validated, `guidance` and `result_url` are ignored.
 An SDK/worker implementation is conformant when it:
 
 1. connects to the socket from the launch argv and sends `ready` (with
-   `protocol`, complete `handlers`, `guidance` when applicable) within 30 s;
+   `protocol`, complete `handlers`, `guidance` when applicable) within 60 s;
 2. answers `ping`, `shutdown`, and unknown methods per §5/§3;
 3. dispatches overlapping `call`s concurrently and serializes frame writes;
 4. keeps independent id spaces and drops unknown/`null`-id responses;

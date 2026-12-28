@@ -1,15 +1,24 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
-import { AlertTriangle } from "lucide-react";
+import { lazy, Suspense, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { cn } from "@/lib/cn";
-import { EmptyState } from "@/components/empty-state";
+import { formatNumber } from "@/lib/format";
+import { PanelBody, PanelError, PanelNotice } from "@/components/module-panel";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { CANVAS_HEIGHT } from "@/components/visualizations/canvases/shared/canvas-controls";
+import { CanvasMessage } from "@/components/visualizations/canvases/shared/canvas-shell";
 import { CanvasComputingState } from "@/components/visualizations/canvases/shared/canvas-skeleton";
 
-import { BpmnCanvas, DEFAULT_BPMN_DECOR, type BpmnDecor } from "./canvases/BpmnCanvas";
-import { buildFrequencyMaps, heatColor, HEAT_BUCKETS } from "./bpmn-decorate";
+import {
+  DEFAULT_BPMN_DECOR,
+  HEAT_BUCKETS,
+  buildFrequencyMaps,
+  heatColor,
+  type BpmnDecor,
+} from "./bpmn-frequency";
 import { BpmnCanvasSettings } from "./bpmn-canvas-controls";
 import { DfgCanvas } from "./canvases/DfgCanvas";
 import { HeuristicsNetCanvas } from "./canvases/HeuristicsNetCanvas";
@@ -19,6 +28,7 @@ import { PrefixTreeCanvas } from "./canvases/PrefixTreeCanvas";
 import { ProcessTreeCanvas } from "./canvases/ProcessTreeCanvas";
 import { ProcessTreeCanvasSettings, type TreeAlgo } from "./process-tree-canvas-controls";
 import { DfgDetailsPanel } from "./dfg-details-panel";
+import { HeuristicsCanvasSettings } from "./heuristics-canvas-controls";
 import { DiscoverySettingsProvider, useMiningThresholds } from "./discovery-settings-context";
 
 import {
@@ -38,104 +48,67 @@ import {
   type HeuristicsThresholds,
 } from "./queries";
 
-type View = "dfg" | "petri" | "tree" | "prefix-tree" | "heuristics" | "bpmn";
-const VIEWS: { value: View; label: string }[] = [
-  { value: "dfg", label: "DFG" },
-  { value: "petri", label: "Petri Net" },
-  { value: "tree", label: "Process Tree" },
-  { value: "prefix-tree", label: "Prefix Tree" },
-  { value: "heuristics", label: "Heuristics Net" },
-  { value: "bpmn", label: "BPMN" },
+// bpmn-js is most of this panel; it is only downloaded once there is a diagram to draw.
+const BpmnCanvas = lazy(() => import("./canvases/BpmnCanvas"));
+
+const VIEWS = [
+  { value: "dfg", label: "DFG", Tab: DfgTab },
+  { value: "petri", label: "Petri Net", Tab: PetriTab },
+  { value: "tree", label: "Process Tree", Tab: ProcessTreeTab },
+  { value: "prefix-tree", label: "Prefix Tree", Tab: PrefixTreeTab },
+  { value: "heuristics", label: "Heuristics Net", Tab: HeuristicsTab },
+  { value: "bpmn", label: "BPMN", Tab: BpmnTab },
 ];
 
 export function DiscoveryPanel({ logId, moduleId }: { logId: string; moduleId: string }) {
   return (
     <DiscoverySettingsProvider logId={logId} moduleId={moduleId}>
-      <DiscoveryPanelContent logId={logId} />
+      <PanelBody>
+        <Tabs defaultValue="dfg" className="min-w-0 gap-3">
+          {/* Six tabs are wider than a phone: the list scrolls, not the page. */}
+          <div className="max-w-full overflow-x-auto">
+            <TabsList aria-label="Discovery visualisations">
+              {VIEWS.map((v) => (
+                <TabsTrigger key={v.value} value={v.value}>
+                  {v.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+          {VIEWS.map(({ value, Tab }) => (
+            <TabsContent key={value} value={value} className="min-w-0">
+              <Tab logId={logId} />
+            </TabsContent>
+          ))}
+        </Tabs>
+      </PanelBody>
     </DiscoverySettingsProvider>
   );
 }
 
-function DiscoveryPanelContent({ logId }: { logId: string }) {
-  const [view, setView] = useState<View>("dfg");
-
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-3">
-        <div
-          role="tablist"
-          aria-label="Discovery visualisations"
-          className="inline-flex flex-1 max-w-3xl items-center gap-1 rounded-lg bg-muted p-[3px]"
-        >
-          {VIEWS.map((v) => {
-            const isActive = view === v.value;
-            return (
-              <button
-                key={v.value}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                data-state={isActive ? "active" : "inactive"}
-                onClick={() => setView(v.value)}
-                className={cn(
-                  "flex-1 cursor-pointer rounded-md px-3 py-1.5 text-sm font-medium transition-all",
-                  isActive
-                    ? "bg-background text-foreground shadow-sm"
-                    : "text-foreground/60 hover:text-foreground",
-                )}
-              >
-                {v.label}
-              </button>
-            );
-          })}
-        </div>
-
-      </div>
-
-      <div className="space-y-3">
-        {view === "dfg" && <DfgTab logId={logId} />}
-        {view === "petri" && <PetriTab logId={logId} />}
-        {view === "tree" && <ProcessTreeTab logId={logId} />}
-        {view === "prefix-tree" && <PrefixTreeTab logId={logId} />}
-        {view === "heuristics" && <HeuristicsTab logId={logId} />}
-        {view === "bpmn" && <BpmnTab logId={logId} />}
-      </div>
-    </div>
-  );
-}
-
-// --------------------------------------------------------------------------
-// Frame helpers
-// --------------------------------------------------------------------------
-
-function CanvasFrame({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="relative h-[640px] w-full overflow-hidden rounded-xl border bg-card">
-      {children}
-    </div>
-  );
+interface MiningError {
+  error: unknown;
+  isFetching: boolean;
+  refetch: () => unknown;
 }
 
 /**
- * Every view here is *mined* from the event log - there is no model to upload
- * and nothing to fetch that a user could have forgotten to provide. A bare
- * skeleton over that read as "something is missing", so each view names what is
- * being computed instead. `CanvasComputingState` lives in `apps/web` because
- * Tailwind never scans `modules/**`.
+ * A view that could not be mined. Its settings stay on the canvas: after a refused miner,
+ * choosing another one there is the way back.
  */
-function CanvasSkeleton({ label, description }: { label: string; description?: string }) {
-  return <CanvasComputingState title={label} description={description} />;
-}
-
-function CanvasError({ message }: { message: string }) {
+function MiningFailed({
+  query,
+  what,
+  settings,
+}: {
+  query: MiningError;
+  what: string;
+  settings?: ReactNode;
+}) {
   return (
-    <CanvasFrame>
-      <EmptyState
-        icon={AlertTriangle}
-        title="Could not compute discovery"
-        description={message}
-      />
-    </CanvasFrame>
+    <CanvasMessage settings={settings} busy={query.isFetching}>
+      <PanelError error={query.error} what={what} onRetry={() => void query.refetch()} />
+    </CanvasMessage>
   );
 }
 
@@ -160,31 +133,30 @@ function useSticky<T>(value: T | undefined): T | undefined {
 // --------------------------------------------------------------------------
 
 function DfgTab({ logId }: { logId: string }) {
-  const { data, isLoading, isError, error } = useDiscoveryDfg(logId);
+  const q = useDiscoveryDfg(logId);
   const [selected, setSelected] = useState<{ kind: "node" | "edge"; id: string } | null>(null);
 
-  if (isLoading) return <CanvasSkeleton label="Mining the directly-follows graph" />;
-  if (isError || !data) return <CanvasError message={(error as Error)?.message ?? "Unknown error"} />;
+  const { data } = q;
+  if (q.isError && !q.data) return <MiningFailed query={q} what="the process map" />;
+  if (!data) return <CanvasComputingState title="Mining the directly-follows graph" />;
 
   return (
-    <CanvasFrame>
-      <DfgCanvas
-        data={data}
-        selectedNodeId={selected?.kind === "node" ? selected.id : null}
-        selectedEdgeId={selected?.kind === "edge" ? selected.id : null}
-        onSelect={setSelected}
-        overlay={
-          selected ? (
-            <DfgDetailsPanel
-              data={data}
-              selectedNodeId={selected.kind === "node" ? selected.id : null}
-              selectedEdgeId={selected.kind === "edge" ? selected.id : null}
-              onClose={() => setSelected(null)}
-            />
-          ) : null
-        }
-      />
-    </CanvasFrame>
+    <DfgCanvas
+      data={data}
+      selectedNodeId={selected?.kind === "node" ? selected.id : null}
+      selectedEdgeId={selected?.kind === "edge" ? selected.id : null}
+      onSelect={setSelected}
+      overlay={
+        selected ? (
+          <DfgDetailsPanel
+            data={data}
+            selectedNodeId={selected.kind === "node" ? selected.id : null}
+            selectedEdgeId={selected.kind === "edge" ? selected.id : null}
+            onClose={() => setSelected(null)}
+          />
+        ) : null
+      }
+    />
   );
 }
 
@@ -218,13 +190,11 @@ function PetriTab({ logId }: { logId: string }) {
     />
   );
 
-  if (q.isError) return <CanvasError message={(q.error as Error)?.message ?? "Unknown error"} />;
-  if (!shown) return <CanvasSkeleton label="Mining the Petri net" />;
+  if (q.isError && !q.data) return <MiningFailed query={q} what="the Petri net" settings={settings} />;
+  if (!shown) return <CanvasComputingState title="Mining the Petri net" />;
 
   return (
-    <CanvasFrame>
-      <PetriNetCanvas data={shown} settings={settings} busy={q.isFetching} />
-    </CanvasFrame>
+    <PetriNetCanvas data={shown} settings={settings} busy={q.isFetching} />
   );
 }
 
@@ -250,26 +220,31 @@ function ProcessTreeTab({ logId }: { logId: string }) {
     />
   );
 
-  if (q.isError) return <CanvasError message={(q.error as Error)?.message ?? "Unknown error"} />;
-  if (!shown) return <CanvasSkeleton label="Mining the process tree" />;
+  if (q.isError && !q.data) return <MiningFailed query={q} what="the process tree" settings={settings} />;
+  if (!shown) return <CanvasComputingState title="Mining the process tree" />;
 
   return (
-    <CanvasFrame>
-      <ProcessTreeCanvas data={shown} settings={settings} busy={q.isFetching} />
-    </CanvasFrame>
+    <ProcessTreeCanvas data={shown} settings={settings} busy={q.isFetching} />
   );
 }
 
 function PrefixTreeTab({ logId }: { logId: string }) {
-  const { data, isLoading, isError, error } = useDiscoveryPrefixTree(logId);
+  const q = useDiscoveryPrefixTree(logId);
 
-  if (isLoading) return <CanvasSkeleton label="Building the prefix tree" />;
-  if (isError || !data) return <CanvasError message={(error as Error)?.message ?? "Unknown error"} />;
+  const { data } = q;
+  if (q.isError && !q.data) return <MiningFailed query={q} what="the prefix tree" />;
+  if (!data) return <CanvasComputingState title="Building the prefix tree" />;
 
   return (
-    <CanvasFrame>
+    <div className="space-y-3">
       <PrefixTreeCanvas data={data} />
-    </CanvasFrame>
+      {data.nodes.length < data.total && (
+        <PanelNotice>
+          The {formatNumber(data.nodes.length)} most frequent of {formatNumber(data.total)} nodes are
+          shown. Filter the log to see rarer beginnings.
+        </PanelNotice>
+      )}
+    </div>
   );
 }
 
@@ -288,13 +263,11 @@ function HeuristicsTab({ logId }: { logId: string }) {
   const q = useDiscoveryHeuristicsNet(logId, queryThresholds, thresholds !== null);
   const shown = useSticky(q.data);
 
-  if (q.isError) return <CanvasError message={(q.error as Error)?.message ?? "Unknown error"} />;
-  if (!shown) return <CanvasSkeleton label="Mining the heuristics net" />;
+  if (q.isError && !q.data) return <MiningFailed query={q} what="the heuristics net" settings={<HeuristicsCanvasSettings />} />;
+  if (!shown) return <CanvasComputingState title="Mining the heuristics net" />;
 
   return (
-    <CanvasFrame>
-      <HeuristicsNetCanvas data={shown} busy={q.isFetching} />
-    </CanvasFrame>
+    <HeuristicsNetCanvas data={shown} busy={q.isFetching} />
   );
 }
 
@@ -332,42 +305,44 @@ function BpmnTab({ logId }: { logId: string }) {
     />
   );
 
-  if (q.isError) return <CanvasError message={(q.error as Error)?.message ?? "Unknown error"} />;
+  if (q.isError && !q.data) return <MiningFailed query={q} what="the BPMN model" settings={settings} />;
   if (!shown)
     return (
-      <CanvasSkeleton
-        label="Mining the BPMN model"
+      <CanvasComputingState
+        title="Mining the BPMN model"
         description="This diagram is derived from your events with the Inductive Miner — there is no model to upload here. The first run on a large log can take a minute; the result is cached afterwards."
       />
     );
 
   return (
-    <>
-      <CanvasFrame>
+    <div className="space-y-3">
+      <div className={cn(CANVAS_HEIGHT, "relative w-full overflow-hidden rounded-xl border bg-card")}>
         {/* No `key` on the canvas: it re-imports new XML in place, so a re-mine
             keeps the viewer – and this settings popover – mounted. */}
-        <BpmnCanvas
-          xml={shown.xml}
-          freq={freq}
-          decor={decor}
-          searchQuery={search.q}
-          searchNonce={search.nonce}
-          onSearchResult={(found) => {
-            if (!found) toast.error(`No activity matching “${search.q}”`);
-          }}
-          settings={settings}
-          // The BPMN model is derived, not dragged – so "reset" here is this
-          // view's own state: the structural filter back to the unpruned
-          // Inductive Miner and the overlay back to its defaults. The canvas
-          // re-frames on top. (The search highlight expires on its own.)
-          onReset={() => {
-            setFreqFilter(0);
-            setDecor(DEFAULT_BPMN_DECOR);
-          }}
-          busy={q.isFetching}
-        />
+        <Suspense fallback={<Skeleton className="h-full w-full" />}>
+          <BpmnCanvas
+            xml={shown.xml}
+            freq={freq}
+            decor={decor}
+            searchQuery={search.q}
+            searchNonce={search.nonce}
+            onSearchResult={(found) => {
+              if (!found) toast.error(`No activity matching “${search.q}”`);
+            }}
+            settings={settings}
+            // The BPMN model is derived, not dragged – so "reset" here is this
+            // view's own state: the structural filter back to the unpruned
+            // Inductive Miner and the overlay back to its defaults. The canvas
+            // re-frames on top. (The search highlight expires on its own.)
+            onReset={() => {
+              setFreqFilter(0);
+              setDecor(DEFAULT_BPMN_DECOR);
+            }}
+            busy={q.isFetching}
+          />
+        </Suspense>
         {decor.heatmap && freq.maxActivity > 0 && <HeatLegend maxActivity={freq.maxActivity} />}
-      </CanvasFrame>
+      </div>
       {/* Plain text, not a link: `next/link` isn't a runtime external, and users
           kept reading this read-only mined diagram as a slot for their own
           model. Naming the module that *does* take an upload is enough. */}
@@ -375,7 +350,7 @@ function BpmnTab({ logId }: { logId: string }) {
         Have your own reference model? Upload it in the Conformance module to compare it against
         what actually happened.
       </p>
-    </>
+    </div>
   );
 }
 
@@ -384,10 +359,11 @@ function HeatLegend({ maxActivity }: { maxActivity: number }) {
     heatColor((i + 1) / HEAT_BUCKETS).fill,
   ).join(", ");
   return (
-    <div className="absolute left-3 top-3 z-10 flex items-center gap-2 rounded-md border bg-card/90 px-2.5 py-1.5 text-[11px] shadow-sm backdrop-blur">
+    // On a phone the toolbar takes the whole first row.
+    <div className="absolute left-3 top-14 z-10 flex items-center gap-2 rounded-md border bg-card/90 whitespace-nowrap sm:top-3 px-2.5 py-1.5 text-[11px] shadow-sm backdrop-blur">
       <span className="text-muted-foreground">Less</span>
       <div
-        className="h-2.5 w-24 rounded-sm border"
+        className="h-2.5 w-14 rounded-sm border sm:w-24"
         style={{ background: `linear-gradient(to right, ${gradient})` }}
       />
       <span className="text-muted-foreground">More used</span>

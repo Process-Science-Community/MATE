@@ -29,6 +29,7 @@ from mate.sdk import Module, ModuleContext, job, on_event, route
 from .dfg_sql import compute_dfg
 from .layout.model import LAYOUT_VERSION
 from .serializers import (
+    most_frequent_prefixes,
     serialize_bpmn,
     serialize_dfg,
     serialize_heuristics_net,
@@ -814,8 +815,10 @@ class DiscoveryModule(Module):
         )
 
     @route.get("/prefix-tree")
-    async def prefix_tree(self, ctx: ModuleContext) -> dict[str, Any]:
-        return await _cached_or_compute(ctx, "prefix_tree", lambda: self._compute_prefix_tree(ctx))
+    async def prefix_tree(self, ctx: ModuleContext, *, limit: int | None = None) -> dict[str, Any]:
+        """The whole tree, or with ``limit`` its most frequent prefixes and the ``total``."""
+        tree = await _cached_or_compute(ctx, "prefix_tree", lambda: self._compute_prefix_tree(ctx))
+        return tree if limit is None else most_frequent_prefixes(tree, max(1, limit))
 
     # -- BPMN -----------------------------------------------------------------
 
@@ -862,7 +865,8 @@ class DiscoveryModule(Module):
     # -- precompute on import -------------------------------------------------
 
     @on_event("log.imported")
-    @job(progress=False, title="Discovery - process map")
+    # Milliseconds of work for the page someone is waiting on: ahead of their queued long jobs.
+    @job(progress=False, priority=10, title="Discovery - process map")
     async def precompute(self, ctx: ModuleContext, payload: dict[str, Any]) -> None:
         """The graph the page opens with, and nothing else (see the module docstring)."""
         await ctx.cache.set("dfg", await self._compute_dfg(ctx))

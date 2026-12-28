@@ -1,6 +1,7 @@
 "use client";
 
 import { formatDuration, formatNumber } from "@/lib/format";
+import { PanelSection } from "@/components/module-panel";
 import {
   Table,
   TableBody,
@@ -34,7 +35,9 @@ export function ObjectTypeStats({
           className="rounded-md border border-border/60 bg-muted/20 px-3 py-2"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-sm font-medium">{t.type}</span>
+            <span className="truncate text-sm font-medium" title={t.type}>
+              {t.type}
+            </span>
             <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
               {formatNumber(t.objects)} objects
             </span>
@@ -75,14 +78,12 @@ function Stat({ label, value }: { label: string; value: string }) {
 /** Full lifecycle summary: per-type stats plus the longest-lived objects. */
 export function ObjectsSummary({ data }: { data: ObjectsSummaryData }) {
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      <div className="space-y-2">
-        <h3 className="text-sm font-medium">Object types</h3>
+    <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+      <PanelSection title="Object types">
         <ObjectTypeStats types={data.types} hasInteracting={data.has_interacting} />
-      </div>
+      </PanelSection>
 
-      <div className="space-y-2">
-        <h3 className="text-sm font-medium">Longest-lived objects</h3>
+      <PanelSection title="Longest-lived objects">
         {data.top_objects.length === 0 ? (
           <p className="py-6 text-center text-xs text-muted-foreground">No objects to rank.</p>
         ) : (
@@ -115,7 +116,7 @@ export function ObjectsSummary({ data }: { data: ObjectsSummaryData }) {
             </Table>
           </div>
         )}
-      </div>
+      </PanelSection>
     </div>
   );
 }

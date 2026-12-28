@@ -21,7 +21,6 @@ export interface OutputDataResult {
   envelope?: OutputEnvelope;
   shape?: OutputShape;
   isLoading: boolean;
-  isError: boolean;
   /** The item's output_ref points at a module/output not in the catalog
    * (module uninstalled or output removed). */
   missing: boolean;
@@ -50,7 +49,7 @@ export interface OutputDataResult {
  */
 export function useOutputData(item: DashboardItem, logId: string | null): OutputDataResult {
   const ref = item.output_ref ?? null;
-  const { data: catalog } = useOutputCatalog();
+  const { data: catalog, isLoading: catalogLoading } = useOutputCatalog();
   const entry = catalog?.find(
     (e) => e.module_id === ref?.module_id && e.output_id === ref?.output_id,
   );
@@ -106,8 +105,7 @@ export function useOutputData(item: DashboardItem, logId: string | null): Output
   return {
     envelope,
     shape,
-    isLoading: enabled && q.isLoading,
-    isError: q.isError,
+    isLoading: Boolean(ref && logId) && (catalogLoading || (enabled && q.isLoading)),
     missing: Boolean(catalog && ref && !entry),
   };
 }

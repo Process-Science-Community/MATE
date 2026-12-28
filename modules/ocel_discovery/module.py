@@ -262,7 +262,7 @@ class OcelDiscoveryModule(Module):
         async with ctx.object_log as ol:
             type_rows = await ol.duckdb_fetch(
                 'SELECT "ocel:type" AS t, COUNT(*) AS n FROM ocel_objects '
-                'GROUP BY "ocel:type" ORDER BY n DESC'
+                'GROUP BY "ocel:type" ORDER BY n DESC, t'
             )
             (events_count,) = (await ol.duckdb_fetch("SELECT COUNT(*) FROM ocel_events"))[0]
             (activities_count,) = (
@@ -326,7 +326,7 @@ class OcelDiscoveryModule(Module):
         async with ctx.object_log as ol:
             type_rows = await ol.duckdb_fetch(
                 'SELECT "ocel:type" AS t, COUNT(*) AS n FROM ocel_objects '
-                'GROUP BY "ocel:type" ORDER BY n DESC'
+                'GROUP BY "ocel:type" ORDER BY n DESC, t'
             )
             if graph_type == "object_interaction":
                 # Object type is functionally determined by oid, so DISTINCT over
@@ -416,13 +416,13 @@ class OcelDiscoveryModule(Module):
                 "  FROM ocel_relations GROUP BY 1, 2"
                 ") SELECT t, COUNT(*) AS objects, median(dur_s) AS median_dur, "
                 "  avg(dur_s) AS avg_dur, avg(n_events) AS avg_events "
-                "FROM per_obj GROUP BY t ORDER BY objects DESC"
+                "FROM per_obj GROUP BY t ORDER BY objects DESC, t"
             )
             top_rows = await ol.duckdb_fetch(
                 'SELECT "ocel:oid" AS oid, "ocel:type" AS t, '
                 '  epoch(MAX("ocel:timestamp")) - epoch(MIN("ocel:timestamp")) AS dur_s, '
                 "  COUNT(*) AS n_events "
-                "FROM ocel_relations GROUP BY 1, 2 ORDER BY dur_s DESC LIMIT 50"
+                "FROM ocel_relations GROUP BY 1, 2 ORDER BY dur_s DESC, oid LIMIT 50"
             )
             interacting = await self._avg_interacting(ol)
 
