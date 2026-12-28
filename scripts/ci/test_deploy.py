@@ -342,3 +342,17 @@ def test_a_migration_without_a_way_back_asks_before_it_loses_data(vm: Vm) -> Non
     assert vm.deploy("--rollback", "--restore-dump").returncode == 0
     assert vm.runs(vm.first)
     assert vm.docker["db"] == {"schema": "0001", "users": ["anna"]}
+
+
+def test_the_temporary_server_of_a_first_start_is_not_ready(tmp_path: Path) -> None:
+    """The postgres image first runs a server that answers on the socket only, then stops it.
+    A restore on an empty machine took it for the database and broke off."""
+    docker = tmp_path / "docker"
+    docker.write_text('#!/bin/sh\ncase "$*" in *" -h 127.0.0.1"*) exit 2 ;; esac\nexit 0\n')
+    docker.chmod(0o755)
+    ready = subprocess.run(
+        ["bash", "-c", f". {ROOT}/scripts/lib/ops.sh; db_ready app-db mate"],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        check=False,
+    )
+    assert ready.returncode == 2

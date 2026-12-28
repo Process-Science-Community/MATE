@@ -75,7 +75,9 @@ wait_until() { # wait_until <seconds> <command...>
 
 # ── Databases: "app-db mate" and "keycloak-db keycloak"; user and database share a name ──
 
-db_ready() { compose exec -T "$1" pg_isready -q -U "$2" -d "$2" < /dev/null; }
+# Over TCP: on its first start the image runs a temporary server that only answers on the socket
+# and stops again. Taking that one for ready broke a restore on an empty machine.
+db_ready() { compose exec -T "$1" pg_isready -q -h 127.0.0.1 -U "$2" -d "$2" < /dev/null; }
 db_query() { compose exec -T "$1" psql -U "$2" -d "$2" -v ON_ERROR_STOP=1 -qAtc "$3" < /dev/null; }
 
 dump_db() { # dump_db <service> <name> <file>
