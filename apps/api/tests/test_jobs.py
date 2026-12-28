@@ -634,3 +634,36 @@ async def test_worker_execution_jobs_share_the_offload_caps(tmp_path: Path) -> N
         results = await asyncio.gather(*tasks)
         loader_mod.JobWorker = original  # type: ignore[misc]
     assert results == ["ok"] * 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended", ["completed", "failed"])
+async def test_the_stream_of_a_job_that_is_already_over_says_so_and_ends(
+    client: AsyncClient, ended: str
+) -> None:
+    """A short job is over before the browser has opened its stream. The page waits for
+    `job.completed` / `job.failed`, so without one its button stayed on "Running" forever."""
+    from mate.api.db.engine import get_sessionmaker
+    from mate.api.db.models import Job
+
+    from .conftest import TEST_USER_ID
+
+    await client.get("/api/v1/jobs")  # creates the user row
+    async with get_sessionmaker()() as session:
+        job = Job(
+            id=f"job-over-{ended}",
+            user_id=TEST_USER_ID,
+            type="t",
+            title="T",
+            payload_json={},
+            status=ended,
+            error="no such column" if ended == "failed" else None,
+        )
+        session.add(job)
+        await session.commit()
+
+    async with asyncio.timeout(10):
+        reply = await client.get(f"/api/v1/jobs/job-over-{ended}/stream")
+    events = [json.loads(line[6:]) for line in reply.text.splitlines() if line.startswith("data: ")]
+    assert [e["topic"] for e in events] == ["job.snapshot", f"job.{ended}"]
+    assert events[-1]["payload"]["error"] == ("no such column" if ended == "failed" else None)

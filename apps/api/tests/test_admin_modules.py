@@ -229,3 +229,32 @@ async def test_withhold_non_default_rejected(admin_client: AsyncClient) -> None:
         "/api/v1/admin/modules/plain_mod/withhold", json={"withheld": True}
     )
     assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_modules_that_do_not_run_are_reported(tmp_path) -> None:
+    """A module that failed to start was only missing from the list: its users thought it had
+    been removed, and nobody was told. The reason stays with the admins."""
+    root = tmp_path / "modules"
+    manifest = "id: {0}\nname: {0}\nversion: 1.0.0\ncategory: other\n"
+    for mid, extra in {
+        "crashes": "",
+        "needs_it": "requirements:\n  modules: [absent]\n",
+        "bad_manifest": "no_such_key: 1\n",
+    }.items():
+        (root / mid).mkdir(parents=True)
+        (root / mid / "manifest.yaml").write_text(manifest.format(mid) + extra)
+        (root / mid / "module.py").write_text("raise RuntimeError('boom')\n")
+
+    async with _sample_mod_client(tmp_path, seed=True, mod="sample_mod", admin=True) as client:
+        rows = (await client.get("/api/v1/admin/modules")).json()
+        errors = {r["id"]: r["load_error"] for r in rows if r["load_error"]}
+        assert errors.keys() == {"crashes", "needs_it", "bad_manifest"}
+        assert "boom" in errors["crashes"]
+        assert "absent" in errors["needs_it"]
+
+        await client.get("/api/v1/modules")  # gives the account the bundled modules
+        mine = (await client.get("/api/v1/modules/not-running")).json()
+        assert {"id": "crashes", "name": "crashes"} in mine
+        assert "sample_mod" not in {m["id"] for m in mine}
+        assert "boom" not in str(mine)

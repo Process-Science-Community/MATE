@@ -114,7 +114,7 @@ class AdminModuleRow(BaseModel):
     review_status: ReviewStatus | None = None
     # A new version of an approved module that waits for a decision.
     pending_version: str | None = None
-    # Why the module is on disk but not running.
+    # Why the module does not run: it did not start, or its worker keeps crashing.
     load_error: str | None = None
     feedback_count: int = 0
     # Null when the module has no import-time precompute - nothing to switch.
@@ -181,7 +181,7 @@ async def _row_extras(session: SessionDep) -> dict[str, _RowExtra]:
         waiting = pending_version(row)
         if waiting is not None and waiting.status == "requested":
             pending[row.module_id] = waiting.version
-    errors = {mid: error for mid, (_, error) in get_module_loader().load_errors.items()}
+    errors = get_module_loader().problems()
     return {
         mid: _RowExtra(pending.get(mid), errors.get(mid), counts.get(mid, 0))
         for mid in counts.keys() | pending.keys() | errors.keys()
@@ -319,7 +319,7 @@ async def list_admin_modules(session: SessionDep, user: AdminUserDep) -> list[Ad
 
     precompute = await _precompute_info(session)
     extras = await _row_extras(session)
-    all_ids = set(owners_by_mod) | set(loaded) | set(loader.load_errors)
+    all_ids = set(owners_by_mod) | set(loaded) | set(loader.problems())
     out: list[AdminModuleRow] = []
     for mid in sorted(all_ids):
         loaded_mod = loaded.get(mid)

@@ -25,6 +25,11 @@ public interface ModuleContext {
     /** The module's per-user config values (manifest {@code config_schema}). */
     Map<String, Object> config();
 
+    /** Whether the calling user has the platform's admin role. */
+    default boolean isAdmin() {
+        return false;
+    }
+
     EventLog eventLog();
 
     Cache cache();

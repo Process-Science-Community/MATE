@@ -321,6 +321,11 @@ async def test_module_asset_etag_revalidation(client_with_sample_mod: AsyncClien
     assert changed.status_code == 200
     assert changed.headers.get("etag") != etag
 
+    # A part the panel fetches on demand has its hash in the name: no revalidation needed.
+    (dist_dir / "panel-5P6I7V4N.js").write_text("module.exports = {};\n")
+    chunk = await client_with_sample_mod.get("/api/v1/modules/sample_mod/assets/panel-5P6I7V4N.js")
+    assert chunk.headers["cache-control"] == "private, max-age=31536000, immutable"
+
 
 @pytest.mark.asyncio
 async def test_module_install_from_upload(client_with_sample_mod: AsyncClient) -> None:

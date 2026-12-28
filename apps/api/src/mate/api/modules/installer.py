@@ -24,10 +24,14 @@ venv exists; choosing in-process vs. subprocess is the loader's call.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
+import json
 import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import structlog
@@ -110,8 +114,60 @@ def _sdk_project_root() -> Path:
     return Path(mate.sdk.__file__).resolve().parents[3]
 
 
+def _sdk_fingerprint() -> str:
+    """Changes with the SDK's version, its dependencies and any of its source files. The
+    version alone is not enough: the SDK also changes between two releases, and a worker on
+    the older copy fails to start ("'RouteSpec' object has no attribute ...")."""
+    root = _sdk_project_root()
+    digest = hashlib.sha256(SDK_VERSION.encode())
+    for path in [root / "pyproject.toml", *sorted((root / "src" / "mate" / "sdk").rglob("*.py"))]:
+        digest.update(path.relative_to(root).as_posix().encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _sdk_stamp(venv_dir: Path) -> Path:
+    return venv_dir / ".mate-sdk"
+
+
 def _sdk_install_command(venv_dir: Path) -> list[str]:
-    return ["uv", "pip", "install", "--python", str(venv_dir), str(_sdk_project_root())]
+    # `--reinstall-package` also rebuilds: uv would reuse its wheel of the same version.
+    return [
+        *("uv", "pip", "install", "--python", str(venv_dir)),
+        *("--reinstall-package", "mate-sdk", str(_sdk_project_root())),
+    ]
+
+
+def _write_stamp(path: Path, text: str) -> None:
+    """A stamp only saves work at the next start: a full or read-only disk must not keep a
+    module that is otherwise fine from loading."""
+    try:
+        path.write_text(text)
+    except OSError as exc:
+        log.warning("modules.installer.stamp_failed", path=str(path), error=str(exc))
+
+
+async def _update_sdk(venv_dir: Path, site: Path, module_id: str) -> None:
+    """Bring a kept worker venv to the platform's SDK, the one the manifest's `sdk` range was
+    checked against."""
+    stamp, current = _sdk_stamp(venv_dir), _sdk_fingerprint()
+    if stamp.exists() and stamp.read_text().strip() == current:
+        return
+    rc, out = await _run(_sdk_install_command(venv_dir))
+    if rc == 0:
+        _write_stamp(stamp, current)
+        return
+    log.warning("modules.installer.sdk_update_failed", module_id=module_id, output=out)
+    # uv needs the network for the SDK's build backend. The SDK is plain Python, so its files
+    # do without, unless its dependencies changed; no stamp, so the next start tries uv again.
+    with contextlib.suppress(OSError):
+        await asyncio.to_thread(
+            shutil.copytree,
+            _sdk_project_root() / "src" / "mate" / "sdk",
+            site / "mate" / "sdk",
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
 
 
 # First line of a `pyproject.toml` the platform wrote. Such a file follows the manifest; one
@@ -119,6 +175,19 @@ def _sdk_install_command(venv_dir: Path) -> list[str]:
 _GENERATED = (
     "# Written by MATE from manifest.yaml. Remove this line to maintain the file yourself.\n"
 )
+
+
+def _author_requirements(folder: Path) -> str:
+    """What the author's own `pyproject.toml` asks for, which is what uv installs; "" when the
+    platform wrote the file. Not the whole file: its version changes with every release."""
+    target = folder / "pyproject.toml"
+    if not target.exists() or (text := target.read_text(encoding="utf-8")).startswith(_GENERATED):
+        return ""
+    try:
+        project = tomllib.loads(text).get("project", {})
+    except tomllib.TOMLDecodeError:
+        return ""  # uv explains it at the next install
+    return json.dumps([project.get("requires-python"), project.get("dependencies")])
 
 
 def _synthesise_pyproject(
@@ -159,7 +228,11 @@ allow-direct-references = true
 [tool.hatch.build.targets.wheel]
 bypass-selection = true
 """
-    target.write_text(content)
+    try:
+        target.write_text(content)
+    except OSError:
+        target.unlink(missing_ok=True)  # cut off (full disk), it would pass as the author's own
+        raise
 
 
 async def _run(cmd: list[str]) -> tuple[int, str]:
@@ -168,7 +241,13 @@ async def _run(cmd: list[str]) -> tuple[int, str]:
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
-    out, _ = await proc.communicate()
+    try:
+        out, _ = await proc.communicate()
+    except asyncio.CancelledError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()  # it must not write on into a folder that is being cleaned up
+        await proc.wait()
+        raise
     text = out.decode("utf-8", errors="replace") if out else ""
     return proc.returncode or 0, text
 
@@ -177,11 +256,21 @@ async def _run(cmd: list[str]) -> tuple[int, str]:
 run_command = _run
 
 
+def _install_failed(manifest: Manifest, output: str) -> None:
+    if manifest.dependencies.python.isolation == "subprocess":
+        raise ModuleInstallError(
+            f"Installing the packages of module {manifest.id!r} failed:\n{output[-2000:]}"
+        )
+
+
 async def install_module(folder: Path, manifest: Manifest, *, force: bool = False) -> Path | None:
     """Create an isolated venv and install module deps if needed.
 
-    Returns the venv site-packages path, or None when no Python deps are
-    declared or installation failed.
+    Returns the venv site-packages path. If a changed venv cannot be built, that is
+    the old one and the next start tries again. Without an old one it is None for
+    an in_process module, which may still work without the package it imports late;
+    a subprocess module cannot start without its venv, so there the failure raises.
+    None also when no Python deps are declared.
     """
     py = manifest.dependencies.python
     is_subprocess = py.isolation == "subprocess"
@@ -237,73 +326,78 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
         # different platform Python (e.g. a host-mode 3.13 venv bind-mounted
         # into a 3.12 container) rebuilds instead of being wrongly reused.
         expected = f"{expected}:{host_tag}"
+    _undo_interrupted_build(folder)
     hash_file = _hash_path(folder)
     venv_dir = folder / ".venv"
-    if not force and hash_file.exists() and hash_file.read_text().strip() == expected:
+    requirements, requirements_stamp = _author_requirements(folder), venv_dir / ".mate-requires"
+    same_requirements = (
+        not requirements_stamp.exists() or requirements_stamp.read_text() == requirements
+    )
+    works = _venv_works(folder, manifest)
+    if (
+        works
+        and not force
+        and same_requirements
+        and hash_file.exists()
+        and hash_file.read_text().strip() == expected
+    ):
         site = _venv_site_packages(folder)
-        venv_python = venv_dir / "bin" / "python3"
-        # Belt-and-braces: an in_process venv must match the running Python.
-        version_ok = py.isolation != "in_process" or _venv_python_version(folder) == (
-            sys.version_info.major,
-            sys.version_info.minor,
-        )
-        # A subprocess venv must also actually carry the SDK: an interrupted
-        # prior build can leave the hash + a venv missing `mate.sdk`, which makes
-        # the worker crash on import and never signal ready (the loader then
-        # skips the module). Rebuild instead of skipping into a broken worker.
-        sdk_ok = not is_subprocess or (site / "mate" / "sdk").exists()
-        if site.exists() and venv_python.exists() and version_ok and sdk_ok:
-            if is_subprocess and not (site / f"mate_sdk-{SDK_VERSION}.dist-info").exists():
-                # Only the SDK moved on. The worker must run the version the manifest's
-                # `sdk` range was checked against. On failure the old copy still works.
-                rc, out = await _run(_sdk_install_command(venv_dir))
-                if rc != 0:
-                    log.warning(
-                        "modules.installer.sdk_update_failed", module_id=manifest.id, output=out
-                    )
-            log.debug("modules.installer.skip_unchanged", module_id=manifest.id)
-            return site
-
-    _synthesise_pyproject(folder, manifest, requires_python=synth_requires, packages=synth_packages)
-
-    # Wipe a stale venv so `uv venv` starts clean (broken symlinks from a
-    # previous container won't confuse it).
-    if venv_dir.exists():
-        shutil.rmtree(venv_dir, ignore_errors=True)
+        if is_subprocess:
+            await _update_sdk(venv_dir, site, manifest.id)
+        if not requirements_stamp.exists():  # a venv from before this stamp
+            _write_stamp(requirements_stamp, requirements)
+        log.debug("modules.installer.skip_unchanged", module_id=manifest.id)
+        return site
 
     log.info("modules.installer.start", module_id=manifest.id, packages=synth_packages)
 
-    # Step 1 - create the venv. in_process pins to the host interpreter path;
-    # subprocess passes the requires-python spec so uv picks/auto-downloads it.
-    # `--allow-existing` so a stray file lingering in the target (e.g. macOS
-    # Finder/Spotlight re-creating `.DS_Store` inside a bind-mounted module
-    # dir between the rmtree above and this call) doesn't make `uv venv` bail
-    # with "directory exists, but it's not a virtual environment".
-    rc, out = await _run(["uv", "venv", str(venv_dir), "--python", python_arg, "--allow-existing"])
-    if rc != 0:
-        log.error("modules.installer.venv_failed", module_id=manifest.id, output=out)
-        return None
+    # The working venv steps aside and comes back if the new one cannot be built (no network,
+    # full disk). It is not built elsewhere and moved here instead: the scripts in a venv
+    # contain its path.
+    keep = works and (hash_file.exists() or requirements_stamp.exists())  # a finished one
+    aside = _aside(folder)
+    moved = False
+    problem: str | None = "cancelled"
+    try:
+        if keep:
+            _write_stamp(requirements_stamp, "")
+            aside.parent.mkdir(exist_ok=True)
+        # First: if a step below fails, the next start must not take the venv for a current one.
+        hash_file.unlink(missing_ok=True)
+        if keep:
+            venv_dir.rename(aside)
+            moved = True
+        else:
+            # `uv venv` starts clean (broken symlinks from a previous container won't confuse it).
+            shutil.rmtree(venv_dir, ignore_errors=True)
+        _synthesise_pyproject(
+            folder, manifest, requires_python=synth_requires, packages=synth_packages
+        )
+        problem = await _build_venv(folder, venv_dir, python_arg, with_sdk=is_subprocess)
+    except OSError as exc:
+        if not keep:
+            raise
+        problem = str(exc)
+    finally:
+        if problem is not None and (moved or not keep):
+            shutil.rmtree(venv_dir, ignore_errors=True)
+        if problem is not None and moved:
+            _bring_back(folder)
 
-    # Step 2 - install the project (and all its declared deps) into the venv.
-    # `uv pip install <dir>` reads pyproject.toml and installs dependencies
-    # without creating or requiring a lock file.
-    rc, out = await _run(["uv", "pip", "install", "--python", str(venv_dir), str(folder)])
-    if rc != 0:
-        log.error("modules.installer.failed", module_id=manifest.id, output=out)
-        return None
+    if problem is not None:
+        log.error(
+            "modules.installer.failed", module_id=manifest.id, runs_on_old=keep, output=problem
+        )
+        if not keep:
+            return _install_failed(manifest, problem)
+        site = _venv_site_packages(folder)
+        if is_subprocess:
+            await _update_sdk(venv_dir, site, manifest.id)
+        return site
 
-    if is_subprocess:
-        # The worker runs in its own interpreter and imports `mate.sdk` (+ its
-        # deps pydantic/pyyaml/structlog), which it can't borrow from the
-        # platform across the process/ABI boundary - install them natively into
-        # the worker venv (the SDK requires-python is >=3.12, so it installs on
-        # any selected interpreter).
-        rc, out = await _run(_sdk_install_command(venv_dir))
-        if rc != 0:
-            log.error("modules.installer.sdk_install_failed", module_id=manifest.id, output=out)
-            return None
-
-    hash_file.write_text(expected)
+    _write_stamp(requirements_stamp, requirements)
+    _write_stamp(hash_file, expected)
+    shutil.rmtree(aside.parent, ignore_errors=True)
     site = _venv_site_packages(folder)
     if not site.exists():
         log.warning(
@@ -316,11 +410,77 @@ async def install_module(folder: Path, manifest: Manifest, *, force: bool = Fals
     return site
 
 
+def _venv_works(folder: Path, manifest: Manifest) -> bool:
+    site = _venv_site_packages(folder)
+    if not (site.exists() and (folder / ".venv" / "bin" / "python3").exists()):
+        return False
+    if manifest.dependencies.python.isolation == "in_process":
+        # It is imported here, so it must match the running Python.
+        return _venv_python_version(folder) == sys.version_info[:2]
+    # An interrupted build can leave a venv without `mate.sdk`: the worker would crash on
+    # import and never signal ready.
+    return (site / "mate" / "sdk").exists()
+
+
+def _aside(folder: Path) -> Path:
+    """Where the old venv waits. Still named `.venv`: that is what the hot reload, the module
+    archive, the content hash and `.gitignore` leave out."""
+    return folder / ".previous" / ".venv"
+
+
+def _bring_back(folder: Path) -> None:
+    aside = _aside(folder)
+    aside.rename(folder / ".venv")
+    shutil.rmtree(aside.parent, ignore_errors=True)
+
+
+def _undo_interrupted_build(folder: Path) -> None:
+    """The process ended while a venv was being built: the old one goes back, unless the new
+    one was finished."""
+    if not _aside(folder).exists():
+        return
+    if _hash_path(folder).exists():
+        shutil.rmtree(_aside(folder).parent, ignore_errors=True)
+        return
+    shutil.rmtree(folder / ".venv", ignore_errors=True)
+    _bring_back(folder)
+
+
+async def _build_venv(
+    folder: Path, venv_dir: Path, python_arg: str, *, with_sdk: bool
+) -> str | None:
+    """Build the module's venv; returns what went wrong, or None."""
+    # in_process pins to the host interpreter path; subprocess passes the requires-python
+    # spec so uv picks/auto-downloads it. `--allow-existing` so a stray file lingering in the
+    # target (e.g. macOS Finder/Spotlight re-creating `.DS_Store` inside a bind-mounted
+    # module dir) doesn't make `uv venv` bail with "directory exists, but it's not a virtual
+    # environment".
+    steps = [
+        ["uv", "venv", str(venv_dir), "--python", python_arg, "--allow-existing"],
+        # Reads pyproject.toml and installs its dependencies without a lock file.
+        ["uv", "pip", "install", "--python", str(venv_dir), str(folder)],
+    ]
+    if with_sdk:
+        # The worker runs in its own interpreter and imports `mate.sdk` (+ its
+        # deps pydantic/pyyaml/structlog), which it can't borrow from the
+        # platform across the process/ABI boundary - install them natively into
+        # the worker venv (the SDK requires-python is >=3.12, so it installs on
+        # any selected interpreter).
+        steps.append(_sdk_install_command(venv_dir))
+    for step in steps:
+        rc, out = await _run(step)
+        if rc != 0:
+            return out or f"{' '.join(step[:3])} ended with code {rc}"
+    if with_sdk:
+        _write_stamp(_sdk_stamp(venv_dir), _sdk_fingerprint())
+    return None
+
+
 def remove_module_artifacts(folder: Path) -> None:
-    """Wipe `.venv/`, `.dist/`, `.installed-hash`, `node_modules/`. The
+    """Wipe `.venv/`, `.previous/`, `.dist/`, `.installed-hash`, `node_modules/`. The
     manifest and `module.py` are kept - only build artefacts go.
     """
-    for name in (".venv", ".deps", ".dist", "node_modules", ".installed-hash"):
+    for name in (".venv", ".previous", ".deps", ".dist", "node_modules", ".installed-hash"):
         target = folder / name
         if target.is_dir():
             shutil.rmtree(target, ignore_errors=True)

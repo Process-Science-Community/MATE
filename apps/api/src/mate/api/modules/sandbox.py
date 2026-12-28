@@ -263,6 +263,8 @@ class SandboxBridge(SubprocessBridge):
         return await super()._on_ready({**params, "guidance": None})
 
     def _ctx_meta(self, ctx: Any) -> dict[str, Any]:
+        # No `is_admin`: it could behave while an admin tries it out, and there is nothing
+        # server-wide it may manage. `ctx.is_admin` is False for everyone.
         return {
             "sandbox": True,
             "log_id": ctx.log_id,

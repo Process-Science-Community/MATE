@@ -3,7 +3,12 @@
 // Imports must come from apps/web/lib/runtime-externals.json (the host provides them).
 import { useQuery } from "@tanstack/react-query";
 
-import { Skeleton } from "@/components/ui/skeleton";
+import {
+  PanelBody,
+  PanelError,
+  PanelLoading,
+  PanelSection,
+} from "@/components/module-panel";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api } from "@/lib/api";
 
@@ -14,33 +19,37 @@ interface Row {
 }
 
 export default function Panel({ logId, moduleId }: { logId: string; moduleId: string }) {
-  const { data, error, isLoading } = useQuery({
+  const { data, error, isLoading, refetch } = useQuery({
     queryKey: [moduleId, "summary", logId],
     queryFn: () =>
       api<{ rows: Row[] }>(`/api/v1/modules/${moduleId}/summary?log_id=${encodeURIComponent(logId)}`),
   });
 
-  if (isLoading) return <Skeleton className="h-40 w-full" />;
-  if (error) return <p className="text-sm text-destructive">{String(error)}</p>;
+  if (isLoading) return <PanelLoading />;
+  if (error) return <PanelError error={error} what="the summary" onRetry={() => void refetch()} />;
 
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Activity</TableHead>
-          <TableHead className="text-right">Events</TableHead>
-          <TableHead className="text-right">Cases</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {(data?.rows ?? []).map((row) => (
-          <TableRow key={row.activity}>
-            <TableCell>{row.activity}</TableCell>
-            <TableCell className="text-right">{row.events}</TableCell>
-            <TableCell className="text-right">{row.cases}</TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <PanelBody>
+      <PanelSection title="Activities">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Activity</TableHead>
+              <TableHead className="text-right">Events</TableHead>
+              <TableHead className="text-right">Cases</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {(data?.rows ?? []).map((row) => (
+              <TableRow key={row.activity}>
+                <TableCell>{row.activity}</TableCell>
+                <TableCell className="text-right">{row.events}</TableCell>
+                <TableCell className="text-right">{row.cases}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </PanelSection>
+    </PanelBody>
   );
 }

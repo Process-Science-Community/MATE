@@ -344,6 +344,7 @@ async def test_report_worker_error_reaches_job_ring_and_bus() -> None:
     (line,) = get_job_log_buffer().get("job-tb")
     assert line.level == "error"
     assert line.event == "modules.worker.handler_error"
+    assert (str(exc), line.fields["error"]) == ("boom", "ValueError: boom")
     assert "boom" in line.fields["traceback"]
     assert line.fields["handler"] == "compute"
     assert published[0][0] == "module.log.error"

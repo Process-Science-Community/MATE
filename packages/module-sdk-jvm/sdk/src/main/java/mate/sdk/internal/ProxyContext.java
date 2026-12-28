@@ -61,6 +61,11 @@ public final class ProxyContext implements ModuleContext {
     }
 
     @Override
+    public boolean isAdmin() {
+        return Boolean.TRUE.equals(meta.get("is_admin"));
+    }
+
+    @Override
     public EventLog eventLog() {
         return new EventLogProxy();
     }

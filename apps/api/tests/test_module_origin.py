@@ -47,6 +47,10 @@ async def test_a_result_of_another_module_version_is_not_current(tmp_path: Path)
     assert not await _cache(tmp_path, 3, "1.0.1").is_current("kpis")
     assert not await _cache(tmp_path, 4, "1.0.0").is_current("kpis")
     assert await _cache(tmp_path, 3, None).is_current("kpis")
+    # What a user waited or paid for outlives an update, but not a change of the data.
+    assert await _cache(tmp_path, 3, "1.0.1").is_current("kpis", since="1.0.0")
+    assert not await _cache(tmp_path, 3, "1.0.2").is_current("kpis", since="1.0.1")
+    assert not await _cache(tmp_path, 4, "1.0.1").is_current("kpis", since="1.0.0")
 
     # A run that started before the data changed neither replaces nor deletes the newer one.
     await _cache(tmp_path, 2, "1.0.0").set("kpis", {"n": 0})

@@ -97,6 +97,10 @@ class Probe(Module):
     async def pid(self, ctx: ModuleContext):
         return {{"pid": os.getpid()}}
 
+    @route.get("/admin")
+    async def admin(self, ctx: ModuleContext):
+        return {{"is_admin": ctx.is_admin}}
+
     @route.get("/stopped")
     async def stopped(self, ctx: ModuleContext):
         # What the container's supervisor does over the memory limit.
@@ -843,6 +847,28 @@ async def test_a_module_that_cannot_be_mounted_does_not_stop_the_others_at_boot(
 
 
 @pytest.mark.asyncio
+async def test_a_worker_starts_with_the_first_call_after_a_boot(
+    client_with_sample_mod: AsyncClient,
+) -> None:
+    client = client_with_sample_mod
+    assert (await _install(client, _probe()))["status"] == "completed"
+    loader = get_module_loader()
+    try:
+        await loader.unload_all()
+        await loader.load_all()
+        bridge = loader.subprocess_bridges()[MOD]
+        process = bridge._proc
+        assert process is not None
+        await asyncio.wait_for(process.wait(), timeout=10)
+        assert bridge.worker_pid() is None
+        assert MOD not in loader.problems()
+        answer = await client.get(f"/api/v1/modules/{MOD}/pid")
+        assert answer.json()["pid"] == bridge.worker_pid()
+    finally:
+        await _uninstall(client)
+
+
+@pytest.mark.asyncio
 async def test_log_copies_go_when_the_call_ends(
     client_with_sample_mod: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -911,7 +937,9 @@ async def test_uploading_an_approved_module_again_keeps_its_approval(
         await client.put(review, json={**decision, "approve": True})
         await get_module_loader().unload_one(MOD)  # as after a boot without the sandbox
         assert (await _install(client, _probe()))["status"] == "completed"
-        assert (await client.get(f"/api/v1/modules/{MOD}/pid")).status_code == 200
+        # It does not learn that an admin is trying it out.
+        answer = await client.get(f"/api/v1/modules/{MOD}/admin")
+        assert answer.json() == {"is_admin": False}
         assert (await client.get(review)).json()["status"] == "approved"
     finally:
         await client.put(review, json={**decision, "approve": False})
@@ -933,12 +961,10 @@ async def test_archives_of_installs_that_never_ran_are_deleted(
     await client.post(f"/api/v1/jobs/{resp.json()['job_id']}/cancel")
     await client.post("/api/v1/jobs/queue/resume")
     assert len(list(archives.iterdir())) == 1
-    try:
-        assert (await _install(client, _probe()))["status"] == "completed"  # the next one
-        assert not list(archives.iterdir())
+    # The next one, and it need not even be a module.
+    assert (await _install(client, b"not an archive"))["status"] == "failed"
+    assert not list(archives.iterdir())
 
-        (archives / "upload-x.zip").write_bytes(b"queued when the API stopped")
-        install_jobs.register_module_install_handlers(JobRuntime(), get_module_loader())
-        assert not list(archives.iterdir())
-    finally:
-        await _uninstall(client)
+    (archives / "upload-x.zip").write_bytes(b"queued when the API stopped")
+    install_jobs.register_module_install_handlers(JobRuntime(), get_module_loader())
+    assert not list(archives.iterdir())

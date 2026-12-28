@@ -278,6 +278,7 @@ def _collect_handlers(instance) -> list[dict[str, Any]]:
                 "priority": job_spec.priority,
                 "cancellable": job_spec.cancellable,
                 "result_url": job_spec.result_url,
+                "long": job_spec.long,
                 "title": job_spec.title if isinstance(job_spec.title, str) else None,
                 "subtitle": job_spec.subtitle if isinstance(job_spec.subtitle, str) else None,
             }
@@ -299,6 +300,7 @@ class _ProxyContext:
         self.log_id: str = ctx_meta.get("log_id", "")
         self.module_id: str = ctx_meta.get("module_id", "")
         self.workdir = Path(ctx_meta.get("workdir", "/tmp"))
+        self.is_admin: bool = ctx_meta.get("is_admin") is True
         self.event_log = (
             _ExportedEventLog(conn, token, ctx_meta)
             if ctx_meta.get("sandbox")
@@ -317,6 +319,9 @@ class _ProxyContext:
 
     async def check_cancelled(self) -> None:
         await self.cancellation.check_cancelled()
+
+    async def refresh_submodules(self) -> None:
+        """A module that runs in a worker has no submodules (`mate.sdk.context`)."""
 
     async def run_in_process(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
         # We are already the isolated, killable process; just run it (off the
@@ -528,10 +533,10 @@ class _CacheProxy:
             )
         )
 
-    async def is_current(self, key: str) -> bool:
+    async def is_current(self, key: str, *, since: str | None = None) -> bool:
         return bool(
             await self._conn.send_request(
-                "ctx.cache.is_current", {"ctx_token": self._token, "key": key}
+                "ctx.cache.is_current", {"ctx_token": self._token, "key": key, "since": since}
             )
         )
 

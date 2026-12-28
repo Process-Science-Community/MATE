@@ -8,6 +8,7 @@ router; this router covers the platform's own module-meta surface.
 from __future__ import annotations
 
 import hashlib
+import re
 import tempfile
 from pathlib import Path
 from typing import Annotated, Any
@@ -334,6 +335,26 @@ async def list_modules(
         )
         for m in manifests
     ]
+
+
+class UnavailableModule(BaseModel):
+    """A module the caller has that does not run. The reason is for admins (Admin → Modules)."""
+
+    id: str
+    name: str
+
+
+@router.get("/not-running", response_model=list[UnavailableModule])
+async def list_not_running(session: SessionDep, user: CurrentUserDep) -> list[UnavailableModule]:
+    """The caller's modules that failed to start or whose worker keeps crashing. The first
+    kind is missing from ``GET /modules``, which looks as if it had been removed."""
+    loader = get_module_loader()
+    broken = loader.problems().keys() & await user_module_ids(session, user.id)
+    found: list[UnavailableModule] = []
+    for mid in sorted(broken):
+        known = loader.loaded.get(mid) or loader.load_errors.get(mid, (None,))[0]
+        found.append(UnavailableModule(id=mid, name=known.manifest.name if known else mid))
+    return found
 
 
 class CatalogModule(BaseModel):
@@ -1078,7 +1099,9 @@ async def get_module_asset(
     stat = candidate.stat()
     etag_base = f"{stat.st_mtime}-{stat.st_size}".encode()
     etag = f'"{hashlib.md5(etag_base, usedforsecurity=False).hexdigest()}"'
-    cache_headers = {"Cache-Control": "private, no-cache", "ETag": etag}
+    hashed = re.fullmatch(r"panel-[A-Z0-9]{8}\.js", asset_path)
+    caching = "max-age=31536000, immutable" if hashed else "no-cache"
+    cache_headers = {"Cache-Control": f"private, {caching}", "ETag": etag}
     if_none_match = request.headers.get("if-none-match")
     if if_none_match is not None:
         tags = {t.strip().removeprefix("W/") for t in if_none_match.split(",")}

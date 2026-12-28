@@ -183,7 +183,7 @@ class MemoryCache:
     async def exists(self, key: str) -> bool:
         return key in self.data
 
-    async def is_current(self, key: str) -> bool:
+    async def is_current(self, key: str, *, since: str | None = None) -> bool:
         return key in self.data and key not in self.outdated
 
     async def delete(self, key: str) -> None:

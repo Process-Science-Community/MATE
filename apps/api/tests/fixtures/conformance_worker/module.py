@@ -43,6 +43,7 @@ class ConformanceModule(Module):
             "module_id": ctx.module_id,
             "workdir_exists": Path(ctx.workdir).is_dir(),
             "config": ctx.config.value,
+            "is_admin": ctx.is_admin,
         }
 
     @route.post("/cache")
@@ -60,6 +61,10 @@ class ConformanceModule(Module):
             "current_after_set": current_after_set,
             "exists_after_delete": exists_after_delete,
         }
+
+    @route.get("/cache-is-current")
+    async def cache_is_current(self, ctx: ModuleContext, since: str | None = None) -> bool:
+        return await ctx.cache.is_current("run", since=since)
 
     @route.get("/cache-pickle")
     async def cache_pickle(self, ctx: ModuleContext) -> Any:

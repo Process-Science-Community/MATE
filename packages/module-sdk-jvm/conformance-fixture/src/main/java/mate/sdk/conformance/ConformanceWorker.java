@@ -74,6 +74,7 @@ public final class ConformanceWorker {
         out.put("module_id", ctx.moduleId());
         out.put("workdir_exists", Files.isDirectory(ctx.workdir()));
         out.put("config", ctx.config());
+        out.put("is_admin", ctx.isAdmin());
         out.put("capabilities", ctx.registry().visible());
         return out;
     }

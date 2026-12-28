@@ -38,7 +38,7 @@ class WTest(Module):
     @job()
     async def echo(self, ctx, value):
         await ctx.progress.update(0.5, "halfway")
-        return {"echoed": value}
+        return {"echoed": value, "is_admin": ctx.is_admin}
 
     @job()
     async def cache_blob(self, ctx):
@@ -91,6 +91,7 @@ class _FakeCtx:
         self.log_id = "log1"
         self.module_id = "wtest"
         self.workdir = workdir
+        self.is_admin = True
         self.config = _FakeConfig()
         self.progress = _FakeProgress()
         self.cache = _FakeCache()
@@ -134,7 +135,7 @@ async def test_job_worker_runs_handler_and_round_trips_ctx(tmp_path: Path) -> No
         module_id="wtest", folder=str(_module_dir(tmp_path)), site_packages="", job_id="J1"
     )
     result = await worker.run("echo", ctx, ("hello",), {})
-    assert result == {"echoed": "hello"}
+    assert result == {"echoed": "hello", "is_admin": True}
     assert ctx.progress.calls == [0.5]  # the ctx.progress RPC reached the host
     # Worker disposed: nothing left registered for this job.
     assert not any(h.job_id == "J1" for h in get_child_supervisor().snapshot())

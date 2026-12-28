@@ -23,6 +23,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
+from packaging.version import InvalidVersion, Version
+
 from mate.api import __version__
 from mate.api.build import build_commit
 from mate.api.config import get_settings
@@ -151,6 +153,13 @@ class Stamp(NamedTuple):
             },
             default=str,
         )
+
+
+def _at_least(version: str, since: str) -> bool:
+    try:
+        return Version(version) >= Version(since)
+    except InvalidVersion:
+        return False
 
 
 def filter_variant(filters: list[dict[str, Any]]) -> str:
@@ -298,13 +307,13 @@ class ResultCache:
             return False
         return stamp.revision > self._data_version.revision
 
-    async def is_current(self, key: str) -> bool:
+    async def is_current(self, key: str, *, since: str | None = None) -> bool:
         """Whether there is an entry and it was computed on the log's current data by the
-        module version that runs now. An entry without a recorded version counts as current,
-        like a run without one (``processing._derive``)."""
-        return await asyncio.to_thread(self.is_current_sync, key)
+        module version that runs now, or by any version from ``since`` on. An entry without a
+        recorded version counts as current, like a run without one (``processing._derive``)."""
+        return await asyncio.to_thread(self.is_current_sync, key, since)
 
-    def is_current_sync(self, key: str) -> bool:
+    def is_current_sync(self, key: str, since: str | None = None) -> bool:
         with eviction.LeaseDir(self.dir):
             storage_sync.hydrate_dir_sync(self.dir)
             entry = next((p for p in self._files(key) if p.exists()), None)
@@ -315,8 +324,9 @@ class ResultCache:
             try:
                 stamp = Stamp.parse(self._candidate(f"{key}{STAMP_SUFFIX}").read_text())
                 return stamp.revision == self._data_version.revision and (
-                    None in (stamp.module_version, self._module_version)
-                    or stamp.module_version == self._module_version
+                    stamp.module_version is None
+                    or self._module_version in (None, stamp.module_version)
+                    or (since is not None and _at_least(stamp.module_version, since))
                 )
             except ValueError:  # being written
                 return False

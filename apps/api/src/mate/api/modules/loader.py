@@ -646,6 +646,9 @@ class ModuleLoader:
         # id -> (discovered, "Type: message") for modules whose last install or
         # import failed; cleared on a successful (re)load. Read by the dev router.
         self.load_errors: dict[str, tuple[DiscoveredModule, str]] = {}
+        # Folder name -> reason, for manifests that do not validate: nothing else is known
+        # of those modules.
+        self.invalid_manifests: dict[str, str] = {}
         # The app's route objects of each mounted module, for `unload_one`.
         self._routes: dict[str, list[BaseRoute]] = {}
         self._sub_event_tasks: list[asyncio.Task] = []
@@ -698,7 +701,9 @@ class ModuleLoader:
                     reason="module upload is off or has no sandbox",
                     module_ids=skipped,
                 )
-        discovered = keep_only(discover(*roots), get_settings().modules_only_ids)
+        discovered = keep_only(
+            discover(*roots, invalid=self.invalid_manifests), get_settings().modules_only_ids
+        )
         discovered = [
             replace(d, manifest=sandbox_manifest(d.manifest)) if is_sandboxed(d.folder) else d
             for d in discovered
@@ -715,10 +720,22 @@ class ModuleLoader:
             return []
 
         ordered = topo_sort(discovered)
+        sortable = {d.id for d in ordered}
+        for d in discovered:
+            if d.id not in sortable:
+                needs = sorted(set(d.manifest.requirements.modules) - sortable)
+                self.load_errors[d.id] = (
+                    d,
+                    f"Needs {', '.join(needs)}: missing, not loadable, or in a dependency cycle.",
+                )
 
         for d in ordered:
             try:
                 await self._load(d)
+                bridge = self._bridges.get(d.id)
+                # A debugger attaches to the worker that is there after the start.
+                if bridge is not None and not get_settings().debugpy_workers:
+                    bridge.park()
             except ModuleInstallError as exc:
                 # Expected environmental failures (missing toolchain, ABI
                 # mismatch, missing jar) skip the module with the actionable
@@ -735,7 +752,17 @@ class ModuleLoader:
         for loaded in self.loaded.values():
             self._mount(loaded)
 
+        if problems := self.problems():
+            log.error("modules.loader.not_running", module_ids=sorted(problems))
         return list(self.loaded.values())
+
+    def problems(self) -> dict[str, str]:
+        """Module id -> why it does not run: it did not start, its manifest is invalid, or its
+        worker crashed too often. The text can name server paths, so it is for admins."""
+        failed = {mid: error for mid, (_, error) in self.load_errors.items()}
+        crashed = {mid: b.failure for mid, b in self._bridges.items() if b.failure}
+        broken = self.invalid_manifests | failed
+        return {mid: why for mid, why in broken.items() if mid not in self.loaded} | crashed
 
     async def _load(self, d: DiscoveredModule) -> LoadedModule:
         """Install, start and bind one module, unmounted. If any of it fails or is
@@ -1528,7 +1555,10 @@ class ModuleLoader:
             # Bound once per (re)bind, not lazily on first request: a reload has
             # to overwrite the previous closure (`replace=True`), or the runtime
             # keeps running jobs against the module instance this loader replaced.
-            self.runtime.register(job_type, _job_handler, replace=True)
+            long = job_spec.long
+            self.runtime.register(
+                job_type, _job_handler, replace=True, is_big=lambda _payload: long
+            )
 
             async def _endpoint(**kwargs: Any) -> dict[str, str]:  # type: ignore[misc]
                 kwargs.pop("__ff_request")
@@ -1686,7 +1716,8 @@ class ModuleLoader:
 
         # `replace=True`: `_rebind_events` runs on every load/unload, and the
         # previous closure would otherwise keep serving this topic forever.
-        self.runtime.register(job_type, _job_handler, replace=True)
+        long = job_spec.long
+        self.runtime.register(job_type, _job_handler, replace=True, is_big=lambda _payload: long)
 
         async def _runner() -> None:
             try:
@@ -2498,7 +2529,7 @@ class _UnboundCache:
     async def exists(self, *_):
         return False
 
-    async def is_current(self, *_):
+    async def is_current(self, *_: object, **__: object):
         return False
 
     async def delete(self, *_):
