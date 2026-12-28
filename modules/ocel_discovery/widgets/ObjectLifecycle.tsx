@@ -8,7 +8,7 @@ import {CardShell} from "@/components/dashboards/kit";
 export default function ObjectLifecycle({ logId }: { logId: string }) {
   const { data, isLoading, isError } = useObjectsSummary(logId);
   return (
-    <CardShell loading={isLoading} empty={isError || !data || data.types.length === 0}>
+    <CardShell loading={isLoading} error={isError && !data} empty={!data || data.types.length === 0}>
       {data && (
         <div className="h-full overflow-auto">
           <ObjectTypeStats types={data.types} hasInteracting={data.has_interacting} compact />

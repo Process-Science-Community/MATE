@@ -5,7 +5,6 @@ See README for source attribution, deliberate scope, and binning semantics.
 
 import json
 from collections import Counter, defaultdict
-from itertools import pairwise
 
 import numpy as np
 import pandas as pd
@@ -13,17 +12,12 @@ from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.sparse.csgraph import connected_components, shortest_path
 from scipy.spatial.distance import squareform
 
-
-def period_of(timestamp, unit):
-    t = pd.Timestamp(timestamp)
-    t = t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC").tz_localize(None)
-    freq = {"day": "D", "week": "W-SUN", "month": "M", "year": "Y"}[unit]
-    return t.to_period(freq).start_time
+PERIOD_FREQ = {"day": "D", "week": "W-SUN", "month": "M", "year": "Y"}
 
 
 def build_patterns(events, time_unit="day"):
     """Preserve R's case-start activity / first-transition edge binning."""
-    if time_unit not in {"day", "week", "month", "year"}:
+    if time_unit not in PERIOD_FREQ:
         raise ValueError("Choose day, week, month, or year.")
     required = ["case_id", "activity", "timestamp"]
     if not set(required).issubset(events.columns):
@@ -39,19 +33,21 @@ def build_patterns(events, time_unit="day"):
     df = df.loc[valid].sort_values("timestamp", kind="stable")
     if df.empty:
         raise ValueError("No events with valid case, activity, and timestamp remain.")
+    df["activity"] = df["activity"].astype(str)
+    utc = df["timestamp"].dt.tz_localize(None)
+    df["period"] = utc.dt.to_period(PERIOD_FREQ[time_unit]).dt.start_time
+    cases = df.groupby("case_id", sort=False)
+    df["next"] = cases["activity"].shift(-1)
     rows = defaultdict(Counter)
-    for _, case in df.groupby("case_id", sort=False):
-        actions = case["activity"].astype(str).tolist()
-        times = case["timestamp"].tolist()
-        start = period_of(times[0], time_unit)
-        rows[start].update({"activity:" + a: count for a, count in Counter(actions).items()})
-        transitions = [(i, a, b) for i, (a, b) in enumerate(pairwise(actions)) if a != b]
-        if transitions:
-            edge_period = period_of(times[transitions[0][0]], time_unit)
-            # JSON tuples avoid collisions when activity labels contain hyphens.
-            rows[edge_period].update(
-                "transition:" + json.dumps([a, b], ensure_ascii=False) for _, a, b in transitions
-            )
+    starts = cases["period"].transform("first")
+    for (period, activity), count in Counter(zip(starts, df["activity"], strict=True)).items():
+        rows[period]["activity:" + activity] = count
+    moves = df[df["next"].notna() & (df["next"] != df["activity"])]
+    first_moves = moves.groupby("case_id", sort=False)["period"].transform("first")
+    transitions = Counter(zip(first_moves, moves["activity"], moves["next"], strict=True))
+    for (period, a, b), count in transitions.items():
+        # JSON tuples avoid collisions when activity labels contain hyphens.
+        rows[period]["transition:" + json.dumps([a, b], ensure_ascii=False)] = count
     if len(rows) > 800:
         raise ValueError(
             "More than 800 occupied periods. Choose a coarser time unit or filter the log."

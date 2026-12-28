@@ -74,14 +74,6 @@ export function useGeneralSettings(): GeneralSettings {
   return useVizSettings((s) => s.general);
 }
 
-export function useGeneralSettingsSetter() {
-  return useVizSettings((s) => s.setGeneral);
-}
-
-export function useResetGeneralSettings() {
-  return useVizSettings((s) => s.resetGeneral);
-}
-
 // -- Per-viz settings --------------------------------------------------------
 
 export function useDfgSettings(): [DfgRenderSettings, (patch: Partial<DfgRenderSettings>) => void] {

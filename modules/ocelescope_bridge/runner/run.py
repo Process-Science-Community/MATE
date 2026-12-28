@@ -29,6 +29,7 @@ either unpacked in ``plugin_dir`` or as a ``.zip`` that contains such folders.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import inspect
@@ -36,8 +37,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
 import traceback
 import zipfile
 from pathlib import Path
@@ -91,7 +95,7 @@ def find_plugins(
     """``{plugin_id: package_dir}`` for every plugin in *plugin_dir*.
 
     ``prune`` deletes unpacked copies of zips that were replaced or removed
-    (only from ``describe``, never while a run may still be reading one).
+    (only from ``describe``, and none a running plugin may still import from).
     """
     found: dict[str, Path] = {}
     errors: list[dict[str, str]] = []
@@ -112,8 +116,13 @@ def find_plugins(
         in_use = {p.parent for p in found.values()}
         extracted = plugin_dir / _EXTRACT_DIR
         for old in extracted.iterdir() if extracted.is_dir() else ():
-            if old not in in_use and not re.search(r"\.tmp\d+$", old.name):
+            if old in in_use or re.search(r"\.tmp\d+$", old.name):
+                continue
+            fd = os.open(old, os.O_RDONLY)
+            with contextlib.suppress(BlockingIOError):  # `_plugin` holds it: a run uses it
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 shutil.rmtree(old, ignore_errors=True)
+            os.close(fd)
     return found, errors
 
 
@@ -171,6 +180,8 @@ def _plugin(req: dict[str, Any]) -> tuple[Any, Any]:
     pkg = plugins.get(req["plugin_id"])
     if pkg is None:
         raise LookupError(f"plugin {req['plugin_id']!r} is not installed")
+    # Held until this process ends, so an update of the plugin leaves these files alone.
+    fcntl.flock(os.open(pkg.parent, os.O_RDONLY), fcntl.LOCK_SH)
     cls = load_plugin_class(req["plugin_id"], pkg)
     method = cls.method_map().get(req["method"])
     if method is None:
@@ -668,6 +679,22 @@ def _dfg(dfgs: dict[str, Any], colors: dict[str, str]) -> dict[str, Any]:
 COMMANDS = {"describe": describe, "computed": computed, "run": run}
 
 
+def _end_with_the_api() -> None:
+    """End this process group when the API dies, and before the API when memory runs out."""
+    if sys.platform == "linux":  # as in mate.api.jobs.proc_guard, which this venv cannot import
+        with contextlib.suppress(OSError), open("/proc/self/oom_score_adj", "w") as fh:
+            fh.write("1000")
+    parent = os.getppid()
+
+    def _watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(1)
+        os.killpg(0, signal.SIGKILL)
+
+    if os.getpgrp() == os.getpid():  # started by the bridge, in a group of its own
+        threading.Thread(target=_watch, daemon=True).start()
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 4 or argv[1] not in COMMANDS:
         print(
@@ -675,6 +702,7 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 2
+    _end_with_the_api()
     req = json.loads(Path(argv[2]).read_text())
     try:
         res = {"ok": True, **COMMANDS[argv[1]](req)}

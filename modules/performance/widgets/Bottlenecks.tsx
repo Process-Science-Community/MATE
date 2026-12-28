@@ -10,7 +10,7 @@ import {
   YAxis,
 } from "recharts";
 
-import { CardShell, CHART_CHROME, seriesColor } from "@/components/dashboards/kit";
+import { CardShell, CHART_CHROME, CHART_TOOLTIP_STYLE, seriesColor } from "@/components/dashboards/kit";
 import { formatDuration } from "@/lib/format";
 import type { DrillHandler } from "@/lib/dashboards/drill";
 
@@ -37,7 +37,7 @@ export default function Bottlenecks({
   return (
     <CardShell
       loading={isLoading}
-      error={isError}
+      error={isError && !data}
       empty={items.length === 0}
       emptyText="No bottlenecks detected."
       errorText="Could not load bottlenecks."
@@ -65,10 +65,8 @@ export default function Bottlenecks({
             className="text-muted-foreground"
           />
           <Tooltip
-            formatter={(v: number, key) =>
-              key === "avg" ? [formatDuration(v), "Avg time spent"] : [v, key]
-            }
-            contentStyle={{ fontSize: 12 }}
+            formatter={(v) => [formatDuration(Number(v)), "Avg time spent"]}
+            contentStyle={CHART_TOOLTIP_STYLE}
           />
           {/* One series, one colour. Shading each bar by its own length would
               double-encode the value as hue and spend the only free channel on
@@ -77,10 +75,9 @@ export default function Bottlenecks({
             dataKey="avg"
             radius={[0, 3, 3, 0]}
             fill={seriesColor(0)}
+            isAnimationActive={false}
             cursor={onDrill ? "pointer" : undefined}
-            onClick={(bar: { activity?: string }) =>
-              bar?.activity && onDrill?.({ params: { activity: bar.activity } })
-            }
+            onClick={({ payload }) => onDrill?.({ params: { activity: payload.activity } })}
           />
         </BarChart>
       </ResponsiveContainer>

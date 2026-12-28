@@ -5,7 +5,7 @@ import { ChevronDown, ChevronRight, FileText, Sparkles } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 
-import type { CdeStoredExplanation } from "./queries";
+import type { CdeRankedCause, CdeStoredExplanation } from "./queries";
 
 export function ExplanationView({
   stored,
@@ -14,7 +14,7 @@ export function ExplanationView({
 }) {
   if (!stored) {
     return (
-      <p className="rounded border border-dashed py-6 text-center text-xs text-muted-foreground">
+      <p className="py-4 text-center text-sm text-muted-foreground">
         Select a drift and click <strong>Run analysis</strong> to generate an
         explanation.
       </p>
@@ -37,7 +37,7 @@ export function ExplanationView({
       </section>
 
       {explanation.ranked_causes.length === 0 ? (
-        <p className="rounded border border-dashed py-6 text-center text-xs text-muted-foreground">
+        <p className="py-4 text-center text-sm text-muted-foreground">
           No causes were ranked above the configured confidence threshold.
         </p>
       ) : (
@@ -55,7 +55,7 @@ function CauseCard({
   cause,
   rank,
 }: {
-  cause: import("./queries").CdeRankedCause;
+  cause: CdeRankedCause;
   rank: number;
 }) {
   const [open, setOpen] = useState(rank === 1);
@@ -65,8 +65,9 @@ function CauseCard({
     <li className="rounded-md border">
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-start gap-2 px-3 py-2 text-left"
+        className="flex w-full cursor-pointer items-start gap-2 rounded-md px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {open ? (
           <ChevronDown className="mt-0.5 h-3.5 w-3.5 text-muted-foreground" />
@@ -91,8 +92,8 @@ function CauseCard({
 
       {open && (
         <div className="space-y-2 border-t bg-muted/20 px-6 py-3 text-xs">
-          <div className="flex items-center gap-1.5 font-mono text-muted-foreground">
-            <FileText className="h-3 w-3" />
+          <div className="flex items-center gap-1.5 break-all font-mono text-muted-foreground">
+            <FileText className="h-3 w-3 shrink-0" />
             {cause.source_document}
           </div>
           <blockquote className="border-l-2 pl-3 italic text-muted-foreground">
@@ -100,7 +101,7 @@ function CauseCard({
           </blockquote>
           <div className="h-1.5 w-full overflow-hidden rounded bg-muted">
             <div
-              className="h-full bg-primary transition-all"
+              className="h-full bg-primary"
               style={{ width: `${pct}%` }}
             />
           </div>

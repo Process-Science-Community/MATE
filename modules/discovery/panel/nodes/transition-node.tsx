@@ -1,13 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
-import {
-  Handle,
-  useNodeId,
-  useUpdateNodeInternals,
-  type Node,
-  type NodeProps,
-} from "@xyflow/react";
+import { Handle, type Node, type NodeProps } from "@xyflow/react";
 
 import { cn } from "@/lib/cn";
 import type { LayoutDirection } from "@/lib/stores/visualization-settings";
@@ -23,14 +16,6 @@ export type TransitionNode = Node<TransitionNodeData, "transition">;
 
 export function TransitionNode({ data, selected }: NodeProps<TransitionNode>) {
   const { source, target } = handlePositions(data.direction);
-
-  // See `place-node.tsx`: a `<Handle>` that changes side does not by itself
-  // invalidate xyflow's cached handle bounds.
-  const id = useNodeId();
-  const update = useUpdateNodeInternals();
-  useEffect(() => {
-    if (id) update(id);
-  }, [id, data.direction, update]);
 
   if (data.isInvisible) {
     return (

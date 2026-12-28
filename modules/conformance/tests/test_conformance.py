@@ -32,6 +32,8 @@ from fastapi import HTTPException, UploadFile
 from modules.conformance.conformance import _conformance_worker, _precision_token_worker
 from modules.conformance.module import ConformanceModule
 
+from mate.api.modules.cache import DataVersion, ResultCache
+
 _FIXTURE = Path(__file__).parent / "fixtures" / "reference.bpmn"
 
 _CLEAN_VARIANTS = [
@@ -262,7 +264,7 @@ class _FakeCache:
     async def exists(self, key: str) -> bool:
         return key in self._store
 
-    async def is_current(self, key: str) -> bool:
+    async def is_current(self, key: str, *, since: str | None = None) -> bool:
         return key in self._store and key not in self.outdated
 
     async def delete(self, key: str) -> None:
@@ -377,6 +379,28 @@ def test_result_of_other_data_is_not_served(tmp_path: Path) -> None:
     assert asyncio.run(module.results(ctx))["ran"] is True  # type: ignore[arg-type]
 
 
+def test_an_update_of_the_module_keeps_the_result(tmp_path: Path) -> None:
+    module = ConformanceModule()
+    ctx = _ctx_with_model(tmp_path, _sample_log(_CLEAN_VARIANTS), {"technique": "token_replay"})
+
+    def ran(version: str) -> bool:
+        ctx.cache = ResultCache(  # type: ignore[assignment]
+            "log-test",
+            "conformance",
+            "user-1",
+            root=tmp_path / "results",
+            data_version=DataVersion(1, None),
+            module_version=version,
+        )
+        return asyncio.run(module.results(ctx))["ran"]  # type: ignore[arg-type]
+
+    assert not ran("1.0.4")
+    asyncio.run(module.run(ctx))  # type: ignore[arg-type]
+    assert not ran("1.1.1")  # 1.1.0 changed what counts as conforming
+    asyncio.run(module.run(ctx))  # type: ignore[arg-type]
+    assert ran("1.1.2")
+
+
 def test_a_model_that_reads_server_files_is_refused_and_not_kept(tmp_path: Path) -> None:
     """Without the check, the file's content comes back as the name of a task."""
     (tmp_path / "secret.dtd").write_text('<!ENTITY leak "TOPSECRET">')
@@ -391,6 +415,17 @@ def test_a_model_that_reads_server_files_is_refused_and_not_kept(tmp_path: Path)
             asyncio.run(ConformanceModule().upload_model(ctx, upload))  # type: ignore[arg-type]
         assert refused.value.status_code == 422
     assert not list((tmp_path / "conformance_models").glob("*.bpmn"))
+
+
+def test_a_bad_file_does_not_replace_the_model_of_the_same_name(tmp_path: Path) -> None:
+    ctx = _ctx_with_model(tmp_path, _sample_log(_CLEAN_VARIANTS), {})
+    mod = ConformanceModule()
+    active = asyncio.run(mod.list_models(ctx))["models"][0]
+    bad = UploadFile(io.BytesIO(b"this is not xml"), filename=active["name"])
+    with pytest.raises(HTTPException, match="Not a readable BPMN"):
+        asyncio.run(mod.upload_model(ctx, bad))
+    assert asyncio.run(mod.list_models(ctx))["models"] == [active]
+    assert asyncio.run(mod.get_model(ctx))["xml"] == _FIXTURE.read_text(encoding="utf-8")
 
 
 def test_results_without_model_reports_no_model(tmp_path: Path) -> None:

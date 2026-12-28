@@ -1,6 +1,6 @@
 id: cv4cdd
 name: CV4CDD - Concept Drift Detection
-version: 1.0.2
+version: 1.0.3
 category: advanced
 description: >-
   Detects when and how your process changed. It encodes the log as a similarity
@@ -73,7 +73,7 @@ dependencies:
       # replaced by a small bit of inline numpy code + a hardcoded viridis
       # LUT in cv4cdd_core.py so they don't need to be installed.
       - "tensorflow>=2.18,<2.21"
-      - "Pillow>=10.0"
+      - "Pillow>=10.1"
       # Decompress uploaded .tar.zst model archives (see model_store below).
       - "zstandard>=0.22"
     inherit:

@@ -19,7 +19,7 @@ Temporal Mapper groups calendar periods (days, weeks, months or years) whose act
 
 ### Building the map
 
-These controls sit above the map. They are saved for this event log when you press **Build map**, so another log keeps its own values; you also find them on the log's **Settings** tab under **Module settings**. The values for logs without their own are under **Dataset defaults** on the module's page: open **Module Settings** in the sidebar and choose this module. If the log is not yours, your changes apply to your view only. An administrator can lock the values; then the controls are read-only and every map uses the administrator's values. Changing one hides the distance heatmap and clears the selected state, but the map on screen stays as it was until you press **Build map** again.
+These controls sit above the map. They are saved for this event log when you press **Build map**, so another log keeps its own values; you also find them on the log's **Settings** tab under **Module settings**. The values for logs without their own are under **Dataset defaults** on the module's page: open **Module Settings** in the sidebar and choose this module. If the log is not yours, your changes apply to your view only. An administrator can lock the values; then the controls are read-only and every map uses the administrator's values. A number outside its range is set to the nearest allowed value when you leave the field. Changing a value hides the distance heatmap and clears the selected state, but the map on screen stays as it was until you press **Build map** again.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ These controls sit above the map. They are saved for this event log when you pre
 
 ### Display controls
 
-These appear once a map exists and update it instantly, without rebuilding.
+These sit behind the settings gear on the map's toolbar once a map exists. They update the map instantly, without rebuilding.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -44,13 +44,13 @@ These appear once a map exists and update it instantly, without rebuilding.
 | Maximum radius | 20 | The largest node radius (3 to 48). Used by the states with the most periods. |
 | Arrow size | 9 | The size of the arrowheads (2 to 20). |
 | Reset sizes | | Puts both radii back to their defaults. |
-| Show state IDs | Off | Prints each state's number on its node. It lives in the settings gear on the map's toolbar. |
+| Show state IDs | Off | Prints each state's number on its node. |
 
 ## Reading the results
 
 ### The summary line
 
-Above the map you see the number of states, arrows, occupied periods, features and calendar gaps. Occupied periods are the periods that contain at least one pattern; empty ones are left out. Features are the distinct activities and transitions the periods are compared on. If PCA is on, a second line reports how many components were kept and how much variance they retain; if some events were invalid, a note says how many were excluded.
+Below the title **State map** you see the number of states, arrows, occupied periods, features and calendar gaps. Occupied periods are the periods that contain at least one pattern; empty ones are left out. Features are the distinct activities and transitions the periods are compared on. If PCA is on, a second line reports how many components were kept and how much variance they retain; if some events were invalid, a note says how many were excluded.
 
 ### The state map
 
@@ -62,11 +62,11 @@ With **Timeline**, horizontal position is the mean date and the vertical lanes o
 
 ### State details
 
-The panel beside the map shows the selected state's number, how many periods it contains, the exact dates of those periods (period starts, possibly nonconsecutive) and its **Most frequent patterns**. The counts there are the original activity and transition counts, before any normalization.
+The panel beside the map shows the selected state's number, how many periods it contains, the exact dates of those periods (period starts, possibly nonconsecutive) and its **Most frequent patterns**. An activity links to its page; "A → B" is the step from one activity to the next. The counts there are the original activity and transition counts, before any normalization.
 
 ### The time-to-time distance heatmap
 
-Press **Generate time-to-time distance heatmap** to show how far apart in the state graph any two periods are. Rows are source periods and columns are destination periods, both in chronological order and labeled by their start date.
+In the section **Time-to-time distances**, press **Generate distance heatmap** to show how far apart in the state graph any two periods are. Rows are source periods and columns are destination periods, both in chronological order and labeled by their start date.
 
 Each cell is the shortest directed path, counted in arrows, between the states containing those two periods. The direction matters: from A to B can differ from B to A. Periods in the same state have distance 0, and a gray ∞ means the destination cannot be reached. Hover a cell, or use the **Source period** and **Destination period** selectors, to read an exact value. The heatmap expands the merged state graph onto time axes; it is not the graph before merging.
 

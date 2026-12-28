@@ -37,7 +37,7 @@ export default function ComplexitySuite({
   const shown = chosen ? TILES.filter((t) => chosen.includes(t.key)) : TILES;
 
   return (
-    <CardShell loading={isLoading} error={isError} empty={!v || shown.length === 0}>
+    <CardShell scroll loading={isLoading} error={isError && !data} empty={!v || shown.length === 0}>
       {v && (
         <KpiGrid minTileWidth={140}>
           {shown.map((t) => (

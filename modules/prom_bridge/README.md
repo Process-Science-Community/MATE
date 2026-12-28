@@ -33,10 +33,18 @@ panel ──HTTP──▶ module.py (MATE API process)
 - **Sessions**: one per MATE user and log (`ctx.cache["session"]`), held in
   engine memory and dropped after `MATE_PROM_SESSION_IDLE_MINUTES` (120). Runs,
   views and exchange files (≤ 64 MB, base64) live in `ctx.cache`; a result the
-  engine lost is re-imported from that file when a later run needs it.
+  engine lost is re-imported from that file when a later run needs it. A change of the
+  log's data starts a new session. Short of heap (above 70 %), the engine drops the
+  sessions idle longest before it takes in a new log.
+- **Stopping**: every run has its own thread group. A cancel or the time limit asks the
+  plugin to stop, interrupts it, and after 10 s ends its busy threads (`Thread.stop`,
+  since most ProM plugins never look). `silenceHeuristicsMiner` empties one ProM debug
+  method that is cubic in the number of patterns.
 - **Security**: the engine binds loopback in host mode and is not published in
   prod. Set `MATE_PROM_TOKEN` on both sides to require the
-  `X-Mate-Prom-Token` header. The engine holds uploaded logs in memory only;
+  `X-Mate-Prom-Token` header; without it every container on the compose network can
+  use the engine, including the upload of jars. Where `MATE_PROM_URL` is set, only an
+  administrator's own engine URL counts. The engine holds uploaded logs in memory only;
   `isConfidentialSafe: false` because the log leaves the API process.
 
 ## Running the engine
@@ -58,7 +66,7 @@ in Docker the compose `restart: unless-stopped` policy does the same. Both set
 `MATE_PROM_SUPERVISED=1`, which the restart route requires.
 
 Engine environment: `MATE_PROM_PORT` (8095), `MATE_PROM_BIND`,
-`MATE_PROM_TOKEN`, `MATE_PROM_HTTP_THREADS` (8),
+`MATE_PROM_TOKEN`,
 `MATE_PROM_SESSION_IDLE_MINUTES` (120), `MATE_PROM_MAX_OBJECTS_PER_SESSION`
 (300), `MATE_PROM_JAVA_OPTS`.
 

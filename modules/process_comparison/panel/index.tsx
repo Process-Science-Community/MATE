@@ -1,31 +1,37 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import Link from "next/link";
 import {
   Bar,
   BarChart,
   CartesianGrid,
-  Legend,
   ResponsiveContainer,
   Tooltip as RTooltip,
   XAxis,
   YAxis,
 } from "recharts";
-import {
-  AlertTriangle,
-  ArrowDown,
-  ArrowLeftRight,
-  ArrowUp,
-  GitCompareArrows,
-  Layers,
-  Minus,
-} from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowUp, GitCompareArrows, Minus } from "lucide-react";
+import type { UseQueryResult } from "@tanstack/react-query";
 
-import { cn } from "@/lib/cn";
-import { formatDuration, formatNumber } from "@/lib/format";
+import {
+  CHART_CHROME,
+  CHART_TOOLTIP_STYLE,
+  ChartFrame,
+  KpiGrid,
+  KpiTile,
+  LegendDot,
+} from "@/components/dashboards/kit";
+import { EmptyState } from "@/components/empty-state";
+import {
+  PanelBody,
+  PanelError,
+  PanelLoading,
+  PanelNotice,
+  PanelSection,
+} from "@/components/module-panel";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -35,23 +41,18 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { EmptyState } from "@/components/empty-state";
 import {
   CanvasSettings,
   CanvasSettingsSegmented,
 } from "@/components/visualizations/canvases/shared/canvas-toolbar";
+import { cn } from "@/lib/cn";
+import { useTimeBounds, type TimeBounds } from "@/lib/dashboard-queries";
+import type { FilterEntry } from "@/lib/api-types";
+import { formatDuration, formatNumber, parseLogTime, toNaiveUtcString } from "@/lib/format";
 
-import { ComparisonBpmnCanvas } from "./ComparisonBpmnCanvas";
-import { buildActivityMap } from "./comparison-decorate";
 import { DELTA_COLOR, DiffDfgCanvas, STATUS_COLOR, type DfgColorMode } from "./DiffDfgCanvas";
 import { SideBySideDfg } from "./SideBySideDfg";
-import {
-  SidePicker,
-  emptySide,
-  sideLabel,
-  toSide,
-  type SideState,
-} from "./SidePicker";
+import { SidePicker, newSide, sideLabel, toSide, type SideState } from "./SidePicker";
 import {
   sidesReady,
   useActivityDeltas,
@@ -62,17 +63,13 @@ import {
   useSummaryDelta,
   useVariantDiff,
 } from "./queries";
-import type { MetricKey, Side, SummaryKpi } from "./types";
+import type { DfgDiffNode, MetricKey, Side, SummaryKpi } from "./types";
 
-// Stable per-side colour for charts / matrix headers (A is index 0).
-const LOG_COLORS = [
-  "rgb(37, 99, 235)", // blue-600
-  "rgb(217, 119, 6)", // amber-600
-  "rgb(5, 150, 105)", // emerald-600
-  "rgb(219, 39, 119)", // pink-600
-  "rgb(124, 58, 237)", // violet-600
-  "rgb(8, 145, 178)", // cyan-600
-];
+// bpmn-js is most of this bundle; it is only evaluated once the BPMN tab is open.
+const ComparisonBpmnCanvas = lazy(() => import("./ComparisonBpmnCanvas"));
+
+/** A is index 0, B index 1, in every chart, table and map. */
+const SIDE_COLORS = [STATUS_COLOR.only_a, STATUS_COLOR.only_b];
 
 export function ProcessComparisonPanel({ logId }: { logId: string; moduleId: string }) {
   const logsQuery = useComparisonLogs();
@@ -81,115 +78,182 @@ export function ProcessComparisonPanel({ logId }: { logId: string; moduleId: str
   // A defaults to the log the panel was opened on; B to the first other log,
   // falling back to the same log (a same-log A/B is legal - the two filters are
   // what make it a comparison).
-  const [sideA, setSideA] = useState<SideState>(() => emptySide(logId));
-  const [sideB, setSideB] = useState<SideState>(() => emptySide(""));
+  const [sideA, setSideA] = useState<SideState>(() => newSide(logId));
+  const [sideB, setSideB] = useState<SideState | null>(null);
+  const { data: bounds } = useTimeBounds(sideA.log);
+  const other = logs.find((l) => l.id !== logId);
 
   useEffect(() => {
-    if (sideB.log || logs.length === 0) return;
-    setSideB(emptySide(logs.find((l) => l.id !== logId)?.id ?? logId));
-  }, [logs, logId, sideB.log]);
+    if (!sideB && logs.length > 0) setSideB(newSide(other?.id ?? logId));
+  }, [logs, logId, other, sideB]);
 
-  const sides: Side[] = useMemo(() => [toSide(sideA), toSide(sideB)], [sideA, sideB]);
-  const labels = useMemo(
-    () => [sideLabel("A", sideA, logs), sideLabel("B", sideB, logs)],
-    [sideA, sideB, logs],
-  );
-  const ready = sidesReady(sides);
-  const bothPicked = Boolean(sideA.log && sideB.log);
+  const sides: Side[] = useMemo(() => (sideB ? [toSide(sideA), toSide(sideB)] : []), [sideA, sideB]);
 
-  const swap = () => {
-    setSideA(sideB);
-    setSideB(sideA);
-  };
-
-  return (
-    <div className="flex flex-col gap-4">
-      {logsQuery.isLoading ? (
-        <Skeleton className="h-32 w-full rounded-xl" />
-      ) : logs.length === 0 ? (
+  if (logsQuery.isError && !logsQuery.data) {
+    return (
+      <PanelError
+        error={logsQuery.error}
+        what="your event logs"
+        onRetry={() => void logsQuery.refetch()}
+      />
+    );
+  }
+  if (logsQuery.isLoading || !sideB) {
+    if (logsQuery.isSuccess && logs.length === 0) {
+      return (
         <EmptyState
           icon={GitCompareArrows}
           title="No comparable logs"
-          description="Import a ready case-centric event log to start comparing."
+          description="A comparison needs a case-centric event log that has finished importing."
+          primaryAction={<ImportLink />}
         />
-      ) : (
-        <div className="grid items-start gap-3 lg:grid-cols-[1fr_auto_1fr]">
-          <SidePicker
-            letter="A · baseline"
-            swatch={STATUS_COLOR.only_a}
-            logs={logs}
-            value={sideA}
-            onChange={setSideA}
-          />
-          <div className="flex justify-center lg:pt-8">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="cursor-pointer gap-1.5"
-              onClick={swap}
-              title="Swap A and B"
-            >
-              <ArrowLeftRight className="h-3.5 w-3.5" />
-              Swap
-            </Button>
-          </div>
-          <SidePicker
-            letter="B · comparison"
-            swatch={STATUS_COLOR.only_b}
-            logs={logs}
-            value={sideB}
-            onChange={setSideB}
-          />
-        </div>
-      )}
+      );
+    }
+    return <PanelLoading toolbar />;
+  }
 
-      {!ready ? (
+  const labels = [sideLabel("A", sideA, logs), sideLabel("B", sideB, logs)];
+  // Both offered while the sides are identical, so they show the same log.
+  const another = logs.find((l) => l.id !== sideA.log);
+  const halves = splitByTime(bounds, sideA.timeFilters);
+
+  return (
+    <PanelBody>
+      <div className="grid items-center gap-3 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+        <SidePicker
+          key={sideA.id}
+          letter="A · baseline"
+          swatch={SIDE_COLORS[0]}
+          logs={logs}
+          value={sideA}
+          onChange={setSideA}
+        />
+        <Button
+          key="swap"
+          type="button"
+          variant="outline"
+          size="sm"
+          className="justify-self-center"
+          onClick={() => {
+            setSideA(sideB);
+            setSideB(sideA);
+          }}
+          title="Swap A and B"
+        >
+          <ArrowLeftRight aria-hidden />
+          Swap
+        </Button>
+        <SidePicker
+          key={sideB.id}
+          letter="B · comparison"
+          swatch={SIDE_COLORS[1]}
+          logs={logs}
+          value={sideB}
+          onChange={setSideB}
+        />
+      </div>
+
+      {!sideA.seeded || !sideB.seeded ? (
+        <PanelLoading />
+      ) : !sidesReady(sides) ? (
         <EmptyState
           icon={GitCompareArrows}
-          title={bothPicked ? "Both sides are identical" : "Pick two sides to compare"}
-          description={
-            bothPicked
-              ? "A and B are the same log with the same filter, so there is nothing to diff. Change one side's log, or give it its own filter to compare two cohorts of the same log."
-              : "Each side is a log plus its own filter. Point them at two logs — or at the same log with two different filters."
+          title="Both sides are identical"
+          description="A and B are the same log with the same filter. Choose another log for one side, or give a side its own filter to compare two groups of cases. Comparing the two halves of the time range cuts the cases that run across the middle."
+          primaryAction={
+            another ? (
+              <Button onClick={() => setSideB(newSide(another.id))}>
+                <span className="max-w-56 truncate">Compare with {another.name}</span>
+              </Button>
+            ) : (
+              <ImportLink />
+            )
+          }
+          secondaryAction={
+            halves && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  const { log, columnFilters } = sideA;
+                  setSideA({ ...newSide(log, halves[0]), columnFilters });
+                  setSideB({ ...newSide(log, halves[1]), columnFilters });
+                }}
+              >
+                Compare its two halves
+              </Button>
+            )
           }
         />
       ) : (
-        <Tabs defaultValue="summary" className="w-full">
-          <TabsList>
-            <TabsTrigger value="summary">Summary</TabsTrigger>
-            <TabsTrigger value="similarity">Similarity</TabsTrigger>
-            <TabsTrigger value="map">Process map</TabsTrigger>
-            <TabsTrigger value="bpmn">BPMN</TabsTrigger>
-            <TabsTrigger value="variants">Variants</TabsTrigger>
-            <TabsTrigger value="activities">Activity deltas</TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="summary" className="mt-3">
+        <Tabs defaultValue="summary" className="min-w-0 gap-3">
+          {/* Six tabs are wider than a phone: the list scrolls, not the page. */}
+          <div className="max-w-full overflow-x-auto">
+            <TabsList>
+              <TabsTrigger value="summary">Summary</TabsTrigger>
+              <TabsTrigger value="similarity">Similarity</TabsTrigger>
+              <TabsTrigger value="map">Process map</TabsTrigger>
+              <TabsTrigger value="bpmn">BPMN</TabsTrigger>
+              <TabsTrigger value="variants">Variants</TabsTrigger>
+              <TabsTrigger value="activities">Activity deltas</TabsTrigger>
+            </TabsList>
+          </div>
+          <TabsContent value="summary">
             <SummaryTab logId={logId} sides={sides} labels={labels} />
           </TabsContent>
-          <TabsContent value="similarity" className="mt-3">
+          <TabsContent value="similarity">
             <SimilarityTab logId={logId} sides={sides} labels={labels} />
           </TabsContent>
-          <TabsContent value="map" className="mt-3">
+          <TabsContent value="map">
             <ProcessMapTab logId={logId} sides={sides} labels={labels} />
           </TabsContent>
-          <TabsContent value="bpmn" className="mt-3">
+          <TabsContent value="bpmn">
             <BpmnTab logId={logId} sides={sides} labels={labels} />
           </TabsContent>
-          <TabsContent value="variants" className="mt-3">
+          <TabsContent value="variants">
             <VariantsTab logId={logId} sides={sides} labels={labels} />
           </TabsContent>
-          <TabsContent value="activities" className="mt-3">
+          <TabsContent value="activities">
             <ActivityDeltasTab logId={logId} sides={sides} labels={labels} />
           </TabsContent>
         </Tabs>
       )}
-    </div>
+    </PanelBody>
   );
 }
 
 export default ProcessComparisonPanel;
+
+function ImportLink() {
+  return (
+    <Button asChild>
+      <Link href="/processes/import">Import another log</Link>
+    </Button>
+  );
+}
+
+/** The time filters of the first and the second half of a log, or of the part of it that `window`
+ *  leaves, without an event in both. */
+function splitByTime(bounds: TimeBounds | undefined, window: FilterEntry[]) {
+  if (!bounds?.field || !bounds.min_ts || !bounds.max_ts) return null;
+  const limits = (op: "gte" | "lte") =>
+    window.filter((f) => f.op === op).map((f) => parseLogTime(f.value));
+  const min = Math.max(Date.parse(bounds.min_ts), ...limits("gte"));
+  const max = Math.min(Date.parse(bounds.max_ts), ...limits("lte"));
+  // Filters are exact to the second.
+  if (!(max - min >= 2000)) return null;
+  const middle = (min + max) / 2;
+  const field = bounds.field;
+  return [
+    [
+      ...window.filter((f) => f.op === "gte"),
+      { field, op: "lte" as const, value: toNaiveUtcString(middle - 1000) },
+    ],
+    [
+      { field, op: "gte" as const, value: toNaiveUtcString(middle) },
+      ...window.filter((f) => f.op === "lte"),
+    ],
+  ];
+}
 
 // --------------------------------------------------------------------------
 // Shared helpers
@@ -205,23 +269,77 @@ interface TabProps {
   labels: string[];
 }
 
-function TabError({ message }: { message: string }) {
-  return (
-    <EmptyState icon={AlertTriangle} title="Could not compute comparison" description={message} />
-  );
+/** Loading and failure of a tab; `children` gets the data. */
+function TabResult<T>({
+  query,
+  what,
+  loading,
+  children,
+}: {
+  query: UseQueryResult<T>;
+  what: string;
+  /** Said while waiting, for a view that takes long. */
+  loading?: string;
+  children: (data: T) => ReactNode;
+}) {
+  // Also after a refresh in the background has failed: what is there stays.
+  if (query.data) return children(query.data);
+  if (query.isLoading) {
+    return (
+      <div className="space-y-3">
+        {loading && <PanelNotice busy>{loading}</PanelNotice>}
+        <PanelLoading />
+      </div>
+    );
+  }
+  return <PanelError error={query.error} what={what} onRetry={() => void query.refetch()} />;
 }
 
 function pct(v: number): string {
   return `${(v * 100).toFixed(1)}%`;
 }
 
-function PaneHeader({ name, swatch }: { name: string; swatch: string }) {
+function SideName({ side, label }: { side: 0 | 1; label: string }) {
   return (
-    <div className="flex items-center gap-1.5 text-xs font-medium">
-      <span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: swatch }} />
-      <Layers className="h-3.5 w-3.5 text-muted-foreground" />
-      {name}
+    <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium">
+      <span
+        className="size-2.5 shrink-0 rounded-sm"
+        style={{ background: SIDE_COLORS[side] }}
+        aria-hidden
+      />
+      <span className="truncate" title={label}>
+        {label}
+      </span>
+    </span>
+  );
+}
+
+function SideHeads({ labels }: { labels: string[] }) {
+  return ([0, 1] as const).map((i) => (
+    <TableHead key={i} className="max-w-56 text-right">
+      <SideName side={i} label={labels[i]} />
+    </TableHead>
+  ));
+}
+
+function MapLegend({ items }: { items: { color: string; label: string }[] }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+      {items.map((it) => (
+        <LegendDot key={it.label} {...it} />
+      ))}
     </div>
+  );
+}
+
+/** Two logs of different processes: every difference below is then a name, not behaviour. */
+function NothingShared({ activities }: { activities: DfgDiffNode[] }) {
+  if (activities.some((a) => a.status === "shared")) return null;
+  return (
+    <PanelNotice tone="warning">
+      A and B have no activity in common. Activities are matched by their exact name, so these are
+      two different processes, or the same one with other names.
+    </PanelNotice>
   );
 }
 
@@ -230,160 +348,124 @@ function PaneHeader({ name, swatch }: { name: string; swatch: string }) {
 // --------------------------------------------------------------------------
 
 function SummaryTab({ logId, sides, labels }: TabProps) {
-  const { data, isLoading, isError, error } = useSummaryDelta(logId, sides);
-
+  const query = useSummaryDelta(logId, sides);
   return (
-    <div className="space-y-4">
-      {isLoading ? (
-        <Skeleton className="h-28 w-full" />
-      ) : isError || !data ? (
-        <TabError message={(error as Error)?.message ?? "Unknown error"} />
-      ) : (
-        <>
-          <p className="text-xs text-muted-foreground">
-            {labels[0]} → {labels[1]}
-          </p>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+    <TabResult query={query} what="the summary">
+      {(data) => (
+        <PanelSection
+          title="Key figures"
+          description={
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <SideName side={0} label={labels[0]} />
+              <span aria-label="compared with">→</span>
+              <SideName side={1} label={labels[1]} />
+            </span>
+          }
+        >
+          <KpiGrid minTileWidth={190}>
             {data.kpis.map((k) => (
-              <KpiCard key={k.key} kpi={k} />
+              <DeltaTile key={k.key} kpi={k} />
             ))}
-          </div>
-        </>
+          </KpiGrid>
+        </PanelSection>
       )}
-    </div>
+    </TabResult>
   );
 }
 
-function KpiCard({ kpi }: { kpi: SummaryKpi }) {
+/** Not a `KpiTile`: its colour and arrow say good or bad, these say more or less. */
+function DeltaTile({ kpi }: { kpi: SummaryKpi }) {
   const fmt = (v: number) => (kpi.unit === "seconds" ? formatDuration(v) : formatNumber(v));
   // Darker than the map's DELTA_COLOR: this is small text, which needs more contrast.
   const color =
     kpi.delta === 0
       ? "text-muted-foreground"
-      : kpi.delta > 0
+      : kpi.delta > 0 !== kpi.lower_is_better
         ? "text-green-700 dark:text-green-400"
         : "text-red-700 dark:text-red-400";
   const Arrow = kpi.delta > 0 ? ArrowUp : kpi.delta < 0 ? ArrowDown : Minus;
   const sign = kpi.delta > 0 ? "+" : kpi.delta < 0 ? "-" : "";
 
   return (
-    <div className="rounded-lg border bg-card p-3">
-      <div className="truncate text-xs text-muted-foreground" title={kpi.label}>
+    <div className="min-w-0 rounded-md border border-border/60 bg-muted/20 px-3 py-2">
+      <div className="truncate text-[11px] tracking-wide text-muted-foreground uppercase">
         {kpi.label}
       </div>
-      <div className="mt-1 flex items-baseline gap-1.5">
-        <span className="text-xs tabular-nums text-muted-foreground">{fmt(kpi.value_a)}</span>
+      <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5">
+        <span className="text-xs text-muted-foreground">{fmt(kpi.value_a)}</span>
         <span className="text-muted-foreground">→</span>
-        <span className="text-lg font-semibold tabular-nums">{fmt(kpi.value_b)}</span>
+        <span className="text-lg font-semibold tracking-tight">{fmt(kpi.value_b)}</span>
       </div>
-      <div className={cn("mt-1 flex items-center gap-1 text-xs tabular-nums", color)}>
-        <Arrow className="h-3.5 w-3.5" />
+      <div className={cn("mt-0.5 flex items-center gap-1 text-[11px]", color)}>
+        <Arrow className="size-3 shrink-0" aria-hidden />
         <span>
           {sign}
           {fmt(Math.abs(kpi.delta))}
+          {kpi.pct_delta !== null && ` (${pct(kpi.pct_delta)})`}
         </span>
-        {kpi.pct_delta !== null && <span>({pct(kpi.pct_delta)})</span>}
       </div>
       {kpi.lower_is_better && (
-        <div className="mt-0.5 text-[10px] text-muted-foreground">lower is better</div>
+        <div className="mt-0.5 text-[11px] text-muted-foreground">lower is better</div>
       )}
     </div>
   );
 }
 
 // --------------------------------------------------------------------------
-// Similarity matrix
+// Similarity
 // --------------------------------------------------------------------------
 
-const METRICS: { key: MetricKey; label: string; kind: "distance" | "similarity" }[] = [
-  { key: "emd", label: "Earth Mover's Distance", kind: "distance" },
-  { key: "footprints_similarity", label: "Footprints similarity", kind: "similarity" },
-  { key: "variant_overlap", label: "Variant overlap", kind: "similarity" },
-  { key: "edge_overlap", label: "Edge overlap", kind: "similarity" },
-  { key: "activity_overlap", label: "Activity overlap", kind: "similarity" },
+const METRICS: { key: MetricKey; label: string; info: string }[] = [
+  {
+    key: "emd",
+    label: "Earth Mover's Distance",
+    info: "The effort of turning the variants of one side into those of the other, with their shares. 0 means identical behaviour, higher means more different.",
+  },
+  {
+    key: "footprints_similarity",
+    label: "Footprints similarity",
+    info: "The share of behavioural relations both sides have: follows, parallel, start and end.",
+  },
+  {
+    key: "variant_overlap",
+    label: "Variant overlap",
+    info: "The share of all variants that occur on both sides.",
+  },
+  {
+    key: "edge_overlap",
+    label: "Edge overlap",
+    info: "The share of all directly-follows connections that occur on both sides.",
+  },
+  {
+    key: "activity_overlap",
+    label: "Activity overlap",
+    info: "The share of all activities that occur on both sides.",
+  },
 ];
 
 function SimilarityTab({ logId, sides, labels }: TabProps) {
-  const [metric, setMetric] = useState<MetricKey>("emd");
-  const { data, isLoading, isError, error } = useSimilarity(logId, sides);
-
-  if (isLoading) return <Skeleton className="h-72 w-full" />;
-  if (isError || !data) return <TabError message={(error as Error)?.message ?? "Unknown error"} />;
-
-  const meta = METRICS.find((m) => m.key === metric)!;
-  const matrix = data.metrics[metric];
-
-  // Colour scale: greener = more similar. For a distance metric we invert.
-  const cellBg = (v: number): string => {
-    const sim = meta.kind === "distance" ? 1 - Math.min(1, v) : v;
-    const alpha = 0.08 + 0.32 * sim;
-    return `rgba(5, 150, 105, ${alpha.toFixed(3)})`;
-  };
-  const fmt = (v: number): string => (meta.kind === "distance" ? v.toFixed(3) : pct(v));
-
+  const query = useSimilarity(logId, sides);
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="text-xs text-muted-foreground">Metric</span>
-        <Select value={metric} onValueChange={(v) => setMetric(v as MetricKey)}>
-          <SelectTrigger className="h-8 w-56 text-xs" aria-label="Similarity metric">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {METRICS.map((m) => (
-              <SelectItem key={m.key} value={m.key}>
-                {m.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <span className="text-xs text-muted-foreground">
-          {meta.kind === "distance"
-            ? "0 = identical behaviour, higher = more different."
-            : "100% = identical, lower = more different."}
-        </span>
-      </div>
-
-      <div className="overflow-x-auto rounded-lg border">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="bg-muted/40" />
-              {labels.map((label, i) => (
-                <TableHead
-                  key={i}
-                  className="text-center text-xs"
-                  style={{ color: LOG_COLORS[i % LOG_COLORS.length] }}
-                >
-                  {label}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {labels.map((label, i) => (
-              <TableRow key={i}>
-                <TableHead
-                  className="whitespace-nowrap text-xs"
-                  style={{ color: LOG_COLORS[i % LOG_COLORS.length] }}
-                >
-                  {label}
-                </TableHead>
-                {labels.map((_, j) => (
-                  <TableCell
-                    key={j}
-                    className="text-center text-xs tabular-nums"
-                    style={i === j ? undefined : { background: cellBg(matrix[i][j]) }}
-                  >
-                    {i === j ? <span className="text-muted-foreground">–</span> : fmt(matrix[i][j])}
-                  </TableCell>
-                ))}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
-    </div>
+    <TabResult query={query} what="the similarity scores">
+      {({ metrics }) => (
+        <PanelSection title="How similar are the sides?" description={labels.join(" and ")}>
+          <KpiGrid minTileWidth={200}>
+            {METRICS.map((m) => {
+              const value = metrics[m.key][0][1];
+              return (
+                <KpiTile
+                  key={m.key}
+                  label={m.label}
+                  value={m.key === "emd" ? value.toFixed(3) : pct(value)}
+                  hint={m.key === "emd" ? "0 = identical" : "100% = identical"}
+                  info={m.info}
+                />
+              );
+            })}
+          </KpiGrid>
+        </PanelSection>
+      )}
+    </TabResult>
   );
 }
 
@@ -391,11 +473,21 @@ function SimilarityTab({ logId, sides, labels }: TabProps) {
 // Process map diff (A vs B)
 // --------------------------------------------------------------------------
 
+const PRESENCE_LEGEND = [
+  { color: STATUS_COLOR.shared, label: "Shared" },
+  { color: STATUS_COLOR.only_a, label: "A only" },
+  { color: STATUS_COLOR.only_b, label: "B only" },
+];
+const DELTA_LEGEND = [
+  { color: DELTA_COLOR.up, label: "More / added" },
+  { color: DELTA_COLOR.down, label: "Less / removed" },
+  { color: DELTA_COLOR.same, label: "Unchanged" },
+];
+
 function ProcessMapTab({ logId, sides, labels }: TabProps) {
   const [colorMode, setColorMode] = useState<DfgColorMode>("delta");
   const [layout, setLayout] = useState<"overlay" | "side">("overlay");
-
-  const { data, isLoading, isError, error } = useDfgOverlay(logId, sides);
+  const query = useDfgOverlay(logId, sides);
 
   // One settings body, rendered in every pane's control cluster – the layout
   // switch has to be reachable from whichever canvas the user is looking at.
@@ -425,71 +517,35 @@ function ProcessMapTab({ logId, sides, labels }: TabProps) {
   );
 
   return (
-    <div className="space-y-3">
-      {/* Legend only – every control lives in the canvas settings popover. */}
-      <div className="flex flex-wrap items-center gap-3">
-        <MapLegend mode={colorMode} layout={layout} />
-      </div>
-
-      {isLoading ? (
-        // Inline height: module-only arbitrary Tailwind values (`h-[640px]`)
-        // aren't emitted by the web app's build, so the skeleton would collapse.
-        <Skeleton style={{ height: 640 }} className="w-full rounded-xl" />
-      ) : isError || !data ? (
-        <TabError message={(error as Error)?.message ?? "Unknown error"} />
-      ) : layout === "side" ? (
-        <div className="grid gap-3 lg:grid-cols-2">
-          <div className="space-y-1.5">
-            <PaneHeader name={labels[0]} swatch={STATUS_COLOR.only_a} />
-            <SideBySideDfg data={data} side="a" settings={settings} />
-          </div>
-          <div className="space-y-1.5">
-            <PaneHeader name={labels[1]} swatch={STATUS_COLOR.only_b} />
-            <SideBySideDfg data={data} side="b" settings={settings} />
-          </div>
+    <TabResult query={query} what="the process map">
+      {(data) => (
+        <div className="space-y-3">
+          <NothingShared activities={data.activities} />
+          <PanelSection
+            title="Process map"
+            description={`${formatNumber(data.counts.shared_edges)} shared connections · ${formatNumber(data.counts.only_a_edges)} only in A · ${formatNumber(data.counts.only_b_edges)} only in B`}
+            actions={
+              layout === "overlay" && (
+                <MapLegend items={colorMode === "presence" ? PRESENCE_LEGEND : DELTA_LEGEND} />
+              )
+            }
+          >
+            {layout === "side" ? (
+              <div className="grid gap-3 lg:grid-cols-2">
+                {(["a", "b"] as const).map((side, i) => (
+                  <div key={side} className="min-w-0 space-y-1.5">
+                    <SideName side={i as 0 | 1} label={labels[i]} />
+                    <SideBySideDfg data={data} side={side} settings={settings} />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <DiffDfgCanvas data={data} mode={colorMode} settings={settings} />
+            )}
+          </PanelSection>
         </div>
-      ) : (
-        <>
-          <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
-            <span>{data.counts.shared_edges} shared edges</span>
-            <span style={{ color: STATUS_COLOR.only_a }}>{data.counts.only_a_edges} A-only</span>
-            <span style={{ color: STATUS_COLOR.only_b }}>{data.counts.only_b_edges} B-only</span>
-          </div>
-          <DiffDfgCanvas data={data} mode={colorMode} settings={settings} />
-        </>
       )}
-    </div>
-  );
-}
-
-function MapLegend({ mode, layout }: { mode: DfgColorMode; layout: "overlay" | "side" }) {
-  const items =
-    layout === "side"
-      ? [
-          { color: STATUS_COLOR.only_a, label: "A" },
-          { color: STATUS_COLOR.only_b, label: "B" },
-        ]
-      : mode === "presence"
-        ? [
-            { color: STATUS_COLOR.shared, label: "Shared" },
-            { color: STATUS_COLOR.only_a, label: "A only" },
-            { color: STATUS_COLOR.only_b, label: "B only" },
-          ]
-        : [
-            { color: DELTA_COLOR.up, label: "More / added" },
-            { color: DELTA_COLOR.down, label: "Less / removed" },
-            { color: DELTA_COLOR.same, label: "Unchanged" },
-          ];
-
-  return (
-    <div className="ml-auto flex items-center gap-3 text-[11px] text-muted-foreground">
-      {items.map((it) => (
-        <span key={it.label} className="flex items-center gap-1.5">
-          <span className="inline-block h-2.5 w-4 rounded-sm" style={{ background: it.color }} />
-          {it.label}
-        </span>
-      ))}
-    </div>
+    </TabResult>
   );
 }
 
@@ -502,12 +558,10 @@ function BpmnTab({ logId, sides, labels }: TabProps) {
   // model is otherwise squeezed into half the panel; each pane also keeps its own
   // fullscreen button (canvas control cluster) for an even bigger, isolated view.
   const [layout, setLayout] = useState<"side" | "single">("side");
-  const { data, isLoading, isError, error } = useBpmnDiff(logId, sides);
-  const map = useMemo(() => (data ? buildActivityMap(data.activities) : undefined), [data]);
-  const paneHeight = layout === "single" ? 640 : 560;
+  const query = useBpmnDiff(logId, sides);
   // Re-mount key: the canvas ignores xml updates after mount, so it must change
   // whenever EITHER side's log or filter changes - not just the log.
-  const sideKey = useMemo(() => sides.map((s) => JSON.stringify(s)).join("~"), [sides]);
+  const sideKey = JSON.stringify(sides);
 
   const settings = (
     <CanvasSettings>
@@ -524,103 +578,47 @@ function BpmnTab({ logId, sides, labels }: TabProps) {
   );
 
   return (
-    <div className="space-y-3">
-      {/* Legend only – the layout switch lives in each canvas's settings popover. */}
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="ml-auto flex items-center gap-3 text-[11px] text-muted-foreground">
-          <span className="flex items-center gap-1.5">
-            <span
-              className="inline-block h-2.5 w-4 rounded-sm"
-              style={{ background: DELTA_COLOR.up }}
-            />
-            Added / grew
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span
-              className="inline-block h-2.5 w-4 rounded-sm"
-              style={{ background: DELTA_COLOR.down }}
-            />
-            Removed / shrank
-          </span>
-        </div>
-      </div>
-
-      {isLoading ? (
-        <div className="space-y-2">
-          <Skeleton className="h-4 w-40" />
-          <Skeleton style={{ height: 560 }} className="w-full rounded-xl" />
-          <p className="text-xs text-muted-foreground">
-            Mining a BPMN model for each side — this can take a moment on large logs.
-          </p>
-        </div>
-      ) : isError || !data ? (
-        <TabError message={(error as Error)?.message ?? "Unknown error"} />
-      ) : (
-        <div className={cn("grid gap-3", layout === "side" && "lg:grid-cols-2")}>
-          <BpmnPane
-            name={labels[0]}
-            swatch={STATUS_COLOR.only_a}
-            xml={data.xml_a}
-            paneKey={`${sideKey}-a`}
-            map={map}
-            height={paneHeight}
-            refitKey={layout}
-            settings={settings}
-          />
-          <BpmnPane
-            name={labels[1]}
-            swatch={STATUS_COLOR.only_b}
-            xml={data.xml_b}
-            paneKey={`${sideKey}-b`}
-            map={map}
-            height={paneHeight}
-            refitKey={layout}
-            settings={settings}
-          />
+    <TabResult
+      query={query}
+      what="the BPMN diagrams"
+      loading="Mining a BPMN model for each side. This can take a moment on large logs."
+    >
+      {(data) => (
+        <div className="space-y-3">
+          <NothingShared activities={data.activities} />
+          <PanelSection
+            title="BPMN diagrams"
+            actions={
+              <MapLegend
+                items={[
+                  { color: DELTA_COLOR.up, label: "Added / grew" },
+                  { color: DELTA_COLOR.down, label: "Removed / shrank" },
+                ]}
+              />
+            }
+          >
+            <div className={cn("grid gap-3", layout === "side" && "lg:grid-cols-2")}>
+              {[data.xml_a, data.xml_b].map((xml, i) => (
+                <div key={i} className="min-w-0 space-y-1.5">
+                  <SideName side={i as 0 | 1} label={labels[i]} />
+                  <div className="h-[min(560px,70vh)] w-full overflow-hidden rounded-xl border bg-card">
+                    <Suspense fallback={<Skeleton className="h-full w-full" />}>
+                      <ComparisonBpmnCanvas
+                        key={sideKey}
+                        xml={xml}
+                        activities={data.activities}
+                        refitKey={layout}
+                        settings={settings}
+                      />
+                    </Suspense>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </PanelSection>
         </div>
       )}
-    </div>
-  );
-}
-
-function BpmnPane({
-  name,
-  swatch,
-  xml,
-  paneKey,
-  map,
-  height,
-  refitKey,
-  settings,
-}: {
-  name: string;
-  swatch: string;
-  xml: string;
-  paneKey: string;
-  map: ReturnType<typeof buildActivityMap> | undefined;
-  height: number;
-  /** Changes when the pane is resized by the layout toggle → canvas re-fits. */
-  refitKey: string | number;
-  /** Popover body of this pane's canvas control cluster. */
-  settings?: ReactNode;
-}) {
-  return (
-    <div className="space-y-1.5">
-      <PaneHeader name={name} swatch={swatch} />
-      {/* Inline height: `h-[560px]` is a module-only arbitrary Tailwind value and
-          the web app's build doesn't emit those, so the class was dropped and the
-          pane collapsed to 0 height (the BPMN "rendered too small"). */}
-      <div style={{ height }} className="w-full overflow-hidden rounded-xl border bg-card">
-        {/* Re-mount on side change: the canvas ignores xml updates after mount. */}
-        <ComparisonBpmnCanvas
-          key={paneKey}
-          xml={xml}
-          map={map}
-          refitKey={refitKey}
-          settings={settings}
-        />
-      </div>
-    </div>
+    </TabResult>
   );
 }
 
@@ -629,68 +627,50 @@ function BpmnPane({
 // --------------------------------------------------------------------------
 
 function VariantsTab({ logId, sides, labels }: TabProps) {
-  const { data, isLoading, isError, error } = useVariantDiff(logId, sides);
-
-  if (isLoading) return <Skeleton className="h-96 w-full" />;
-  if (isError || !data) return <TabError message={(error as Error)?.message ?? "Unknown error"} />;
-
+  const query = useVariantDiff(logId, sides);
   return (
-    <div className="space-y-2">
-      <p className="text-xs text-muted-foreground">
-        {formatNumber(data.total_variants)} distinct variants across both sides · showing the{" "}
-        {data.variants.length} that diverge most from A (share of cases).
-      </p>
-      <div className="overflow-x-auto rounded-lg border">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="text-xs">Variant</TableHead>
-              {labels.map((label, i) => (
-                <TableHead
-                  key={i}
-                  className="text-right text-xs"
-                  style={{ color: LOG_COLORS[i % LOG_COLORS.length] }}
-                >
-                  {label}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {data.variants.map((v, idx) => (
-              <TableRow key={idx}>
-                <TableCell className="max-w-md">
-                  <span className="block truncate text-xs" title={v.label}>
-                    {v.label}
-                  </span>
-                </TableCell>
-                {labels.map((_, i) => {
-                  const present = v.counts[i] > 0;
-                  return (
-                    <TableCell
-                      key={i}
-                      className={cn(
-                        "text-right text-xs tabular-nums",
-                        !present && "text-muted-foreground/40",
-                      )}
-                    >
-                      {present ? (
-                        <span>
+    <TabResult query={query} what="the variants">
+      {(data) => (
+        <PanelSection
+          title="Variants"
+          description={`${formatNumber(data.total_variants)} distinct variants across both sides · showing the ${data.variants.length} that diverge most from A (share of cases).`}
+        >
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="text-xs">Variant</TableHead>
+                <SideHeads labels={labels} />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.variants.map((v) => (
+                <TableRow key={v.label}>
+                  <TableCell className="min-w-60 whitespace-normal">
+                    <span className="line-clamp-3 text-xs break-words" title={v.label}>
+                      {v.label}
+                    </span>
+                  </TableCell>
+                  {labels.map((_, i) => (
+                    <TableCell key={i} className="text-right text-xs tabular-nums">
+                      {v.counts[i] > 0 ? (
+                        <>
                           {pct(v.shares[i])}
-                          <span className="ml-1 opacity-50">({formatNumber(v.counts[i])})</span>
-                        </span>
+                          <span className="ml-1 text-muted-foreground">
+                            ({formatNumber(v.counts[i])})
+                          </span>
+                        </>
                       ) : (
-                        "–"
+                        <span className="text-muted-foreground">–</span>
                       )}
                     </TableCell>
-                  );
-                })}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
-    </div>
+                  ))}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </PanelSection>
+      )}
+    </TabResult>
   );
 }
 
@@ -698,93 +678,115 @@ function VariantsTab({ logId, sides, labels }: TabProps) {
 // Activity frequency / sojourn deltas
 // --------------------------------------------------------------------------
 
+const TICK = { fontSize: 10, fill: "var(--muted-foreground)" };
+const short = (name: string) => (name.length > 16 ? `${name.slice(0, 15)}…` : name);
+
 function ActivityDeltasTab({ logId, sides, labels }: TabProps) {
-  const { data, isLoading, isError, error } = useActivityDeltas(logId, sides);
+  const query = useActivityDeltas(logId, sides);
+  const activities = query.data?.activities;
 
   // Series are keyed by side INDEX, not log id: both sides may be the same log,
   // and a duplicated recharts dataKey would collapse the two bars into one.
-  const chartData = useMemo(() => {
-    if (!data) return [];
-    return data.activities.slice(0, 15).map((row) => {
-      const point: Record<string, number | string> = { activity: row.activity };
-      row.freq_shares.forEach((share, i) => {
-        point[`s${i}`] = Number((share * 100).toFixed(2));
-      });
-      return point;
-    });
-  }, [data]);
-
-  if (isLoading) return <Skeleton className="h-96 w-full" />;
-  if (isError || !data) return <TabError message={(error as Error)?.message ?? "Unknown error"} />;
+  const chartData = useMemo(
+    () =>
+      (activities ?? []).slice(0, 15).map((row) => ({
+        activity: row.activity,
+        s0: Number((row.freq_shares[0] * 100).toFixed(2)),
+        s1: Number((row.freq_shares[1] * 100).toFixed(2)),
+      })),
+    [activities],
+  );
 
   return (
-    <div className="space-y-4">
-      <div className="rounded-lg border bg-card p-4">
-        <p className="mb-3 text-xs text-muted-foreground">
-          Activity frequency share per side (top 15 by divergence from A).
-        </p>
-        <ResponsiveContainer width="100%" height={320} initialDimension={{ width: 1, height: 1 }}>
-          <BarChart data={chartData} margin={{ top: 8, right: 8, bottom: 40, left: 0 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-            <XAxis
-              dataKey="activity"
-              angle={-30}
-              textAnchor="end"
-              interval={0}
-              height={60}
-              tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
-            />
-            <YAxis
-              tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
-              tickFormatter={(v) => `${v}%`}
-            />
-            <RTooltip formatter={(v) => `${v}%`} />
-            <Legend wrapperStyle={{ fontSize: 11 }} />
-            {labels.map((label, i) => (
-              <Bar
-                key={i}
-                dataKey={`s${i}`}
-                name={label}
-                fill={LOG_COLORS[i % LOG_COLORS.length]}
-              />
-            ))}
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
-
-      <div className="overflow-x-auto rounded-lg border">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="text-xs">Activity</TableHead>
-              {labels.map((label, i) => (
-                <TableHead
-                  key={i}
-                  className="text-right text-xs"
-                  style={{ color: LOG_COLORS[i % LOG_COLORS.length] }}
-                >
-                  {label}
-                </TableHead>
+    <TabResult query={query} what="the activity deltas">
+      {(data) => (
+        <div className="space-y-4">
+          <PanelSection
+            title="Share of events per activity"
+            description="The 15 activities that diverge most from A."
+            contentClassName="h-96"
+          >
+            <ChartFrame
+              legend={labels.map((label, i) => (
+                <SideName key={i} side={i as 0 | 1} label={label} />
               ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {data.activities.slice(0, 40).map((row) => (
-              <TableRow key={row.activity}>
-                <TableCell className="text-xs">{row.activity}</TableCell>
-                {labels.map((_, i) => (
-                  <TableCell key={i} className="text-right text-xs tabular-nums">
-                    <span>{pct(row.freq_shares[i])}</span>
-                    <span className="ml-1 text-muted-foreground">
-                      {row.avg_sojourn_s[i] > 0 ? formatDuration(row.avg_sojourn_s[i]) : "–"}
-                    </span>
-                  </TableCell>
+            >
+              <ResponsiveContainer
+                width="100%"
+                height="100%"
+                initialDimension={{ width: 1, height: 1 }}
+              >
+                <BarChart data={chartData} margin={{ top: 8, right: 8, bottom: 8, left: 0 }}>
+                  <CartesianGrid stroke={CHART_CHROME.grid} vertical={false} />
+                  <XAxis
+                    dataKey="activity"
+                    angle={-35}
+                    textAnchor="end"
+                    interval={0}
+                    height={72}
+                    tickFormatter={short}
+                    tick={TICK}
+                    stroke={CHART_CHROME.axis}
+                  />
+                  <YAxis
+                    width={44}
+                    tick={TICK}
+                    tickFormatter={(v: number) => `${v}%`}
+                    stroke={CHART_CHROME.axis}
+                  />
+                  <RTooltip
+                    isAnimationActive={false}
+                    cursor={{ fill: "var(--muted)", fillOpacity: 0.5 }}
+                    formatter={(v) => `${v}%`}
+                    contentStyle={CHART_TOOLTIP_STYLE}
+                    itemStyle={{ color: "var(--foreground)" }}
+                  />
+                  {labels.map((label, i) => (
+                    <Bar
+                      key={i}
+                      dataKey={`s${i}`}
+                      name={label}
+                      fill={SIDE_COLORS[i]}
+                      isAnimationActive={false}
+                    />
+                  ))}
+                </BarChart>
+              </ResponsiveContainer>
+            </ChartFrame>
+          </PanelSection>
+
+          <PanelSection
+            title="Share and sojourn time"
+            description="The share of all events of the side, then the average time until the next event of the same case. The 40 activities that diverge most from A."
+          >
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="text-xs">Activity</TableHead>
+                  <SideHeads labels={labels} />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.activities.slice(0, 40).map((row) => (
+                  <TableRow key={row.activity}>
+                    <TableCell className="min-w-40 text-xs break-words whitespace-normal">
+                      {row.activity}
+                    </TableCell>
+                    {labels.map((_, i) => (
+                      <TableCell key={i} className="text-right text-xs tabular-nums">
+                        {pct(row.freq_shares[i])}
+                        <span className="ml-1 text-muted-foreground">
+                          {row.avg_sojourn_s[i] > 0 ? formatDuration(row.avg_sojourn_s[i]) : "–"}
+                        </span>
+                      </TableCell>
+                    ))}
+                  </TableRow>
                 ))}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
-    </div>
+              </TableBody>
+            </Table>
+          </PanelSection>
+        </div>
+      )}
+    </TabResult>
   );
 }

@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
+import json
+from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi import HTTPException, UploadFile
 from modules.prom_bridge import module as bridge
+
+from mate.api.modules.cache import DataVersion, ResultCache
 
 from .conftest import FakeCtx
 
@@ -22,6 +28,135 @@ def test_settings_resolve_config_then_env_then_default() -> None:
         bridge.resolve_settings({"prom_url": "http://x:1", "token": " "}, env).url == "http://x:1"
     )
     assert bridge.resolve_settings({}, {}) == bridge.Settings(bridge.DEFAULT_URL, "")
+
+
+def test_only_admins_choose_the_engine_and_the_platform_token_stays_home() -> None:
+    env = {"MATE_PROM_URL": "http://prom:8095", "MATE_PROM_TOKEN": "secret"}
+    own = {"prom_url": "http://elsewhere:1"}
+    assert bridge.resolve_settings(own, env, is_admin=True) == bridge.Settings(
+        "http://elsewhere:1", ""
+    )
+    assert bridge.resolve_settings(own, env, is_admin=False) == bridge.Settings(
+        "http://prom:8095", "secret"
+    )
+
+
+NET = {"key": "k1", "label": "Net", "kind": "petrinet", "types": [], "java_type": "x.Net"}
+
+
+class FakeEngine:
+    """The engine's HTTP surface as far as one plugin without inputs needs it."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.running = asyncio.Event()
+        self.finish = asyncio.Event()
+        self.calls: list[tuple[str, str]] = []
+        self.export_status = 200
+        monkeypatch.setattr(
+            bridge,
+            "client_for",
+            lambda _ctx: bridge.ProMClient(
+                bridge.Settings("http://engine", ""), transport=httpx.MockTransport(self.answer)
+            ),
+        )
+
+    async def answer(self, req: httpx.Request) -> httpx.Response:
+        self.calls.append((req.url.path.rsplit("/", 1)[-1], req.url.params.get("run", "")))
+        if req.url.path == "/plugins":
+            variant = {"id": "p#0", "label": "P", "params": [], "returns": []}
+            return httpx.Response(200, json={"plugins": [{"name": "P", "variants": [variant]}]})
+        if req.url.path.endswith("/run"):
+            self.running.set()
+            await self.finish.wait()
+            out = {**NET, "export_suffix": ".pnml", "view": {"type": "json", "text": "t"}}
+            assert json.loads(req.content)["run_id"]
+            return httpx.Response(200, json={"seconds": 1, "outputs": [out]})
+        if req.url.path.endswith("/export"):
+            return httpx.Response(self.export_status, json={"error": "too slow"})
+        return httpx.Response(200, json={})
+
+
+def _start(ctx: FakeCtx) -> asyncio.Task[Any]:
+    ctx.next_job()
+    return asyncio.ensure_future(
+        bridge.ProMBridge().run(ctx, bridge.RunRequest(variant="p#0", inputs=[]))
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_run_stops_in_the_engine_and_in_the_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, ctx, b = FakeEngine(monkeypatch), FakeCtx("http://unused"), bridge.ProMBridge()
+    job = _start(ctx)
+    await engine.running.wait()
+    assert (await b.runs(ctx))["runs"][0]["status"] == "running"
+    assert (await b.run_detail(ctx, "job1"))["status"] == "running"
+    ctx.cancelled = True
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+    assert ("cancel", "job1") in engine.calls
+    run = (await b.runs(ctx))["runs"][0]
+    assert (run["status"], run["error"]) == ("failed", "The run was cancelled.")
+
+
+@pytest.mark.asyncio
+async def test_a_run_cut_off_by_a_restart_is_not_shown_as_running() -> None:
+    ctx = FakeCtx("http://unused")
+    await ctx.cache.set("runs", [{"id": "gone", "status": "running", "error": None}])
+    run = (await bridge.ProMBridge().runs(ctx))["runs"][0]
+    assert (run["status"], run["error"]) == ("failed", bridge.INTERRUPTED)
+
+
+@pytest.mark.asyncio
+async def test_a_net_too_large_to_export_keeps_its_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine, ctx = FakeEngine(monkeypatch), FakeCtx("http://unused")
+    engine.export_status = 504
+    engine.finish.set()
+    await _start(ctx)
+    run = await bridge.ProMBridge().run_detail(ctx, "job1")
+    assert run["status"] == "done"
+    assert run["outputs"][0]["stored"] is False
+    ctx.cache.revision += 1  # a result of the earlier data is not shown for the new data
+    with pytest.raises(HTTPException):
+        await bridge.ProMBridge().run_detail(ctx, "job1")
+
+
+@pytest.mark.asyncio
+async def test_changed_data_never_meets_the_earlier_log_in_the_engine() -> None:
+    ctx = FakeCtx("http://unused")
+    first = await bridge._session(ctx)
+    assert await bridge._session(ctx) == first
+    ctx.cache.revision += 1
+    assert await bridge._session(ctx) != first
+
+
+@pytest.mark.asyncio
+async def test_an_update_of_the_bridge_keeps_the_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The runs were out of the list after an update, and the next run deleted them."""
+    engine, ctx, b = FakeEngine(monkeypatch), FakeCtx("http://unused"), bridge.ProMBridge()
+    engine.finish.set()
+
+    def on(revision: int, version: str) -> ResultCache:
+        data = DataVersion(revision, None)
+        return ResultCache(
+            "log-1", "prom", "user-1", root=tmp_path, data_version=data, module_version=version
+        )
+
+    ctx.cache = on(4, "0.1.2")
+    await _start(ctx)
+    session = await bridge._session(ctx)
+    ctx.cache = on(4, "0.1.3")
+    assert await bridge._session(ctx) == session  # it holds the results without a file
+    assert [r["id"] for r in (await b.runs(ctx))["runs"]] == ["job1"]
+    await _start(ctx)
+    assert [r["id"] for r in (await b.runs(ctx))["runs"]] == ["job2", "job1"]
+    assert (await b.run_detail(ctx, "job1"))["outputs"]
+    ctx.cache = on(5, "0.1.3")
+    assert (await b.runs(ctx))["runs"] == []
 
 
 def test_fits_by_kind_and_by_java_type() -> None:

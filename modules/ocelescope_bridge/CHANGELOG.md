@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.3
+
+- A plugin's page is rebuilt: a list of runs instead of tabs, with **Stop** and **Run again**, and a run is deleted only after you confirm.
+- Long tables have pages, and a large graph is drawn as one image, so the page stays fast.
+- After a reload, a setup of the runtime that is still going shows its progress again and cannot be started twice.
+- An update of Ocelescope Bridge no longer deletes the results of your plugins.
+- Choice lists a plugin computes appear at once when you open its page again.
+- Removing or updating a plugin no longer breaks a run of it that is in progress.
+- A plugin that starts programs of its own no longer leaves them running after its run.
+- Objects related without a qualifier no longer add an empty choice to the qualifier list.
+- A new runtime always gets the package versions the bridge was tested with. An installed one stays.
+- When memory runs out, the server stops the plugin first.
+
 ## 0.2.2
 
 - Every control has a name a screen reader can read out.

@@ -31,21 +31,18 @@ const MINED = {
   retryDelay: 5_000,
 };
 
-function discoveryUrl(path: string, logId: string, params: Record<string, string | number | undefined> = {}): string {
+function discoveryUrl(path: string, logId: string, params: Record<string, string | number | null | undefined> = {}): string {
   const search = new URLSearchParams({ log_id: logId });
   for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined) search.set(k, String(v));
+    if (v != null) search.set(k, String(v));
   }
   return `/api/v1/modules/discovery${path}?${search.toString()}`;
 }
 
-export function useDiscoveryDfg(logId: string, variantPct?: number) {
+export function useDiscoveryDfg(logId: string) {
   return useQuery<DfgData>({
-    queryKey: ["modules", "discovery", "dfg", logId, variantPct ?? 1],
-    queryFn: () =>
-      api<DfgData>(
-        discoveryUrl("/dfg", logId, variantPct !== undefined && variantPct < 1 ? { variant_pct: variantPct } : {}),
-      ),
+    queryKey: ["modules", "discovery", "dfg", logId],
+    queryFn: () => api<DfgData>(discoveryUrl("/dfg", logId)),
     enabled: Boolean(logId),
     staleTime: STALE_TIME,
   });
@@ -130,10 +127,14 @@ export function useDiscoveryProcessTreeImf(
   });
 }
 
+/** A log with many variants has a prefix for nearly every event; that many nodes freeze the page. */
+const PREFIX_TREE_LIMIT = 400;
+
 export function useDiscoveryPrefixTree(logId: string) {
   return useQuery<PrefixTreeData>({
     queryKey: ["modules", "discovery", "prefix-tree", logId],
-    queryFn: ({ signal }) => api<PrefixTreeData>(discoveryUrl("/prefix-tree", logId), { signal }),
+    queryFn: ({ signal }) =>
+      api<PrefixTreeData>(discoveryUrl("/prefix-tree", logId, { limit: PREFIX_TREE_LIMIT }), { signal }),
     enabled: Boolean(logId),
     ...MINED,
   });

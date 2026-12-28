@@ -1,25 +1,32 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
-import { AlertTriangle } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { CircleSlash } from "lucide-react";
 
-import { cn } from "@/lib/cn";
 import { formatNumber } from "@/lib/format";
-import { Badge } from "@/components/ui/badge";
-import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { KpiGrid, KpiTile } from "@/components/dashboards/kit";
 import { EmptyState } from "@/components/empty-state";
-import { CanvasLayoutSkeleton } from "@/components/visualizations/canvases/shared/canvas-skeleton";
+import {
+  PanelBody,
+  PanelError,
+  PanelLoading,
+  PanelSection,
+  PanelToolbar,
+  SelectField,
+} from "@/components/module-panel";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  CanvasSettings,
+  CanvasSettingsSelect,
+} from "@/components/visualizations/canvases/shared/canvas-toolbar";
+import { CanvasMessage } from "@/components/visualizations/canvases/shared/canvas-shell";
+import { CanvasComputingState } from "@/components/visualizations/canvases/shared/canvas-skeleton";
 
 import { ObjectGraphCanvas } from "./canvases/ObjectGraphCanvas";
 import { OcdfgCanvas } from "./canvases/OcdfgCanvas";
 import { OcpnCanvas } from "./canvases/OcpnCanvas";
+import { CappedList } from "./CappedList";
 import { MatrixHeatmap, type MatrixMetric } from "./MatrixHeatmap";
 import { ObjectsSummary } from "./ObjectsSummary";
 import {
@@ -29,99 +36,60 @@ import {
   useOcdfg,
   useOcelSummary,
   useOcpn,
+  OBJECT_GRAPH_LABELS,
   type ObjectGraphType,
   type OcdfgData,
 } from "./queries";
 
-type View = "overview" | "ocdfg" | "ocpn" | "object-graph" | "matrix" | "objects";
+const VIEWS = [
+  { value: "overview", label: "Overview", Tab: OverviewTab },
+  { value: "ocdfg", label: "OC-DFG", Tab: OcdfgTab },
+  { value: "ocpn", label: "OC Petri net", Tab: OcpnTab },
+  { value: "object-graph", label: "Object graph", Tab: ObjectGraphTab },
+  { value: "matrix", label: "Activity / type", Tab: MatrixTab },
+  { value: "objects", label: "Objects", Tab: ObjectsTab },
+];
 
-const VIEWS: { value: View; label: string }[] = [
-  { value: "overview", label: "Overview" },
-  { value: "ocdfg", label: "OC-DFG" },
-  { value: "ocpn", label: "OC Petri net" },
-  { value: "object-graph", label: "Object graph" },
-  { value: "matrix", label: "Activity / type" },
+const GRAPH_TYPES = (Object.keys(OBJECT_GRAPH_LABELS) as ObjectGraphType[]).map((g) => ({
+  value: g,
+  label: OBJECT_GRAPH_LABELS[g],
+}));
+
+const METRICS: { value: MatrixMetric; label: string }[] = [
+  { value: "events", label: "Events" },
   { value: "objects", label: "Objects" },
 ];
 
 export function OcelDiscoveryPanel({ logId }: { logId: string; moduleId: string }) {
-  const [view, setView] = useState<View>("overview");
-
   return (
-    <div className="flex flex-col gap-4">
-      <div
-        role="tablist"
-        aria-label="Object-centric discovery views"
-        className="inline-flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-muted p-[3px]"
-      >
-        {VIEWS.map((v) => {
-          const active = v.value === view;
-          return (
-            <button
-              key={v.value}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setView(v.value)}
-              className={cn(
-                "shrink-0 cursor-pointer whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition-all",
-                active
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-foreground/60 hover:text-foreground",
-              )}
-            >
-              {v.label}
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="space-y-3">
-        {view === "overview" && <OverviewTab logId={logId} />}
-        {view === "ocdfg" && <OcdfgTab logId={logId} />}
-        {view === "ocpn" && <OcpnTab logId={logId} />}
-        {view === "object-graph" && <ObjectGraphTab logId={logId} />}
-        {view === "matrix" && <MatrixTab logId={logId} />}
-        {view === "objects" && <ObjectsTab logId={logId} />}
-      </div>
-    </div>
-  );
-}
-
-// --------------------------------------------------------------------------
-// Shared helpers
-// --------------------------------------------------------------------------
-
-function CanvasError({ message }: { message: string }) {
-  return (
-    <div className="h-[640px] w-full overflow-hidden rounded-xl border bg-card">
-      <EmptyState icon={AlertTriangle} title="Nothing to show" description={message} />
-    </div>
-  );
-}
-
-function ObjectTypePicker({
-  value,
-  options,
-  onChange,
-}: {
-  value: string | null;
-  options: string[];
-  onChange: (v: string) => void;
-}) {
-  return (
-    <Select value={value ?? undefined} onValueChange={onChange}>
-      <SelectTrigger className="h-8 w-[220px]" aria-label="Object type">
-        <SelectValue placeholder="Object type" />
-      </SelectTrigger>
-      <SelectContent>
-        {options.map((t) => (
-          <SelectItem key={t} value={t}>
-            {t}
-          </SelectItem>
+    <PanelBody>
+      <Tabs defaultValue="overview" className="min-w-0 gap-3">
+        {/* Six tabs are wider than a phone: the list scrolls, not the page. */}
+        <div className="max-w-full overflow-x-auto">
+          <TabsList aria-label="Object-centric discovery views">
+            {VIEWS.map((v) => (
+              <TabsTrigger key={v.value} value={v.value}>
+                {v.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
+        {VIEWS.map(({ value, Tab }) => (
+          <TabsContent key={value} value={value} className="min-w-0">
+            <Tab logId={logId} />
+          </TabsContent>
         ))}
-      </SelectContent>
-    </Select>
+      </Tabs>
+    </PanelBody>
+  );
+}
+
+/** Says in the canvas why there is no graph; the settings stay in reach. */
+function NoGraph({ title, settings, busy }: { title: string; settings?: ReactNode; busy?: boolean }) {
+  return (
+    <CanvasMessage settings={settings} busy={busy}>
+      <EmptyState icon={CircleSlash} title={title} />
+    </CanvasMessage>
   );
 }
 
@@ -133,245 +101,224 @@ function useSticky<T>(value: T | undefined): T | undefined {
   return ref.current;
 }
 
-function KpiTile({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-md border border-border/60 bg-muted/20 px-3 py-2">
-      <div className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</div>
-      <div className="mt-0.5 truncate text-lg font-semibold tabular-nums tracking-tight">{value}</div>
-    </div>
-  );
-}
-
-// --------------------------------------------------------------------------
-// Overview
-// --------------------------------------------------------------------------
-
 function OverviewTab({ logId }: { logId: string }) {
   const summary = useOcelSummary(logId);
-  const ocdfg = useOcdfg(logId);
-  const [ot, setOt] = useState<string | null>(null);
-  const activeOt = ot ?? ocdfg.data?.object_types[0] ?? null;
 
-  const edges = useMemo(
-    () => (ocdfg.data && activeOt ? ocdfg.data.edges.filter((e) => e.object_type === activeOt) : []),
-    [ocdfg.data, activeOt],
-  );
-  const starts = useMemo(
-    () =>
-      ocdfg.data && activeOt
-        ? ocdfg.data.start_activities.filter((a) => a.object_type === activeOt)
-        : [],
-    [ocdfg.data, activeOt],
-  );
-  const ends = useMemo(
-    () =>
-      ocdfg.data && activeOt
-        ? ocdfg.data.end_activities.filter((a) => a.object_type === activeOt)
-        : [],
-    [ocdfg.data, activeOt],
-  );
-
-  if (summary.isLoading) return <Skeleton className="h-64 w-full" />;
-  if (summary.isError || !summary.data)
-    return <CanvasError message="Could not load the OCEL summary." />;
+  if (summary.isError && !summary.data)
+    return (
+      <PanelError error={summary.error} what="the overview" onRetry={() => void summary.refetch()} />
+    );
+  if (!summary.data) return <PanelLoading />;
 
   const s = summary.data;
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <KpiTile label="Object types" value={formatNumber(s.object_types.length)} />
-        <KpiTile label="Objects" value={formatNumber(s.objects_count)} />
-        <KpiTile label="Events" value={formatNumber(s.events_count)} />
-        <KpiTile label="Activities" value={formatNumber(s.activities_count)} />
-      </div>
-
-      <div className="flex flex-wrap gap-1.5">
-        {s.object_types.map((o) => (
-          <Badge key={o.type} variant="secondary" className="gap-1.5">
-            {o.type}
-            <span className="tabular-nums text-muted-foreground">{formatNumber(o.count)}</span>
-          </Badge>
-        ))}
-      </div>
-
-      {ocdfg.data && ocdfg.data.object_types.length > 0 && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <h3 className="text-sm font-medium">Directly-follows</h3>
-            <ObjectTypePicker value={activeOt} options={ocdfg.data.object_types} onChange={setOt} />
-          </div>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <EdgeList edges={edges} />
-            <div className="space-y-3">
-              <ActivityList title="Start activities" items={starts} />
-              <ActivityList title="End activities" items={ends} />
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function EdgeList({ edges }: { edges: OcdfgData["edges"] }) {
-  if (edges.length === 0)
-    return (
-      <p className="py-6 text-center text-xs text-muted-foreground">
-        No directly-follows edges for this object type.
-      </p>
-    );
-  return (
-    <ul className="space-y-1">
-      {edges.map((e) => (
-        <li
-          key={`${e.source}→${e.target}`}
-          className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs"
-        >
-          <span className="truncate font-mono">
-            {e.source} <span className="text-muted-foreground">→</span> {e.target}
-          </span>
-          <span className="shrink-0 tabular-nums text-muted-foreground">{formatNumber(e.count)}</span>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function ActivityList({ title, items }: { title: string; items: OcdfgData["start_activities"] }) {
-  return (
-    <div>
-      <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">{title}</h4>
-      {items.length === 0 ? (
-        <p className="text-xs text-muted-foreground">None.</p>
-      ) : (
-        <ul className="space-y-1">
-          {items.map((a) => (
-            <li
-              key={a.activity}
-              className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs"
-            >
-              <span className="truncate">{a.activity}</span>
-              <span className="shrink-0 tabular-nums text-muted-foreground">
-                {formatNumber(a.count)}
+    <PanelBody>
+      <PanelSection contentClassName="space-y-4">
+        <KpiGrid>
+          <KpiTile label="Object types" value={formatNumber(s.object_types.length)} />
+          <KpiTile label="Objects" value={formatNumber(s.objects_count)} />
+          <KpiTile label="Events" value={formatNumber(s.events_count)} />
+          <KpiTile label="Activities" value={formatNumber(s.activities_count)} />
+        </KpiGrid>
+        <div className="flex flex-wrap gap-1.5">
+          {s.object_types.map((o) => (
+            <Badge key={o.type} variant="secondary" className="max-w-full gap-1.5">
+              <span className="truncate" title={o.type}>
+                {o.type}
               </span>
-            </li>
+              <span className="tabular-nums text-muted-foreground">{formatNumber(o.count)}</span>
+            </Badge>
           ))}
-        </ul>
+        </div>
+      </PanelSection>
+      <DirectlyFollows logId={logId} />
+    </PanelBody>
+  );
+}
+
+function DirectlyFollows({ logId }: { logId: string }) {
+  const q = useOcdfg(logId);
+  const [ot, setOt] = useState<string | null>(null);
+
+  if (q.isError && !q.data)
+    return (
+      <PanelError
+        error={q.error}
+        what="the directly-follows relation"
+        onRetry={() => void q.refetch()}
+      />
+    );
+  if (!q.data) return <PanelLoading />;
+
+  const type = ot ?? q.data.object_types[0];
+  if (type === undefined) return null;
+  const ofType = <T extends { object_type: string }>(rows: T[]) =>
+    rows.filter((r) => r.object_type === type);
+  const activities = (rows: OcdfgData["start_activities"]) =>
+    ofType(rows).map((a) => ({ key: a.activity, label: a.activity, count: a.count }));
+
+  return (
+    <PanelSection
+      title="Directly-follows"
+      description="How many different objects of the type take each step, start there or end there."
+      contentClassName="space-y-4"
+    >
+      <SelectField
+        label="Object type"
+        value={type}
+        onChange={setOt}
+        options={q.data.object_types.map((t) => ({ value: t, label: t }))}
+        className="w-56"
+      />
+      {/* One list per object type: another type starts with a short list again. */}
+      <div key={type} className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+        <CountList
+          title="Steps"
+          empty="No directly-follows edges for this object type."
+          rows={ofType(q.data.edges).map((e) => ({
+            key: `${e.source}→${e.target}`,
+            label: `${e.source} → ${e.target}`,
+            count: e.count,
+          }))}
+        />
+        <div className="min-w-0 space-y-4">
+          <CountList title="Start activities" rows={activities(q.data.start_activities)} />
+          <CountList title="End activities" rows={activities(q.data.end_activities)} />
+        </div>
+      </div>
+    </PanelSection>
+  );
+}
+
+function CountList({
+  title,
+  rows,
+  empty = "None.",
+}: {
+  title: string;
+  rows: { key: string; label: string; count: number }[];
+  empty?: string;
+}) {
+  return (
+    <div className="min-w-0">
+      <h3 className="mb-1.5 text-xs font-medium text-muted-foreground">{title}</h3>
+      {rows.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{empty}</p>
+      ) : (
+        <CappedList rows={rows}>
+          {(shown) => (
+            <ul className="space-y-1">
+              {shown.map((r) => (
+                <li
+                  key={r.key}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs"
+                >
+                  <span className="truncate" title={r.label}>
+                    {r.label}
+                  </span>
+                  <span className="shrink-0 tabular-nums text-muted-foreground">
+                    {formatNumber(r.count)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CappedList>
       )}
     </div>
   );
 }
 
-// --------------------------------------------------------------------------
-// OC-DFG (visual graph)
-// --------------------------------------------------------------------------
+// No controls above a canvas: they live in its settings popover (`canvas-toolbar.tsx`).
 
 function OcdfgTab({ logId }: { logId: string }) {
-  const { data, isLoading, isError, error } = useOcdfg(logId);
+  const q = useOcdfg(logId);
 
-  if (isLoading) return <CanvasLayoutSkeleton />;
-  if (isError || !data)
-    return <CanvasError message={(error as Error)?.message ?? "Failed to load the OC-DFG."} />;
-  if (data.object_types.length === 0)
-    return <CanvasError message="This log has no object types." />;
-
-  // No controls above the canvas – object type, measure and the performance
-  // toggle live in the canvas settings popover (see `canvas-toolbar.tsx`).
-  return <OcdfgCanvas data={data} />;
+  if (q.isError && !q.data)
+    return <PanelError error={q.error} what="the OC-DFG" onRetry={() => void q.refetch()} />;
+  if (!q.data) return <CanvasComputingState title="Mining the OC-DFG" />;
+  if (q.data.object_types.length === 0) return <NoGraph title="This log has no object types" />;
+  return <OcdfgCanvas data={q.data} />;
 }
-
-// --------------------------------------------------------------------------
-// OC Petri net (visual graph)
-// --------------------------------------------------------------------------
 
 function OcpnTab({ logId }: { logId: string }) {
-  const { data, isLoading, isError, error } = useOcpn(logId);
+  const q = useOcpn(logId);
 
-  if (isLoading) return <CanvasLayoutSkeleton />;
-  if (isError || !data)
-    return (
-      <CanvasError message={(error as Error)?.message ?? "Failed to discover the Petri net."} />
-    );
-  if (data.object_types.length === 0)
-    return <CanvasError message="This log has no object types." />;
-
-  return <OcpnCanvas data={data} />;
+  if (q.isError && !q.data)
+    return <PanelError error={q.error} what="the OC Petri net" onRetry={() => void q.refetch()} />;
+  if (!q.data) return <CanvasComputingState title="Mining the OC Petri net" />;
+  if (q.data.object_types.length === 0) return <NoGraph title="This log has no object types" />;
+  return <OcpnCanvas data={q.data} />;
 }
-
-// --------------------------------------------------------------------------
-// Object interaction / relation graph (visual graph)
-// --------------------------------------------------------------------------
 
 function ObjectGraphTab({ logId }: { logId: string }) {
   const [graphType, setGraphType] = useState<ObjectGraphType>("object_interaction");
   const q = useObjectsGraph(logId, graphType);
-  // Keep the previous graph on screen while the next relation is computed, so
-  // the settings popover the user just switched in stays open.
+  // The previous graph stays on screen while the next relation is computed, so the settings
+  // popover the user just switched in stays open.
   const shown = useSticky(q.data);
-
-  if (q.isError)
-    return (
-      <CanvasError message={(q.error as Error)?.message ?? "Failed to discover the object graph."} />
-    );
-  if (!shown) return <CanvasLayoutSkeleton />;
-  if (shown.object_types.length === 0)
-    return <CanvasError message="This log has no object types." />;
-  if (shown.edges.length === 0)
-    return <CanvasError message="No relations of this kind between object types." />;
-
-  return (
-    <ObjectGraphCanvas
-      data={shown}
-      graphType={graphType}
-      onGraphTypeChange={setGraphType}
-      busy={q.isFetching}
-    />
+  const settings = (
+    <CanvasSettings>
+      <CanvasSettingsSelect
+        label="Relation"
+        value={graphType}
+        onChange={setGraphType}
+        options={GRAPH_TYPES}
+      />
+    </CanvasSettings>
   );
-}
 
-// --------------------------------------------------------------------------
-// Activity / object-type matrix
-// --------------------------------------------------------------------------
+  if (q.isError && !q.data)
+    return (
+      <CanvasMessage settings={settings} busy={q.isFetching}>
+        <PanelError error={q.error} what="the object graph" onRetry={() => void q.refetch()} />
+      </CanvasMessage>
+    );
+  if (!shown) return <CanvasComputingState title="Computing the object graph" />;
+  if (shown.object_types.length === 0) return <NoGraph title="This log has no object types" />;
+  if (shown.edges.length === 0)
+    return (
+      <NoGraph
+        title="No relations of this kind between object types."
+        settings={settings}
+        busy={q.isFetching}
+      />
+    );
+  return <ObjectGraphCanvas data={shown} settings={settings} busy={q.isFetching} />;
+}
 
 function MatrixTab({ logId }: { logId: string }) {
-  const { data, isLoading, isError } = useActivityObjectTypes(logId);
+  const q = useActivityObjectTypes(logId);
   const [metric, setMetric] = useState<MatrixMetric>("events");
 
-  if (isLoading) return <Skeleton className="h-64 w-full" />;
-  if (isError || !data) return <CanvasError message="Could not load the activity matrix." />;
+  if (q.isError && !q.data)
+    return (
+      <PanelError error={q.error} what="the activity matrix" onRetry={() => void q.refetch()} />
+    );
+  if (!q.data) return <PanelLoading toolbar />;
 
   return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-xs text-muted-foreground">
-          How often each activity touches each object type.
-        </p>
-        <Select value={metric} onValueChange={(v) => setMetric(v as MatrixMetric)}>
-          <SelectTrigger className="h-8 w-[150px]" aria-label="Count">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="events">Events</SelectItem>
-            <SelectItem value="objects">Objects</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-      <div className="rounded-xl border bg-card p-3">
-        <MatrixHeatmap data={data} metric={metric} />
-      </div>
-    </div>
+    <PanelBody>
+      <PanelToolbar>
+        <SelectField label="Count" value={metric} onChange={setMetric} options={METRICS} />
+      </PanelToolbar>
+      <PanelSection
+        title="Activities and object types"
+        description="How often each activity touches each object type."
+      >
+        <MatrixHeatmap data={q.data} metric={metric} />
+      </PanelSection>
+    </PanelBody>
   );
 }
 
-// --------------------------------------------------------------------------
-// Object lifecycle summary
-// --------------------------------------------------------------------------
-
 function ObjectsTab({ logId }: { logId: string }) {
-  const { data, isLoading, isError } = useObjectsSummary(logId);
+  const q = useObjectsSummary(logId);
 
-  if (isLoading) return <Skeleton className="h-64 w-full" />;
-  if (isError || !data) return <CanvasError message="Could not load the object summary." />;
-
-  return <ObjectsSummary data={data} />;
+  if (q.isError && !q.data)
+    return (
+      <PanelError error={q.error} what="the object summary" onRetry={() => void q.refetch()} />
+    );
+  if (!q.data) return <PanelLoading />;
+  return <ObjectsSummary data={q.data} />;
 }

@@ -50,6 +50,11 @@ def _missing_key() -> HTTPException:
     )
 
 
+def openai_api_key(cfg: dict) -> str | None:
+    ai = (cfg or {}).get("ai") or {}
+    return (ai.get("api_key") or "").strip() or os.getenv("OPENAI_API_KEY")
+
+
 def _coerce_dimensions(raw: object) -> int | None:
     if isinstance(raw, str) and raw.strip():
         try:
@@ -66,7 +71,7 @@ async def load_module_ai_clients(cfg: dict) -> ModuleAiClients:
     from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
     ai = (cfg or {}).get("ai") or {}
-    api_key = (ai.get("api_key") or "").strip() or os.getenv("OPENAI_API_KEY")
+    api_key = openai_api_key(cfg)
     if not api_key:
         raise _missing_key()
 

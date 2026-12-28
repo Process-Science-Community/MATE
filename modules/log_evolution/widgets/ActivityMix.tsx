@@ -11,7 +11,16 @@ import {
   YAxis,
 } from "recharts";
 
-import { colorAt, useEvolution, type Granularity, type LogEvolution } from "../panel/queries";
+import { CHART_CHROME, CHART_TOOLTIP_STYLE, ChartFrame, LegendDot } from "@/components/dashboards/kit";
+
+import {
+  activityColor,
+  AXIS,
+  periodTick,
+  useEvolution,
+  type Granularity,
+  type LogEvolution,
+} from "../panel/queries";
 
 const OTHER = "Other";
 
@@ -40,9 +49,6 @@ function foldMix(mix: LogEvolution["activity_mix"], periods: string[], topN: num
   return { display, rows };
 }
 
-const fillFor = (act: string, i: number) =>
-  act === OTHER ? "var(--muted-foreground)" : colorAt(i);
-
 /**
  * Stacked event volume per activity over time. `config.top_n` controls how many
  * activities keep their own band before the rest fold into "Other".
@@ -68,29 +74,25 @@ export default function ActivityMix({
   return (
     <ChartFrame
       loading={isLoading}
-      empty={isError || rows.length === 0 || display.length === 0}
+      error={isError && !data}
+      empty={rows.length === 0 || display.length === 0}
       emptyText="No activity mix for this log yet."
       legend={display.map((act, i) => (
-        <LegendDot key={act} color={fillFor(act, i)} label={act} />
+        <LegendDot key={act} color={activityColor(act, i)} label={act} />
       ))}
     >
       <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <AreaChart data={rows} margin={{ left: 0, right: 8, top: 4, bottom: 4 }}>
-          <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+          <CartesianGrid stroke={CHART_CHROME.grid} vertical={false} />
           <XAxis
             dataKey="label"
-            tick={{ fontSize: 9, fill: "var(--muted-foreground)" }}
+            tickFormatter={periodTick}
             interval="preserveStartEnd"
             minTickGap={24}
-            stroke="var(--border)"
+            {...AXIS}
           />
-          <YAxis
-            tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
-            width={36}
-            stroke="var(--border)"
-            allowDecimals={false}
-          />
-          <Tooltip contentStyle={{ fontSize: 12 }} />
+          <YAxis width={40} allowDecimals={false} {...AXIS} />
+          <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
           {display.map((act, i) => (
             <Area
               key={act}
@@ -98,8 +100,8 @@ export default function ActivityMix({
               dataKey={act}
               name={act}
               stackId="mix"
-              stroke={fillFor(act, i)}
-              fill={fillFor(act, i)}
+              stroke={activityColor(act, i)}
+              fill={activityColor(act, i)}
               fillOpacity={0.5}
               strokeWidth={1}
               isAnimationActive={false}
@@ -110,4 +112,3 @@ export default function ActivityMix({
     </ChartFrame>
   );
 }
-import {ChartFrame, LegendDot} from "@/components/dashboards/kit";

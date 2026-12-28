@@ -10,7 +10,9 @@ import {
   YAxis,
 } from "recharts";
 
-import { useEvolution, type Granularity } from "../panel/queries";
+import { CHART_CHROME, CHART_TOOLTIP_STYLE, ChartFrame, LegendDot, seriesColor } from "@/components/dashboards/kit";
+
+import { AXIS, periodTick, useEvolution, type Granularity } from "../panel/queries";
 
 /**
  * Cases started vs. completed per period. When arrivals run above completions
@@ -38,37 +40,33 @@ export default function ArrivalsCompletions({
   return (
     <ChartFrame
       loading={isLoading}
-      empty={isError || points.length === 0}
+      error={isError && !data}
+      empty={points.length === 0}
       emptyText="No time series for this log yet."
       legend={
         <>
-          <LegendDot color="var(--chart-1)" label="Arrivals" />
-          <LegendDot color="var(--chart-2)" label="Completions" />
+          <LegendDot color={seriesColor(0)} label="Arrivals" />
+          <LegendDot color={seriesColor(1)} label="Completions" />
         </>
       }
     >
       <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <LineChart data={points} margin={{ left: 0, right: 8, top: 4, bottom: 4 }}>
-          <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+          <CartesianGrid stroke={CHART_CHROME.grid} vertical={false} />
           <XAxis
             dataKey="label"
-            tick={{ fontSize: 9, fill: "var(--muted-foreground)" }}
+            tickFormatter={periodTick}
             interval="preserveStartEnd"
             minTickGap={24}
-            stroke="var(--border)"
+            {...AXIS}
           />
-          <YAxis
-            tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
-            width={36}
-            stroke="var(--border)"
-            allowDecimals={false}
-          />
-          <Tooltip contentStyle={{ fontSize: 12 }} />
+          <YAxis width={40} allowDecimals={false} {...AXIS} />
+          <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
           <Line
             type="monotone"
             dataKey="arrivals"
             name="Arrivals"
-            stroke="var(--chart-1)"
+            stroke={seriesColor(0)}
             strokeWidth={2}
             dot={false}
             isAnimationActive={false}
@@ -77,7 +75,7 @@ export default function ArrivalsCompletions({
             type="monotone"
             dataKey="completions"
             name="Completions"
-            stroke="var(--chart-2)"
+            stroke={seriesColor(1)}
             strokeWidth={2}
             dot={false}
             isAnimationActive={false}
@@ -87,4 +85,3 @@ export default function ArrivalsCompletions({
     </ChartFrame>
   );
 }
-import {ChartFrame, LegendDot} from "@/components/dashboards/kit";

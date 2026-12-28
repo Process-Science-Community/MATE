@@ -1,5 +1,7 @@
 "use client";
 
+import { KpiGrid } from "@/components/dashboards/kit";
+
 import { useAgentSimResults, METRIC_ORDER } from "../panel/queries";
 import { CardShell, MetricTile } from "./_kit";
 
@@ -10,16 +12,16 @@ export default function FidelityScorecard({
   logId: string;
   config?: Record<string, unknown>;
 }) {
-  const { data, isLoading, isFetching } = useAgentSimResults(logId);
+  const { data, isLoading, isError, isFetching } = useAgentSimResults(logId);
   const ready = data?.status === "ready" && Boolean(data.metrics);
 
   return (
-    <CardShell logId={logId} loading={isLoading} empty={!ready} refreshing={isFetching}>
-      <div className="grid h-full grid-cols-2 content-center gap-2 sm:grid-cols-3 md:grid-cols-5">
+    <CardShell logId={logId} loading={isLoading} error={isError && !data} empty={!ready} refreshing={isFetching}>
+      <KpiGrid minTileWidth={115} className="h-full content-center">
         {METRIC_ORDER.map((k) => (
           <MetricTile key={k} code={k} cell={data?.metrics?.[k]} />
         ))}
-      </div>
+      </KpiGrid>
     </CardShell>
   );
 }

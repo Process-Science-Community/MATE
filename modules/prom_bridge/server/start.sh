@@ -12,6 +12,8 @@ if [ -e "$ext/.booting" ] && ls "$ext"/*.jar >/dev/null 2>&1; then
   echo "[mate-prom] the last start failed: uploaded jars moved to $ext/disabled" >&2
 fi
 touch "$ext/.booting"
+# Logs and nets a killed engine was reading or writing at that moment.
+rm -f "${TMPDIR:-/tmp}"/mate-log-* "${TMPDIR:-/tmp}"/mate-net-*
 # Headless, ProM's class loader, private preferences root (ProM caches its plugin list there).
 exec "${JAVA:-java}" ${MATE_PROM_JAVA_OPTS:-} -Djava.awt.headless=true \
   -Djava.system.class.loader=org.processmining.framework.util.ProMClassLoader \

@@ -233,7 +233,7 @@ public final class Views {
 
 	private static JsonObject petriNetView(Petrinet net, Marking initial, Set<Marking> finals) {
 		if (net.getNodes().size() > MAX_GRAPH_NODES) {
-			return text("The Petri net has " + net.getNodes().size() + " nodes, too many to draw. Download it as PNML.");
+			return text("The Petri net has " + net.getNodes().size() + " nodes, too many to draw.");
 		}
 		Map<Object, String> ids = new IdentityHashMap<>();
 		JsonArray nodes = new JsonArray();

@@ -67,7 +67,7 @@ def test_process_context_files_skips_files_without_date_prefix(tmp_path: Path):
         index=_FakeIndex(),
         embedder=_FakeEmbedder(),
         namespace="cde-test",
-        api_key="fake",
+        vision_llm=None,  # only pictures need it
         cache_dir=tmp_path / "cache",
     )
     assert result["ingested"] == 0
@@ -83,7 +83,7 @@ def test_process_context_files_ingests_txt(tmp_path: Path):
         index=index,
         embedder=_FakeEmbedder(),
         namespace="cde-test",
-        api_key="fake",
+        vision_llm=None,  # only pictures need it
         cache_dir=tmp_path / "cache",
     )
     assert result["ingested"] >= 1

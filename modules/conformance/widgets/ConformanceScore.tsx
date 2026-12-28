@@ -17,7 +17,8 @@ export default function ConformanceScore({ logId }: { logId: string }) {
   return (
     <CardShell
       loading={isLoading}
-      empty={isError || !ran || !k}
+      error={isError && !data}
+      empty={!ran || !k}
       emptyText="Run a conformance check to populate this card."
     >
       {k ? (

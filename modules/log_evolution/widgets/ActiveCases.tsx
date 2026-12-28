@@ -10,7 +10,9 @@ import {
   YAxis,
 } from "recharts";
 
-import { useEvolution, type Granularity } from "../panel/queries";
+import { CHART_CHROME, CHART_TOOLTIP_STYLE, ChartFrame, seriesColor } from "@/components/dashboards/kit";
+
+import { AXIS, periodTick, useEvolution, type Granularity } from "../panel/queries";
 
 /**
  * Work-in-progress: open cases (started but not yet finished) at the end of each
@@ -36,33 +38,29 @@ export default function ActiveCases({
   return (
     <ChartFrame
       loading={isLoading}
-      empty={isError || points.length === 0}
+      error={isError && !data}
+      empty={points.length === 0}
       emptyText="No time series for this log yet."
     >
       <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <AreaChart data={points} margin={{ left: 0, right: 8, top: 4, bottom: 4 }}>
-          <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+          <CartesianGrid stroke={CHART_CHROME.grid} vertical={false} />
           <XAxis
             dataKey="label"
-            tick={{ fontSize: 9, fill: "var(--muted-foreground)" }}
+            tickFormatter={periodTick}
             interval="preserveStartEnd"
             minTickGap={24}
-            stroke="var(--border)"
+            {...AXIS}
           />
-          <YAxis
-            tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
-            width={36}
-            stroke="var(--border)"
-            allowDecimals={false}
-          />
-          <Tooltip contentStyle={{ fontSize: 12 }} />
+          <YAxis width={40} allowDecimals={false} {...AXIS} />
+          <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
           <Area
             type="monotone"
             dataKey="active"
             name="Active cases"
-            stroke="var(--chart-1)"
+            stroke={seriesColor(0)}
             strokeWidth={2}
-            fill="var(--chart-1)"
+            fill={seriesColor(0)}
             fillOpacity={0.2}
             isAnimationActive={false}
           />
@@ -71,4 +69,3 @@ export default function ActiveCases({
     </ChartFrame>
   );
 }
-import {ChartFrame} from "@/components/dashboards/kit";

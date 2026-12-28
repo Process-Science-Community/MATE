@@ -1,6 +1,7 @@
 """Concept Drift Explainer - module entry point.
 
 Routes:
+  GET    /setup                     → which provider keys are still missing
   GET    /drifts                    → list adapted drifts from cv4cdd's cache
   GET    /documents                 → list per-log documents currently on disk
   POST   /documents                 → upload one document (multipart)
@@ -10,6 +11,7 @@ Routes:
   POST   /explain                   → run the LangGraph pipeline for one drift (job)
   GET    /explanations              → list cached explanations for this log
   GET    /explanations/{drift_key}  → fetch one cached explanation
+  GET    /chat                      → the conversation about one drift
   POST   /chat                      → ask a follow-up question against a cached state
 """
 
@@ -39,7 +41,7 @@ from .utils.ingest_documents import (
     process_context_files,
     process_glossary_file,
 )
-from .utils.llm import load_module_ai_clients
+from .utils.llm import load_module_ai_clients, openai_api_key
 from .utils.pinecone_client import get_pinecone_index, recreate_index
 
 MODULE_DIR = Path(__file__).resolve().parent
@@ -140,6 +142,15 @@ class ConceptDriftExplainerModule(Module):
         """
         ctx.logger.info("cv4cdd.completed arrived; drift list will refresh on next poll")
 
+    # ── setup ────────────────────────────────────────────────────────────────
+
+    @route.get("/setup")
+    async def setup(self, ctx: ModuleContext) -> dict[str, list[str]]:
+        """The keys without which nothing can be indexed or explained. Calls no provider."""
+        cfg = ctx.config.value or {}
+        keys = {"OpenAI": openai_api_key(cfg), "Pinecone": cfg.get("pinecone_api_key")}
+        return {"missing_keys": [name for name, key in keys.items() if not key]}
+
     # ── drift listing ────────────────────────────────────────────────────────
 
     @route.get("/drifts")
@@ -148,7 +159,8 @@ class ConceptDriftExplainerModule(Module):
         return {
             "kind": "cde_drifts",
             "drifts": adapted,
-            "ran": bool(adapted),
+            # Zero drifts are a result too; only a detection that ran has windows.
+            "ran": n_windows > 0,
             "n_windows": n_windows,
         }
 
@@ -226,7 +238,7 @@ class ConceptDriftExplainerModule(Module):
     # ── ingestion ────────────────────────────────────────────────────────────
 
     @route.post("/ingest")
-    @job(progress=True, title="CDE - indexing documents")
+    @job(progress=True, long=True, title="CDE - indexing documents")
     async def ingest(self, ctx: ModuleContext) -> dict[str, Any]:
         cfg = ctx.config.value or {}
         async with ctx.event_log as log:
@@ -332,7 +344,7 @@ class ConceptDriftExplainerModule(Module):
     # ── explanation pipeline ─────────────────────────────────────────────────
 
     @route.post("/explain")
-    @job(progress=True, title="CDE - explaining drift")
+    @job(progress=True, long=True, title="CDE - explaining drift")
     async def explain(self, ctx: ModuleContext, body: ExplainRequest) -> dict[str, Any]:
         adapted, _n_windows = await self._adapted_drifts(ctx)
         drift = next((d for d in adapted if d["drift_key"] == body.drift_key), None)
@@ -406,11 +418,7 @@ class ConceptDriftExplainerModule(Module):
 
         await ctx.progress.update(0.97, "Saving explanation")
         # Explanations of the log's earlier data go; kept, they would count as current.
-        existing = None
-        if await ctx.cache.is_current("explanations"):
-            existing = await ctx.cache.get("explanations")
-        if not isinstance(existing, dict):
-            existing = {}
+        existing = await self._explanations(ctx)
         existing[body.drift_key] = {
             "drift_info": result_state.get("drift_info"),
             "drift_phrase": result_state.get("drift_phrase"),
@@ -425,12 +433,12 @@ class ConceptDriftExplainerModule(Module):
 
     @route.get("/explanations")
     async def list_explanations(self, ctx: ModuleContext) -> dict[str, Any]:
-        return {"explanations": await ctx.cache.get("explanations") or {}}
+        return {"explanations": await self._explanations(ctx)}
 
     @route.get("/explanations/{drift_key}")
     async def get_explanation(self, ctx: ModuleContext, drift_key: str) -> dict[str, Any]:
-        explanations = await ctx.cache.get("explanations") or {}
-        if not isinstance(explanations, dict) or drift_key not in explanations:
+        explanations = await self._explanations(ctx)
+        if drift_key not in explanations:
             raise HTTPException(
                 status_code=404,
                 detail=f"No explanation cached for {drift_key!r}",
@@ -439,10 +447,17 @@ class ConceptDriftExplainerModule(Module):
 
     # ── chatbot ──────────────────────────────────────────────────────────────
 
+    @route.get("/chat")
+    async def get_chat(self, ctx: ModuleContext, drift_key: str) -> dict[str, Any]:
+        # The viewer of a shared dashboard reads the owner's results, but not their questions.
+        if ctx.user_id != ctx.event_log.user_id:
+            return {"chat_history": []}
+        return {"chat_history": await self._chat_history(ctx, drift_key)}
+
     @route.post("/chat")
     async def chat(self, ctx: ModuleContext, body: ChatRequest) -> dict[str, Any]:
-        explanations = await ctx.cache.get("explanations") or {}
-        if not isinstance(explanations, dict) or body.drift_key not in explanations:
+        explanations = await self._explanations(ctx)
+        if body.drift_key not in explanations:
             raise HTTPException(
                 status_code=404,
                 detail=(
@@ -455,8 +470,7 @@ class ConceptDriftExplainerModule(Module):
         clients = await load_module_ai_clients(cfg)
 
         stored = explanations[body.drift_key]
-        chat_state = await ctx.cache.get(f"chat_{body.drift_key}") or {"chat_history": []}
-        chat_history = list(chat_state.get("chat_history") or [])
+        chat_history = await self._chat_history(ctx, body.drift_key)
 
         # Re-run the graph just to answer the question. The drift_agent and
         # retrieval/re-rank stages re-execute, but their LLM responses are
@@ -488,6 +502,19 @@ class ConceptDriftExplainerModule(Module):
         return chat_state
 
     # ── helpers ──────────────────────────────────────────────────────────────
+
+    @staticmethod
+    async def _kept(ctx: ModuleContext, key: str) -> dict[str, Any]:
+        """What an AI call left for the log's current data. It cost money, so an update of the
+        module keeps it."""
+        stored = await ctx.cache.get(key) if await ctx.cache.is_current(key, since="0") else None
+        return stored if isinstance(stored, dict) else {}
+
+    async def _explanations(self, ctx: ModuleContext) -> dict[str, Any]:
+        return await self._kept(ctx, "explanations")
+
+    async def _chat_history(self, ctx: ModuleContext, drift_key: str) -> list[Any]:
+        return list((await self._kept(ctx, f"chat_{drift_key}")).get("chat_history") or [])
 
     async def _adapted_drifts(self, ctx: ModuleContext) -> tuple[list[dict[str, Any]], int]:
         """Read cv4cdd's detections and adapt them into the CDE drift shape."""

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import fcntl
 import importlib.util
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -268,6 +270,84 @@ async def test_a_run_overtaken_by_a_data_change_leaves_nothing(
 
 
 @pytest.mark.asyncio
+async def test_an_update_of_the_bridge_keeps_the_runs(
+    bridge: Any, ctx: FakeCtx, tmp_path: Path
+) -> None:
+    from mate.api.modules.cache import DataVersion, ResultCache
+
+    def on(revision: int, version: str) -> ResultCache:
+        data = DataVersion(revision, None)
+        return ResultCache(
+            "log-1", "b", "user-1", root=tmp_path, data_version=data, module_version=version
+        )
+
+    ctx.cache = on(4, "0.2.2")
+    await ctx.cache.set("run:old", {"outputs": []})
+    await bridge._upsert_summary(ctx, {"id": "old", "status": "done"})
+    ctx.cache = on(4, "0.2.3")
+    await bridge._upsert_summary(ctx, {"id": "new", "status": "done"})
+    assert [r["id"] for r in await bridge._run_index(ctx)] == ["new", "old"]
+    assert await ctx.cache.get("run:old") is not None
+    ctx.cache = on(5, "0.2.3")
+    assert await bridge._run_index(ctx) == []
+
+
+_LEAVES_A_PROCESS = """
+import subprocess, sys
+from ocelescope import Plugin
+
+if sys.argv[1] == "describe":
+    child = subprocess.Popen(["sleep", "300"])
+    (__import__("pathlib").Path(__file__).parents[1] / "child.pid").write_text(str(child.pid))
+    print("x" * 5_000_000)
+
+
+class Leaver(Plugin):
+    label = "Leaver"
+    version = "1.0"
+"""
+
+
+@pytest.mark.asyncio
+async def test_a_plugin_leaves_no_process_behind(bridge: Any, tmp_path: Path) -> None:
+    """Its output goes to a file, so a child that holds it open does not block the end."""
+    folder = bridge.plugin_dir() / "leaver"
+    folder.mkdir()
+    (folder / "__init__.py").write_text(_LEAVES_A_PROCESS)
+    described = await asyncio.wait_for(bridge.describe_plugins(), 120)
+    assert "Leaver" in [p["label"] for p in described["plugins"]]
+    pid = int((bridge.plugin_dir() / "child.pid").read_text())
+    for _ in range(100):  # init reaps it
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        await asyncio.sleep(0.05)
+    pytest.fail("the plugin's child process is still running")
+
+
+@pytest.mark.asyncio
+async def test_choices_are_computed_once_and_requests_share_a_describe(
+    bridge: Any, ctx: FakeCtx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[str] = []
+    invoke = bridge.invoke_runner
+
+    async def _count(command: str, *a: Any, **k: Any) -> dict[str, Any]:
+        started.append(command)
+        return await invoke(command, *a, **k)
+
+    monkeypatch.setattr(bridge, "invoke_runner", _count)
+    m = _plugin(bridge)
+    await asyncio.gather(m.plugin(ctx), m.plugin(ctx), m.plugin(ctx))
+    assert started == ["describe"]
+    body = bridge.ComputedRequest(method="filter_log", providers=["types"])
+    first = await m.computed(ctx, body)
+    assert await m.computed(ctx, body) == first
+    assert started == ["describe", "computed"]
+
+
+@pytest.mark.asyncio
 async def test_a_linked_plugin_folder_is_noticed(bridge: Any, tmp_path: Path) -> None:
     folder = tmp_path / "elsewhere"
     folder.mkdir()
@@ -461,6 +541,16 @@ async def test_each_plugin_is_a_module_and_the_newer_version_runs(
     unpacked = {p.name[:-13] for p in (tmp_path / "plugins" / ".extracted").iterdir()}
     assert unpacked == {"probe", "probe-0.1.0", "probe-0.10.0"}
     await m.remove_plugin(ctx, "probe.zip")
+    # Not while a plugin runs: it may still import from its unpacked files.
+    (used,) = (tmp_path / "plugins" / ".extracted").glob("probe-" + "[0-9a-f]" * 12)
+    fd = os.open(used, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_SH)  # as `_plugin` in run.py
+    await m.plugins(ctx)
+    assert len(list((tmp_path / "plugins" / ".extracted").iterdir())) == 3
+    os.close(fd)
+    bridge._describe_cache.clear()
+    (tmp_path / "plugins" / ".described.json").unlink()
+    await m.plugins(ctx)
     unpacked = {p.name[:-13] for p in (tmp_path / "plugins" / ".extracted").iterdir()}
     assert unpacked == {"probe-0.1.0", "probe-0.10.0"}
 

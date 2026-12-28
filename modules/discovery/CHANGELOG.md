@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.1
+
+- The page stays usable while a Petri net or heuristics net is arranged. On a slow computer it used to freeze for many seconds.
+- The prefix tree of a log with many variants opens. It shows the 400 most frequent nodes and says how many there are; drawing all of them froze the browser.
+- When a model cannot be mined, for example because the ILP Miner is refused, **Graph settings** stays available and there is a **Try again** button.
+- The whole graph and its toolbar fit on a small laptop screen without scrolling.
+- The process map says "Working…" while a Backbone or Layered layout is computed.
+- Graphs move to a new layout without animation when your system asks for reduced motion.
+- The BPMN diagram opens centred when your system asks for reduced motion. It used to be partly outside the canvas. On a phone its legend no longer covers the toolbar.
+- A graph is framed again when you change its direction. It used to end up in a corner of the canvas.
+- Nodes of the prefix tree are as wide as their names need and no longer cover each other. A very long name is cut and shown on hover. Short names in the Petri net are no longer cut.
+- The page opens faster: the part that draws BPMN diagrams is loaded only when you open the BPMN view.
+- Results that are already on the page stay there when refreshing them in the background fails. An error used to replace them.
+- The **Activity frequency** card's tooltip is readable in dark mode.
+- The views can be switched with the arrow keys, and dashboard cards say when they could not be loaded.
+
 ## 1.2.0
 
 - The page opens with the process map after a moment, also on very large logs. It used to wait until every model was mined, which took minutes on logs with many activities.

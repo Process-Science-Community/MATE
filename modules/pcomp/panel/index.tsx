@@ -1,22 +1,30 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { FlaskConical, GitCompareArrows, Layers } from "lucide-react";
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { FlaskConical, Loader2, Play } from "lucide-react";
 
-import { api } from "@/lib/api";
-import { subscribeJob } from "@/lib/ws";
+import { KpiGrid, KpiTile } from "@/components/dashboards/kit";
+import { EmptyState } from "@/components/empty-state";
+import {
+  NumberField,
+  PanelBody,
+  PanelError,
+  PanelLoading,
+  PanelNotice,
+  PanelProgress,
+  PanelSection,
+  PanelToolbar,
+  SelectField,
+  SwitchField,
+  usePanelJob,
+} from "@/components/module-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Switch } from "@/components/ui/switch";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { EmptyState } from "@/components/empty-state";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-
-// ── Types ─────────────────────────────────────────────────────────────────────
+import { api } from "@/lib/api";
+import { cn } from "@/lib/cn";
+import { formatNumber } from "@/lib/format";
 
 interface LogSummary {
   id: string;
@@ -26,15 +34,9 @@ interface LogSummary {
   cases_count?: number | null;
 }
 
-interface JobStarted {
-  job_id: string;
-}
-
 interface PermutationResult {
   kind: "pcomp_permutation_test";
   pvalue: number;
-  baseline_log_id: string;
-  other_log_id: string;
   distribution_size: number;
   seed: number;
   weighted_time_cost: boolean;
@@ -43,31 +45,44 @@ interface PermutationResult {
 interface BootstrapResult {
   kind: "pcomp_bootstrap_test";
   pvalue: number;
-  baseline_log_id: string;
-  other_log_id: string;
   bootstrapping_dist_size: number;
   resample_size: number;
   seed: number;
 }
 
 type TestResult = PermutationResult | BootstrapResult;
+type Test = "permutation" | "bootstrap";
 
-type JobStatus = "idle" | "running" | "completed" | "failed";
+/** What a test is started with. */
+interface TestRequest {
+  other_log_id: string;
+  distribution_size?: number;
+  bootstrapping_dist_size?: number;
+  resample_size?: number;
+  seed: number;
+  weighted_time_cost?: boolean;
+}
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
+interface TestJob {
+  id: string;
+  status: string;
+  created_at: string;
+  payload_json: { log_id?: string; _extras?: { body?: TestRequest } };
+}
 
 const MOD = "/api/v1/modules/pcomp";
 
-/** A typed value, corrected to the nearest limit when the field is left. */
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
+const TESTS = [
+  { value: "permutation", label: "Permutation test" },
+  { value: "bootstrap", label: "Bootstrap test" },
+] as const;
 
-function pvalueColor(pvalue: number): string {
-  if (pvalue < 0.01) return "text-red-600 dark:text-red-400";
-  if (pvalue < 0.05) return "text-amber-600 dark:text-amber-400";
-  return "text-emerald-600 dark:text-emerald-400";
-}
+const ABOUT: Record<Test, string> = {
+  permutation:
+    "Mixes the cases of both logs at random and measures how often two such groups differ more than your logs do.",
+  bootstrap:
+    "P-P-UP test: draws samples from this log alone and measures how often they differ from it as much as the second log does. Could both come from the same unknown process?",
+};
 
 /** No sampled distance reached the observed one: the test can say no more than that p is
  * below one part of its distribution, and "p = 0.0000" would claim more. */
@@ -77,399 +92,281 @@ function pvalueText(result: TestResult): string {
     result.kind === "pcomp_permutation_test"
       ? result.distribution_size
       : result.bootstrapping_dist_size;
-  return `p < ${Number((1 / size).toPrecision(1))}`;
+  return `p < ${Math.ceil(10_000 / size) / 10_000}`; // rounded up: 1/300 is not below 0.003
 }
 
-function pvalueLabel(pvalue: number): string {
-  if (pvalue < 0.01) return "Highly significant difference (p < 0.01)";
-  if (pvalue < 0.05) return "Significant difference (p < 0.05)";
-  if (pvalue < 0.1) return "Marginal difference (p < 0.10)";
-  return "No significant difference (p ≥ 0.10)";
+/** The test of this log that still waits or runs, if any: a reload does not lose it. */
+async function runningTest(logId: string) {
+  const found = await Promise.all(
+    TESTS.map(async ({ value }) => {
+      const jobs = await api<TestJob[]>(`/api/v1/jobs?type=module.pcomp.${value}-test&limit=50`);
+      return jobs
+        .filter((j) => ["queued", "running"].includes(j.status) && j.payload_json.log_id === logId)
+        .map((j) => ({ id: j.id, test: value, at: j.created_at, body: j.payload_json._extras?.body }));
+    }),
+  );
+  return found.flat().sort((a, b) => b.at.localeCompare(a.at))[0];
 }
 
-// ── Log picker ────────────────────────────────────────────────────────────────
-
-function useComparisonLogs(logId: string) {
-  return useQuery<LogSummary[]>({
-    queryKey: ["pcomp", "logs"],
-    queryFn: () => api<LogSummary[]>("/api/v1/event-logs?status=ready"),
-    select: (logs) =>
-      logs.filter((l) => l.log_model === "case_centric" && l.status === "ready" && l.id !== logId),
-    staleTime: 30_000,
-  });
-}
-
-// ── Job tracker hook ──────────────────────────────────────────────────────────
-
-function useJobTracker() {
-  const [jobStatus, setJobStatus] = useState<JobStatus>("idle");
-  const [progress, setProgress] = useState<{ fraction: number; stage: string }>({
-    fraction: 0,
-    stage: "",
-  });
-  const [result, setResult] = useState<TestResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const subRef = useRef<{ close: () => void } | null>(null);
-  const qc = useQueryClient();
-
-  const track = (jobId: string, logId: string, otherId: string, test: "permutation" | "bootstrap") => {
-    subRef.current?.close();
-    setJobStatus("running");
-    setProgress({ fraction: 0, stage: "Starting…" });
-    setResult(null);
-    setError(null);
-
-    subRef.current = subscribeJob(jobId, (env) => {
-      const p = env.payload as Record<string, unknown>;
-      if (env.topic === "job.progress") {
-        const fraction =
-          typeof p.fraction === "number" ? p.fraction : typeof p.current === "number" ? 0 : 0;
-        setProgress({ fraction, stage: String(p.stage ?? p.message ?? "") });
-        return;
-      }
-      // A short job can be over before the stream opens: then only the snapshot says so.
-      const state = env.topic === "job.snapshot" ? p.status : env.topic.replace("job.", "");
-      if (state === "completed") {
-        setJobStatus("completed");
-        subRef.current?.close();
-        // Through the query client, so that the line on the result's origin is read again.
-        qc.fetchQuery({
-          queryKey: ["pcomp", "result", logId, otherId, test],
-          queryFn: () =>
-            api<TestResult>(
-              `${MOD}/results?log_id=${logId}&other_log_id=${otherId}&test=${test}`,
-            ),
-          staleTime: 0,
-        })
-          .then(setResult)
-          .catch(() => setError("Job finished but could not fetch the result."));
-      } else if (state === "failed") {
-        setJobStatus("failed");
-        setError(String(p.error ?? "Unknown error"));
-        subRef.current?.close();
-      } else if (state === "cancelled") {
-        setJobStatus("idle");
-        subRef.current?.close();
-      }
-    });
+function verdict(pvalue: number): { label: string; color: string } {
+  if (pvalue < 0.01)
+    return { label: "Highly significant difference (p < 0.01)", color: "text-red-700 dark:text-red-400" };
+  if (pvalue < 0.05)
+    return { label: "Significant difference (p < 0.05)", color: "text-amber-700 dark:text-amber-400" };
+  return {
+    label:
+      pvalue < 0.1 ? "Marginal difference (p < 0.10)" : "No significant difference (p ≥ 0.10)",
+    color: "text-emerald-700 dark:text-emerald-400",
   };
-
-  useEffect(() => () => subRef.current?.close(), []);
-
-  return { jobStatus, progress, result, error, track, reset: () => setJobStatus("idle") };
 }
-
-// ── Result card ───────────────────────────────────────────────────────────────
-
-function ResultCard({ result }: { result: TestResult }) {
-  return (
-    <Card className="p-5 space-y-3">
-      <div className="flex items-center gap-2">
-        <FlaskConical className="h-4 w-4 text-muted-foreground" />
-        <span className="text-sm font-medium">
-          {result.kind === "pcomp_permutation_test" ? "Permutation Test" : "Bootstrap Test"} Result
-        </span>
-      </div>
-      <div className="flex items-baseline gap-3">
-        <span className={`text-4xl font-bold tabular-nums ${pvalueColor(result.pvalue)}`}>
-          {pvalueText(result)}
-        </span>
-        <Badge
-          variant="outline"
-          className={pvalueColor(result.pvalue)}
-        >
-          {pvalueLabel(result.pvalue)}
-        </Badge>
-      </div>
-      <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs text-muted-foreground pt-1">
-        {result.kind === "pcomp_permutation_test" ? (
-          <>
-            <span>Distribution size: {result.distribution_size.toLocaleString()}</span>
-            <span>Seed: {result.seed}</span>
-            <span>Weighted time cost: {result.weighted_time_cost ? "yes" : "no"}</span>
-          </>
-        ) : (
-          <>
-            <span>Bootstrap dist size: {result.bootstrapping_dist_size.toLocaleString()}</span>
-            <span>Resample size: {result.resample_size}</span>
-            <span>Seed: {result.seed}</span>
-          </>
-        )}
-      </div>
-    </Card>
-  );
-}
-
-// ── Progress bar ──────────────────────────────────────────────────────────────
-
-function ProgressBar({ fraction, stage }: { fraction: number; stage: string }) {
-  return (
-    <div className="space-y-1.5">
-      <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
-        <div
-          className="h-full bg-primary transition-all duration-300 rounded-full"
-          style={{ width: `${Math.round(fraction * 100)}%` }}
-        />
-      </div>
-      <p className="text-xs text-muted-foreground">{stage || "Running…"}</p>
-    </div>
-  );
-}
-
-// ── Permutation tab ───────────────────────────────────────────────────────────
-
-function PermutationTab({
-  logId,
-  otherId,
-  tracker,
-}: {
-  logId: string;
-  otherId: string;
-  tracker: ReturnType<typeof useJobTracker>;
-}) {
-  const [distSize, setDistSize] = useState(1000);
-  const [seed, setSeed] = useState(42);
-  const [weighted, setWeighted] = useState(true);
-  const running = tracker.jobStatus === "running";
-
-  const handleRun = async () => {
-    try {
-      const { job_id } = await api<JobStarted>(
-        `${MOD}/permutation-test?log_id=${logId}`,
-        { method: "POST", json: { other_log_id: otherId, distribution_size: distSize, seed, weighted_time_cost: weighted } },
-      );
-      tracker.track(job_id, logId, otherId, "permutation");
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "Failed to start job";
-      tracker.reset();
-      alert(msg);
-    }
-  };
-
-  return (
-    <div className="space-y-4">
-      <p className="text-xs text-muted-foreground">
-        Compares two logs using the Earth Mover&apos;s Distance and a permutation test
-        (Timed Levenshtein). A lower p-value means the two processes are significantly different.
-        Larger distribution sizes give more precise p-values but take longer to run.
-      </p>
-      <div className="grid grid-cols-2 gap-4">
-        <div className="space-y-1.5">
-          <Label className="text-xs">Distribution size</Label>
-          <input
-            type="number"
-            min={100}
-            max={20000}
-            step={100}
-            value={distSize}
-            onChange={(e) => setDistSize(Number(e.target.value))}
-            onBlur={() => setDistSize(clamp(distSize, 100, 20000))}
-            disabled={running}
-            className="flex h-8 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label className="text-xs">Seed</Label>
-          <input
-            type="number"
-            min={0}
-            value={seed}
-            onChange={(e) => setSeed(Number(e.target.value))}
-            onBlur={() => setSeed(clamp(seed, 0, 2 ** 32 - 1))}
-            disabled={running}
-            className="flex h-8 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-          />
-        </div>
-      </div>
-      <div className="flex items-center gap-3">
-        <Switch
-          id="weighted"
-          checked={weighted}
-          onCheckedChange={setWeighted}
-          disabled={running}
-        />
-        <Label htmlFor="weighted" className="text-xs cursor-pointer">
-          Weighted time cost
-        </Label>
-      </div>
-      <Button onClick={handleRun} disabled={running || !otherId} size="sm">
-        {running ? "Running…" : "Run permutation test"}
-      </Button>
-      {running && <ProgressBar fraction={tracker.progress.fraction} stage={tracker.progress.stage} />}
-      {tracker.jobStatus === "failed" && tracker.error && (
-        <p className="text-xs text-destructive">{tracker.error}</p>
-      )}
-      {tracker.jobStatus === "completed" && tracker.result?.kind === "pcomp_permutation_test" && (
-        <ResultCard result={tracker.result} />
-      )}
-    </div>
-  );
-}
-
-// ── Bootstrap tab ─────────────────────────────────────────────────────────────
-
-function BootstrapTab({
-  logId,
-  otherId,
-  tracker,
-}: {
-  logId: string;
-  otherId: string;
-  tracker: ReturnType<typeof useJobTracker>;
-}) {
-  const [distSize, setDistSize] = useState(1000);
-  const [resampleSize, setResampleSize] = useState(1.0);
-  const [seed, setSeed] = useState(42);
-  const running = tracker.jobStatus === "running";
-
-  const handleRun = async () => {
-    try {
-      const { job_id } = await api<JobStarted>(
-        `${MOD}/bootstrap-test?log_id=${logId}`,
-        { method: "POST", json: { other_log_id: otherId, bootstrapping_dist_size: distSize, resample_size: resampleSize, seed } },
-      );
-      tracker.track(job_id, logId, otherId, "bootstrap");
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "Failed to start job";
-      tracker.reset();
-      alert(msg);
-    }
-  };
-
-  return (
-    <div className="space-y-4">
-      <p className="text-xs text-muted-foreground">
-        P-P-UP (Process-Process-Unknown Process) bootstrap test for control-flow similarity.
-        Tests whether two logs were generated by the same unknown process.
-      </p>
-      <div className="grid grid-cols-2 gap-4">
-        <div className="space-y-1.5">
-          <Label className="text-xs">Bootstrap dist size</Label>
-          <input
-            type="number"
-            min={100}
-            max={20000}
-            step={100}
-            value={distSize}
-            onChange={(e) => setDistSize(Number(e.target.value))}
-            onBlur={() => setDistSize(clamp(distSize, 100, 20000))}
-            disabled={running}
-            className="flex h-8 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label className="text-xs">Resample size (0.1 – 1.0)</Label>
-          <input
-            type="number"
-            min={0.1}
-            max={1.0}
-            step={0.1}
-            value={resampleSize}
-            onChange={(e) => setResampleSize(Number(e.target.value))}
-            onBlur={() => setResampleSize(clamp(resampleSize, 0.1, 1))}
-            disabled={running}
-            className="flex h-8 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label className="text-xs">Seed</Label>
-          <input
-            type="number"
-            min={0}
-            value={seed}
-            onChange={(e) => setSeed(Number(e.target.value))}
-            onBlur={() => setSeed(clamp(seed, 0, 2 ** 32 - 1))}
-            disabled={running}
-            className="flex h-8 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-          />
-        </div>
-      </div>
-      <Button onClick={handleRun} disabled={running || !otherId} size="sm">
-        {running ? "Running…" : "Run bootstrap test"}
-      </Button>
-      {running && <ProgressBar fraction={tracker.progress.fraction} stage={tracker.progress.stage} />}
-      {tracker.jobStatus === "failed" && tracker.error && (
-        <p className="text-xs text-destructive">{tracker.error}</p>
-      )}
-      {tracker.jobStatus === "completed" && tracker.result?.kind === "pcomp_bootstrap_test" && (
-        <ResultCard result={tracker.result} />
-      )}
-    </div>
-  );
-}
-
-// ── Panel ─────────────────────────────────────────────────────────────────────
 
 export default function PcompPanel({ logId }: { logId: string; moduleId: string }) {
-  const logsQuery = useComparisonLogs(logId);
-  const logs = logsQuery.data ?? [];
-  const [otherId, setOtherId] = useState<string>("");
-  const permTracker = useJobTracker();
-  const bootTracker = useJobTracker();
+  const qc = useQueryClient();
+  const [picked, setPicked] = useState<string | null>(null);
+  const [test, setTest] = useState<Test>("permutation");
+  const [size, setSize] = useState(1000);
+  const [resample, setResample] = useState(1);
+  const [seed, setSeed] = useState(42);
+  const [weighted, setWeighted] = useState(true);
+  const [problem, setProblem] = useState<string | null>(null);
+  // A test has just ended and its result is on the way.
+  const [landing, setLanding] = useState(false);
 
-  const otherName = logs.find((l) => l.id === otherId)?.name ?? otherId.slice(0, 8);
+  const logsQ = useQuery({
+    queryKey: ["modules", "pcomp", "logs"],
+    queryFn: () => api<LogSummary[]>("/api/v1/event-logs?status=ready"),
+    staleTime: 30_000,
+  });
+  const logs = (logsQ.data ?? []).filter(
+    (l) => l.log_model === "case_centric" && l.status === "ready" && l.id !== logId,
+  );
+  const otherId = picked ?? logs[0]?.id ?? "";
+
+  // The latest result of this test against this log. `null`: none, or a log has changed since.
+  const resultQ = useQuery({
+    queryKey: ["modules", "pcomp", "result", logId, otherId, test],
+    queryFn: () =>
+      api<TestResult>(`${MOD}/results?log_id=${logId}&other_log_id=${otherId}&test=${test}`).catch(
+        (e: Error & { status?: number }) => {
+          if (e.status === 404) return null;
+          throw e;
+        },
+      ),
+    enabled: Boolean(otherId),
+  });
+
+  const job = usePanelJob((ok, error) => {
+    if (ok) {
+      setLanding(true);
+      void qc
+        .invalidateQueries({ queryKey: ["modules", "pcomp", "result", logId] })
+        .finally(() => setLanding(false));
+    } else if (error !== "cancelled") setProblem(`The test failed: ${error ?? "unknown error"}`);
+  });
+  const { follow } = job;
+  // Not `usePanelJob`'s own `resume`: there are two kinds of test, and the controls have to show
+  // the pair of logs and the settings of the one that runs.
+  useEffect(() => {
+    let gone = false;
+    runningTest(logId).then(
+      (found) => {
+        if (gone || !found?.body) return;
+        const { body } = found;
+        setTest(found.test);
+        setPicked(body.other_log_id);
+        setSize(body.distribution_size ?? body.bootstrapping_dist_size ?? 1000);
+        setResample(body.resample_size ?? 1);
+        setSeed(body.seed);
+        setWeighted(body.weighted_time_cost ?? true);
+        follow(found.id);
+      },
+      () => {}, // Without the list the page works, it only does not show the running test.
+    );
+    return () => {
+      gone = true;
+    };
+  }, [logId, follow]);
+  const start = useMutation({
+    mutationFn: () =>
+      api<{ job_id: string }>(`${MOD}/${test}-test?log_id=${logId}`, {
+        method: "POST",
+        json:
+          test === "permutation"
+            ? { other_log_id: otherId, distribution_size: size, seed, weighted_time_cost: weighted }
+            : { other_log_id: otherId, bootstrapping_dist_size: size, resample_size: resample, seed },
+      }),
+    onMutate: () => setProblem(null),
+    onSuccess: (r) => job.follow(r.job_id),
+    onError: (e) => setProblem(`The test could not start: ${e.message}`),
+  });
+  const running = Boolean(job.jobId) || start.isPending;
+
+  if (logsQ.isLoading) return <PanelLoading toolbar className="h-64" />;
+  if (logsQ.isError && !logsQ.data) {
+    return (
+      <PanelError
+        error={logsQ.error}
+        what="your event logs"
+        onRetry={() => void logsQ.refetch()}
+      />
+    );
+  }
+  if (!otherId) {
+    return (
+      <EmptyState
+        icon={FlaskConical}
+        title="A second log is needed"
+        description="Pcomp tests whether this log and another one differ by more than chance. To compare two groups of cases of this log, use Process Comparison."
+        primaryAction={
+          <Button asChild>
+            <Link href="/processes/import">Import another log</Link>
+          </Button>
+        }
+        secondaryAction={
+          <Button asChild variant="outline">
+            <Link href={`/processes/${logId}/modules/process_comparison`}>
+              Open Process Comparison
+            </Link>
+          </Button>
+        }
+      />
+    );
+  }
+
+  const runButton = (
+    <Button disabled={running} onClick={() => start.mutate()}>
+      {running ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />}
+      {running ? "Running…" : `Run ${test} test`}
+    </Button>
+  );
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* Log picker */}
-      <div className="rounded-lg border bg-muted/40 px-4 py-3 space-y-2">
-        <div className="flex items-center gap-2 text-sm">
-          <GitCompareArrows className="h-4 w-4 text-muted-foreground" />
-          <span className="text-muted-foreground">Compare baseline against</span>
-          {otherId && (
-            <Badge variant="secondary" className="font-medium flex items-center gap-1">
-              <Layers className="h-3 w-3" />
-              {otherName}
-            </Badge>
-          )}
-        </div>
-        {logsQuery.isLoading ? (
-          <Skeleton className="h-8 w-64" />
-        ) : logs.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            No other ready case-centric logs available. Import a second log first.
-          </p>
-        ) : (
-          <Select value={otherId} onValueChange={setOtherId}>
-            <SelectTrigger className="h-8 w-72 text-xs" aria-label="Log to compare with">
-              <SelectValue placeholder="Select a log to test against…" />
-            </SelectTrigger>
-            <SelectContent>
-              {logs.map((l) => (
-                <SelectItem key={l.id} value={l.id}>
-                  {l.name}
-                  {typeof l.cases_count === "number" && (
-                    <span className="ml-2 opacity-60 text-[10px]">
-                      {l.cases_count.toLocaleString()} cases
-                    </span>
-                  )}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+    <PanelBody>
+      <PanelToolbar actions={runButton}>
+        <SelectField
+          label="Compare this log with"
+          className="w-72"
+          value={otherId}
+          options={logs.map((l) => ({
+            value: l.id,
+            label:
+              typeof l.cases_count === "number"
+                ? `${l.name} · ${formatNumber(l.cases_count)} cases`
+                : l.name,
+          }))}
+          onChange={(id) => {
+            setPicked(id);
+            setProblem(null);
+          }}
+          disabled={running}
+        />
+        <SelectField
+          label="Test"
+          className="w-44"
+          value={test}
+          options={TESTS}
+          onChange={(t) => {
+            setTest(t);
+            setProblem(null);
+          }}
+          disabled={running}
+        />
+        <NumberField
+          label="Distribution size"
+          value={size}
+          min={100}
+          max={20000}
+          step={100}
+          onCommit={setSize}
+          disabled={running}
+        />
+        {test === "bootstrap" && (
+          <NumberField
+            label="Resample size (0.1–1)"
+            value={resample}
+            min={0.1}
+            max={1}
+            step={0.1}
+            onCommit={setResample}
+            disabled={running}
+          />
         )}
-      </div>
+        <NumberField
+          label="Seed"
+          value={seed}
+          min={0}
+          max={2 ** 32 - 1}
+          step={1}
+          onCommit={setSeed}
+          disabled={running}
+        />
+        {test === "permutation" && (
+          <SwitchField
+            label="Weighted time cost"
+            checked={weighted}
+            onChange={setWeighted}
+            disabled={running}
+          />
+        )}
+      </PanelToolbar>
 
-      {!otherId ? (
+      {problem && <PanelNotice tone="error">{problem}</PanelNotice>}
+
+      {running ? (
+        <PanelSection>
+          <PanelProgress percent={job.percent} message={job.message ?? "Waiting to start"} />
+        </PanelSection>
+      ) : resultQ.isLoading || landing ? (
+        <PanelLoading className="h-56" />
+      ) : resultQ.isError && !resultQ.data ? (
+        <PanelError
+          error={resultQ.error}
+          what="the test result"
+          onRetry={() => void resultQ.refetch()}
+        />
+      ) : resultQ.data ? (
+        <Result result={resultQ.data} test={test} />
+      ) : (
         <EmptyState
           icon={FlaskConical}
-          title="Select a log to test against"
-          description="Pick a second event log above to run a hypothesis test comparing it to the baseline."
+          title="Do these two logs really differ?"
+          description={ABOUT[test]}
+          primaryAction={runButton}
         />
-      ) : (
-        <Tabs defaultValue="permutation" className="w-full">
-          <TabsList>
-            <TabsTrigger value="permutation">Permutation Test</TabsTrigger>
-            <TabsTrigger value="bootstrap">Bootstrap Test</TabsTrigger>
-          </TabsList>
-          <TabsContent value="permutation" className="mt-4">
-            <PermutationTab logId={logId} otherId={otherId} tracker={permTracker} />
-          </TabsContent>
-          <TabsContent value="bootstrap" className="mt-4">
-            <BootstrapTab logId={logId} otherId={otherId} tracker={bootTracker} />
-          </TabsContent>
-        </Tabs>
       )}
-    </div>
+    </PanelBody>
+  );
+}
+
+function Result({ result, test }: { result: TestResult; test: Test }) {
+  const { label, color } = verdict(result.pvalue);
+  return (
+    <PanelSection
+      title={`${test === "permutation" ? "Permutation" : "Bootstrap"} test result`}
+      description={ABOUT[test]}
+      contentClassName="space-y-4"
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <span className={cn("text-4xl font-bold tracking-tight", color)}>{pvalueText(result)}</span>
+        <Badge variant="outline" className={cn("whitespace-normal", color)}>
+          {label}
+        </Badge>
+      </div>
+      <KpiGrid>
+        {result.kind === "pcomp_permutation_test" ? (
+          <>
+            <KpiTile label="Distribution size" value={formatNumber(result.distribution_size)} />
+            <KpiTile label="Seed" value={String(result.seed)} />
+            <KpiTile label="Weighted time cost" value={result.weighted_time_cost ? "Yes" : "No"} />
+          </>
+        ) : (
+          <>
+            <KpiTile label="Distribution size" value={formatNumber(result.bootstrapping_dist_size)} />
+            <KpiTile label="Resample size" value={String(result.resample_size)} />
+            <KpiTile label="Seed" value={String(result.seed)} />
+          </>
+        )}
+      </KpiGrid>
+    </PanelSection>
   );
 }

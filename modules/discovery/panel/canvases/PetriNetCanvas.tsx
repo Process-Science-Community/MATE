@@ -1,24 +1,26 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import {
-  useEdgesState,
-  useNodesState,
   type Edge,
   type Node,
   type NodeMouseHandler,
 } from "@xyflow/react";
 
-import { runAfterPaint } from "../after-paint";
-import { elkLayout } from "../layout/layered";
 import { mapDirection, truncate } from "../layout/direction";
 import { measureLabelWidth } from "../layout/text-width";
-import { ElkEdge } from "../edges/elk-edge";
 import { PlaceNode } from "../nodes/place-node";
 import { TransitionNode } from "../nodes/transition-node";
 import type { TransitionNodeData } from "../nodes/transition-node";
 import type { PetriNetData } from "../types";
-import { CanvasShell } from "@/components/visualizations/canvases/shared/canvas-shell";
+import { PanelError } from "@/components/module-panel";
+import {
+  CanvasMessage,
+  CanvasShell,
+  ElkEdge,
+  useElkGraph,
+  type ElkGraph,
+} from "@/components/visualizations/canvases/shared/canvas-shell";
 import { CanvasLayoutSkeleton } from "@/components/visualizations/canvases/shared/canvas-skeleton";
 import {
   useGeneralSettings,
@@ -64,22 +66,7 @@ export function PetriNetCanvas({ data, settings, busy }: PetriNetCanvasProps) {
   const persist = usePersistNodePositions("petri");
   const resetPositions = useResetPositions();
 
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
-  const [laid, setLaid] = useState(false);
-  // First layout is deferred past first paint (skeleton) so elkjs' synchronous
-  // main-thread solver doesn't block it; re-layouts run inline.
-  const didFirstLayout = useRef(false);
-  // Last ELK result BEFORE persisted drags are merged in – what "Reset layout"
-  // puts back. `positions` is deliberately not an effect dep (it changes on
-  // every drag persist and would re-run the solver), so clearing the store
-  // alone leaves the dragged nodes on screen; reset has to re-seed too.
-  const autoNodesRef = useRef<Node[]>([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let cancelScheduled: (() => void) | undefined;
-
+  const graph = useMemo<ElkGraph>(() => {
     const visibleTransitions = petri.showInvisibleTransitions
       ? data.transitions
       : data.transitions.filter((t) => !t.is_invisible);
@@ -144,53 +131,32 @@ export function PetriNetCanvas({ data, settings, busy }: PetriNetCanvasProps) {
         style: { stroke: "var(--muted-foreground)", strokeWidth: 1.5 },
       }));
 
-    const runLayout = () => {
-      didFirstLayout.current = true;
-      elkLayout([...placeNodes, ...transitionNodes], initialEdges, {
+    return {
+      nodes: [...placeNodes, ...transitionNodes],
+      edges: initialEdges,
+      options: {
         direction: mapDirection(direction),
-        // Always ORTHOGONAL: `ElkEdge` reads the sections as a polyline, and
-        // only this mode emits true right-angle corners (SPLINES returns bezier
-        // control points, POLYLINE returns none and overshoots into the node).
-        // The user's routing preference becomes the corner radius instead.
+        // Always ORTHOGONAL: `ElkEdge` reads the route as a polyline, and only this mode
+        // emits right-angle corners. The routing preference becomes the corner radius.
         edgeRouting: "ORTHOGONAL",
         mergeEdges: petri.mergeArcs,
         pinNodeSize: true,
-        // `nodeNode` is the in-layer CROSS-axis gap, so one number can't serve
-        // both directions: 28px between 36px-tall nodes reads fine in LR, and
-        // is far too tight between ~200px-wide transitions in TB.
+        // The gap across the flow: 28px reads fine between 36px-tall nodes (LR) and is far
+        // too tight between 200px-wide transitions (TB).
         nodeNode: direction === "TB" ? 48 : 28,
         nodeNodeBetweenLayers: direction === "TB" ? 64 : 80,
         nodeSize: (n) => {
           if (n.type === "place") return PLACE_SIZE;
           const d = n.data as TransitionNodeData;
           if (d.isInvisible) return TAU_SIZE;
-          const width = Math.round(measureLabelWidth(d.label) + TRANSITION_PADDING);
+          const width = Math.ceil(measureLabelWidth(d.label) + TRANSITION_PADDING);
           return {
             width: Math.min(Math.max(width, TRANSITION_MIN_WIDTH), TRANSITION_MAX_WIDTH),
             height: TRANSITION_HEIGHT,
           };
         },
-      }).then((result) => {
-        if (cancelled) return;
-        autoNodesRef.current = result.nodes;
-        const merged = result.nodes.map((n) => {
-          const p = positions[n.id];
-          return p ? { ...n, position: p } : n;
-        });
-        setNodes(merged);
-        setEdges(result.edges);
-        setLaid(true);
-      });
+      },
     };
-
-    if (didFirstLayout.current) runLayout();
-    else cancelScheduled = runAfterPaint(runLayout);
-
-    return () => {
-      cancelled = true;
-      cancelScheduled?.();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     data,
     direction,
@@ -203,6 +169,7 @@ export function PetriNetCanvas({ data, settings, busy }: PetriNetCanvasProps) {
     petri.highlightMarkings,
     petri.showArcWeights,
   ]);
+  const elk = useElkGraph(graph, positions);
 
   const onNodeDragStop = useCallback<NodeMouseHandler>(
     (_, node) => {
@@ -211,24 +178,31 @@ export function PetriNetCanvas({ data, settings, busy }: PetriNetCanvasProps) {
     [persist],
   );
 
-  if (!laid) return <CanvasLayoutSkeleton />;
+  if (elk.error)
+    return (
+      <CanvasMessage settings={settings} busy={elk.laying}>
+        <PanelError error={elk.error} what="the Petri net" onRetry={elk.retry} />
+      </CanvasMessage>
+    );
+  if (elk.version === 0) return <CanvasLayoutSkeleton />;
   return (
     <CanvasShell
-      nodes={nodes}
-      edges={edges}
+      nodes={elk.nodes}
+      edges={elk.edges}
       nodeTypes={nodeTypes}
       edgeTypes={edgeTypes}
-      fitViewKey={`pn-${data.places.length}-${data.transitions.length}`}
+      // From the arranged nodes, not from `data`: those change before the layout lands.
+      fitViewKey={`${elk.nodes.length}-${elk.edges.length}-${elk.nodes[0]?.sourcePosition}`}
       miniMap={general.showMinimap}
       showGrid={general.showGrid}
-      busy={busy}
+      busy={busy || elk.laying}
       settings={settings}
       onReset={() => {
         resetPositions("petri");
-        setNodes([...autoNodesRef.current]);
+        elk.reset();
       }}
-      onNodesChange={onNodesChange}
-      onEdgesChange={onEdgesChange}
+      onNodesChange={elk.onNodesChange}
+      onEdgesChange={elk.onEdgesChange}
       onNodeDragStop={onNodeDragStop}
     />
   );

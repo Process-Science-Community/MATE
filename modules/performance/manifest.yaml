@@ -1,6 +1,6 @@
 id: performance
 name: Performance
-version: 1.0.4
+version: 1.0.5
 category: foundation
 description: >-
   Measures process speed and bottlenecks: throughput, cycle times, and the
@@ -174,9 +174,9 @@ frontend:
       min_px_w: 320
       min_px_h: 240
       help:
-        what: "How many cases pass through each activity, and how fast."
+        what: "Which activities occur most often, counted in events."
         read: "Read alongside Bottlenecks: a slow activity that few cases touch matters less than a moderately slow one on the main path."
-        computed: "Counts and durations over the filtered log."
+        computed: "Number of events per activity over the filtered log."
 permissions:
   - read:event_log
   - write:module_results

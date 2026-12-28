@@ -1,16 +1,16 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { FileText, Trash2, Upload } from "lucide-react";
+import { toast } from "sonner";
 
+import { PanelNotice, PanelProgress, usePanelJob } from "@/components/module-panel";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { plainReason } from "@/lib/format";
 
-import {
-  useCdeDocuments,
-  useDeleteDocument,
-  useRunIngest,
-  useUploadDocument,
-} from "./queries";
+import { useCdeDocuments, useDeleteDocument, useRunIngest, useUploadDocument } from "./queries";
 
 function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -18,36 +18,54 @@ function fmtBytes(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-export function DocumentManager({ logId }: { logId: string }) {
+export function DocumentManager({
+  logId,
+  ready,
+}: {
+  logId: string;
+  /** Both provider keys are saved: without them nothing can be indexed. */
+  ready: boolean;
+}) {
   const docsQ = useCdeDocuments(logId);
   const upload = useUploadDocument(logId);
   const remove = useDeleteDocument(logId);
   const ingest = useRunIngest(logId);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [errors, setErrors] = useState<string[]>([]);
+  const job = usePanelJob((ok, error) => {
+    if (ok) toast.success("Documents indexed");
+    else if (error !== "cancelled") {
+      setErrors([`Indexing failed: ${plainReason(error ?? "unknown error")}`]);
+    }
+  }, { type: "module.concept_drift_explainer.ingest", logId });
+  const indexing = job.jobId !== null || ingest.isPending;
 
   const documents = docsQ.data?.documents ?? [];
   const hasIndexable = documents.some((d) => d.indexable);
 
+  async function uploadAll(files: File[]) {
+    const failed: string[] = [];
+    for (const file of files) {
+      try {
+        await upload.mutateAsync(file);
+      } catch (e) {
+        failed.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    setErrors(failed);
+    if (inputRef.current) inputRef.current.value = "";
+  }
+
   return (
     <div className="space-y-3">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <input
           ref={inputRef}
           type="file"
           accept=".pdf,.docx,.txt,.pptx,.png,.jpg,.jpeg"
           multiple
-          className="hidden"
-          onChange={async (e) => {
-            const files = Array.from(e.target.files ?? []);
-            for (const f of files) {
-              try {
-                await upload.mutateAsync(f);
-              } catch (err) {
-                console.error("upload failed", f.name, err);
-              }
-            }
-            if (inputRef.current) inputRef.current.value = "";
-          }}
+          hidden
+          onChange={(e) => void uploadAll(Array.from(e.target.files ?? []))}
         />
         <Button
           size="sm"
@@ -55,57 +73,74 @@ export function DocumentManager({ logId }: { logId: string }) {
           onClick={() => inputRef.current?.click()}
           disabled={upload.isPending}
         >
-          <Upload className="mr-1.5 h-3.5 w-3.5" />
-          Upload
+          <Upload aria-hidden />
+          {upload.isPending ? "Uploading…" : "Upload"}
         </Button>
         <Button
           size="sm"
-          onClick={() => ingest.mutate()}
-          disabled={!hasIndexable || ingest.isPending}
+          variant="outline"
+          onClick={() => {
+            setErrors([]);
+            ingest.mutate(undefined, {
+              onSuccess: (r) => job.follow(r.job_id),
+              onError: (e) => setErrors([`Indexing failed: ${e.message}`]),
+            });
+          }}
+          disabled={!ready || !hasIndexable || indexing}
         >
-          {ingest.isPending ? "Indexing…" : "Re-index"}
+          {indexing ? "Indexing…" : "Re-index"}
         </Button>
-        <span className="text-[11px] text-muted-foreground">
-          Filenames must start with <code>YYYY-MM-DD_</code>
-        </span>
       </div>
 
-      {documents.length === 0 ? (
-        <p className="rounded border border-dashed py-6 text-center text-xs text-muted-foreground">
-          No documents uploaded yet. PDFs, DOCX, PPTX, TXT, PNG and JPG are
-          supported.
+      {job.jobId && <PanelProgress percent={job.percent} message={job.message} />}
+      {errors.length > 0 && (
+        <PanelNotice tone="error">
+          {errors.map((e) => (
+            <p key={e}>{e}</p>
+          ))}
+        </PanelNotice>
+      )}
+
+      {docsQ.isLoading ? (
+        <Skeleton className="h-20 w-full" />
+      ) : docsQ.isError && !docsQ.data ? (
+        <PanelNotice tone="error">
+          The documents could not be loaded.{" "}
+          <Button variant="link" size="sm" className="h-auto p-0" onClick={() => void docsQ.refetch()}>
+            Try again
+          </Button>
+        </PanelNotice>
+      ) : documents.length === 0 ? (
+        <p className="rounded-md border border-dashed py-6 text-center text-sm text-muted-foreground">
+          No documents uploaded yet.
         </p>
       ) : (
-        <ul className="divide-y rounded-md border">
+        <ul className="max-h-80 divide-y overflow-y-auto rounded-md border">
           {documents.map((doc) => (
-            <li
-              key={doc.name}
-              className="flex items-center justify-between px-3 py-2 text-xs"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <FileText className="h-3.5 w-3.5 text-muted-foreground" />
-                <span className="truncate font-mono">{doc.name}</span>
-                {!doc.indexable && (
-                  <span className="text-[10px] text-amber-600">
-                    no date prefix
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-3">
-                <span className="tabular-nums text-muted-foreground">
-                  {fmtBytes(doc.size_bytes)}
-                </span>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="h-6 w-6"
-                  onClick={() => remove.mutate(doc.name)}
-                  disabled={remove.isPending}
-                  title="Remove document"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              </div>
+            <li key={doc.name} className="flex items-center gap-2 px-3 py-2 text-xs">
+              <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+              <span className="min-w-0 truncate font-mono" title={doc.name}>
+                {doc.name}
+              </span>
+              {!doc.indexable && <Badge variant="outline">no valid date</Badge>}
+              <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">
+                {fmtBytes(doc.size_bytes)}
+              </span>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-7 shrink-0"
+                onClick={() =>
+                  remove.mutate(doc.name, {
+                    onError: (e) => setErrors([`${doc.name} was not removed: ${e.message}`]),
+                  })
+                }
+                disabled={remove.isPending}
+                aria-label={`Remove ${doc.name}`}
+                title="Remove document"
+              >
+                <Trash2 className="size-3.5" aria-hidden />
+              </Button>
             </li>
           ))}
         </ul>

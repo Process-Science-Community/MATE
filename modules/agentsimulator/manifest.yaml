@@ -1,6 +1,6 @@
 id: agentsimulator
 name: AgentSimulator
-version: 1.0.3
+version: 1.0.4
 category: advanced
 description: >-
   Simulates your process as a team of interacting agents. It learns each

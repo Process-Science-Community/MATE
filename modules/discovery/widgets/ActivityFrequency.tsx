@@ -10,7 +10,7 @@ import {
   YAxis,
 } from "recharts";
 
-import {CardShell} from "@/components/dashboards/kit";
+import { CHART_CHROME, CHART_TOOLTIP_STYLE, CardShell } from "@/components/dashboards/kit";
 import { formatNumber } from "@/lib/format";
 
 import { useDiscoveryDfg } from "../panel/queries";
@@ -31,10 +31,10 @@ export default function ActivityFrequency({
     .map((a) => ({ activity: a.label, frequency: a.frequency }));
 
   return (
-    <CardShell loading={isLoading} empty={isError || rows.length === 0}>
+    <CardShell loading={isLoading} error={isError && !data} empty={rows.length === 0}>
       <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <BarChart layout="vertical" data={rows} margin={{ left: 8, right: 16, top: 4, bottom: 4 }}>
-          <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" horizontal={false} />
+          <CartesianGrid stroke={CHART_CHROME.grid} horizontal={false} />
           <XAxis
             type="number"
             tickFormatter={(v) => formatNumber(v)}
@@ -52,8 +52,19 @@ export default function ActivityFrequency({
             stroke="currentColor"
             className="text-muted-foreground"
           />
-          <Tooltip formatter={(v: number) => [formatNumber(v), "Frequency"]} contentStyle={{ fontSize: 12 }} />
-          <Bar dataKey="frequency" className="fill-primary" radius={[0, 3, 3, 0]} />
+          <Tooltip
+            isAnimationActive={false}
+            cursor={{ fill: "var(--muted)", fillOpacity: 0.5 }}
+            formatter={(v) => [formatNumber(Number(v)), "Frequency"]}
+            contentStyle={CHART_TOOLTIP_STYLE}
+            itemStyle={{ color: "var(--popover-foreground)" }}
+          />
+          <Bar
+            dataKey="frequency"
+            className="fill-primary"
+            radius={[0, 3, 3, 0]}
+            isAnimationActive={false}
+          />
         </BarChart>
       </ResponsiveContainer>
     </CardShell>

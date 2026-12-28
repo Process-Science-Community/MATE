@@ -10,8 +10,9 @@ import {
   YAxis,
 } from "recharts";
 
+import { CHART_CHROME, CHART_TOOLTIP_STYLE, ChartFrame, seriesColor } from "@/components/dashboards/kit";
+
 import { useComplexityMetrics } from "../panel/queries";
-import {CardShell} from "@/components/dashboards/kit";
 
 /** Side-by-side of the normalized entropy variants (0..1). */
 export default function EntropyComparison({ logId }: { logId: string }) {
@@ -27,30 +28,34 @@ export default function EntropyComparison({ logId }: { logId: string }) {
     : [];
 
   return (
-    <CardShell loading={isLoading} empty={isError || !m}>
+    <ChartFrame loading={isLoading} error={isError && !data} empty={!m}>
       <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
         <BarChart data={rows} margin={{ left: 0, right: 8, top: 8, bottom: 4 }}>
-          <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" vertical={false} />
+          <CartesianGrid stroke={CHART_CHROME.grid} vertical={false} />
           <XAxis
             dataKey="name"
-            tick={{ fontSize: 10 }}
-            stroke="currentColor"
-            className="text-muted-foreground"
+            tick={{ fill: CHART_CHROME.muted, fontSize: 11 }}
+            stroke={CHART_CHROME.axis}
           />
           <YAxis
             domain={[0, 1]}
-            tick={{ fontSize: 10 }}
+            tick={{ fill: CHART_CHROME.muted, fontSize: 11 }}
             width={32}
-            stroke="currentColor"
-            className="text-muted-foreground"
+            stroke={CHART_CHROME.axis}
           />
           <Tooltip
-            formatter={(v: number) => [v.toFixed(3), "Normalized entropy"]}
-            contentStyle={{ fontSize: 12 }}
+            formatter={(v) => [Number(v).toFixed(3), "Normalized entropy"]}
+            cursor={{ fill: "var(--muted)" }}
+            contentStyle={CHART_TOOLTIP_STYLE}
           />
-          <Bar dataKey="value" className="fill-primary" radius={[3, 3, 0, 0]} />
+          <Bar
+            dataKey="value"
+            fill={seriesColor(0)}
+            radius={[3, 3, 0, 0]}
+            isAnimationActive={false}
+          />
         </BarChart>
       </ResponsiveContainer>
-    </CardShell>
+    </ChartFrame>
   );
 }

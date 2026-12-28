@@ -11,7 +11,7 @@ Ocelescope Bridge runs Ocelescope plugins on your object-centric log. Ocelescope
 ## Before you start
 
 - The module needs an object-centric (OCEL) log with at least 1 event. On a case-centric log it shows an **Unavailable** badge.
-- An administrator sets it up once: the first time, the panel shows administrators **Set up runtime**, which downloads Python 3.13 and the Ocelescope library into a separate environment (about 800 MB, a few minutes). Everyone else sees that the runtime is not set up yet.
+- An administrator sets it up once: the first time, the panel shows administrators **Set up runtime**, which downloads Python 3.13 and the Ocelescope library into a separate environment (about 800 MB, a few minutes). The progress is shown again after a reload. Everyone else sees that the runtime is not set up yet.
 - An administrator installs the plugins. The **Installed plugins** card, shown to administrators only, has **Install plugin (.zip)** for a plugin's `.zip` (from its releases, or built with `ocelescope build`) and a bin icon per plugin to remove it. A plugin that does not load is refused with the reason. An installed plugin appears for everyone as a module of its own; removing it takes the module away. Other users cannot install plugins, because a plugin is code that runs on the server.
 
 ## Settings
@@ -41,15 +41,15 @@ This page lists the installed plugins with their version and methods. Choose one
 
 ### The run list
 
-Each run appears as a tab above the results, newest first, with its age. A spinning icon marks a running method, a warning icon a failed one; a run you cancel, or that a server restart interrupts, counts as failed. The bin icon deletes a run. The 50 most recent runs per log are kept, across all plugins.
+Runs are listed above the result, newest first, with status, duration and age. **Stop** ends a run, **Run again** repeats it with the same inputs and settings, and the bin icon deletes it after you confirm. A run you stop, or that a server restart interrupts, counts as failed. The 50 most recent runs per log are kept, across all plugins.
 
 ### Graphs
 
-Process models, process trees and directly-follows graphs appear on a canvas you can zoom, pan and enter in fullscreen. Petri net places are circles, with a dot for an initial token and a double ring for a final place; silent transitions are thin dark bars. In object-centric nets each object type has its own colour, and thick arcs are variable arcs.
+Process models, process trees and directly-follows graphs appear on a canvas you can zoom, pan and enter in fullscreen. Petri net places are circles, with a dot for an initial token and a double ring for a final place; silent transitions are thin dark bars. In object-centric nets each object type has its own colour, and thick arcs are variable arcs. A graph with more than 400 nodes or 1,000 edges is drawn as one image; zoom in to read it. One that cannot be laid out within a minute is shown as tables.
 
 ### Tables, charts and images
 
-Tables sort by a click on a column heading and show 100 rows at first, with **Show more** for the rest. Bar, line, scatter, histogram and pie charts are drawn in MATE; another chart type is shown as its data. Images a plugin draws itself appear as they are; Graphviz diagrams are drawn on the server.
+Tables sort by a click on a column heading and show up to 100 rows per page (**Previous** / **Next**). Charts with more than 2,000 points show an even selection and say so. Bar, line, scatter, histogram and pie charts are drawn in MATE; another chart type is shown as its data. Images a plugin draws itself appear as they are; Graphviz diagrams are drawn on the server.
 
 ### Event logs and downloads
 
@@ -61,10 +61,10 @@ A failed run shows the plugin's error message. **Technical details** shows the f
 
 ## Tips and limits
 
-- Each run starts the plugin in its own process and hands it the log, which adds a few seconds before the method itself runs. Choice lists the plugin computes (for example the activities of a chosen object type) take a few seconds to fill as well.
-- Results belong to the log. When the log's data changes (reimport, a committed filter, an edit), they are cleared, like every module's results.
+- Each run starts the plugin in its own process and hands it the log, which adds a few seconds before the method itself runs. Choice lists the plugin computes (for example the activities of a chosen object type) take a few seconds the first time; the same list appears at once when you need it again.
+- Results belong to the log. When the log's data changes (reimport, a committed filter, an edit), they are cleared, like every module's results. An update of Ocelescope Bridge keeps them.
 - MATE keeps each object's first attribute values, not their later changes. Plugins that analyse how object attributes change over time see only the first value.
-- A plugin written for an older Ocelescope version can fail on part of its output. The card then shows the error for that output, and the result can still be downloaded.
+- A plugin written for an older Ocelescope version can fail on part of its output, for example PM4PY Discovery 1.0.6 with **Enable Token Based Replay** on. The card then shows the error for that output, and the result can still be downloaded.
 - Results above 64 MB are shown but not kept for downloads or as input for other methods.
 - Plugins are third-party code. Whether one sends data to an outside service depends on the plugin, so check a plugin before using it on confidential logs.
 

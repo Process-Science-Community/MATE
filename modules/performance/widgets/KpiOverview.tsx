@@ -100,7 +100,7 @@ export default function KpiOverview({
   const shown = chosen ? FIGURES.filter((f) => chosen.includes(f.id)) : FIGURES;
 
   return (
-    <CardShell loading={isLoading} error={isError} empty={!s || shown.length === 0}>
+    <CardShell loading={isLoading} error={isError && !data} empty={!s || shown.length === 0}>
       {s && (
         <KpiGrid>
           {shown.map((f) => (

@@ -84,6 +84,8 @@ export interface PrefixTreeNodeFlat {
 export interface PrefixTreeData {
   kind: "prefix_tree";
   nodes: PrefixTreeNodeFlat[];
+  /** Size of the whole tree; `nodes` may hold only its most frequent part. */
+  total: number;
 }
 
 export interface BpmnData {

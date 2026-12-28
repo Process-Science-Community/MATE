@@ -9,11 +9,12 @@ platform's pandas + scipy.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import random
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -23,7 +24,12 @@ from modules.agentsimulator import adapter, metrics
 
 # Importing the module-private guard is intentional: the plan factors the
 # /results staleness check into this pure helper precisely so it's unit-testable.
-from modules.agentsimulator.module import _result_is_current  # pyright: ignore[reportPrivateUsage]
+from modules.agentsimulator.module import (  # pyright: ignore[reportPrivateUsage]
+    AgentSimulatorModule,
+    _result_is_current,
+)
+
+from mate.api.modules.cache import DataVersion, ResultCache
 
 
 def _canonical_log(n_cases: int = 25) -> pd.DataFrame:
@@ -461,42 +467,41 @@ def test_result_is_current_rejects_none_and_non_dict():
     assert _result_is_current(["list"]) is False
 
 
-# ── regression: per-run download index (subprocess query-param passthrough) ─
+# ── regression: every download returned run 1 as CSV ────────────────────────
 
 
-def test_parse_log_index_reads_subprocess_passthrough_params():
-    from modules.agentsimulator.module import (  # pyright: ignore[reportPrivateUsage]
-        _parse_log_index,
-    )
+def test_download_serves_the_requested_run_and_format():
+    """The panel's parameters never reached the handler: it read them from `**_kw`, and
+    the platform forwards only parameters the signature names."""
+    import asyncio
+    import inspect
+    from types import SimpleNamespace
 
-    # The only query params a subprocess route forwards are the stub's own
-    # `args` / `kwargs`; the panel sends the run index as `?args=<i>` and the
-    # export format as `?kwargs=<fmt>`, so the index reads `args` only.
-    assert _parse_log_index({}) == 0
-    assert _parse_log_index({"args": None, "kwargs": None}) == 0
-    assert _parse_log_index({"args": "3", "kwargs": None}) == 3
-    assert _parse_log_index({"args": None, "kwargs": "2"}) == 0  # kwargs is the format, not index
-    assert _parse_log_index({"args": "3", "kwargs": "xes"}) == 3  # format doesn't disturb the index
-    assert _parse_log_index({"args": 4}) == 4
-    assert _parse_log_index({"args": "junk"}) == 0  # unparsable → default run
-    assert _parse_log_index({"args": "99"}) == 9  # clamped to num_simulations max
-    assert _parse_log_index({"args": "-4"}) == 0
+    from modules.agentsimulator.module import AgentSimulatorModule
 
+    handler = AgentSimulatorModule().simulated_log
+    kinds = {n: p.kind for n, p in inspect.signature(handler).parameters.items()}
+    assert {"run", "format"} <= {
+        n for n, kind in kinds.items() if kind is not inspect.Parameter.VAR_KEYWORD
+    }
 
-def test_parse_format_reads_kwargs_channel():
-    from modules.agentsimulator.module import (  # pyright: ignore[reportPrivateUsage]
-        _parse_format,
-    )
+    stored = {"download_csv_0": "c0", "download_xes_1": "x1", "download_csv": "legacy"}
 
-    # Format travels as `?kwargs=<csv|xes>`; only an explicit `xes` selects XES,
-    # everything else (missing, csv, junk) stays CSV for backward compatibility.
-    assert _parse_format({}) == "csv"
-    assert _parse_format({"args": "0", "kwargs": None}) == "csv"
-    assert _parse_format({"args": "0", "kwargs": "csv"}) == "csv"
-    assert _parse_format({"args": "0", "kwargs": "xes"}) == "xes"
-    assert _parse_format({"kwargs": "XES"}) == "xes"  # case-insensitive
-    assert _parse_format({"kwargs": " xes "}) == "xes"  # whitespace-tolerant
-    assert _parse_format({"kwargs": "json"}) == "csv"  # unknown → default csv
+    async def get(key: str) -> str | None:
+        return stored.get(key)
+
+    ctx: Any = SimpleNamespace(log_id="log", cache=SimpleNamespace(get=get))
+
+    def fetch(**query: Any) -> dict[str, Any]:
+        return asyncio.run(handler(ctx, **query))
+
+    second = fetch(run=1, format="xes")
+    assert second["content"] == "x1"
+    assert second["filename"].endswith("_run2.xes")
+    assert fetch()["content"] == "c0"
+    assert fetch(run=2) == {"status": "empty"}
+    del stored["download_csv_0"]
+    assert fetch()["content"] == "legacy"
 
 
 # ── regression: determine_automatically distance (log-distance-measures drop) ─
@@ -560,3 +565,19 @@ def test_a_run_can_be_repeated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     for _ in range(2):
         adapter._run_inprocess(tmp_path, {}, tmp_path / "log")  # pyright: ignore[reportPrivateUsage]
     assert drawn[0] == drawn[1]
+
+
+def test_an_update_of_the_module_keeps_the_result(tmp_path: Path) -> None:
+    def on(revision: int, version: str) -> Any:
+        data = DataVersion(revision, None)
+        cache = ResultCache(
+            "log", "m", "user", root=tmp_path, data_version=data, module_version=version
+        )
+        return SimpleNamespace(cache=cache)
+
+    async def results(ctx: Any) -> dict[str, Any]:
+        return await AgentSimulatorModule().results(ctx)
+
+    asyncio.run(on(1, "1.0.3").cache.set("result", _good_result()))
+    assert asyncio.run(results(on(1, "1.0.4"))) == _good_result()
+    assert asyncio.run(results(on(2, "1.0.4"))) == {"status": "empty"}

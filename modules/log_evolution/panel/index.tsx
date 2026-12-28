@@ -2,21 +2,14 @@
 
 import { useState } from "react";
 
-import { Card, CardContent } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { PanelBody, PanelError, PanelSection, PanelToolbar, SelectField } from "@/components/module-panel";
+import { formatNumber } from "@/lib/format";
 
 import ActiveCases from "../widgets/ActiveCases";
 import ActivityMix from "../widgets/ActivityMix";
 import ArrivalsCompletions from "../widgets/ArrivalsCompletions";
 import DottedChart from "../widgets/DottedChart";
-import { type Granularity } from "./queries";
+import { useDotted, useEvolution, type Granularity } from "./queries";
 
 const GRANULARITIES: { value: Granularity; label: string }[] = [
   { value: "auto", label: "Auto" },
@@ -27,99 +20,78 @@ const GRANULARITIES: { value: Granularity; label: string }[] = [
   { value: "yearly", label: "Yearly" },
 ];
 
-const TOP_N = [4, 6, 8, 10, 12];
-const MAX_POINTS = [2000, 4000, 8000, 12000, 20000];
+const numbers = (values: number[]) =>
+  values.map((n) => ({ value: String(n), label: formatNumber(n) }));
+const TOP_N = numbers([4, 6, 8, 10, 12]);
+const MAX_POINTS = numbers([2000, 4000, 8000, 12000, 20000]);
 
 export default function LogEvolutionPanel({ logId }: { logId: string; moduleId: string }) {
   const [granularity, setGranularity] = useState<Granularity>("auto");
-  const [topN, setTopN] = useState(8);
-  const [maxPoints, setMaxPoints] = useState(8000);
+  const [topN, setTopN] = useState("8");
+  const [maxPoints, setMaxPoints] = useState("8000");
+  // The same queries the charts below read, here for the reason and the retry.
+  const evolution = useEvolution(logId, granularity);
+  const dotted = useDotted(logId, Number(maxPoints));
 
   return (
-    <div className="space-y-6">
-      <Card>
-        <CardContent className="flex flex-wrap items-end gap-4">
-          <Field label="Granularity">
-            <Select value={granularity} onValueChange={(v) => setGranularity(v as Granularity)}>
-              <SelectTrigger aria-label="Granularity" className="w-36">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {GRANULARITIES.map((g) => (
-                  <SelectItem key={g.value} value={g.value}>
-                    {g.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
+    <PanelBody>
+      <PanelToolbar>
+        <SelectField
+          label="Granularity"
+          value={granularity}
+          options={GRANULARITIES}
+          onChange={setGranularity}
+          className="w-36"
+        />
+        <SelectField
+          label="Activities shown"
+          value={topN}
+          options={TOP_N}
+          onChange={setTopN}
+          className="w-28"
+        />
+        <SelectField
+          label="Dotted-chart points"
+          value={maxPoints}
+          options={MAX_POINTS}
+          onChange={setMaxPoints}
+          className="w-32"
+        />
+      </PanelToolbar>
 
-          <Field label="Activities shown">
-            <Select value={String(topN)} onValueChange={(v) => setTopN(Number(v))}>
-              <SelectTrigger aria-label="Activities shown" className="w-28">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {TOP_N.map((n) => (
-                  <SelectItem key={n} value={String(n)}>
-                    {n}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
+      {evolution.isError && !evolution.data ? (
+        <PanelError
+          error={evolution.error}
+          what="the volumes over time"
+          onRetry={() => void evolution.refetch()}
+        />
+      ) : (
+        <>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <PanelSection title="Arrivals & completions" contentClassName="h-72">
+              <ArrivalsCompletions logId={logId} config={{ granularity }} />
+            </PanelSection>
+            <PanelSection title="Active cases (work in progress)" contentClassName="h-72">
+              <ActiveCases logId={logId} config={{ granularity }} />
+            </PanelSection>
+          </div>
+          <PanelSection title="Activity mix over time" contentClassName="h-80">
+            <ActivityMix logId={logId} config={{ granularity, top_n: Number(topN) }} />
+          </PanelSection>
+        </>
+      )}
 
-          <Field label="Dotted-chart points">
-            <Select value={String(maxPoints)} onValueChange={(v) => setMaxPoints(Number(v))}>
-              <SelectTrigger aria-label="Dotted-chart points" className="w-32">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {MAX_POINTS.map((n) => (
-                  <SelectItem key={n} value={String(n)}>
-                    {n.toLocaleString()}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-        </CardContent>
-      </Card>
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Section title="Arrivals & completions">
-          <ArrivalsCompletions logId={logId} config={{ granularity }} />
-        </Section>
-        <Section title="Active cases (work in progress)">
-          <ActiveCases logId={logId} config={{ granularity }} />
-        </Section>
-        <Section title="Activity mix over time">
-          <ActivityMix logId={logId} config={{ granularity, top_n: topN }} />
-        </Section>
-        <Section title="Dotted chart">
-          <DottedChart logId={logId} config={{ max_points: maxPoints }} />
-        </Section>
-      </div>
-    </div>
-  );
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <Card>
-      <CardContent className="space-y-2">
-        <h3 className="text-sm font-semibold">{title}</h3>
-        <div className="h-80">{children}</div>
-      </CardContent>
-    </Card>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="space-y-1.5">
-      <Label className="text-xs text-muted-foreground">{label}</Label>
-      {children}
-    </div>
+      {dotted.isError && !dotted.data ? (
+        <PanelError
+          error={dotted.error}
+          what="the dotted chart"
+          onRetry={() => void dotted.refetch()}
+        />
+      ) : (
+        <PanelSection title="Dotted chart" contentClassName="h-[32rem]">
+          <DottedChart logId={logId} config={{ max_points: Number(maxPoints) }} />
+        </PanelSection>
+      )}
+    </PanelBody>
   );
 }

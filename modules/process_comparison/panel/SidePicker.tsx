@@ -1,9 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
-import { Filter, Layers } from "lucide-react";
+import { useEffect } from "react";
 
-import { Badge } from "@/components/ui/badge";
+import { PanelNotice, PanelSection } from "@/components/module-panel";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Select,
@@ -26,13 +25,26 @@ import type { LogSummary, Side } from "./types";
  *  matching the platform's own order) into the flat `Side.filter` that travels
  *  to the backend. */
 export interface SideState {
+  /** React key of its picker, so that a swap moves the picker with the side: the
+   *  time slider shows the window it was mounted with. */
+  id: number;
   log: string;
   columnFilters: FilterEntry[];
   timeFilters: FilterEntry[];
+  /** The log's committed filter has been copied in. Until then nothing is compared. */
+  seeded: boolean;
 }
 
-export function emptySide(log = ""): SideState {
-  return { log, columnFilters: [], timeFilters: [] };
+let nextId = 0;
+
+export function newSide(log: string, timeFilters?: FilterEntry[]): SideState {
+  return {
+    id: nextId++,
+    log,
+    columnFilters: [],
+    timeFilters: timeFilters ?? [],
+    seeded: Boolean(timeFilters),
+  };
 }
 
 export function toSide(s: SideState): Side {
@@ -51,7 +63,7 @@ export function sideLabel(
   s: SideState,
   logs: LogSummary[],
 ): string {
-  const name = logs.find((l) => l.id === s.log)?.name ?? "—";
+  const name = logs.find((l) => l.id === s.log)?.name ?? "–";
   const n = filterCount(s);
   return n > 0 ? `${letter} · ${name} (${n} filter${n > 1 ? "s" : ""})` : `${letter} · ${name}`;
 }
@@ -78,85 +90,87 @@ export function SidePicker({
   value: SideState;
   onChange: (next: SideState) => void;
 }) {
-  const logId = value.log || null;
-  const { data: columns } = useEventColumns(logId);
+  const logId = value.log;
+  const columnsQ = useEventColumns(logId);
   const boundsQ = useTimeBounds(logId);
   const detailQ = useLogFilterDetail(logId);
 
-  // Seed once per picked log. Guarded by a ref rather than the filter contents
-  // so clearing a seeded filter sticks instead of being re-seeded on the next
-  // render.
-  const seededFor = useRef<string | null>(null);
+  // Once per picked log, so that clearing a copied filter sticks.
   useEffect(() => {
-    const detail = detailQ.data;
-    if (!logId || !detail || detail.id !== logId || boundsQ.isPending) return;
-    if (seededFor.current === logId) return;
-    seededFor.current = logId;
-    const committed = detail.active_filter ?? [];
-    if (committed.length === 0) return;
+    if (value.seeded || !detailQ.data || boundsQ.isPending) return;
+    const committed = detailQ.data.active_filter ?? [];
     const tsField = boundsQ.data?.field;
     const timeFilters = committed.filter(
       (f) => !!tsField && f.field === tsField && (f.op === "gte" || f.op === "lte"),
     );
     const columnFilters = committed.filter((f) => !timeFilters.includes(f));
-    onChange({ log: logId, columnFilters, timeFilters });
-  }, [logId, detailQ.data, boundsQ.isPending, boundsQ.data, onChange]);
+    onChange({ ...value, columnFilters, timeFilters, seeded: true });
+  }, [value, detailQ.data, boundsQ.isPending, boundsQ.data, onChange]);
 
-  const picked = useMemo(() => logs.find((l) => l.id === value.log), [logs, value.log]);
+  const cases = logs.find((l) => l.id === value.log)?.cases_count;
   const hasBounds = !!boundsQ.data?.field && !!boundsQ.data.min_ts && !!boundsQ.data.max_ts;
 
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-xl border bg-card p-3">
-      <div className="flex items-center gap-2">
-        <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: swatch }} />
-        <span className="text-xs font-semibold">{letter}</span>
-        <Select
-          value={value.log}
-          onValueChange={(next) => {
-            // A new log invalidates the old log's filters (its columns differ).
-            seededFor.current = null;
-            onChange(emptySide(next));
-          }}
-        >
-          <SelectTrigger className="h-8 min-w-0 flex-1 text-xs" aria-label={`Log ${letter}`}>
-            <SelectValue placeholder="Pick a log" />
-          </SelectTrigger>
-          <SelectContent>
-            {logs.map((l) => (
-              <SelectItem key={l.id} value={l.id}>
-                {l.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {typeof picked?.cases_count === "number" && (
-          <Badge variant="secondary" className="shrink-0 gap-1 text-[10px] tabular-nums">
-            <Layers className="h-3 w-3" />
-            {formatNumber(picked.cases_count)} cases
-          </Badge>
-        )}
-      </div>
+    <PanelSection
+      title={
+        <>
+          <span className="size-2.5 shrink-0 rounded-sm" style={{ background: swatch }} aria-hidden />
+          {letter}
+        </>
+      }
+      actions={
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {typeof cases === "number" && `${formatNumber(cases)} cases`}
+          {filterCount(value) > 0 && " before the filter"}
+        </span>
+      }
+      contentClassName="space-y-2"
+    >
+      <Select
+        value={value.log}
+        onValueChange={(log) =>
+          // Another log has other columns, so the filters go. The picker stays (same id).
+          onChange({ ...newSide(log), id: value.id })
+        }
+      >
+        <SelectTrigger className="w-full" aria-label={`Log ${letter}`}>
+          <SelectValue placeholder="Pick a log" />
+        </SelectTrigger>
+        <SelectContent>
+          {logs.map((l) => (
+            <SelectItem key={l.id} value={l.id}>
+              {l.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
 
-      {!value.log ? (
-        <p className="text-xs text-muted-foreground">
-          Pick a log, then narrow it with filters to compare a specific cohort.
-        </p>
-      ) : !columns ? (
-        <Skeleton className="h-8 w-full" />
+      {detailQ.isError && !detailQ.data && !value.seeded ? (
+        <PanelNotice tone="error">
+          Could not read the filter of this log.{" "}
+          <button
+            type="button"
+            className="cursor-pointer underline underline-offset-2"
+            onClick={() => void detailQ.refetch()}
+          >
+            Try again
+          </button>
+        </PanelNotice>
+      ) : columnsQ.isPending || !value.seeded ? (
+        <Skeleton className="h-20 w-full" />
       ) : (
         <div className="overflow-hidden rounded-lg border border-border">
           <DashboardFilterBar
             compact
             logId={value.log}
-            columns={columns}
+            columns={columnsQ.data ?? []}
             filters={value.columnFilters}
             onChange={(next) => onChange({ ...value, columnFilters: next })}
           />
           {hasBounds && (
             <DashboardTimeRange
               compact
-              // Re-mount per log so the slider re-seeds from that log's bounds
-              // and this side's committed window instead of keeping the old one.
+              // Re-mount per log, so the slider starts from that log's bounds and window.
               key={value.log}
               bounds={boundsQ.data}
               committed={value.timeFilters}
@@ -165,13 +179,6 @@ export function SidePicker({
           )}
         </div>
       )}
-
-      {filterCount(value) > 0 && (
-        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          <Filter className="h-3 w-3" />
-          This side reads only the matching rows.
-        </div>
-      )}
-    </div>
+    </PanelSection>
   );
 }

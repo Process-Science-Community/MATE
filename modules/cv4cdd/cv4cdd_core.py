@@ -31,11 +31,12 @@ TARGETSIZE = 256
 INPUT_SIZE = (256, 256)
 
 # fmt: off - the aligned columns below are read as a table; see the LUT note.
+# Same colours as DRIFT_COLORS in panel/index.tsx and in the platform's over-time charts.
 CATEGORY_INDEX = {
-    1: {"name": "sudden", "color": (255, 255, 255)},  # white
-    2: {"name": "gradual", "color": (30, 144, 255)},  # dodgerblue
-    3: {"name": "incremental", "color": (255, 0, 255)},  # magenta
-    4: {"name": "recurring", "color": (0, 255, 255)},  # aqua
+    1: {"name": "sudden", "color": (220, 38, 38)},
+    2: {"name": "gradual", "color": (30, 144, 255)},
+    3: {"name": "incremental", "color": (217, 70, 239)},
+    4: {"name": "recurring", "color": (6, 182, 212)},
 }
 # fmt: on
 
@@ -265,11 +266,11 @@ def predict_drifts(
     boxes (pixel coords) into wall-clock drift intervals.
     """
     batch = _resize_for_model(image_bytes)
-    result = model.signatures["serving_default"](batch)
+    result = model(batch.numpy())
 
-    scores = result["detection_scores"][0].numpy()
-    boxes = result["detection_boxes"][0].numpy()
-    classes = result["detection_classes"][0].numpy().astype(int)
+    scores = result["detection_scores"][0]
+    boxes = result["detection_boxes"][0]
+    classes = result["detection_classes"][0].astype(int)
 
     keep = scores > threshold
     scores = scores[keep]
@@ -342,23 +343,27 @@ def render_overlay(image_bytes: bytes, drifts: list[dict[str, Any]]) -> bytes:
         try:
             font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 18)
         except OSError:
-            font = ImageFont.load_default()
+            font = ImageFont.load_default(18)  # without a size: 10 px, unreadable here
 
     type_to_color = {info["name"]: info["color"] for info in CATEGORY_INDEX.values()}
 
     for d in drifts:
         xmin, ymin, xmax, ymax = (v * scale for v in d["bbox"])
-        colour = type_to_color.get(d["type"], (255, 255, 0))
+        colour = type_to_color.get(d["type"], (202, 138, 4))
 
+        # A white edge around the box, so every colour stands out from the matrix.
+        draw.rectangle([xmin - 2, ymin - 2, xmax + 2, ymax + 2], outline="white", width=7)
         draw.rectangle([xmin, ymin, xmax, ymax], outline=colour, width=3)
 
         label = f"{d['type']}: {int(d['confidence'] * 100)}%"
         bbox = draw.textbbox((xmin, max(0, ymin - 22)), label, font=font)
-        # Translucent background behind the label so it's readable on any colour
-        pad = 2
+        # A white tag with the drift's colour as its frame: black text reads on every colour.
+        pad = 3
         draw.rectangle(
             [bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad],
-            fill=(*colour, 220),
+            fill="white",
+            outline=colour,
+            width=2,
         )
         draw.text((xmin, max(0, ymin - 22)), label, fill=(0, 0, 0), font=font)
 
@@ -382,12 +387,24 @@ _TF_IMPORT_LOCK = threading.Lock()
 
 
 def _get_model(model_path: Path) -> Any:
+    """The model as a function: image batch in, its detection arrays out."""
     with _TF_IMPORT_LOCK:
         import tensorflow as tf  # lazy - only loaded on actual run
 
     key = str(model_path)
     if key not in _MODEL_CACHE:
-        _MODEL_CACHE[key] = tf.saved_model.load(key)
+        # The session loader restores the graph in C++. `tf.saved_model.load` rebuilds
+        # every function of it in Python: same detections, about six times the CPU time.
+        session = tf.compat.v1.Session(graph=tf.Graph())
+        signature = tf.compat.v1.saved_model.load(session, ["serve"], key).signature_def[
+            "serving_default"
+        ]
+        (batch,) = (tensor.name for tensor in signature.inputs.values())
+        outputs = {
+            name: signature.outputs[name].name
+            for name in ("detection_scores", "detection_boxes", "detection_classes")
+        }
+        _MODEL_CACHE[key] = lambda image: session.run(outputs, {batch: image})
     return _MODEL_CACHE[key]
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.4
+
+- The **Complexity metrics** card showed **Distinct traces** a hundred times too high, for example 500% instead of 5%. The module page was right.
+- The two tables stand side by side on wide screens and fit on a phone without scrolling sideways.
+- When loading fails, the page says why and offers **Try again**. Cards say so too.
+- When an update of the figures fails, those already shown stay. A failed update used to replace them with an error.
+
 ## 1.0.3
 
 - The Lempel-Ziv measure is named after the parsing it uses, LZ78. The texts said LZ76, a different count. The figure is unchanged.

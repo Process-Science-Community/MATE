@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import Link from "next/link";
+import { Clock } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -13,8 +14,23 @@ import {
   YAxis,
 } from "recharts";
 
-import { CHART_CHROME, InfoHint, KpiGrid, KpiTile, seriesColor } from "@/components/dashboards/kit";
-import { Card, CardContent } from "@/components/ui/card";
+import {
+  CHART_CHROME,
+  CHART_TOOLTIP_STYLE,
+  ChartFrame,
+  InfoHint,
+  KpiGrid,
+  KpiTile,
+  seriesColor,
+} from "@/components/dashboards/kit";
+import { EmptyState } from "@/components/empty-state";
+import {
+  PanelBody,
+  PanelError,
+  PanelLoading,
+  PanelNotice,
+  PanelSection,
+} from "@/components/module-panel";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import {
@@ -34,14 +50,18 @@ import {
   usePerformanceKpis,
   usePerformanceTransitions,
 } from "./queries";
-import type { ActivityRow, TransitionRow } from "./queries";
+import type { ActivityRow, PerformanceKpis, TransitionRow } from "./queries";
 
 // Bars are ranked by total time, so the top of the list is where the process
 // actually loses time. More than ~25 rows stops being a ranking and starts
 // being the table below it.
 const MIN_ROWS = 5;
 const MAX_ROWS = 25;
-const CHART_HEIGHT = 320;
+const ROW_HEIGHT = 28;
+const AXIS = {
+  stroke: CHART_CHROME.axis,
+  tick: { fontSize: 10, fill: CHART_CHROME.muted },
+} as const;
 
 function pct(share: number | undefined): string {
   return share === undefined ? "-" : `${(share * 100).toFixed(1)}%`;
@@ -59,129 +79,164 @@ export function Panel({ logId }: { logId: string; moduleId: string }) {
   const kpis = usePerformanceKpis(logId);
   const activities = usePerformanceActivities(logId);
   const transitions = usePerformanceTransitions(logId);
+  const [tab, setTab] = useState("activities");
   const [topN, setTopN] = useState(10);
 
-  const activityRows = activities.data?.activities ?? [];
-  const transitionRows = transitions.data?.transitions ?? [];
+  const activityRows = (activities.data?.activities ?? []).slice(0, topN);
+  const transitionRows = (transitions.data?.transitions ?? []).slice(0, topN);
 
   return (
-    <div className="space-y-6">
-      <KpiStrip loading={kpis.isLoading} error={kpis.isError} data={kpis.data} />
+    <PanelBody>
+      {kpis.isError && !kpis.data ? (
+        <PanelError
+          error={kpis.error}
+          what="the performance figures"
+          onRetry={() => void kpis.refetch()}
+        />
+      ) : (
+        <KpiStrip data={kpis.data} />
+      )}
 
-      <Card>
-        <CardContent className="space-y-4 pt-6">
-          <Tabs defaultValue="activities">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <TabsList>
-                <TabsTrigger value="activities">Activities</TabsTrigger>
-                <TabsTrigger value="handoffs">Hand-offs</TabsTrigger>
-              </TabsList>
-              <div className="flex items-center gap-3">
-                <span className="text-xs text-muted-foreground">Top {topN}</span>
-                {/* Inline width: a `w-[160px]` arbitrary utility used only under
-                    modules/ is never emitted by the web Tailwind build. */}
-                <div style={{ width: 160 }}>
-                  <Slider
-                    value={[topN]}
-                    min={MIN_ROWS}
-                    max={MAX_ROWS}
-                    step={5}
-                    aria-label="How many rows to rank"
-                    onValueChange={(next: number[]) => setTopN(next[0] ?? topN)}
-                  />
-                </div>
-                <InfoHint label="What is dwell time?">
-                  Dwell time is the wall-clock gap from an event until the case&apos;s next event -
-                  the wait plus the work. A case&apos;s last event has no gap and is left out of the
-                  averages.
-                </InfoHint>
-              </div>
-            </div>
+      <Tabs value={tab} onValueChange={setTab} className="gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabsList>
+            <TabsTrigger value="activities">Activities</TabsTrigger>
+            <TabsTrigger value="handoffs">Hand-offs</TabsTrigger>
+          </TabsList>
+          <div className="flex items-center gap-3">
+            <span className="w-12 text-xs tabular-nums text-muted-foreground">Top {topN}</span>
+            <Slider
+              className="w-40"
+              value={[topN]}
+              min={MIN_ROWS}
+              max={MAX_ROWS}
+              step={5}
+              aria-label="How many rows to rank"
+              onValueChange={(next: number[]) => setTopN(next[0] ?? topN)}
+            />
+          </div>
+        </div>
 
-            <TabsContent value="activities" className="space-y-4">
-              <Section
-                loading={activities.isLoading}
-                error={activities.isError}
-                empty={activityRows.length === 0}
-                emptyText="No activity timings for this log."
-              >
-                <RankChart
-                  rows={activityRows.slice(0, topN).map((r) => ({
-                    label: r.activity,
-                    value: r.total_dwell_seconds ?? 0,
-                  }))}
-                  valueLabel="Total dwell"
-                />
-                <ActivityTable logId={logId} rows={activityRows.slice(0, topN)} />
-              </Section>
-              <Truncation truncated={activities.data?.truncated} shown={activityRows.length} />
-            </TabsContent>
+        <TabsContent value="activities">
+          <Ranking
+            query={activities}
+            title="Where cases dwell longest"
+            hint={
+              <InfoHint label="What is dwell time?">
+                Dwell time is the wall-clock gap from an event until the case&apos;s next event -
+                the wait plus the work. A case&apos;s last event has no gap and is left out of the
+                averages.
+              </InfoHint>
+            }
+            what="the activity ranking"
+            emptyText="No activity timings for this log."
+            valueLabel="Total dwell"
+            bars={activityRows.map((r) => ({
+              label: r.activity,
+              value: r.total_dwell_seconds ?? 0,
+            }))}
+            kept={activities.data?.activities.length ?? 0}
+          >
+            <ActivityTable logId={logId} rows={activityRows} />
+          </Ranking>
+        </TabsContent>
 
-            <TabsContent value="handoffs" className="space-y-4">
-              <Section
-                loading={transitions.isLoading}
-                error={transitions.isError}
-                empty={transitionRows.length === 0}
-                emptyText="No hand-offs for this log."
-              >
-                <RankChart
-                  rows={transitionRows.slice(0, topN).map((r) => ({
-                    label: `${r.from_activity} → ${r.to_activity}`,
-                    value: r.total_wait_seconds ?? 0,
-                  }))}
-                  valueLabel="Total wait"
-                />
-                <TransitionTable logId={logId} rows={transitionRows.slice(0, topN)} />
-              </Section>
-              <Truncation truncated={transitions.data?.truncated} shown={transitionRows.length} />
-            </TabsContent>
-          </Tabs>
-        </CardContent>
-      </Card>
-    </div>
+        <TabsContent value="handoffs">
+          <Ranking
+            query={transitions}
+            title="Hand-offs with the longest wait"
+            hint={
+              <InfoHint label="What is a hand-off's wait?">
+                The wall-clock gap from the first activity&apos;s event to the next event of the
+                same case. It still contains the first activity&apos;s own work.
+              </InfoHint>
+            }
+            what="the hand-off ranking"
+            emptyText="No hand-offs for this log."
+            valueLabel="Total wait"
+            bars={transitionRows.map((r) => ({
+              label: `${r.from_activity} → ${r.to_activity}`,
+              value: r.total_wait_seconds ?? 0,
+            }))}
+            kept={transitions.data?.transitions.length ?? 0}
+          >
+            <TransitionTable logId={logId} rows={transitionRows} />
+          </Ranking>
+        </TabsContent>
+      </Tabs>
+    </PanelBody>
+  );
+}
+
+/** One tab: the ranked bars, and the table with the same rows. */
+function Ranking({
+  query,
+  title,
+  hint,
+  what,
+  emptyText,
+  valueLabel,
+  bars,
+  kept,
+  children,
+}: {
+  query: {
+    data?: { truncated: boolean };
+    isError: boolean;
+    error: unknown;
+    refetch: () => unknown;
+  };
+  title: string;
+  hint: ReactNode;
+  what: string;
+  emptyText: string;
+  valueLabel: string;
+  bars: { label: string; value: number }[];
+  /** Rows the worker sent. */
+  kept: number;
+  children: ReactNode;
+}) {
+  if (query.isError && !query.data) {
+    return <PanelError error={query.error} what={what} onRetry={() => void query.refetch()} />;
+  }
+  if (!query.data) return <PanelLoading />;
+  return (
+    <PanelSection title={title} hint={hint} contentClassName="space-y-4">
+      {bars.length === 0 ? (
+        <EmptyState icon={Clock} title={emptyText} className="py-8" />
+      ) : (
+        <>
+          <RankChart rows={bars} valueLabel={valueLabel} />
+          {children}
+        </>
+      )}
+      {/* The worker caps its output; say so rather than letting the tail vanish. */}
+      {query.data.truncated && (
+        <PanelNotice>
+          Ranking capped at {formatNumber(kept)} rows - filter the log to see the rest.
+        </PanelNotice>
+      )}
+    </PanelSection>
   );
 }
 
 /** Headline figures. Tiles for metrics the log can't support are omitted, not
  * rendered empty - the Java worker leaves those keys out entirely. */
-function KpiStrip({
-  loading,
-  error,
-  data,
-}: {
-  loading: boolean;
-  error: boolean;
-  data:
-    | {
-        cases?: number;
-        events?: number;
-        variants?: number;
-        events_per_case?: number;
-        cycle_time_avg_seconds?: number;
-        cycle_time_median_seconds?: number;
-        cycle_time_p90_seconds?: number;
-        throughput_cases_per_day?: number;
-        processing_time_avg_seconds?: number;
-        waiting_time_share?: number;
-        resources?: number;
-      }
-    | undefined;
-}) {
-  if (loading) {
+function KpiStrip({ data }: { data: PerformanceKpis | undefined }) {
+  if (!data) {
     return (
-      <KpiGrid minTileWidth={170}>
-        {[0, 1, 2, 3, 4, 5].map((i) => (
-          <Skeleton key={i} className="h-20 w-full" />
-        ))}
-      </KpiGrid>
+      <div role="status" aria-label="Loading">
+        <KpiGrid>
+          {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+            <Skeleton key={i} className="h-20 w-full" />
+          ))}
+        </KpiGrid>
+      </div>
     );
-  }
-  if (error || !data) {
-    return <p className="text-sm text-muted-foreground">Could not load performance metrics.</p>;
   }
 
   return (
-    <KpiGrid minTileWidth={170}>
+    <KpiGrid>
       <KpiTile
         label="Cases"
         value={count(data.cases)}
@@ -218,9 +273,9 @@ function KpiStrip({
         value={
           data.throughput_cases_per_day === undefined
             ? "-"
-            : `${data.throughput_cases_per_day.toFixed(1)} / day`
+            : `${data.throughput_cases_per_day.toFixed(1)} cases/day`
         }
-        hint="cases handled per day"
+        hint="over the log's time span"
         info="Cases divided by the calendar span of the log - the volume the process sustained, not its speed."
       />
       {data.processing_time_avg_seconds !== undefined && (
@@ -246,25 +301,6 @@ function KpiStrip({
   );
 }
 
-function Section({
-  loading,
-  error,
-  empty,
-  emptyText,
-  children,
-}: {
-  loading: boolean;
-  error: boolean;
-  empty: boolean;
-  emptyText: string;
-  children: ReactNode;
-}) {
-  if (loading) return <Skeleton className="w-full" style={{ height: CHART_HEIGHT }} />;
-  if (error) return <p className="text-sm text-muted-foreground">Could not load this ranking.</p>;
-  if (empty) return <p className="text-sm text-muted-foreground">{emptyText}</p>;
-  return <div className="space-y-4">{children}</div>;
-}
-
 /** One series, one colour, ranked bars - the length already encodes the value,
  * so hue stays free (kit convention, same as the dashboard cards). */
 function RankChart({
@@ -274,39 +310,42 @@ function RankChart({
   rows: { label: string; value: number }[];
   valueLabel: string;
 }) {
+  // On a phone the names get less width, so they wrap onto up to four lines.
+  const narrow = window.innerWidth < 640;
   return (
-    <div style={{ height: CHART_HEIGHT }}>
-      <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
-        <BarChart layout="vertical" data={rows} margin={{ left: 8, right: 24, top: 4, bottom: 4 }}>
-          <CartesianGrid stroke={CHART_CHROME.grid} horizontal={false} />
-          <XAxis
-            type="number"
-            tickFormatter={(v: number) => formatDuration(v)}
-            tick={{ fontSize: 10 }}
-            stroke="currentColor"
-            className="text-muted-foreground"
-          />
-          <YAxis
-            type="category"
-            dataKey="label"
-            width={170}
-            // Every bar keeps its name; recharts drops every other one by default.
-            interval={0}
-            tick={{ fontSize: 10 }}
-            stroke="currentColor"
-            className="text-muted-foreground"
-          />
-          <ChartTooltip
-            // recharts types the value as `ValueType` (string | number | array);
-            // the series is seconds, so narrow it here rather than at the axis.
-            formatter={(value) =>
-              [formatDuration(Number(value)), valueLabel] as [string, string]
-            }
-            contentStyle={{ fontSize: 12 }}
-          />
-          <Bar dataKey="value" radius={[0, 3, 3, 0]} fill={seriesColor(0)} />
-        </BarChart>
-      </ResponsiveContainer>
+    <div style={{ height: rows.length * (narrow ? 44 : ROW_HEIGHT) + 32 }}>
+      <ChartFrame>
+        <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
+          <BarChart layout="vertical" data={rows} margin={{ left: 0, right: 24, top: 4, bottom: 4 }}>
+            <CartesianGrid stroke={CHART_CHROME.grid} horizontal={false} />
+            <XAxis type="number" tickFormatter={formatDuration} minTickGap={16} {...AXIS} />
+            <YAxis
+              type="category"
+              dataKey="label"
+              width={narrow ? 110 : 170}
+              // Every bar keeps its name; recharts drops every other one by default.
+              interval={0}
+              // What fits next to a bar; the table below has the full name.
+              tickFormatter={(name: string) => (name.length > 40 ? `${name.slice(0, 39)}…` : name)}
+              {...AXIS}
+            />
+            <ChartTooltip
+              // recharts types the value as `ValueType` (string | number | array);
+              // the series is seconds, so narrow it here rather than at the axis.
+              formatter={(value) =>
+                [formatDuration(Number(value)), valueLabel] as [string, string]
+              }
+              contentStyle={CHART_TOOLTIP_STYLE}
+            />
+            <Bar
+              dataKey="value"
+              radius={[0, 3, 3, 0]}
+              fill={seriesColor(0)}
+              isAnimationActive={false}
+            />
+          </BarChart>
+        </ResponsiveContainer>
+      </ChartFrame>
     </div>
   );
 }
@@ -314,109 +353,99 @@ function RankChart({
 function ActivityTable({ logId, rows }: { logId: string; rows: ActivityRow[] }) {
   const withProcessing = rows.some((r) => r.avg_processing_seconds !== undefined);
   return (
-    <div className="overflow-x-auto">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Activity</TableHead>
-            <TableHead className="text-right">Occurrences</TableHead>
-            <TableHead className="text-right">Cases</TableHead>
-            <TableHead className="text-right">Median dwell</TableHead>
-            <TableHead className="text-right">P90 dwell</TableHead>
-            {withProcessing && <TableHead className="text-right">Avg processing</TableHead>}
-            <TableHead className="text-right">Total dwell</TableHead>
-            <TableHead className="text-right">Share</TableHead>
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Activity</TableHead>
+          <TableHead className="text-right">Occurrences</TableHead>
+          <TableHead className="text-right">Cases</TableHead>
+          <TableHead className="text-right">Median dwell</TableHead>
+          <TableHead className="text-right">P90 dwell</TableHead>
+          {withProcessing && <TableHead className="text-right">Avg processing</TableHead>}
+          <TableHead className="text-right">Total dwell</TableHead>
+          <TableHead className="text-right">Share</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((row) => (
+          <TableRow key={row.activity}>
+            <TableCell className="max-w-48 truncate sm:max-w-xs font-medium" title={row.activity}>
+              {/* The activity entity view is the canonical place an activity
+                  name goes - same target the dashboard cards drill to. */}
+              <Link href={activityHref(logId, row.activity)} className="hover:underline">
+                {row.activity}
+              </Link>
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{count(row.occurrences)}</TableCell>
+            <TableCell className="text-right tabular-nums">{count(row.cases)}</TableCell>
+            <TableCell className="text-right tabular-nums">
+              {seconds(row.median_dwell_seconds)}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">
+              {seconds(row.p90_dwell_seconds)}
+            </TableCell>
+            {withProcessing && (
+              <TableCell className="text-right tabular-nums">
+                {seconds(row.avg_processing_seconds)}
+              </TableCell>
+            )}
+            <TableCell className="text-right tabular-nums">
+              {seconds(row.total_dwell_seconds)}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{pct(row.dwell_share)}</TableCell>
           </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map((row) => (
-            <TableRow key={row.activity}>
-              <TableCell className="max-w-xs truncate font-medium">
-                {/* The activity entity view is the canonical place an activity
-                    name goes - same target the dashboard cards drill to. */}
-                <Link href={activityHref(logId, row.activity)} className="hover:underline">
-                  {row.activity}
-                </Link>
-              </TableCell>
-              <TableCell className="text-right tabular-nums">{count(row.occurrences)}</TableCell>
-              <TableCell className="text-right tabular-nums">{count(row.cases)}</TableCell>
-              <TableCell className="text-right tabular-nums">
-                {seconds(row.median_dwell_seconds)}
-              </TableCell>
-              <TableCell className="text-right tabular-nums">
-                {seconds(row.p90_dwell_seconds)}
-              </TableCell>
-              {withProcessing && (
-                <TableCell className="text-right tabular-nums">
-                  {seconds(row.avg_processing_seconds)}
-                </TableCell>
-              )}
-              <TableCell className="text-right tabular-nums">
-                {seconds(row.total_dwell_seconds)}
-              </TableCell>
-              <TableCell className="text-right tabular-nums">{pct(row.dwell_share)}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
+        ))}
+      </TableBody>
+    </Table>
   );
 }
 
 function TransitionTable({ logId, rows }: { logId: string; rows: TransitionRow[] }) {
   return (
-    <div className="overflow-x-auto">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Hand-off</TableHead>
-            <TableHead className="text-right">Occurrences</TableHead>
-            <TableHead className="text-right">Cases</TableHead>
-            <TableHead className="text-right">Median wait</TableHead>
-            <TableHead className="text-right">P90 wait</TableHead>
-            <TableHead className="text-right">Total wait</TableHead>
-            <TableHead className="text-right">Share</TableHead>
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Hand-off</TableHead>
+          <TableHead className="text-right">Occurrences</TableHead>
+          <TableHead className="text-right">Cases</TableHead>
+          <TableHead className="text-right">Median wait</TableHead>
+          <TableHead className="text-right">P90 wait</TableHead>
+          <TableHead className="text-right">Total wait</TableHead>
+          <TableHead className="text-right">Share</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((row) => (
+          <TableRow key={`${row.from_activity}→${row.to_activity}`}>
+            {/* Wraps on a phone: cut off, the second activity would be missing there. */}
+            <TableCell
+              className="max-w-48 whitespace-normal font-medium sm:max-w-xs sm:truncate"
+              title={`${row.from_activity} → ${row.to_activity}`}
+            >
+              <Link href={activityHref(logId, row.from_activity)} className="hover:underline">
+                {row.from_activity}
+              </Link>
+              <span className="px-1 text-muted-foreground">→</span>
+              <Link href={activityHref(logId, row.to_activity)} className="hover:underline">
+                {row.to_activity}
+              </Link>
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{count(row.occurrences)}</TableCell>
+            <TableCell className="text-right tabular-nums">{count(row.cases)}</TableCell>
+            <TableCell className="text-right tabular-nums">
+              {seconds(row.median_wait_seconds)}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">
+              {seconds(row.p90_wait_seconds)}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">
+              {seconds(row.total_wait_seconds)}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{pct(row.wait_share)}</TableCell>
           </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map((row) => (
-            <TableRow key={`${row.from_activity}→${row.to_activity}`}>
-              <TableCell className="max-w-xs truncate font-medium">
-                <Link href={activityHref(logId, row.from_activity)} className="hover:underline">
-                  {row.from_activity}
-                </Link>
-                <span className="px-1 text-muted-foreground">→</span>
-                <Link href={activityHref(logId, row.to_activity)} className="hover:underline">
-                  {row.to_activity}
-                </Link>
-              </TableCell>
-              <TableCell className="text-right tabular-nums">{count(row.occurrences)}</TableCell>
-              <TableCell className="text-right tabular-nums">{count(row.cases)}</TableCell>
-              <TableCell className="text-right tabular-nums">
-                {seconds(row.median_wait_seconds)}
-              </TableCell>
-              <TableCell className="text-right tabular-nums">
-                {seconds(row.p90_wait_seconds)}
-              </TableCell>
-              <TableCell className="text-right tabular-nums">
-                {seconds(row.total_wait_seconds)}
-              </TableCell>
-              <TableCell className="text-right tabular-nums">{pct(row.wait_share)}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  );
-}
-
-/** The worker caps its output; say so rather than letting the tail vanish. */
-function Truncation({ truncated, shown }: { truncated: boolean | undefined; shown: number }) {
-  if (!truncated) return null;
-  return (
-    <p className="text-xs text-muted-foreground">
-      Ranking capped at {formatNumber(shown)} rows - filter the log to see the rest.
-    </p>
+        ))}
+      </TableBody>
+    </Table>
   );
 }
 

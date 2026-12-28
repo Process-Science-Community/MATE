@@ -1,4 +1,4 @@
-import type { LayeredOptions } from "./layered";
+import type { LayeredOptions } from "@/components/visualizations/canvases/shared/canvas-shell";
 import type {
   EdgeRouting,
   LayoutDirection,

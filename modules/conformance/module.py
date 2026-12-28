@@ -27,6 +27,7 @@ import json
 import math
 import os
 import re
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -130,6 +131,10 @@ async def _offload(ctx: ModuleContext, worker: Any, *args: Any) -> Any:
             await asyncio.to_thread(os.remove, path)
 
 
+# The first version whose stored results still hold: 1.1.0 changed what counts as conforming.
+_RESULTS_SINCE = "1.1.0"
+
+
 class ConformanceModule(Module):
     id = "conformance"
 
@@ -200,23 +205,27 @@ class ConformanceModule(Module):
             models_dir = _models_dir(log.events_path)
         models_dir.mkdir(parents=True, exist_ok=True)
         dest = models_dir / name
-        dest.write_bytes(await file.read())
-
-        # Validate it parses + yields a Petri net before we keep it.
+        # Checked beside the target: a bad file must not cost the user the model of that name.
+        candidate = models_dir / f".{uuid.uuid4().hex}.upload"
         try:
-            n_tasks = await asyncio.to_thread(validate_bpmn_file, str(dest))
-        except Exception as exc:  # pm4py raises a variety of parse errors
-            dest.unlink(missing_ok=True)
-            ctx.logger.warning("conformance.bpmn_invalid", name=name, error=str(exc))
-            raise HTTPException(
-                status_code=422, detail=f"Not a readable BPMN model: {exc}"
-            ) from exc
-        if n_tasks == 0:
-            dest.unlink(missing_ok=True)
-            raise HTTPException(
-                status_code=422,
-                detail="This BPMN has no labelled tasks to check the log against.",
-            )
+            candidate.write_bytes(await file.read())
+            try:
+                n_tasks = await asyncio.to_thread(validate_bpmn_file, str(candidate))
+            except Exception as exc:  # pm4py raises a variety of parse errors
+                ctx.logger.warning("conformance.bpmn_invalid", name=name, error=str(exc))
+                # The parser ends its message with the name of the temporary file.
+                reason = str(exc).replace(candidate.name, name)
+                raise HTTPException(
+                    status_code=422, detail=f"Not a readable BPMN model: {reason}"
+                ) from exc
+            if n_tasks == 0:
+                raise HTTPException(
+                    status_code=422,
+                    detail="This BPMN has no labelled tasks to check the log against.",
+                )
+            candidate.replace(dest)
+        finally:
+            candidate.unlink(missing_ok=True)
 
         _upsert_index(models_dir, name)
         ctx.logger.info("conformance.model_uploaded", name=name, tasks=n_tasks)
@@ -261,10 +270,10 @@ class ConformanceModule(Module):
             models_dir = _models_dir(log.events_path)
         active = _read_index(models_dir).get("active")
         if not active:
-            raise HTTPException(status_code=404, detail="Upload a reference BPMN first.")
+            raise ValueError("Upload a reference BPMN first.")
         bpmn_path = models_dir / active
         if not bpmn_path.exists():
-            raise HTTPException(status_code=404, detail="Reference model file is missing.")
+            raise ValueError("Reference model file is missing.")
         model_hash = _hash_file(bpmn_path)
 
         if technique == "alignments":
@@ -350,7 +359,7 @@ class ConformanceModule(Module):
 
     async def _guard_alignments_size(self, ctx: ModuleContext, cfg: dict[str, Any]) -> None:
         """Refuse alignments on inputs large enough to hang. Counted in DuckDB
-        (GIL-free) before the pool offload so the 413 is raised synchronously."""
+        (GIL-free) before the pool offload."""
         max_cases = int(cfg.get("alignments_max_cases", 2000))
         max_variants = int(cfg.get("alignments_max_variants", 300))
         async with ctx.event_log as log:
@@ -363,14 +372,12 @@ class ConformanceModule(Module):
         n_cases = int(rows[0][0]) if rows and rows[0][0] is not None else 0
         n_variants = int(rows[0][1]) if rows and rows[0][1] is not None else 0
         if n_cases > max_cases or n_variants > max_variants:
-            raise HTTPException(
-                status_code=413,
-                detail=(
-                    f"Alignments refused: log has {n_cases} cases and {n_variants} "
-                    f"variants (limits: {max_cases} cases, {max_variants} variants). "
-                    "Switch the technique to token-based replay, or raise the limits "
-                    "in this module's settings."
-                ),
+            # A job's error is read as plain text: an HTTPException would put "413: " in front.
+            raise ValueError(
+                f"Alignments refused: log has {n_cases} cases and {n_variants} "
+                f"variants (limits: {max_cases} cases, {max_variants} variants). "
+                "Switch the technique to token-based replay, or raise the limits "
+                "in this module's settings."
             )
 
     async def _cached_results(
@@ -387,7 +394,7 @@ class ConformanceModule(Module):
         if not bpmn_path.exists():
             return None
         key = _results_key(_hash_file(bpmn_path), technique)
-        if await ctx.cache.is_current(key):
+        if await ctx.cache.is_current(key, since=_RESULTS_SINCE):
             cached = await ctx.cache.get(key)
             if isinstance(cached, dict):
                 return cached

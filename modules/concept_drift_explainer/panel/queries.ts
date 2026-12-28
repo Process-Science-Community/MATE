@@ -88,6 +88,7 @@ export interface CdeChatState {
 }
 
 export const cdeKeys = {
+  setup: (logId: string) => ["modules", MODULE_ID, "setup", logId] as const,
   drifts: (logId: string) => ["modules", MODULE_ID, "drifts", logId] as const,
   documents: (logId: string) => ["modules", MODULE_ID, "documents", logId] as const,
   explanations: (logId: string) =>
@@ -97,6 +98,25 @@ export const cdeKeys = {
 };
 
 // ── reads ───────────────────────────────────────────────────────────────────
+
+/** The provider keys that are not saved yet, e.g. `["OpenAI"]`. */
+export function useCdeSetup(logId: string) {
+  return useQuery<{ missing_keys: string[] }>({
+    queryKey: cdeKeys.setup(logId),
+    queryFn: () => api(url("/setup", logId)),
+    // The keys are saved on another page, maybe in another tab.
+    staleTime: 0,
+  });
+}
+
+export function useCdeChat(logId: string, driftKey: string) {
+  return useQuery<CdeChatState>({
+    queryKey: cdeKeys.chat(logId, driftKey),
+    queryFn: () =>
+      api(`${url("/chat", logId)}&${new URLSearchParams({ drift_key: driftKey })}`),
+    staleTime: Infinity,
+  });
+}
 
 export function useCdeDrifts(logId: string) {
   return useQuery<CdeDriftsResponse>({
@@ -157,13 +177,10 @@ export function useDeleteDocument(logId: string) {
   });
 }
 
+/** Like `useRunExplain`: answers with the job, which the caller follows. */
 export function useRunIngest(logId: string) {
-  const qc = useQueryClient();
   return useMutation<{ job_id: string }, Error, void>({
     mutationFn: () => api(url("/ingest", logId), { method: "POST" }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: cdeKeys.documents(logId) });
-    },
   });
 }
 

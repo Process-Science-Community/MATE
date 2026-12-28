@@ -33,18 +33,49 @@ import minimapModule from "diagram-js-minimap";
 
 import {
   applyConformanceOverlay,
+  buildDeviationMaps,
   injectConformanceStyles,
-  locateActivity,
   BPMN_THEME_COLORS,
   type BpmnModelerLike,
-  type DeviationMaps,
 } from "../conformance-decorate";
+import type { PerActivityDeviation } from "../types";
 
-// An uploaded BPMN may or may not carry BPMNDI (coordinates). bpmn-auto-layout
-// idempotently fills them in; files that already have DI pass through unchanged.
+const BPMN_NS = "http://www.omg.org/spec/BPMN/20100524/MODEL";
+const DC_NS = "http://www.omg.org/spec/DD/20100524/DC";
+
+/**
+ * The model with coordinates. A model that has its own keeps them: `layoutProcess` draws only
+ * the first process, so pools and their second process would be lost. Exporters without a layout
+ * write every shape at the same place, which counts as none.
+ */
 async function ensureLayout(xml: string): Promise<string> {
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  const places = [...doc.getElementsByTagNameNS(DC_NS, "Bounds")].map(
+    (b) => `${b.getAttribute("x")},${b.getAttribute("y")}`,
+  );
+  if (new Set(places).size > 1) return xml;
+
+  // `incoming`/`outgoing` are optional in BPMN, but the layout follows only them: without them
+  // it stacks the tasks in one column and draws no arrow.
+  const byId = new Map([...doc.querySelectorAll("[id]")].map((el) => [el.id, el]));
+  for (const flow of doc.getElementsByTagNameNS(BPMN_NS, "sequenceFlow")) {
+    for (const [tag, end] of [
+      ["outgoing", flow.getAttribute("sourceRef")],
+      ["incoming", flow.getAttribute("targetRef")],
+    ] as const) {
+      const node = byId.get(end ?? "");
+      if (
+        !node ||
+        [...node.children].some((c) => c.localName === tag && c.textContent?.trim() === flow.id)
+      )
+        continue;
+      const ref = doc.createElementNS(BPMN_NS, node.prefix ? `${node.prefix}:${tag}` : tag);
+      ref.textContent = flow.id;
+      node.append(ref);
+    }
+  }
   try {
-    return await layoutProcess(xml);
+    return await layoutProcess(new XMLSerializer().serializeToString(doc));
   } catch {
     return xml;
   }
@@ -59,11 +90,8 @@ export interface ConformanceDecor {
 export interface ConformanceBpmnCanvasProps {
   /** Initial BPMN XML. Updates after mount are ignored - re-mount via a `key`. */
   xml: string;
-  maps?: DeviationMaps;
-  decor?: ConformanceDecor;
-  searchQuery?: string;
-  searchNonce?: number;
-  onSearchResult?: (found: boolean) => void;
+  perActivity: PerActivityDeviation[];
+  decor: ConformanceDecor;
   /** Settings-popover body for the canvas control cluster (see
    *  `canvas-toolbar.tsx`). Every canvas keeps its controls in here. */
   settings?: ReactNode;
@@ -74,28 +102,24 @@ type ModelerHandle = BpmnModelerLike & {
   importXML: (xml: string) => Promise<unknown>;
 };
 
-const DEFAULT_DECOR: ConformanceDecor = { heatmap: true, labels: true, alignments: false };
-
-export function ConformanceBpmnCanvas({
+// The default export of a `lazy()` import: see `../index.tsx`.
+export default function ConformanceBpmnCanvas({
   xml,
-  maps,
+  perActivity,
   decor,
-  searchQuery,
-  searchNonce,
-  onSearchResult,
   settings,
 }: ConformanceBpmnCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const modelerRef = useRef<ModelerHandle | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const onSearchResultRef = useRef(onSearchResult);
-  onSearchResultRef.current = onSearchResult;
 
   const rootRef = useRef<HTMLDivElement>(null);
   const { isFullscreen, toggle: toggleFullscreen } = useFullscreen(rootRef);
   // Minimap hidden by default; fades in only while the user pans/zooms.
-  const { visible: minimapVisible, notifyActivity } = useCanvasIdleVisibility({ idleMs: 1200 });
+  const { visible: minimapVisible, notifyActivity } = useCanvasIdleVisibility({
+    idleMs: 1200,
+  });
 
   useEffect(() => {
     injectConformanceStyles();
@@ -154,27 +178,16 @@ export function ConformanceBpmnCanvas({
   // Re-apply the deviation overlay whenever the data or toggles change.
   useEffect(() => {
     const modeler = modelerRef.current;
-    if (!ready || !modeler || !maps) return;
-    const d = decor ?? DEFAULT_DECOR;
+    if (!ready || !modeler) return;
     try {
       applyConformanceOverlay(modeler, {
-        maps,
-        heatmap: d.heatmap,
-        labels: d.labels,
-        alignments: d.alignments,
+        maps: buildDeviationMaps(perActivity),
+        ...decor,
       });
     } catch (err) {
       console.error("ConformanceBpmnCanvas: applyConformanceOverlay failed", err);
     }
-  }, [ready, maps, decor]);
-
-  useEffect(() => {
-    const modeler = modelerRef.current;
-    if (!ready || !modeler || !searchNonce || !searchQuery) return;
-    const found = locateActivity(modeler, searchQuery);
-    onSearchResultRef.current?.(found);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchNonce]);
+  }, [ready, perActivity, decor]);
 
   // Re-fit on fullscreen enter/exit (the viewport just resized). Skip mount.
   const didMountFs = useRef(false);
@@ -202,7 +215,9 @@ export function ConformanceBpmnCanvas({
   const zoomBy = (factor: number) => {
     const modeler = modelerRef.current;
     if (!modeler) return;
-    const canvas = modeler.get<{ zoom: (m?: number | string, c?: string) => number }>("canvas");
+    const canvas = modeler.get<{
+      zoom: (m?: number | string, c?: string) => number;
+    }>("canvas");
     const current = canvas.zoom();
     canvas.zoom(typeof current === "number" ? current * factor : "fit-viewport", "auto");
   };

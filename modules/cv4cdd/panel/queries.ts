@@ -1,8 +1,8 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
-import { api } from "@/lib/api";
+import { api, rawFetch } from "@/lib/api";
 
 export interface Cv4cddDrift {
   type: "sudden" | "gradual" | "incremental" | "recurring" | string;
@@ -18,6 +18,8 @@ export interface Cv4cddResults {
   kind: "cv4cdd_detections";
   drifts: Cv4cddDrift[];
   n_windows: number;
+  /** Windows at the end without a case. Missing in results of older versions. */
+  empty_windows?: number;
   confidence_threshold?: number;
   ran?: boolean;
 }
@@ -40,20 +42,15 @@ export function useCv4cddResults(logId: string) {
   });
 }
 
-/** POST /detect → returns `{ job_id }`. The platform fires
- *  `job.completed` on the WebSocket bus when finished; the panel
- *  watches that to refetch results. */
-export function useRunCv4cdd(logId: string) {
-  const qc = useQueryClient();
-  return useMutation<{ job_id: string }, Error, void>({
-    mutationFn: () =>
-      api<{ job_id: string }>(url("/detect", logId), { method: "POST" }),
-    onSuccess: () => {
-      // No-op here – completion polling lives in the panel so the user
-      // sees the running state and the toast lands at the same moment.
-      void qc.invalidateQueries({ queryKey: KEYS.results(logId) });
+/** The drift map. The route needs the bearer token, so an `<img src>` cannot fetch it. */
+export function useCv4cddImage(logId: string) {
+  return useQuery<Blob>({
+    queryKey: ["modules", "cv4cdd", "image", logId],
+    queryFn: async () => {
+      const res = await rawFetch(url("/image", logId), { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.blob();
     },
+    staleTime: Infinity,
   });
 }
-
-export const cv4cddQueryKeys = KEYS;

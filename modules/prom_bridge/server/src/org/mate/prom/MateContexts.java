@@ -25,7 +25,7 @@ public final class MateContexts {
 
 		public Global() {
 			super();
-			main = new Plugin(this, "MATE");
+			main = new Plugin(this, "MATE", Executors.newCachedThreadPool());
 		}
 
 		@Override
@@ -33,8 +33,17 @@ public final class MateContexts {
 			return main;
 		}
 
-		public Plugin main() {
-			return main;
+		/**
+		 * A context for one run, whose plugin threads belong to {@code group}. It has a parent of its
+		 * own: ProM runs a plugin on the parent's executor, and a parent keeps every child, and with
+		 * it the results, for as long as it lives.
+		 */
+		public Plugin runContext(String label, ThreadGroup group) {
+			return new Plugin(new Plugin(this, label, Executors.newCachedThreadPool(r -> {
+				Thread t = new Thread(group, r, "mate-plugin");
+				t.setDaemon(true);
+				return t;
+			})), label);
 		}
 
 		@Override
@@ -46,9 +55,9 @@ public final class MateContexts {
 	public static final class Plugin extends AbstractPluginContext {
 		private final Executor executor;
 
-		public Plugin(GlobalContext context, String label) {
+		private Plugin(GlobalContext context, String label, Executor executor) {
 			super(context, label);
-			executor = Executors.newCachedThreadPool();
+			this.executor = executor;
 		}
 
 		private Plugin(Plugin parent, String label) {

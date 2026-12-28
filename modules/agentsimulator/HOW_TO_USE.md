@@ -22,7 +22,7 @@ AgentSimulator learns from your log how the people and systems in your process w
 
 ### In the panel
 
-Four options sit under the title. Pressing the run button saves them for this event log, and a dashboard run uses the saved values. After a run, a badge "Settings changed" appears while the options differ from the result on screen. An administrator can lock the values; then the options are read-only and every run uses the administrator's values.
+Four options sit in the bar at the top. Pressing the run button saves them for this event log, and a dashboard run uses the saved values. After a run, a badge "Settings changed" appears while the options differ from the result on screen. An administrator can lock the values; then the options are read-only and every run uses the administrator's values.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ Four options sit under the title. Pressing the run button saves them for this ev
 | Central orchestration | Off | Off means autonomous: every agent decides on its own to whom it hands the work over, following the handovers seen in the log. On means orchestrated: a central orchestrator assigns each next activity to a suitable agent. |
 | Discover extraneous delays | Off | Also models waiting time that the availability of the resources does not explain. This is slower. |
 
-The button reads **Run simulation** first, **Re-run** once a result exists and "Running…" during a run, with the current stage and a bar. Cancel a run in the **Jobs** drawer of the sidebar.
+The button reads **Run simulation** first, **Re-run** once a result exists and "Running…" during a run. Then a card "Simulation running" shows the current stage, a percentage and a bar, and its **Cancel** button stops the run. The **Jobs** drawer of the sidebar can stop it too. When the last run failed, the page shows the reason above the result.
 
 ### On the module page
 
@@ -39,7 +39,7 @@ Open **Module Settings** in the sidebar and choose this module. The **Configurat
 
 ## Reading the results
 
-Before the first run, the page reads "No simulation yet" with a **Run simulation** button. After a run, it shows three cards.
+Before the first run, the page reads "No simulation yet". After a run, it shows three cards.
 
 ### Simulation fidelity
 
@@ -63,7 +63,7 @@ Five tabs compare the test log with the average of the simulated logs.
 - **Arrivals**: new cases started per day, or per week when the span exceeds 90 days. Each log counts from its own first case, so a different start date does not matter.
 - **Activity mix**: how often each of the 12 most frequent activities of the test log occurs, per log.
 - **Time of day**: events by hour of the day, in UTC. It shows whether the simulation respects working hours.
-- **Handovers**: two tables of the probability that work passes from one resource to another, for the real log and for the simulation. They cover the eight busiest resources of the test log, and a darker cell is a higher probability. Each cell shows a percentage, hovering gives the exact value, and long names are cut. The rows are scaled to sum to 1 among these eight.
+- **Handovers**: two tables of the probability that work passes from one resource to another, for the real log and for the simulation. They cover the eight busiest resources of the test log, and a darker cell is a higher probability. The rows hand over, the columns take over. Each cell shows a percentage, hovering gives the exact value, and long names are cut. The rows are scaled to sum to 1 among these eight.
 
 ### Simulated logs
 
@@ -86,7 +86,8 @@ A card without a result reads "No simulation yet for this log". Its **Run simula
 - The test log is roughly the newest fifth of the events. If the process changed in that period, the model learned the old behaviour, and the distances grow.
 - With a single timestamp per event, the simulated cases have realistic lengths, but the split of working and waiting time is not reliable.
 - The simulated logs contain no real cases, but they carry the real activity names and the behaviour learned from the log. Check them before you share them.
-- A run that fails reports the reason, and the end of the simulator's output is part of the message when it produced no logs.
+- The latest result stays until you run again or the log's data changes. An update of AgentSimulator keeps it.
+- A run that fails shows the reason on the page, and the end of the simulator's output is part of the message when it produced no logs.
 - MATE computes the five distances itself with numpy and scipy, in the way the paper defines them. The values can differ slightly from the paper's reference code.
 
 ## Method

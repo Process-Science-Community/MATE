@@ -29,11 +29,11 @@ export default function Ocdfg({ logId }: { logId: string }) {
   );
 
   return (
-    <CardShell loading={isLoading} empty={isError || !data || data.object_types.length === 0}>
+    <CardShell loading={isLoading} error={isError && !data} empty={!data || data.object_types.length === 0}>
       {data && activeType && (
         <div className="flex h-full flex-col gap-3">
           <Select value={activeType} onValueChange={setObjectType}>
-            <SelectTrigger className="h-8 w-[200px]">
+            <SelectTrigger className="h-8 w-[200px]" aria-label="Object type">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

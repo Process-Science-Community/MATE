@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.4
+
+- Downloads give the run and the format you chose. Before, every button returned run 1 as CSV.
+- The page has the same layout and controls as the other modules. The number of simulated logs is now a number field.
+- A **Cancel** button stops a run from the page, and the reason of a failed run stays on the page.
+- The handover tables are shaded again by probability, and their columns carry the resource names.
+- **Activity mix** names every activity, and it and **Time of day** have a legend.
+- Chart tooltips are readable in dark mode.
+- When the result cannot be loaded, the page and the dashboard cards say so. Before, they offered a new run.
+- The page no longer asks the server for new runs every 15 seconds. It looks when you open it or come back to its tab.
+- An update of AgentSimulator keeps the stored result. It used to ask for a new run.
+
 ## 1.0.3
 
 - The same log and settings now give the same simulated logs and scores every time. Before, each run drew new random numbers: on a test log the distance REDD was 14.6 h in one run and 11.4 h in the next.

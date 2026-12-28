@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.4
+
+- The page has the same layout and controls as the other modules, and the class colours are the platform's.
+- Only administrators see how to start the graph engine. Everyone else is told to ask an administrator.
+- After a reload, a run that is still going shows its progress again. A **Cancel** button stops it, and the reason of a failed run stays on the page.
+- The rows of **Transitions** open with the keyboard too.
+- When the result cannot be loaded, the page says so and offers a retry. Before, it looked as if there was no result.
+- The page checks the graph engine every few seconds only for administrators while the engine is down. Others have **Check again**.
+- An update of the module keeps the stored result. It used to ask for a new run.
+
 ## 1.0.3
 
 - After a filter was applied to the log or a cell was edited, the result of the earlier data is no longer shown. The page asks for a new run.

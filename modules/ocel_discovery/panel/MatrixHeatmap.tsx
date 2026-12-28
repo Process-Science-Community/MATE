@@ -6,13 +6,8 @@ import { Popover } from "radix-ui";
 
 import { cn } from "@/lib/cn";
 import { formatNumber } from "@/lib/format";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 
+import { CappedList } from "./CappedList";
 import type { ActivityObjectTypesData } from "./queries";
 
 export type MatrixMetric = "events" | "objects";
@@ -100,76 +95,78 @@ export function MatrixHeatmap({
   const cellH = compact ? "h-7" : "h-9";
 
   return (
-    <TooltipProvider delayDuration={150}>
-      <div className="w-full">
-        <div className="mb-2 flex flex-wrap items-center gap-2">
-          <MatrixFilter
-            label="Activities"
-            options={data.activities}
-            hidden={hiddenRows}
-            onChange={setHiddenRows}
+    <div className="w-full">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <MatrixFilter
+          label="Activities"
+          options={data.activities}
+          hidden={hiddenRows}
+          onChange={setHiddenRows}
+        />
+        <MatrixFilter
+          label="Object types"
+          options={data.object_types}
+          hidden={hiddenCols}
+          onChange={setHiddenCols}
+        />
+        <div className="ml-auto flex items-center gap-1.5 text-[10px] text-muted-foreground">
+          <span>low</span>
+          <span
+            aria-hidden
+            className="h-2 w-14 rounded-full border border-border/50"
+            style={{
+              background: `linear-gradient(to right, ${cellBg(MIX_MIN)}, ${cellBg(MIX_MAX)})`,
+            }}
           />
-          <MatrixFilter
-            label="Object types"
-            options={data.object_types}
-            hidden={hiddenCols}
-            onChange={setHiddenCols}
-          />
-          <div className="ml-auto flex items-center gap-1.5 text-[10px] text-muted-foreground">
-            <span>low</span>
-            <span
-              aria-hidden
-              className="h-2 w-14 rounded-full border border-border/50"
-              style={{
-                background: `linear-gradient(to right, ${cellBg(MIX_MIN)}, ${cellBg(MIX_MAX)})`,
-              }}
-            />
-            <span>high</span>
-          </div>
+          <span>high</span>
         </div>
-
-        {activities.length === 0 || objectTypes.length === 0 ? (
-          <p className="py-6 text-center text-xs text-muted-foreground">
-            Everything is filtered out — re-enable some{" "}
-            {activities.length === 0 ? "activities" : "object types"} above.
-          </p>
-        ) : (
-          <div className="w-full overflow-auto">
-            <div
-              className="grid gap-px text-xs"
-              style={{
-                gridTemplateColumns: `${labelW} repeat(${objectTypes.length}, minmax(56px, 1fr))`,
-              }}
-            >
-              {/* Header */}
-              <div className="sticky left-0 z-10 bg-card" />
-              {objectTypes.map((ot) => (
-                <div
-                  key={ot}
-                  className="truncate px-1.5 pb-1 text-center font-medium text-muted-foreground"
-                  title={ot}
-                >
-                  {ot}
-                </div>
-              ))}
-
-              {/* Rows */}
-              {activities.map((act) => (
-                <Row
-                  key={act}
-                  activity={act}
-                  objectTypes={objectTypes}
-                  cellMap={cellMap}
-                  metric={metric}
-                  max={max}
-                  cellH={cellH}
-                />
-              ))}
-            </div>
-          </div>
-        )}
       </div>
-    </TooltipProvider>
+
+      {activities.length === 0 || objectTypes.length === 0 ? (
+        <p className="py-6 text-center text-xs text-muted-foreground">
+          Everything is filtered out — re-enable some{" "}
+          {activities.length === 0 ? "activities" : "object types"} above.
+        </p>
+      ) : (
+        <CappedList rows={activities}>
+          {(shown) => (
+            <div className="w-full overflow-auto">
+              <div
+                className="grid gap-px text-xs"
+                style={{
+                  gridTemplateColumns: `${labelW} repeat(${objectTypes.length}, minmax(56px, 1fr))`,
+                }}
+              >
+                {/* Header */}
+                <div className="sticky left-0 z-10 bg-card" />
+                {objectTypes.map((ot) => (
+                  <div
+                    key={ot}
+                    className="truncate px-1.5 pb-1 text-center font-medium text-muted-foreground"
+                    title={ot}
+                  >
+                    {ot}
+                  </div>
+                ))}
+
+                {/* Rows */}
+                {shown.map((act) => (
+                  <Row
+                    key={act}
+                    activity={act}
+                    objectTypes={objectTypes}
+                    cellMap={cellMap}
+                    metric={metric}
+                    max={max}
+                    cellH={cellH}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </CappedList>
+      )}
+    </div>
   );
 }
 
@@ -201,34 +198,23 @@ function Row({
         const value = cell?.[metric] ?? 0;
         const mix = mixFor(value, max);
         return (
-          <Tooltip key={ot}>
-            <TooltipTrigger asChild>
-              <div
-                className={cn(
-                  "flex items-center justify-center rounded-sm tabular-nums",
-                  cellH,
-                  value === 0 && "text-muted-foreground/40",
-                )}
-                style={
-                  value > 0
-                    ? { backgroundColor: cellBg(mix), color: cellInk(mix) }
-                    : { backgroundColor: "var(--muted)" }
-                }
-              >
-                {value > 0 ? formatNumber(value) : "·"}
-              </div>
-            </TooltipTrigger>
-            <TooltipContent>
-              <div className="text-xs">
-                <div className="font-medium">
-                  {activity} → {ot}
-                </div>
-                <div className="text-muted-foreground">
-                  {formatNumber(cell?.events ?? 0)} events · {formatNumber(cell?.objects ?? 0)} objects
-                </div>
-              </div>
-            </TooltipContent>
-          </Tooltip>
+          // A native tooltip: a component per cell is thousands of them on a large log.
+          <div
+            key={ot}
+            title={`${activity} → ${ot}: ${formatNumber(cell?.events ?? 0)} events · ${formatNumber(cell?.objects ?? 0)} objects`}
+            className={cn(
+              "flex items-center justify-center rounded-sm tabular-nums",
+              cellH,
+              value === 0 && "text-muted-foreground",
+            )}
+            style={
+              value > 0
+                ? { backgroundColor: cellBg(mix), color: cellInk(mix) }
+                : { backgroundColor: "var(--muted)" }
+            }
+          >
+            {value > 0 ? formatNumber(value) : "·"}
+          </div>
         );
       })}
     </>

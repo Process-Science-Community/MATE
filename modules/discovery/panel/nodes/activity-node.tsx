@@ -21,7 +21,6 @@ export interface ActivityNodeData extends Record<string, unknown> {
   intensity?: number;
   /** Sub-line under the label, e.g. "12 min" for performance edges' source nodes. */
   metric?: string;
-  highlighted?: boolean;
   /** "vertical" pins handles to Top/Bottom regardless of the general layout
    *  direction — set by the vertical-only Process-flow layout so edge anchors
    *  (and the drag fallback bezier) stay correct even when the user's general
@@ -55,7 +54,6 @@ export function ActivityNode({ data, selected }: NodeProps<ActivityNode>) {
           "relative flex h-full w-full items-center gap-2 rounded-lg border bg-card shadow-sm transition-shadow cursor-pointer",
           "hover:shadow-md",
           selected && "ring-2 ring-primary ring-offset-1 ring-offset-background",
-          data.highlighted && !selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
         )}
         style={{ padding: "4px 16px 4px 8px" }}
       >
@@ -107,7 +105,6 @@ export function ActivityNode({ data, selected }: NodeProps<ActivityNode>) {
         "relative rounded-xl border bg-card text-card-foreground shadow-sm transition-all cursor-pointer",
         "hover:-translate-y-0.5 hover:shadow-md hover:border-primary/40",
         selected && "ring-2 ring-primary ring-offset-2 ring-offset-background shadow-md",
-        data.highlighted && !selected && "ring-2 ring-primary/60 ring-offset-2 ring-offset-background",
       )}
       style={{
         minWidth: 160,

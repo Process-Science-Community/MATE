@@ -1,6 +1,7 @@
 "use client";
 
-import { InfoHint } from "./info-hint";
+import { InfoHint } from "@/components/dashboards/kit";
+import type { OverTimeMetric } from "@/components/module-panel/metrics-over-time";
 
 /**
  * Plain-language hover explanations for the complexity measures this module
@@ -164,3 +165,46 @@ export function MetricInfoHint({
     </InfoHint>
   );
 }
+
+const LABELS: Record<string, string> = {
+  variant_entropy: "Variant entropy",
+  normalized_variant_entropy: "Variant entropy (normalised)",
+  sequence_entropy: "Sequence entropy",
+  normalized_sequence_entropy: "Sequence entropy (normalised)",
+  sequence_entropy_linear: "Sequence entropy (linear forgetting)",
+  normalized_sequence_entropy_linear: "Sequence entropy (linear, normalised)",
+  sequence_entropy_exponential: "Sequence entropy (exponential forgetting)",
+  normalized_sequence_entropy_exponential:
+    "Sequence entropy (exponential, normalised)",
+  structure: "Structure",
+  affinity: "Affinity",
+  magnitude: "Magnitude (events)",
+  support: "Support (cases)",
+  variety: "Variety (distinct activities)",
+  level_of_detail: "Level of detail",
+  time_granularity_s: "Time granularity",
+  distinct_traces_pct: "Distinct traces %",
+  deviation_from_random: "Deviation from random",
+  lempel_ziv: "Lempel-Ziv complexity",
+  pentland_task: "Pentland task complexity",
+  pentland_process: "Pentland process complexity",
+  trace_length_min: "Trace length (min)",
+  trace_length_avg: "Trace length (avg)",
+  trace_length_max: "Trace length (max)",
+};
+
+export const DEFAULT_METRIC = "variant_entropy";
+/** The dashboard card's, which has always started with the normalised form. */
+export const TREND_METRIC = "normalized_sequence_entropy";
+
+/** Every measure a slice carries, shared by the panel and the dashboard card. */
+export const METRICS: Record<string, OverTimeMetric> = Object.fromEntries(
+  Object.entries(LABELS).map(([key, label]) => [
+    key,
+    {
+      label,
+      unit: key.endsWith("_s") ? "duration" : key.endsWith("_pct") ? "percent" : undefined,
+      hint: <MetricInfoHint metricKey={key} />,
+    },
+  ]),
+);

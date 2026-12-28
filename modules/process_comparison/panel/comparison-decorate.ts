@@ -34,7 +34,6 @@ interface Overlays {
 interface Canvas {
   addMarker(id: string, cls: string): void;
   removeMarker(id: string, cls: string): void;
-  scrollToElement(el: BElement | string): void;
 }
 
 export type DeltaKind = "up" | "down" | "same";
@@ -122,46 +121,15 @@ export function applyComparisonOverlay(
               ? ""
               : `Δ${info.delta > 0 ? "+" : ""}${info.delta}`;
       if (text) {
-        const cls = info.kind === "down" ? "ff-cmp-badge ff-cmp-badge-down" : "ff-cmp-badge";
-        overlays.add(el.id, "ff-cmp", {
-          position: { top: -10, right: 12 },
-          html: `<div class="${cls}" title="${name}: ${info.freqA} → ${info.freqB}">${text}</div>`,
-        });
+        // An element, not an HTML string: the name comes from the log and may hold markup.
+        const badge = document.createElement("div");
+        badge.className = `ff-cmp-badge${info.kind === "down" ? " ff-cmp-badge-down" : ""}`;
+        badge.title = `${name}: ${info.freqA} → ${info.freqB}`;
+        badge.textContent = text;
+        overlays.add(el.id, "ff-cmp", { position: { top: -10, right: 12 }, html: badge });
       }
     }
   }
-}
-
-/** Centre an activity by (case-insensitive substring) name, with a transient
- *  highlight. Returns false when nothing matches. */
-export function locateActivity(modeler: BpmnModelerLike, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return false;
-  const registry = modeler.get<ElementRegistry>("elementRegistry");
-  const canvas = modeler.get<Canvas>("canvas");
-
-  let hit: BElement | undefined;
-  for (const el of registry.getAll()) {
-    if (!isTask(el)) continue;
-    const name = nameOf(el)?.toLowerCase();
-    if (name && name.includes(q)) {
-      hit = el;
-      break;
-    }
-  }
-  if (!hit) return false;
-
-  canvas.scrollToElement(hit);
-  canvas.addMarker(hit.id, "ff-cmp-hit");
-  const id = hit.id;
-  window.setTimeout(() => {
-    try {
-      canvas.removeMarker(id, "ff-cmp-hit");
-    } catch {
-      /* canvas torn down before the timeout fired - ignore. */
-    }
-  }, 2200);
-  return true;
 }
 
 /**
@@ -213,6 +181,10 @@ ${litLabels}{fill:${black}!important;}
 `;
 }
 
+// With reduced motion the app gives every element a 0.01ms transition. diagram-js then reads the
+// old position right after setting a new one, and Fit leaves the diagram half outside the canvas.
+const NO_VIEWPORT_TRANSITION = ".djs-container .viewport{transition:none!important;}";
+
 const STYLE_ID = "ff-comparison-styles";
 
 /** Idempotently inject the overlay stylesheet (the module bundler has no CSS
@@ -221,10 +193,10 @@ export function injectComparisonStyles(): void {
   if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
 
   const css = `
+${NO_VIEWPORT_TRANSITION}
 .djs-element.ff-cmp-up .djs-visual > :nth-child(1){fill:hsl(151 55% 92%)!important;stroke:hsl(151 60% 35%)!important;}
 .djs-element.ff-cmp-down .djs-visual > :nth-child(1){fill:hsl(0 75% 94%)!important;stroke:hsl(0 70% 45%)!important;}
-.djs-element.ff-cmp-hit .djs-outline{stroke:#2563eb!important;stroke-width:3px!important;stroke-dasharray:none!important;display:block!important;}
-.ff-cmp-badge{font:600 10px/1.35 ui-sans-serif,system-ui,sans-serif;background:hsl(151 60% 35%);color:#fff;padding:1px 5px;border-radius:6px;white-space:nowrap;pointer-events:none;box-shadow:0 1px 2px rgba(0,0,0,.25);}
+.ff-cmp-badge{font:600 10px/1.35 ui-sans-serif,system-ui,sans-serif;background:hsl(151 60% 35%);color:#fff;padding:1px 5px;border-radius:6px;white-space:nowrap;cursor:help;box-shadow:0 1px 2px rgba(0,0,0,.25);}
 .ff-cmp-badge-down{background:hsl(0 70% 45%);}
 /* diagram-js-minimap: pin bottom-right at 15px (toolbar owns top-right), match
    the RF minimap's 200x150 card surface, neutralise the default orange viewport

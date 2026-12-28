@@ -18,7 +18,7 @@ import type { ReactNode } from "react";
 import { Bot, Loader2, Play } from "lucide-react";
 import { useRouter } from "next/navigation";
 
-import { seriesColor } from "@/components/dashboards/kit";
+import { CardError, seriesColor } from "@/components/dashboards/kit";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -44,12 +44,15 @@ export const COLORS = { real: seriesColor(0), sim: seriesColor(1) } as const;
 export function CardShell({
   logId,
   loading,
+  error,
   empty,
   refreshing,
   children,
 }: {
   logId: string;
   loading?: boolean;
+  /** The result could not be read: say so, instead of offering a new run. */
+  error?: boolean;
   empty?: boolean;
   /** Results query is refetching (e.g. right after a run finished) – bridge
    * the gap with a skeleton instead of flashing the run prompt. */
@@ -58,8 +61,9 @@ export function CardShell({
 }) {
   // Only watch the jobs list while the card would otherwise be empty – a card
   // that is showing charts doesn't poll at all.
-  const gate = useSimulationGate(logId, { watch: Boolean(empty) });
+  const gate = useSimulationGate(logId, { watch: Boolean(empty) && !error });
   if (loading) return <Skeleton className="h-full min-h-24 w-full" />;
+  if (error) return <CardError>Could not load the simulation result.</CardError>;
   if (empty && (gate.activeJob || gate.starting)) {
     return <SimulationRunning job={gate.activeJob} />;
   }

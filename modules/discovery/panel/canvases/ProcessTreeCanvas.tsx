@@ -115,7 +115,7 @@ export function ProcessTreeCanvas({ data, settings, busy }: ProcessTreeCanvasPro
       general.nodeLabelMaxLength,
       pt.orientation,
     );
-    return { laidNodes: out.nodes, laidEdges: out.edges, key: out.nodes.length };
+    return { laidNodes: out.nodes, laidEdges: out.edges, key: `${out.nodes.length}-${pt.orientation}` };
   }, [
     data,
     general.edgeRouting,

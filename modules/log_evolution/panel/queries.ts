@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
+import { CHART_CHROME, SERIES_SLOTS, seriesColor } from "@/components/dashboards/kit";
 import { api } from "@/lib/api";
 
 const STALE_TIME = 30_000;
@@ -74,35 +75,32 @@ export function useDotted(logId: string, maxPoints: number) {
 
 // ── shared chart helpers ──────────────────────────────────────────────────────
 
-// Categorical palette for stacked activities / dotted-chart legend. Uses the
-// host theme's chart tokens (defined in apps/web globals) so colours match the
-// rest of the app, with a hashed fallback for indices beyond the token set.
-export const CHART_COLORS = [
-  "var(--chart-1)",
-  "var(--chart-2)",
-  "var(--chart-3)",
-  "var(--chart-4)",
-  "var(--chart-5)",
-  "#6366f1",
-  "#ec4899",
-  "#14b8a6",
-  "#f59e0b",
-  "#8b5cf6",
-  // Deuteranopia-safe pair (was red #ef4444 / green #22c55e, which collapse to
-  // the same muddy tan for red-green colour-blind users). Orange→blue in this
-  // order keeps the strongest CVD separation against the neighbouring violet
-  // and grey (validated: worst adjacent ΔE 61 vs 12.7 before).
-  "#ea580c",
-  "#2563eb",
-  "#94a3b8", // "Other" tends to land last → muted grey
-];
+const OTHER = "Other";
 
-export function colorAt(i: number): string {
-  return CHART_COLORS[i % CHART_COLORS.length];
+/** Colour of activity `i` in the module's fixed order (most frequent first). The kit has 8
+ * series colours; activities 9 to 12 get a shade of the first four. */
+export function activityColor(name: string, i: number): string {
+  if (name === OTHER) return CHART_CHROME.muted;
+  return i < SERIES_SLOTS
+    ? seriesColor(i)
+    : `color-mix(in oklab, ${seriesColor(i)} 55%, var(--foreground))`;
 }
 
-// Axis label of the dotted chart: the log's own day. Its times travel as UTC, whatever
-// zone the viewer is in.
+export const AXIS = {
+  stroke: CHART_CHROME.axis,
+  tick: { fontSize: 10, fill: CHART_CHROME.muted },
+} as const;
+
+/** A week is labelled "2025-01-06/2025-01-12"; the axis has room for its first day only. */
+export function periodTick(label: string): string {
+  return label.split("/")[0];
+}
+
+// The log's own time: it travels as UTC, whatever zone the viewer is in.
 export function formatDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
+}
+
+export function formatMinute(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 16).replace("T", " ");
 }

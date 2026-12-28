@@ -1,6 +1,6 @@
 id: log_evolution
 name: Log Evolution
-version: 1.0.2
+version: 1.0.3
 category: advanced
 description: >-
   Shows how your log grows and shifts over time: case arrivals versus
@@ -153,7 +153,7 @@ frontend:
       help:
         what: "How the balance of activities changes over time."
         read: "A band that grows or vanishes marks a change in how the process is actually run — often a process change, sometimes a recording change."
-        computed: "Share of events per activity per period, top N by total volume."
+        computed: "Number of events per activity per period, top N by total volume."
     - id: dotted-chart
       entry: ./widgets/DottedChart.tsx
       title: Dotted chart

@@ -14,11 +14,13 @@ mkdir -p build/tools
 sha() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; }
 stamp=$(cat ivy.xml ivysettings.xml | sha | cut -c1-16)
 if [ "$(cat build/.resolved 2>/dev/null || true)" != "$stamp" ]; then
-  rm -rf build/jars build/packages build/lib
+  rm -rf build/jars
   java -Divy.cache.dir="$PWD/build/ivy-cache" -jar build/tools/ivy.jar \
     -settings ivysettings.xml -ivy ivy.xml -confs default \
     -retrieve 'build/jars/[organisation]/[artifact]-[revision](-[classifier]).[ext]' >build/resolve.log 2>&1 \
     || { tail -30 build/resolve.log; exit 1; }
+  # Only now: a failed resolve (offline, GitHub down) keeps the engine that is there.
+  rm -rf build/packages build/lib
   mkdir -p build/packages build/lib
   mv build/jars/prom/*.jar build/packages/
   find build/jars -name '*.jar' -exec mv {} build/lib/ \;

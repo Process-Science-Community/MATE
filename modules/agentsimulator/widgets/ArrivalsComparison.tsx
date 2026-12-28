@@ -10,6 +10,8 @@ import {
   YAxis,
 } from "recharts";
 
+import { CHART_CHROME, CHART_TOOLTIP_STYLE } from "@/components/dashboards/kit";
+
 import { useAgentSimResults } from "../panel/queries";
 import { CardShell, COLORS, LegendDots } from "./_kit";
 
@@ -21,7 +23,7 @@ export default function ArrivalsComparison({
   logId: string;
   config?: Record<string, unknown>;
 }) {
-  const { data, isLoading, isFetching } = useAgentSimResults(logId);
+  const { data, isLoading, isError, isFetching } = useAgentSimResults(logId);
   const series = data?.arrivals?.series ?? [];
   const unit = data?.arrivals?.unit ?? "day";
 
@@ -29,6 +31,7 @@ export default function ArrivalsComparison({
     <CardShell
       logId={logId}
       loading={isLoading}
+      error={isError && !data}
       empty={series.length === 0}
       refreshing={isFetching}
     >
@@ -37,7 +40,7 @@ export default function ArrivalsComparison({
         <div className="min-h-0 flex-1">
           <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
             <LineChart data={series} margin={{ left: 0, right: 8, top: 4, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" vertical={false} />
+              <CartesianGrid stroke={CHART_CHROME.grid} vertical={false} />
               <XAxis
                 dataKey="t"
                 tick={{ fontSize: 10 }}
@@ -52,7 +55,7 @@ export default function ArrivalsComparison({
                 allowDecimals={false}
               />
               <Tooltip
-                contentStyle={{ fontSize: 12 }}
+                contentStyle={CHART_TOOLTIP_STYLE}
                 labelFormatter={(v) => `${unit} ${v}`}
               />
               <Line
@@ -62,6 +65,7 @@ export default function ArrivalsComparison({
                 stroke={COLORS.real}
                 strokeWidth={2}
                 dot={false}
+                isAnimationActive={false}
               />
               <Line
                 type="monotone"
@@ -70,6 +74,7 @@ export default function ArrivalsComparison({
                 stroke={COLORS.sim}
                 strokeWidth={2}
                 dot={false}
+                isAnimationActive={false}
               />
             </LineChart>
           </ResponsiveContainer>

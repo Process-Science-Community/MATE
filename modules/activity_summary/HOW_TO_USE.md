@@ -14,7 +14,7 @@ Activity summary counts how often each activity occurs in your event log and in 
 
 ## Settings
 
-The **Parameters** card has one control. The module has no configuration on its module page.
+The **Settings** card has one control. The module has no configuration on its module page.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
@@ -22,9 +22,13 @@ The **Parameters** card has one control. The module has no configuration on its 
 
 ## Reading the results
 
-### Activity summary
+### Events and cases per activity
 
-Two cards show the same counts, a table and a bar chart. There is one entry per activity with the number of events and the number of distinct cases it appears in, most frequent first.
+A table with one row per activity: the number of events and the number of distinct cases it appears in, most frequent first.
+
+### Most frequent activities
+
+A bar chart of the same activities. The length of a bar is the number of events.
 
 ### Dashboard cards
 

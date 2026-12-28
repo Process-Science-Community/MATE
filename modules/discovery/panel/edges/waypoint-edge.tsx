@@ -2,18 +2,18 @@
 
 import { BaseEdge, getBezierPath, useInternalNode, type EdgeProps } from "@xyflow/react";
 
-import { renderLabel } from "./celonis-edge";
 import {
   ARROW,
   arrowScaleFor,
   arrowTransform,
   hasDrifted,
+  renderLabel,
   rectOf,
   renderSelfLoop,
   strokeOf,
   type ExpectedRects,
   type Point,
-} from "./edge-common";
+} from "@/components/visualizations/canvases/shared/canvas-shell";
 
 /**
  * Edge renderer for the server-computed layouts (Backbone / Sugiyama).

@@ -11,7 +11,7 @@ Actor Performance explains why work waits between two steps of a case. For every
 ## Before you start
 
 - The module needs a case-centric event log with `case_id`, `activity`, `timestamp` and `resource` columns, at least 100 events and at least 5 cases. A `lifecycle` column is used when the log has one. Otherwise the module's card in the process's module list shows an **Unavailable** badge and cannot be opened; hover the card to read the reason.
-- The analysis runs in a Neo4j graph engine. It is a separate server that is not part of MATE, and all users share it. An administrator switches it on with the `graph` profile of the Docker stack, or on a development machine with the `docker run` command that the panel shows. While the engine cannot be reached, the panel shows "Graph sidecar not running" with these instructions, checks again every few seconds, and keeps the run button off. A wrong password shows "Neo4j rejected the credentials".
+- The analysis runs in a Neo4j graph engine. It is a separate server that is not part of MATE, and all users share it. An administrator switches it on with the `graph` profile of the Docker stack, or on a development machine with a `docker run` command. While the engine cannot be reached, the panel shows "The graph engine is not running" and keeps the run button off. Administrators see the instructions there, and the panel checks again every few seconds. Everyone else is told to ask an administrator. **Check again** checks at once. A wrong password shows "Neo4j rejected the credentials".
 - Nothing is precomputed. A run starts only when you press **Run analysis**, as a background job with progress messages, and the panel shows the result of your last run and when it ran. Only one analysis runs at a time, across all users, so yours can wait in line.
 - Events without a resource are left out, because the analysis needs to know who did each step. The panel says how many were excluded.
 - A filter bar above the panel (**Add filter** and a time range you confirm with **Apply**) narrows the events of the next run. Results are kept for each filter on its own and show only while the same filter is on. The filter is temporary: reloading the page clears it.
@@ -21,14 +21,14 @@ Actor Performance explains why work waits between two steps of a case. For every
 
 ### In the panel
 
-Two fields sit under the title. Pressing the run button saves their values for this event log, so the next run starts with them. After a run, a badge "Re-run to apply" appears while the fields differ from the result on screen. An administrator can lock the values; then the fields are read-only and every run uses the administrator's values.
+Two fields sit in the bar at the top. Pressing the run button saves their values for this event log, so the next run starts with them. After a run, a badge "Re-run to apply" appears while the fields differ from the result on screen. An administrator can lock the values; then the fields are read-only and every run uses the administrator's values.
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
 | Min. transition frequency | 0 | Only transitions that occur at least this often are analysed. 0 keeps every transition. On a log with many rare transitions, a higher value shortens the run. |
-| Max. transitions | 150 | The most transitions that are analysed (10 to 1000), the most frequent first. When the run reaches the cap, the tile **Transitions** shows a "capped" badge. |
+| Max. transitions | 150 | The most transitions that are analysed (10 to 1000), the most frequent first. When the run reaches the cap, the tile **Transitions** reads "capped". |
 
-The button reads **Run analysis** first, **Re-run** once a result exists and "Running…" during a run. While it runs, the panel shows the current stage, a percentage and a bar. The stages are: checking the graph engine, loading the log, building the graph, identifying task instances, classifying actor behaviour and decomposing the transitions. Cancel a run in the **Jobs** drawer of the sidebar.
+The button reads **Run analysis** first, **Re-run** once a result exists and "Running…" during a run. While it runs, a card "Analysis running" shows the current stage, a percentage and a bar, also after a reload. The stages are: checking the graph engine, loading the log, building the graph, identifying task instances, classifying actor behaviour and decomposing the transitions. **Cancel** on that card stops the run, and so does the **Jobs** drawer of the sidebar. When the last run failed, the panel shows the reason.
 
 ### On the module page
 
@@ -64,7 +64,7 @@ The wait of a transition is the time between the timestamps of the two events.
 
 ### The tiles
 
-**Events**, **Cases** and **Actors** count what the run used, after the events without a resource were left out. **Task instances** counts the stretches of work in the graph, where a stretch is a run of events that one actor performs on one case without doing anything else in between. **Transitions** counts the transitions that were analysed, and a "capped" badge means the run reached **Max. transitions**. **Runtime** is the duration of the run. A line above the mix says how many events were excluded for lack of a resource.
+**Events**, **Cases** and **Actors** count what the run used, after the events without a resource were left out. **Task instances** counts the stretches of work in the graph, where a stretch is a run of events that one actor performs on one case without doing anything else in between. **Transitions** counts the transitions that were analysed, and "capped" under it means the run reached **Max. transitions**. **Runtime** is the duration of the run. A line above the mix says how many events were excluded for lack of a resource.
 
 ### Behavior mix across the log
 
@@ -82,7 +82,7 @@ The box "Filter activities…" narrows the list to transitions whose activities 
 - The wait is the difference between two timestamps. In a log with only completion times it includes the time the next step took. With start and complete events, look at the rows that go from a complete event to a start event for the pure waiting.
 - Continuation and interruption involve one actor only, so their waits are not handover queues: the actor did the next step themselves, directly or after other work.
 - Use **Min. transition frequency** and **Max. transitions** to keep a run short on a log with many different transitions. Large logs also need much memory for the graph engine: about 2 GB of heap for small and medium logs, and about 10 GB for a log of over a million events. An administrator sets it.
-- Each run replaces the stored result for its filter. To compare two settings, note the numbers before you run again.
+- Each run replaces the stored result for its filter. A change to the log's data makes it outdated, an update of the module does not. To compare two settings, note the numbers before you run again.
 - A run that fails says why, for example that the graph engine cannot be reached, that the import folder cannot be written, or that no events were left after leaving out those without a resource.
 
 ## Method

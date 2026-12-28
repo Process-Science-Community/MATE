@@ -24,7 +24,7 @@ This module has no settings.
 
 ### The log summary
 
-The top row has four tiles taken from the process itself: **Cases** (process instances), **Events** (recorded activities), **Variants** (distinct paths) and **Time span** (the dates of the first and last event, with the length of that span underneath).
+The top row has four tiles taken from the process itself: **Cases** (process instances), **Events** (recorded activities), **Variants** (distinct paths) and **Time span** (the time between the first and the last event, with both dates underneath).
 
 ### The KPI strip
 
@@ -32,8 +32,8 @@ Four tiles show the speed figures. Each has an info icon with its definition.
 
 - **Throughput**: cases per day on average, over the full time span of the log. It is the number of cases divided by the days between the first and the last event, shown with one decimal as `cases/day`. Higher means more volume gets through.
 - **Avg cycle time**: how long a case takes from its first to its last recorded event, averaged across all cases. A few very slow cases pull it up.
-- **Median cycle**: half of all cases finish within this time. It is barely affected by rare, very slow cases, so it is often the more typical duration.
-- **P90 cycle**: 90% of cases finish within this time; only the slowest 10% take longer. A realistic worst case for most of your cases.
+- **Median cycle time**: half of all cases finish within this time. It is barely affected by rare, very slow cases, so it is often the more typical duration.
+- **P90 cycle time**: 90% of cases finish within this time; only the slowest 10% take longer. A realistic worst case for most of your cases.
 
 Cycle time is wall-clock time, so it includes every wait, every night and every cancelled case. Every case counts: a case that is still running is measured up to its latest event, and a case with a single event has a cycle time of zero. Durations are rounded for display, and a `~` marks the rounding, for example `~3 d 4 h`.
 
@@ -41,21 +41,21 @@ Cycle time is wall-clock time, so it includes every wait, every night and every 
 
 A histogram of the cases' cycle times. Each bar counts the cases whose cycle time falls into one range, and hovering a bar shows that count. The range from the fastest to the slowest case is divided into 50 equal widths. Widths without a case are not drawn, so the bars are evenly spaced and the gap between two bars does not show how far apart their durations are. Read the labels on the horizontal axis instead: each is the time midway between the fastest and the slowest case in that bar. The top right of the card shows the shortest and the longest cycle time as **min** and **max**.
 
-Dashed vertical lines mark the **median**, **p90** and **p95**: half, 90% and 95% of the cases are faster. A line is drawn on the first bar whose labelled time is at or above the value, and when two of them land on the same bar they share one line and one label, for example `median · p90`. Because the ranges are equally wide, one very slow case stretches the axis and squeezes most cases into the first few bars.
+Dashed vertical lines mark the **median**, **p90** and **p95**: half, 90% and 95% of the cases are faster. A line is drawn on the first bar whose labelled time is at or above the value, or on the last bar when there is none, and when two of them land on the same bar they share one line and one label, for example `median · p90`. Because the ranges are equally wide, one very slow case stretches the axis and squeezes most cases into the first few bars.
 
 ### Slowest steps compared with the others
 
 The table lists the activities where cases spend unusually long, slowest first. The time measured is the time spent at an activity: the gap from one of its events to the next event of the same case. It covers the work and the wait before the next step. The last event of a case has no next event, so it is left out. An activity is listed when its average time spent is at least the median plus 1.5 times the interquartile range (IQR) of the average time spent across all activities, a standard outlier rule.
 
 - **#**: the rank by average time spent.
-- **Activity**: the activity name. Hover the row to reveal an arrow that opens the activity view.
+- **Activity**: the activity name. Click it to open the activity view.
 - **Avg time spent**: the average time a case spends at this activity, waiting plus processing, from the activity's event until the case moves on to its next step.
 - **Frequency**: how many times the activity occurred across all cases in the log.
 - **P90 time spent**: 90% of visits to this activity take less time than this; only the slowest 10% take longer.
 - **Share**: the activity's share of the total time spent across all activities in the process (the sum of its time-spent samples). Big shares are where speeding up pays off most. Only the flagged activities are listed, so the shares in the table do not have to add up to 100%.
 - **Distribution**: a small bar chart of the time-spent values at this activity. Each bar is a duration range on a logarithmic scale, and taller bars mean more occurrences in that range. It has no axes or tooltip, so it only shows the shape.
 
-Click a row to highlight it, and click it again to remove the highlight; nothing else on the page changes. If you arrive from the **View performance metrics** link in Discovery, that activity's row is highlighted when it is in the table. If no activity stands out, the table is replaced by a message saying that no bottlenecks were detected.
+Click a row to highlight it, and click it again to remove the highlight; nothing else on the page changes. If you arrive from the **View performance metrics** link in Discovery, that activity's row is highlighted when it is in the table. A table with more than 25 activities shows the first 25; **Show all** below it lists the rest. If no activity stands out, the table is replaced by the message "No bottlenecks detected".
 
 ### Dashboard cards
 
@@ -72,7 +72,7 @@ The module also offers the outputs **Performance KPIs**, **Activity sojourn time
 - Cycle time and time spent are wall-clock times: they include nights, weekends and every wait, and the module does not separate work from waiting. Performance Metrics (Java) can split them when your log has an `end_timestamp`.
 - The bottleneck rule compares activities with each other. It does not say whether the process is fast enough, it can flag steps that are quick in absolute terms, and it flags nothing when all activities take a similar time. When the interquartile range is zero, the median alone is the threshold, so every activity above zero at or above the median is listed.
 - An activity that only ever ends cases has no time spent, so it cannot be flagged.
-- A very slow case dominates the average and stretches the histogram. Compare **Avg cycle time** with **Median cycle** and **P90 cycle** before drawing conclusions.
+- A very slow case dominates the average and stretches the histogram. Compare **Avg cycle time** with **Median cycle time** and **P90 cycle time** before drawing conclusions.
 - Median and percentiles are interpolated between neighbouring values, so a percentile can fall between two cases' actual durations.
 - This page has no filter bar. Results are kept after the first computation and refreshed when the log's data changes.
 - Next steps: Performance Over Time shows whether the figures move, Discovery shows where the slow steps sit in the process, and Actor Performance explains waits by actor behavior.

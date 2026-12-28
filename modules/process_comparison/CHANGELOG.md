@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.4
+
+- The process map of a process with loops is readable again. Its activities were drawn many screens apart, so only one was in view. Connections now go around the activities instead of through them.
+- All five similarity scores are on one page, each with an explanation, instead of one at a time.
+- Two identical sides offer the next step: compare with another log, or compare the two halves of the log's time range, with the filters you have set.
+- **Swap** moves the filters and the time range with their side. The time slider used to stay behind.
+- A notice says when the two sides have no activity in common.
+- A shorter mean throughput is green and a longer one red. It was the other way round, next to "lower is better".
+- **Fit to view** centres a BPMN diagram when the system asks for reduced motion.
+- Hovering a badge in a BPMN diagram shows both counts, as the guide says.
+- A tab that fails offers to try again.
+- Results that are already on the page stay there when refreshing them in the background fails. An error used to replace them.
+- In a dense map shown side by side, the faint connections are drawn stronger the more often they occur, like the others.
+
 ## 1.0.3
 
 - A filter applied to the other log is followed. The comparison used to keep the figures of the unfiltered log.

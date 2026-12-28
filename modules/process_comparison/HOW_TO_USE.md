@@ -11,9 +11,9 @@ Process Comparison puts two views of event logs side by side and shows what diff
 ## Before you start
 
 - The log you open the module on needs a case-centric event log with `case_id`, `activity` and `timestamp` columns, at least 50 events and at least 2 cases. Otherwise the module's card in the process's module list shows an **Unavailable** badge and cannot be opened; hover the card to read the reason.
-- You compare ready case-centric logs of your account, including the one you opened the module on. Object-centric logs are not offered. If there is none, the panel reads "No comparable logs".
+- You compare ready case-centric logs of your account, including the one you opened the module on. Object-centric logs are not offered. If there is none, the panel reads "No comparable logs" and offers **Import another log**.
 - Nothing is precomputed. Each tab computes when you open it, and a result is kept until the log's data or a side's filter changes. This page has no filter bar of its own, because every side carries its own filters.
-- A side must keep at least one event. If its filter removes them all, the tab fails with "Side A matches no events - loosen or clear its filter."
+- A side must keep at least one event. If its filter removes them all, each tab says "Side A matches no events - loosen or clear its filter." and offers **Try again**.
 
 ## Settings
 
@@ -23,15 +23,14 @@ Two cards, **A · baseline** on the left and **B · comparison** on the right, c
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| Log of each side (placeholder "Pick a log") | A: the open log, B: the first other log | Which log the side reads. Picking another log clears the side's filters. The number of cases of the picked log appears next to the picker. |
+| Log of each side (placeholder "Pick a log") | A: the open log, B: the first other log | Which log the side reads. Picking another log clears the side's filters. The number of cases of the picked log appears in the corner of the card, followed by "before the filter" when the side has one. |
 | Filters of each side | The log's applied filter | The side reads only the matching rows. Column filters are added with **Add filter**, and the time range is confirmed with **Apply**. When you pick a log, a filter applied on its **Events** tab is copied into the side once, so the filter you see is the filter that is used, and you can edit or clear it. |
-| **Swap** | – | Exchanges A and B. |
+| **Swap** | – | Exchanges A and B, each with its filters. |
 | **Layout** (Process map) | Overlay | In the map's **Graph settings**: **Overlay** merges both graphs, **Side by side** draws each side's graph in its own pane. |
 | **Colour** (Process map) | Δ change | In the map's **Graph settings**, for the overlay only: **Δ change** colours by direction of change, **Presence** by where an element exists. |
 | **Layout** (BPMN) | Side by side | In each diagram's **Graph settings**: **Side by side** or **Stacked**, which gives each diagram the full width. |
-| **Metric** (Similarity) | Earth Mover's Distance | Which score the matrix shows: **Earth Mover's Distance**, **Footprints similarity**, **Variant overlap**, **Edge overlap** or **Activity overlap**. |
 
-The module has no configuration on its module page. If both sides are the same log with the same filter, the panel reads "Both sides are identical" and shows nothing; give one side another log or another filter. Until both sides are picked it reads "Pick two sides to compare".
+The module has no configuration on its module page. If both sides are the same log with the same filter, the panel reads "Both sides are identical". Pick another log or another filter there, or use one of its buttons: **Compare with …** puts the first log that is not already shown on side B, and **Compare its two halves** splits the shown log in the middle of its time range, or of the time range you have applied, A before and B after. Both halves keep the column filters. Cases that run across the middle are cut in two.
 
 ## Reading the results
 
@@ -39,18 +38,18 @@ The tabs are **Summary**, **Similarity**, **Process map**, **BPMN**, **Variants*
 
 ### Summary
 
-Five cards, each reading `value in A → value in B`, with the difference and, when A is not zero, the difference in percent: **Cases**, **Events**, **Distinct activities**, **Variants** and **Mean throughput**. Mean throughput is the average time from a case's first to its last event, shown as a duration, and its card says "lower is better". The arrow and the colour only show direction: green means B is higher than A and red means B is lower, even where lower is better.
+Five cards, each reading `value in A → value in B`, with the difference and, when A is not zero, the difference in percent: **Cases**, **Events**, **Distinct activities**, **Variants** and **Mean throughput**. Mean throughput is the average time from a case's first to its last event, shown as a duration, and its card says "lower is better". The arrow shows the direction: up when B is higher than A, down when it is lower. Green marks a higher figure and red a lower one, except for Mean throughput, where shorter is better and green means shorter.
 
 ### Similarity
 
-A matrix of the sides against each other for the chosen metric, with "–" on the diagonal. **Earth Mover's Distance** is a distance between the two logs' variant distributions: 0 means identical behaviour and higher means more different. The other four are overlaps: 100% means identical and lower means more different. **Activity overlap**, **Edge overlap** and **Variant overlap** divide what the sides share by what either has, counted in activities, directly-follows connections and variants. **Footprints similarity** does the same for a set of behavioural relations: directly-follows, parallel, start and end. Greener cells are more similar.
+Five scores for the two sides, each with an info icon that explains it. **Earth Mover's Distance** is a distance between the two logs' variant distributions: 0 means identical behaviour and higher means more different. The other four are overlaps: 100% means identical and lower means more different. **Activity overlap**, **Edge overlap** and **Variant overlap** divide what the sides share by what either has, counted in activities, directly-follows connections and variants. **Footprints similarity** does the same for a set of behavioural relations: directly-follows, parallel, start and end.
 
 ### Process map
 
-The directly-follows graph of both sides, with a legend for the chosen colouring.
+The directly-follows graph of both sides. The line under the heading counts the shared connections and those only in A and only in B. When the two sides have no activity in common, a notice says so on this tab and on **BPMN**: activities are matched by their exact name.
 
-- **Overlay**: one graph with every activity and connection of either side, laid out top to bottom. A line above the graph counts the shared connections and those only in A and only in B. An activity reads `count in A → count in B`, followed by `(Δ+3)` or `(Δ-3)` in **Δ change** when it changed, or `N · baseline only` or `N · comparison only` when it exists on one side. A connection reads `count in A → count in B` too, or just its count when it exists on one side. Connections are drawn thicker the more often they occur, and dashed when they exist on one side only. With **Δ change**, green means more or added (only in B, or a shared element that grew), red means less or removed, and grey means unchanged. With **Presence**, blue marks elements only in A, amber only in B and grey shared ones.
-- **Side by side**: two panes, each a plain graph of one side, with the counts of that side.
+- **Overlay**: one graph with every activity and connection of either side, laid out top to bottom, with a legend for the chosen colouring. An activity reads `count in A → count in B`, followed by `(Δ+3)` or `(Δ-3)` in **Δ change** when it changed, or `N · baseline only` or `N · comparison only` when it exists on one side. A connection reads `count in A → count in B` too, or just its count when it exists on one side. Connections are drawn thicker the more often they occur, and dashed when they exist on one side only. With more than three connections per activity, the map is arranged by the most frequent connection into and out of each activity, and the others are drawn as faint curves; every connection keeps its count. With **Δ change**, green means more or added (only in B, or a shared element that grew), red means less or removed, and grey means unchanged. With **Presence**, blue marks elements only in A, amber only in B and grey shared ones.
+- **Side by side**: two panes, each a plain graph of one side, with the counts of that side. The more often a connection occurs, the thicker and stronger it is drawn, also among the faint curves of a dense map.
 
 Each canvas has a toolbar with **Zoom out**, **Zoom in**, **Fit to view**, **Graph settings**, **Reset layout** and **Fullscreen**. The directly-follows graphs also have **Download as image**, a PNG of the whole graph.
 

@@ -44,7 +44,7 @@ Durations are rounded for display, and a `~` marks the rounding, for example `~3
 
 ### Activities
 
-A bar chart of the top activities by **Total dwell**, and a table below it with one row per activity. The dwell time of an event is the wall-clock gap from its timestamp to the next event of the same case: the wait plus the work. The info icon next to the slider explains it.
+Under **Where cases dwell longest**: a bar chart of the top activities by **Total dwell**, and a table below it with one row per activity. The dwell time of an event is the wall-clock gap from its timestamp to the next event of the same case: the wait plus the work. The info icon next to the title explains it.
 
 - **Activity**: the name. Click it to open the activity view.
 - **Occurrences** and **Cases**: how many events the activity has and in how many cases it occurs.
@@ -57,7 +57,7 @@ The last event of a case has no next event, so it counts in **Occurrences** but 
 
 ### Hand-offs
 
-The same layout for the directly-follows pairs: a bar chart of the top pairs by **Total wait**, written `A → B`, and a table.
+The same layout, titled **Hand-offs with the longest wait**, for the directly-follows pairs: a bar chart of the top pairs by **Total wait**, written `A → B`, and a table.
 
 - **Hand-off**: the two activity names; each one links to its activity view.
 - **Occurrences** and **Cases**: how often the pair occurs and in how many cases.

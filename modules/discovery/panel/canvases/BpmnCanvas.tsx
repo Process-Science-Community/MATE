@@ -45,8 +45,8 @@ import {
   locateActivity,
   BPMN_THEME_COLORS,
   type BpmnModelerLike,
-  type FrequencyMaps,
 } from "../bpmn-decorate";
+import { DEFAULT_BPMN_DECOR, type BpmnDecor, type FrequencyMaps } from "../bpmn-frequency";
 
 // pm4py emits BPMN XML without BPMNDI (no coordinates). bpmn-auto-layout
 // idempotently fills them in. Hand-authored / Camunda files already have DI
@@ -57,11 +57,6 @@ async function ensureLayout(xml: string): Promise<string> {
   } catch {
     return xml;
   }
-}
-
-export interface BpmnDecor {
-  heatmap: boolean;
-  freqLabels: boolean;
 }
 
 export interface BpmnCanvasProps {
@@ -94,14 +89,7 @@ type ModelerHandle = BpmnModelerLike & {
   importXML: (xml: string) => Promise<unknown>;
 };
 
-/** Overlay defaults – also what the cluster's reset restores the tab to, so
- *  keep `BpmnTab`'s initial state reading from here rather than re-literalling. */
-export const DEFAULT_BPMN_DECOR: BpmnDecor = {
-  heatmap: true,
-  freqLabels: true,
-};
-
-export function BpmnCanvas({
+export default function BpmnCanvas({
   xml,
   freq,
   decor,

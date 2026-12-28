@@ -12,7 +12,7 @@ import {
   CanvasSettingsSwitch,
 } from "@/components/visualizations/canvases/shared/canvas-toolbar";
 
-import type { BpmnDecor } from "./canvases/BpmnCanvas";
+import type { BpmnDecor } from "./bpmn-frequency";
 
 /** BPMN settings – popover body of the canvas control cluster. */
 export function BpmnCanvasSettings({

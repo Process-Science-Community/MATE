@@ -21,11 +21,11 @@ export function PlaceNode({ data, selected }: NodeProps<PlaceNode>) {
   const { source, target } = handlePositions(data.direction);
   const marked = data.isInitial || data.isFinal;
   return (
-    <div className="relative">
+    <div className="relative h-full w-full">
       <Handle type="target" position={target} className="!h-2 !w-2 !border-0 !bg-muted-foreground" />
       <div
         className={cn(
-          "flex h-9 w-9 items-center justify-center rounded-full border bg-card shadow-sm transition-all",
+          "flex h-full w-full items-center justify-center rounded-full border bg-card shadow-sm transition-all",
           selected && "ring-2 ring-primary ring-offset-2 ring-offset-background",
           !selected && marked && "ring-2 ring-foreground ring-offset-2 ring-offset-background",
         )}

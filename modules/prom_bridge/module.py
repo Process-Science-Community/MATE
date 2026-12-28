@@ -26,15 +26,18 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import os
 import re
 import shutil
 import tempfile
 import time
 import uuid
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from weakref import WeakValueDictionary
 
 import httpx
 from fastapi import HTTPException, UploadFile
@@ -52,9 +55,13 @@ MAX_RUNS_KEPT = 50
 MAX_DOT_BYTES = 2 * 1024 * 1024
 MAX_EXTENSION_BYTES = 200 * 1024 * 1024
 
-# One writer of a log's run index (and of its session's log import) at a time.
+# One writer of a run index at a time.
 _index_lock = asyncio.Lock()
-_log_lock = asyncio.Lock()
+# Per user and log: one session, and one import of the log into it.
+_session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+# Runs whose job is alive in this process. A stored "running" that is not here was cut off.
+_active: set[str] = set()
+INTERRUPTED = "MATE was restarted before this run finished. Run it again."
 
 
 # --------------------------------------------------------------------------
@@ -68,18 +75,24 @@ class Settings:
     token: str
 
 
-def resolve_settings(config: Any, env: Any = None) -> Settings:
-    """Module config -> MATE_PROM_* environment -> local default."""
+def resolve_settings(config: Any, env: Any = None, *, is_admin: bool = True) -> Settings:
+    """Module config -> MATE_PROM_* environment -> local default.
+
+    Module settings are per user. Where the operator names the engine (MATE_PROM_URL, always
+    in Docker), only an administrator's own URL counts, so nobody else can point the server at
+    an address of their choice. The operator's token never goes to another URL.
+    """
     cfg = config or {}
     e = os.environ if env is None else env
-
-    def pick(key: str, env_key: str, default: str) -> str:
-        return str(cfg.get(key) or "").strip() or str(e.get(env_key) or "").strip() or default
-
-    return Settings(
-        url=pick("prom_url", ENV_URL, DEFAULT_URL).rstrip("/"),
-        token=pick("token", ENV_TOKEN, ""),
-    )
+    env_url = str(e.get(ENV_URL) or "").strip()
+    if env_url and not is_admin:
+        cfg = {}
+    own_url = str(cfg.get("prom_url") or "").strip().rstrip("/")
+    platform_url = (env_url or DEFAULT_URL).rstrip("/")
+    token = str(cfg.get("token") or "").strip()
+    if not token and own_url in ("", platform_url):
+        token = str(e.get(ENV_TOKEN) or "").strip()
+    return Settings(url=own_url or platform_url, token=token)
 
 
 class ProMError(Exception):
@@ -112,10 +125,15 @@ class ProMClient:
             res = await self._client.request(method, path, **kw)
         except httpx.TimeoutException as exc:
             raise ProMError("The ProM engine did not answer in time.", 504) from exc
-        except httpx.HTTPError as exc:
+        except (httpx.RemoteProtocolError, httpx.ReadError) as exc:
             raise ProMError(
-                f"The ProM engine is not reachable at {self.settings.url}. {START_HINT}", 503
+                "The ProM engine stopped while it worked on this. It starts again by itself. If it "
+                "happens again with this plugin, the log or the model may need more memory than the "
+                "engine has.",
+                503,
             ) from exc
+        except httpx.HTTPError as exc:
+            raise ProMError(f"The ProM engine is not reachable. {START_HINT}", 503) from exc
         if res.status_code >= 400:
             try:
                 body = res.json()
@@ -154,19 +172,25 @@ class ProMClient:
         return True
 
     async def run(
-        self, sid: str, variant: str, inputs: list[dict], timeout_s: float
+        self, sid: str, run_id: str, variant: str, inputs: list[dict], timeout_s: float
     ) -> dict[str, Any]:
-        body = {"variant": variant, "inputs": inputs, "timeout_seconds": int(timeout_s)}
+        body = {
+            "run_id": run_id,
+            "variant": variant,
+            "inputs": inputs,
+            "timeout_seconds": int(timeout_s),
+        }
         res = await self._request("POST", f"/sessions/{sid}/run", json=body, timeout=timeout_s + 60)
         return res.json()
 
-    async def cancel(self, sid: str) -> None:
-        await self._request("POST", f"/sessions/{sid}/cancel", timeout=10.0)
+    async def cancel(self, sid: str, run_id: str) -> None:
+        await self._request("POST", f"/sessions/{sid}/cancel", params={"run": run_id}, timeout=10.0)
 
-    async def export(self, sid: str, key: str) -> bytes:
-        return (
-            await self._request("GET", f"/sessions/{sid}/objects/{key}/export", timeout=600.0)
-        ).content
+    async def export(self, sid: str, run_id: str, key: str) -> bytes:
+        res = await self._request(
+            "GET", f"/sessions/{sid}/objects/{key}/export", params={"run": run_id}, timeout=600.0
+        )
+        return res.content
 
     async def delete_object(self, sid: str, key: str) -> None:
         await self._request("DELETE", f"/sessions/{sid}/objects/{key}", timeout=10.0)
@@ -198,7 +222,7 @@ START_HINT = (
 
 
 def client_for(ctx: ModuleContext) -> ProMClient:
-    return ProMClient(resolve_settings(ctx.config))
+    return ProMClient(resolve_settings(ctx.config, is_admin=ctx.is_admin))
 
 
 # --------------------------------------------------------------------------
@@ -293,7 +317,7 @@ class ProMBridge(Module):
 
     @route.get("/health")
     async def health(self, ctx: ModuleContext) -> dict[str, Any]:
-        settings = resolve_settings(ctx.config)
+        settings = resolve_settings(ctx.config, is_admin=ctx.is_admin)
         out: dict[str, Any] = {"url": settings.url if ctx.is_admin else None}
         async with ProMClient(settings) as client:
             try:
@@ -379,11 +403,16 @@ class ProMBridge(Module):
 
     @route.get("/runs/{run_id}")
     async def run_detail(self, ctx: ModuleContext, run_id: str) -> dict[str, Any]:
-        run = await ctx.cache.get(f"run:{_safe(run_id)}")
+        key = f"run:{_safe(run_id)}"
+        run = await ctx.cache.get(key) if await _on_current_data(ctx, key) else None
+        if run is None:  # still running, or cut off: only the list knows it
+            run = next((r for r in await _stored_runs(ctx) if r["id"] == run_id), None)
         if run is None:
             raise HTTPException(404, "Run not found (it is cleared when the log's data changes).")
         # Engine object keys stay server-side.
         return {
+            "inputs": [],
+            "trace": None,
             **run,
             "outputs": [{k: v for k, v in o.items() if k != "key"} for o in run.get("outputs", [])],
         }
@@ -417,15 +446,14 @@ class ProMBridge(Module):
         )
 
     @route.post("/run")
-    @job(progress=True, title="ProM plugin run", cancellable=True)
+    @job(progress=True, long=True, title="ProM plugin run", cancellable=True)
     async def run(self, ctx: ModuleContext, body: RunRequest) -> dict[str, Any]:
         run_id = _safe(str(getattr(ctx, "_ff_job_id", "") or f"r{int(time.time() * 1000)}"))
         async with client_for(ctx) as client:
             try:
-                cat = await catalog(client)
-            except ProMError as exc:
-                raise RuntimeError(str(exc)) from exc
-            plugin, variant = find_variant(cat, body.variant)
+                plugin, variant = find_variant(await catalog(client), body.variant)
+            except (ProMError, HTTPException) as exc:
+                raise RuntimeError(_failure(ctx, exc)) from exc
             summary = {
                 "id": run_id,
                 "variant": variant["id"],
@@ -436,28 +464,35 @@ class ProMBridge(Module):
                 "outputs": [],
                 "error": None,
             }
-            await _upsert_summary(ctx, summary)
+            _active.add(run_id)
             started = time.monotonic()
             try:
+                await _upsert_summary(ctx, summary)
                 sid = await _session(ctx)
                 inputs = await _prepare_inputs(ctx, client, sid, variant, body.inputs)
                 await ctx.progress.update(0.3, f"Running {plugin['name']} in ProM")
-                timeout = float(ctx.config.get("run_timeout_minutes", 30)) * 60
-                res = await _run_cancellable(ctx, client, sid, variant["id"], inputs, timeout)
+                timeout = float(ctx.config.get("run_timeout_minutes", 25)) * 60
+                call = client.run(sid, run_id, variant["id"], inputs, timeout)
+                res = await _cancellable(ctx, client, sid, run_id, call)
                 await ctx.progress.update(0.9, "Storing results")
                 outputs = await _store_outputs(ctx, client, sid, run_id, res["outputs"])
-            except (ProMError, HTTPException) as exc:
-                message = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+            except BaseException as exc:  # a cancel is one, and must not leave "running" behind
+                message = _failure(ctx, exc)
                 trace = exc.trace if isinstance(exc, ProMError) else None
                 ctx.logger.warning("prom.run_failed", plugin=plugin["name"], error=message)
-                summary.update(status="failed", error=message)
+                summary.update(status="failed", error=message, stopped=ctx.is_cancelled())
                 await ctx.cache.set(
                     f"run:{run_id}", {**summary, "inputs": _jsonable(body.inputs), "trace": trace}
                 )
                 await _upsert_summary(ctx, summary)
-                raise RuntimeError(message) from exc
+                if isinstance(exc, ProMError | HTTPException):
+                    raise RuntimeError(message) from exc
+                raise
+            finally:
+                _active.discard(run_id)
         summary.update(
             status="done",
+            seconds=res.get("seconds"),
             outputs=[{k: o[k] for k in ("label", "kind", "types", "java_type")} for o in outputs],
         )
         await ctx.cache.set(
@@ -466,7 +501,6 @@ class ProMBridge(Module):
                 **summary,
                 "inputs": _jsonable(body.inputs),
                 "outputs": outputs,
-                "seconds": res.get("seconds"),
             },
         )
         await _upsert_summary(ctx, summary)
@@ -485,13 +519,29 @@ class ProMBridge(Module):
 # --------------------------------------------------------------------------
 
 
+def _failure(ctx: ModuleContext, exc: BaseException) -> str:
+    if ctx.is_cancelled():
+        return "The run was cancelled."
+    if isinstance(exc, HTTPException):
+        return str(exc.detail)
+    if isinstance(exc, Exception):
+        return str(exc) or type(exc).__name__
+    return INTERRUPTED  # the server is shutting down
+
+
+def _session_lock(ctx: ModuleContext) -> asyncio.Lock:
+    return _session_locks.setdefault(f"{ctx.user_id}:{ctx.log_id}", asyncio.Lock())
+
+
 async def _session(ctx: ModuleContext) -> str:
-    """The ProM session id of this user and log (created on first use)."""
-    sid = await ctx.cache.get("session")
-    if not sid:
+    """The ProM session of this user and log. The log's data changed: a new one, as the old
+    one holds the earlier data (the engine drops it when idle)."""
+    async with _session_lock(ctx):
+        if await _on_current_data(ctx, "session"):
+            return await ctx.cache.get("session")
         sid = uuid.uuid4().hex
         await ctx.cache.set("session", sid)
-    return sid
+        return sid
 
 
 async def _prepare_inputs(
@@ -520,14 +570,15 @@ async def _prepare_inputs(
 
 
 async def _log_key(ctx: ModuleContext, client: ProMClient, sid: str) -> str:
-    async with _log_lock:
+    async with _session_lock(ctx):
         key = await ctx.cache.get("log_key")
         if key and await client.object_exists(sid, key):
             return key
         with tempfile.TemporaryDirectory(prefix="prom-log-") as tmp:
             path = Path(tmp) / "log.xes"
             await write_xes(ctx, path)
-            res = await client.import_object(sid, "log", "log.xes", path.read_bytes())
+            data = await asyncio.to_thread(path.read_bytes)
+        res = await client.import_object(sid, "log", "log.xes", data)
         await ctx.cache.set("log_key", res["key"])
         return res["key"]
 
@@ -542,9 +593,10 @@ async def write_xes(ctx: ModuleContext, path: Path) -> None:
     def _write() -> None:
         import pm4py
 
-        renamed = df
+        # pm4py's row counters are no data of the log.
+        renamed = df.drop(columns=[c for c in df.columns if c.startswith("@@")])
         if "resource" in df.columns and "org:resource" not in df.columns:
-            renamed = df.rename(columns={"resource": "org:resource"})
+            renamed = renamed.rename(columns={"resource": "org:resource"})
         pm4py.write_xes(renamed, str(path), case_id_key="case:concept:name")
 
     await asyncio.to_thread(_write)
@@ -585,26 +637,21 @@ def fits(param: dict[str, Any], output: dict[str, Any]) -> bool:
     return param.get("java_type") in (output.get("types") or [])
 
 
-async def _run_cancellable(
-    ctx: ModuleContext,
-    client: ProMClient,
-    sid: str,
-    variant: str,
-    inputs: list[dict],
-    timeout: float,
-) -> dict[str, Any]:
-    task = asyncio.ensure_future(client.run(sid, variant, inputs, timeout))
+async def _cancellable[T](
+    ctx: ModuleContext, client: ProMClient, sid: str, run_id: str, call: Coroutine[Any, Any, T]
+) -> T:
+    """Await *call*; when the job ends first, the engine stops working on *run_id* too."""
+    task = asyncio.ensure_future(call)
     try:
         while True:
             done, _ = await asyncio.wait({task}, timeout=1.0)
             if done:
                 return task.result()
-            if ctx.is_cancelled():
-                await client.cancel(sid)
-                task.cancel()
-                await ctx.check_cancelled()
+            await ctx.check_cancelled()
     finally:
-        if not task.done():
+        if not task.done():  # cancelled, or the server is shutting down
+            with contextlib.suppress(ProMError):
+                await client.cancel(sid, run_id)
             task.cancel()
 
 
@@ -615,11 +662,18 @@ async def _store_outputs(
     for n, out in enumerate(outputs):
         out["stored"] = False
         if out.get("export_suffix") and out.get("key"):
-            data = await client.export(sid, out["key"])
-            if len(data) <= MAX_STORED_FILE_BYTES:
-                await ctx.cache.set(f"file:{run_id}:{n}", base64.b64encode(data).decode())
-                out["stored"] = True
-            out["size"] = len(data)
+            call = client.export(sid, run_id, out["key"])
+            try:
+                data = await _cancellable(ctx, client, sid, run_id, call)
+            except ProMError as exc:
+                if exc.status != 504:
+                    raise
+                data = None  # too large to write in time: the result stays, without a file
+            if data is not None:
+                if len(data) <= MAX_STORED_FILE_BYTES:
+                    await ctx.cache.set(f"file:{run_id}:{n}", base64.b64encode(data).decode())
+                    out["stored"] = True
+                out["size"] = len(data)
         view = out.get("view") or {}
         if view.get("type") == "dot":
             view["svg"] = await render_dot(view.get("dot") or "")
@@ -689,15 +743,26 @@ async def _upsert_summary(ctx: ModuleContext, summary: dict[str, Any]) -> None:
             await _forget_run(ctx, summary["id"])
 
 
+async def _on_current_data(ctx: ModuleContext, key: str) -> bool:
+    """Whether the entry was made on the log's current data, by any version of the bridge:
+    an update must not delete the runs, as nothing computes them again by itself."""
+    return await ctx.cache.is_current(key, since="0")
+
+
 async def _stored_runs(ctx: ModuleContext) -> list[dict[str, Any]]:
     """The runs on the log's current data; a data change clears the ones before it."""
-    if not await ctx.cache.is_current("runs"):
+    if not await _on_current_data(ctx, "runs"):
         return []
-    return await ctx.cache.get("runs") or []
+    return [
+        {**r, "status": "failed", "error": INTERRUPTED}
+        if r["status"] == "running" and r["id"] not in _active
+        else r
+        for r in await ctx.cache.get("runs") or []
+    ]
 
 
 async def _store_runs(ctx: ModuleContext, runs: list[dict[str, Any]]) -> None:
-    if not await ctx.cache.is_current("runs"):  # drop what the earlier data's runs left
+    if not await _on_current_data(ctx, "runs"):  # drop what the earlier data's runs left
         kept = {r["id"] for r in runs}
         for old in await ctx.cache.get("runs") or []:
             if old["id"] not in kept:
